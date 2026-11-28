@@ -26,8 +26,17 @@
   -->
   <!-- 窗口背景层：fixed 铺满、pointer-events: none，位于内容之下 -->
   <div v-if="settings.bgImageUrl" class="cc-app-bg" :style="bgStyle" />
-  <div class="cc-shell" :class="{ 'is-collapsed': collapsed, 'has-bg': !!settings.bgImageUrl }">
+  <div
+    class="cc-shell"
+    :class="{ 'is-collapsed': collapsed, 'has-bg': !!settings.bgImageUrl, 'is-code-layout': isCodeLayout }"
+  >
+    <!--
+      代码视角：左侧栏整条让位给 ChatView 内部的活动栏 + 侧边面板。
+      这里用 v-if 不渲染而不是 display:none —— 侧栏的会话操作菜单是 Teleport 到 body 的，
+      留着 DOM 只会多一份不可见的状态与键盘监听。
+    -->
     <AppSidebar
+      v-if="!isCodeLayout"
       :active-key="activeKey"
       :groups="groups"
       :active-conv-id="activeConvId"
@@ -47,7 +56,6 @@
       @switch-agent="$emit('switch-agent', $event)"
       @open-profile="$emit('open-profile')"
       @logout="$emit('logout')"
-      @switch-version="$emit('switch-version')"
       @toggle-collapse="collapsed = !collapsed"
       @toggle-theme="toggleTheme"
     />
@@ -58,14 +66,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import AppIcons from '../components/AppIcons.vue'
 import AppSidebar from '../components/AppSidebar.vue'
+import { APP_NAV_KEY } from '../components/ide/nav-injection'
 import type { AgentPickerItem } from '../components/ChatAgentPicker.vue'
 import { useSettingsStore } from '../store/settings'
 import type { ConversationGroup } from '../menu.config'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     activeKey?: string
     groups?: ConversationGroup[]
@@ -92,7 +101,7 @@ withDefaults(
   }
 )
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'select-menu', key: string): void
   (e: 'select-conv', id: string): void
   (e: 'rename-conv', id: string): void
@@ -105,11 +114,40 @@ defineEmits<{
   (e: 'open-profile'): void
   /** 侧栏账号菜单：退出登录 */
   (e: 'logout'): void
-  /** 侧栏账号菜单：切换到经典版（v2） */
-  (e: 'switch-version'): void
 }>()
 
 const settings = useSettingsStore()
+
+/**
+ * 代码视角：隐藏左侧栏，把整宽交给 ChatView 内部的 IDE 四区
+ * ----------------------------------------------------------------------------
+ * 判定必须带 activeKey === '/chat'：
+ *   layoutMode 是全局持久化偏好，设置页 / 技能页等管理页也会读同一个 store，
+ *   若只看 layoutMode，用户切到设置页时左栏也会消失（管理页没有活动栏，等于没有导航）。
+ * 只在聊天页让位，离开聊天页自动恢复原有「侧栏 + 主区」结构。
+ */
+const isCodeLayout = computed(() => settings.layoutMode === 'code' && props.activeKey === '/chat')
+
+/**
+ * 应用导航数据（会话列表 / 智能体）：代码视角的四区骨架渲染在 ChatView 内部，
+ * 拿不到 AppShell 的 props，这里 provide 一份只读快照 + 操作函数。
+ * 用 computed 包一层而不是直接传数组：父级重新拉会话列表时要能实时反映到侧栏。
+ */
+provide(APP_NAV_KEY, {
+  groups: computed(() => props.groups ?? []),
+  activeConvId: computed(() => props.activeConvId ?? ''),
+  agents: computed(() => props.agents ?? []),
+  currentAgentId: computed(() => props.currentAgentId ?? ''),
+  userName: computed(() => props.userName ?? ''),
+  userAvatar: computed(() => props.userAvatar ?? ''),
+  isAdmin: computed(() => props.isAdmin),
+  selectConv: (id: string) => emit('select-conv', id),
+  renameConv: (id: string) => emit('rename-conv', id),
+  exportConv: (id: string) => emit('export-conv', id),
+  deleteConv: (id: string) => emit('delete-conv', id),
+  newChat: () => emit('new-chat'),
+  switchAgent: (id: number | string) => emit('switch-agent', id)
+})
 
 /**
  * 是否运行在 Electron 桌面壳里。
@@ -150,6 +188,12 @@ function syncChromeFlags() {
   const el = document.documentElement
   el.classList.toggle('cc-sidebar-collapsed', collapsed.value)
   el.classList.toggle('cc-has-bg', Boolean(settings.bgImageUrl))
+  /*
+   * 代码视角：把「侧栏让位」也同步到 <html>。
+   * Electron 的自绘标题栏（.cc-titlebar）在 .cc-shell 之外，读不到本组件的状态，
+   * 只能靠 html 上的类名把两段式标题栏收成一整条 —— 否则左侧会留一条 268px 的色块。
+   */
+  el.classList.toggle('cc-code-layout', isCodeLayout.value)
 }
 
 /**
@@ -189,6 +233,8 @@ watch(collapsed, value => {
 })
 
 watch(() => settings.bgImageUrl, syncChromeFlags)
+/* 代码视角切换：html 上的 cc-code-layout 要实时跟着变（标题栏单列 / 侧栏让位） */
+watch(isCodeLayout, syncChromeFlags)
 /* 界面密度 / 窗口透明度：改完立刻生效（都落在外观设置页的滑块 / 下拉里） */
 watch(() => settings.uiDensity, syncDensity)
 watch(() => settings.windowOpacity, syncWindowOpacity)
@@ -261,9 +307,9 @@ onBeforeUnmount(() => {
   media?.removeEventListener('change', onSystemThemeChange)
   media = null
   // 退出登录后 AppShell 会被卸载、换成 LoginView（没有侧栏，也没有背景图层）：
-  // 这两个类名若留在 <html> 上，登录页顶部会误用「折叠宽度 / 半透明档位」。
+  // 这几个类名若留在 <html> 上，登录页顶部会误用「折叠宽度 / 半透明档位 / 单列标题栏」。
   if (typeof document !== 'undefined') {
-    document.documentElement.classList.remove('cc-sidebar-collapsed', 'cc-has-bg')
+    document.documentElement.classList.remove('cc-sidebar-collapsed', 'cc-has-bg', 'cc-code-layout')
     // 登录页没有密度概念，属性留在 <html> 上会让登录表单跟着变紧凑
     document.documentElement.removeAttribute('data-density')
   }

@@ -153,10 +153,10 @@ project root
 │   ├── application.yml      → Base configuration
 │   ├── application-local.yml.example → Local config template
 │   └── schema.sql           → Database schema (H2 DDL)
-├── frontend/src/            → Vue 3 frontend source
-│   ├── views/               → 14 page views
-│   ├── components/          → 16 common components
-│   └── api/                 → 21 API call modules
+├── frontend-v3/src/            → Vue 3 frontend source (the only frontend since 4.x)
+│   ├── views/                  → page views
+│   ├── components/             → common components
+│   └── api/                    → API call modules
 ├── electron/                → Electron desktop shell
 ├── data/                    → H2 database files (runtime)
 ├── logs/                    → Log files (runtime)
@@ -250,7 +250,7 @@ Automated build scripts handle the following steps:
 | `mvn` not found | Maven not installed or not in PATH | Install Maven 3.6+, add to PATH |
 | Port 8084 already in use | Another instance running | `netstat -ano | findstr 8084` then kill the process |
 | H2 "Database not found" | First run needs init | Start the app once to auto-create DB |
-| Frontend can't connect to API | CORS or proxy misconfig | Check `frontend/vite.config.ts` proxy settings |
+| Frontend can't connect to API | CORS or proxy misconfig | Check `frontend-v3/vite.config.ts` proxy settings |
 | `jlink` fails module not found | JAVA_HOME points to JRE not JDK | Point JAVA_HOME to JDK 17+ |
 | Electron download timeout | Network issue in China | Set mirror: `set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` |
 | nsis-resources download failed | Network issue | Manually download to `%LOCALAPPDATA%\electron-builder\Cache\nsis-resources\`|

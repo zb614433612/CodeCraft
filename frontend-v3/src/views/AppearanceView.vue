@@ -117,9 +117,23 @@
             </select>
             <span class="cc-look-range__val">—</span>
           </div>
+          <!--
+            P5：聊天页工作台形态。
+            对话视角 = 现状（聊天为主 + 右侧工作区）；代码视角 = 活动栏 + 文件树 + 编辑器 + 右侧聊天。
+            只在聊天页生效（管理页始终是普通布局）；聊天页头部也有快捷切换按钮。
+          -->
+          <div class="cc-look-range">
+            <span class="cc-look-range__label">界面布局</span>
+            <select class="cc-select" style="flex: 1" :value="layoutMode" @change="onLayoutModeChange">
+              <option value="chat">对话视角（聊天为主）</option>
+              <option value="code">代码视角（编辑器为主）</option>
+            </select>
+            <span class="cc-look-range__val">{{ layoutMode === 'code' ? '代码' : '对话' }}</span>
+          </div>
           <div class="cc-look-note">
             浏览器环境整体透明度无效；界面密度只影响间距 token，不影响功能。
             右侧面板形态在聊天页头部点「文件 / Git / 终端」时生效，也可在工作区头部一键切回抽屉。
+            界面布局只影响聊天页；代码视角下点聊天头部视角按钮（或 Ctrl+Shift+L）可切回。
           </div>
         </section>
 
@@ -195,6 +209,9 @@ export type ThemeMode = 'light' | 'dark' | 'auto'
 /** 界面密度（与 store/settings.ts 的 UiDensity 同构；本页只做展示与回传，不直连 store） */
 export type UiDensity = 'comfortable' | 'compact'
 
+/** 聊天页工作台形态（与 store/settings.ts 的 LayoutMode 同构；本页只做展示与回传） */
+export type LayoutMode = 'chat' | 'code'
+
 const props = withDefaults(
   defineProps<{
     theme?: ThemeMode
@@ -210,6 +227,8 @@ const props = withDefaults(
     uploading?: boolean
     /** 右侧面板形态：true = 多标签工作区，false = 传统抽屉（P4） */
     workspaceMode?: boolean
+    /** 聊天页工作台形态：chat = 对话视角（默认），code = 代码视角（P5） */
+    layoutMode?: LayoutMode
     /** 界面密度：comfortable = 默认，compact = 收紧间距（存 settingsStore 并写 <html data-density>） */
     uiDensity?: UiDensity
     /**
@@ -226,6 +245,7 @@ const props = withDefaults(
     windowOpacity: 1,
     uploading: false,
     workspaceMode: true,
+    layoutMode: 'chat',
     uiDensity: 'comfortable'
   }
 )
@@ -236,6 +256,7 @@ const emit = defineEmits<{
   (e: 'update:bgBlur', value: number): void
   (e: 'update:windowOpacity', value: number): void
   (e: 'update:workspaceMode', value: boolean): void
+  (e: 'update:layoutMode', value: LayoutMode): void
   (e: 'update:uiDensity', value: UiDensity): void
   (e: 'upload-bg', file: File): void
   (e: 'remove-bg'): void
@@ -295,6 +316,12 @@ function onWindowOpacityInput(event: Event) {
 function onPanelModeChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   emit('update:workspaceMode', value === 'workspace')
+}
+
+/** 界面布局切换（对话 ↔ 代码），值由父级写回 settingsStore 并持久化 */
+function onLayoutModeChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  emit('update:layoutMode', value === 'code' ? 'code' : 'chat')
 }
 
 /**

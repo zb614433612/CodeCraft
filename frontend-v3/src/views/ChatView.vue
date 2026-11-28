@@ -33,7 +33,68 @@
     workspaceVisible 为 false 时右列不渲染，结构与旧版单列完全一致（抽屉模式走同一条路径）。
     内部缩进未整体重排：这次改动只是加一层容器，重排会让 400 行模板的 diff 变得不可审。
   -->
-  <div class="cc-chat" :class="{ 'is-ws': workspaceVisible }">
+  <div class="cc-chat-page" :class="{ 'is-code': isCodeView, 'is-zen': zen }" :style="codeStyle">
+    <!--
+      ============ 代码视角：活动栏 → 侧边面板 → 编辑区 ============
+      只有代码视角渲染这三块。聊天列（.cc-chat）始终是同一个节点：
+      加 is-panel 后从「主列」变成「右侧固定宽面板」，切视角不丢状态。
+    -->
+    <template v-if="isCodeView">
+      <ActivityBar
+        v-if="!zen"
+        :panel="layout.panel"
+        :running-count="runningCount"
+        :user-name="userName"
+        :user-avatar="userAvatar"
+        @select-panel="onSelectPanel"
+        @open-settings="router.push('/settings')"
+        @open-profile="router.push('/profile')"
+      />
+      <IdeSidePanel
+        v-if="!zen && layout.sideOpen"
+        :panel="layout.panel"
+        :root="projectRoot"
+        :side-width="layout.sideWidth"
+        @open-file="onIdeOpenFile"
+        @toggle-side="layout.setSideOpen(false)"
+      />
+      <EditorArea
+        :root="projectRoot"
+        :model="conversation.model"
+        :chat-collapsed="layout.chatCollapsed"
+        @toggle-zen="zen = !zen"
+        @toggle-chat="onToggleChatFromEditor"
+      />
+    </template>
+
+    <!-- 全屏退出浮层：全屏时活动栏与聊天面板都隐藏，只剩这一个显式入口（Esc 亦可） -->
+    <button v-if="zen" type="button" class="cc-ide-zen-exit" @click="zen = false">
+      <svg class="cc-i cc-i--sm"><use href="#i-fold" /></svg>退出全屏（Esc）
+    </button>
+
+    <div
+      class="cc-chat"
+      :class="{
+        'is-ws': workspaceVisible && !isCodeView,
+        'is-panel': isCodeView,
+        'is-collapsed': isCodeView && layout.chatCollapsed
+      }"
+    >
+    <!--
+      聊天面板左边缘拖拽条（仅代码视角渲染）：向左拖 = 变宽，双击恢复默认 400。
+      放在 .cc-chat 内部绝对定位而不是外层 flex 子项：面板宽度由 --ide-chat-w 控制，
+      绝对定位的条会自然贴在左边缘，不需要再算一次位置。
+    -->
+    <div
+      v-if="isCodeView"
+      class="cc-chat__resizer"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-valuenow="layout.chatWidth"
+      title="拖动调整聊天面板宽度，双击恢复默认"
+      @pointerdown="onChatResizeStart"
+      @dblclick="layout.setChatWidth(400)"
+    />
     <div class="cc-chat__main">
   <!-- ============ 头部 ============ -->
   <header class="cc-header">
@@ -43,6 +104,40 @@
     </div>
 
     <div class="cc-header__right">
+      <!--
+        视角切换：固定分段控件（对话 | 代码）
+        ----------------------------------------------------------------------------
+        两个态共用同一个控件、同一个位置、同一套图标，只切换选中项。
+        此前是「一个按钮 + 图标随状态变」：切过去后按钮长得不一样、整体宽度也变，
+        用户会以为换了一个功能入口；分段控件同时把「当前在哪个视角」表达清楚。
+        放在头部而不是顶栏：浏览器版没有 Electron 自绘标题栏，头部按钮两套环境都能点到。
+      -->
+      <div class="cc-view-switch" role="tablist" aria-label="工作台视角">
+        <button
+          type="button"
+          class="cc-view-switch__btn"
+          :class="{ 'is-on': !isCodeView }"
+          role="tab"
+          :aria-selected="!isCodeView"
+          title="对话视角（Ctrl+Shift+L）"
+          @click="settings.setLayoutMode('chat')"
+        >
+          <svg class="cc-i"><use href="#i-chat" /></svg>
+          <span>对话</span>
+        </button>
+        <button
+          type="button"
+          class="cc-view-switch__btn"
+          :class="{ 'is-on': isCodeView }"
+          role="tab"
+          :aria-selected="isCodeView"
+          title="代码视角（Ctrl+Shift+L）"
+          @click="settings.setLayoutMode('code')"
+        >
+          <svg class="cc-i"><use href="#i-fold" /></svg>
+          <span>代码</span>
+        </button>
+      </div>
       <div class="cc-toolgroup">
         <button
           v-for="tool in tools"
@@ -579,12 +674,17 @@
       只有 settings.workspaceMode = true 且工作区展开时才渲染；
       关掉它就走下面的旧抽屉，两条路互不干扰。
     -->
+    <!--
+      代码视角下编辑区已由 EditorArea 承担，这里不再渲染右侧工作区；
+      对话视角保持原样（workspaceMode / 抽屉两条路都不动）。
+    -->
     <WorkspacePanel
-      v-if="workspaceVisible"
+      v-if="workspaceVisible && !isCodeView"
       :root="projectRoot"
       @close="workspace.setOpen(false)"
       @switch-mode="onSwitchToDrawer"
     />
+    </div>
   </div>
 
   <!-- ============ 右侧工具抽屉（旧模式，settings.workspaceMode = false 时使用） ============ -->
@@ -648,15 +748,26 @@
 
 <script setup lang="ts">
 import DrawerResizer from '../components/DrawerResizer.vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch, onMounted } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch, onMounted } from 'vue'
 import ChatComposer, { type Attachment, type SessionUsage } from '../components/ChatComposer.vue'
 import ChatMessage, { type ChatMessageModel } from '../components/ChatMessage.vue'
 import ChatApproval from '../components/ChatApproval.vue'
 import ProviderGuide from '../components/ProviderGuide.vue'
 /* P4：右侧工作区（多标签 / 分屏 / 内嵌网页） */
 import WorkspacePanel from '../components/WorkspacePanel.vue'
+/*
+ * 代码视角（P5）：活动栏 / 侧边面板 / 编辑区三块。
+ * 聊天列不另做组件 —— 本文件的 .cc-chat 就是那块，加 is-panel 类后变成右侧固定宽面板。
+ * 两种视角共用同一份聊天 DOM，切视角不丢滚动位置与输入草稿。
+ */
+import ActivityBar from '../components/ide/ActivityBar.vue'
+import IdeSidePanel from '../components/ide/IdeSidePanel.vue'
+import EditorArea from '../components/ide/EditorArea.vue'
+import { APP_NAV_KEY } from '../components/ide/nav-injection'
+import { useLayoutStore, type IdeSidePanel as IdeSidePanelKey } from '../store/layout'
 import { useSettingsStore } from '../store/settings'
 import { useWorkspaceStore } from '../store/workspace'
+import { useRouter } from 'vue-router'
 import { toast } from '../utils/toast'
 /*
  * 任务看板已改为「状态栏按钮 + 上弹浮层」，ChatTaskPanel 组件不再内联渲染。
@@ -1015,6 +1126,202 @@ const drawerTab = ref<'files' | 'git' | 'term'>('files')
 
 const settings = useSettingsStore()
 const workspace = useWorkspaceStore()
+
+/* ---------------- P5：代码视角 ---------------- */
+
+/**
+ * 代码视角（Code View）
+ * ----------------------------------------------------------------------------
+ * 形态：活动栏 → 侧边面板 → 编辑区 → 右侧聊天面板。
+ *
+ * <p>为什么聊天列复用本文件而不是抽成子组件：ChatView 的 props/emits 有 40+ 个
+ * （审批 / 任务 / 子Agent / 浏览器 / 补充需求…），抽成子组件就要原样转发一遍，
+ * 既容易漏，也会让「对话视角」跟着改。这里只换外层容器与宽度，聊天 DOM 一行不动。</p>
+ *
+ * <p>状态不丢：两种视角是同一个 .cc-chat 节点，v-if 只作用于左侧三块，
+ * 切视角时滚动位置、草稿、折叠状态都保留。</p>
+ */
+const layout = useLayoutStore()
+/*
+ * 收敛持久化宽度。
+ * pinia 的 persist 是「反序列化后直接覆盖 ref」，绕过 setXxx 的 clamp；而持久化数据
+ * 可能来自旧版本或被写坏（0 / null / 字符串）。这里在 setup 同步收敛一次（幂等，无害），
+ * 避免「刷新后面板宽度 0、拖拽也救不回来」。
+ * 为什么不用插件钩子：当前 pinia-plugin-persistedstate 版本的类型里没有 afterRestore。
+ */
+layout.normalize()
+const router = useRouter()
+
+/** 是否处于代码视角（settings 持久化；AppShell 读同一个值来隐藏左侧栏） */
+const isCodeView = computed(() => settings.layoutMode === 'code')
+
+/** 编辑器全屏：只留编辑区，Esc 退出（不持久化，刷新回正常布局） */
+const zen = ref(false)
+
+/** 切视角：对话 ↔ 代码 */
+function toggleLayout() {
+  settings.setLayoutMode(isCodeView.value ? 'chat' : 'code')
+}
+
+/** 应用导航数据（会话 / 智能体）：AppShell provide，活动栏角标与侧栏面板要用 */
+const appNav = inject(APP_NAV_KEY, null)
+
+/** 后台运行中的会话数（活动栏「会话」图标亮圆点） */
+const runningCount = computed(() => {
+  const groups = appNav?.groups.value ?? []
+  return groups.reduce(
+    (count, group) => count + group.items.filter(item => item.running).length,
+    0
+  )
+})
+
+/** 侧栏文件树点文件：在编辑区开标签（与聊天里点文件路径走同一条通道） */
+function onIdeOpenFile(path: string) {
+  workspace.openTab('file', { path })
+}
+
+/** 点活动栏：再点当前项收起 / 展开（与 VS Code 一致） */
+function onSelectPanel(key: IdeSidePanelKey) {
+  layout.selectPanel(key)
+}
+
+/**
+ * 代码视角的聊天面板宽度 → CSS 变量。
+ * 为什么用变量而不是给 .cc-chat 写内联 width：宽度规则还带 border / flex 等，
+ * 内联样式会把这些一起盖掉；变量只替换数值，样式表仍然是唯一真相源。
+ */
+const codeStyle = computed(() => {
+  const style: Record<string, string> = {}
+  if (isCodeView.value) style['--ide-chat-w'] = `${layout.chatWidth}px`
+  return style
+})
+
+/**
+ * 编辑器工具条的「聊天面板」按钮。
+ * 全屏时聊天被隐藏，直接 toggle 会出现「点了没反应」——先退出全屏并确保聊天展开。
+ */
+function onToggleChatFromEditor() {
+  if (zen.value) {
+    zen.value = false
+    layout.setChatCollapsed(false)
+    return
+  }
+  layout.toggleChat()
+}
+
+/**
+ * 聊天面板左边缘拖拽调宽（仅代码视角有拖拽条）。
+ * 上限取「视口 - 活动栏 - 侧边面板 - 编辑区最小 420」，再交给 store 收敛到 340~720：
+ * 向左拖 = 变宽，和用户「往左边拉，聊天栏更大」的直觉一致。
+ */
+const MIN_EDITOR_W_CHAT = 420
+
+/** 拖拽中切回对话视角 / 折叠聊天面板会隐藏拖拽条：监听挂在 window 上，卸载时主动解绑 */
+let stopChatDrag: (() => void) | null = null
+onBeforeUnmount(() => stopChatDrag?.())
+
+function onChatResizeStart(event: PointerEvent) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  const startX = event.clientX
+  const startW = layout.chatWidth
+  document.body.classList.add('cc-split-drag-h')
+
+  // 侧边面板折叠时它不占宽度，上限可以放宽
+  const sideWidth = layout.sideOpen ? layout.sideWidth : 0
+  const maxByView = Math.max(340, window.innerWidth - 48 - sideWidth - MIN_EDITOR_W_CHAT)
+
+  const onMove = (moveEvent: PointerEvent) => {
+    const next = startW + (startX - moveEvent.clientX)
+    layout.setChatWidth(Math.min(next, maxByView))
+  }
+  const onUp = () => cleanup()
+
+  /** pointerup / pointercancel / 组件卸载三条路径共用 */
+  function cleanup() {
+    document.body.classList.remove('cc-split-drag-h')
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    if (stopChatDrag === cleanup) stopChatDrag = null
+  }
+  stopChatDrag = cleanup
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+}
+
+/* ---------------- 代码视角快捷键 ---------------- */
+
+/**
+ * 只注册一套，进入代码视角才响应（Esc 退出全屏例外）。
+ *   Ctrl+Shift+L 对话 ↔ 代码
+ *   Ctrl+Alt+F  编辑器全屏 / 退出
+ *   Ctrl+Alt+C  折叠 / 展开聊天面板
+ *   Ctrl+B      折叠 / 展开侧边面板
+ *   Ctrl+J      折叠 / 展开底部终端
+ */
+/**
+ * 事件是否发生在「可输入元素」里（输入框 / 文本域 / CodeMirror 的 contenteditable）。
+ * 用途：Ctrl+B / Ctrl+J 这类单字母组合在编辑器里属于打字手感的延伸，
+ * 不能在用户敲代码/打字时把侧栏或终端折起来。
+ */
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  )
+}
+
+function onIdeShortcut(event: KeyboardEvent) {
+  const key = event.key.toLowerCase()
+  const withCtrl = event.ctrlKey || event.metaKey
+
+  // Esc：全屏下退出（其余情况不抢 Esc，输入框要靠它关下拉/取消）
+  if (event.key === 'Escape' && zen.value) {
+    event.preventDefault()
+    zen.value = false
+    return
+  }
+  if (!isCodeView.value) return
+
+  // Ctrl+Shift+L：切视角，输入框里也可以用（它不改变正在输入的内容）
+  if (withCtrl && event.shiftKey && key === 'l') {
+    event.preventDefault()
+    toggleLayout()
+    return
+  }
+
+  if (withCtrl && !event.altKey && !event.shiftKey) {
+    // 打字时不抢 Ctrl+B / Ctrl+J：否则聊天输入框按 Ctrl+B 会把侧栏折起来
+    if (isTypingTarget(event.target)) return
+    if (key === 'b') {
+      event.preventDefault()
+      layout.toggleSide()
+    } else if (key === 'j') {
+      event.preventDefault()
+      layout.toggleTerm()
+    }
+    return
+  }
+
+  if (!withCtrl || !event.altKey) return
+  if (key === 'f') {
+    event.preventDefault()
+    zen.value = !zen.value
+  } else if (key === 'c') {
+    event.preventDefault()
+    onToggleChatFromEditor()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onIdeShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onIdeShortcut))
 
 /**
  * 从抽屉切回多标签工作区。

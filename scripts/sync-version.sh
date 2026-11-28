@@ -8,10 +8,10 @@
 # 同步范围：
 #   ① electron/package.json          version + extraResources 的 jar 路径
 #   ② electron/package-lock.json     顶层 version（前两处）
-#   ③ frontend/package.json          version
-#   ④ frontend/package-lock.json      顶层 version（前两处）
-#   ⑤ frontend-v3/package.json       version
-#   ⑥ frontend-v3/package-lock.json   顶层 version（前两处）
+#   ③ frontend-v3/package.json       version
+#   ④ frontend-v3/package-lock.json   顶层 version（前两处）
+#
+# 注：4.x 起只剩 frontend-v3 一套前端，经典版 frontend/ 已删除，不再同步它。
 #
 # 注意：src/main/java/.../CodeCraftMcpServer.SERVER_VERSION 是 Java 常量，
 #      不在本脚本范围内，升版本时需手工同步（见 CHANGELOG）。
@@ -23,8 +23,6 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 POM="$PROJECT_ROOT/pom.xml"
 PKG="$PROJECT_ROOT/electron/package.json"
 PKG_LOCK="$PROJECT_ROOT/electron/package-lock.json"
-FE_PKG="$PROJECT_ROOT/frontend/package.json"
-FE_LOCK="$PROJECT_ROOT/frontend/package-lock.json"
 FE3_PKG="$PROJECT_ROOT/frontend-v3/package.json"
 FE3_LOCK="$PROJECT_ROOT/frontend-v3/package-lock.json"
 
@@ -62,7 +60,7 @@ echo "✅ electron/package.json: version=$VERSION, JAR=code-craft-$VERSION.jar"
 # -------------------- ②~⑥ 其余 package.json / lock --------------------
 # 只改「顶层 version」：package.json 只有一处顶层 version 形如 `"version": "x.y.z",`；
 # lock 文件前两处分别是根节点 version 与 packages[""].version。
-for LOCK in "$PKG_LOCK" "$FE_LOCK" "$FE3_LOCK"; do
+for LOCK in "$PKG_LOCK" "$FE3_LOCK"; do
     [ -f "$LOCK" ] || continue
     # 仅替换前两处（其余是 node_modules 里各依赖的版本，不能动）
     awk -v ver="$VERSION" '
@@ -73,7 +71,7 @@ for LOCK in "$PKG_LOCK" "$FE_LOCK" "$FE3_LOCK"; do
     echo "✅ $(basename "$(dirname "$LOCK")")/$(basename "$LOCK"): 顶层 version -> $VERSION"
 done
 
-for P in "$FE_PKG" "$FE3_PKG"; do
+for P in "$FE3_PKG"; do
     [ -f "$P" ] || continue
     "${SED_INPLACE[@]}" -E 's/"version": "[0-9]+\.[0-9]+\.[0-9]+"/"version": "'"$VERSION"'"/' "$P"
     echo "✅ $(basename "$(dirname "$P")")/$(basename "$P"): version -> $VERSION"

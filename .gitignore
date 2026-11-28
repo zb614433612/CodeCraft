@@ -32,10 +32,7 @@ build/
 ### VS Code ###
 .vscode/
 
-### Frontend ###
-frontend/node_modules/
-frontend/dist/
-frontend/node/
+### Frontend（4.x 起只剩 frontend-v3，经典版 frontend/ 已移除）###
 
 ### frontend-maven-plugin 安装的 node/npm（installDirectory = 项目根）###
 /node/

@@ -158,9 +158,6 @@
             {{ dark ? '切换到浅色' : '切换到深色' }}
           </button>
           <div class="cc-user-menu__sep" />
-          <button type="button" class="cc-user-menu__item" @click="onUserMenu('version')">
-            <svg class="cc-i cc-i--sm"><use href="#i-sync" /></svg>切换到经典版
-          </button>
           <button type="button" class="cc-user-menu__item is-danger" @click="onUserMenu('logout')">
             <svg class="cc-i cc-i--sm"><use href="#i-logout" /></svg>退出登录
           </button>
@@ -271,8 +268,6 @@ const emit = defineEmits<{
   (e: 'open-profile'): void
   /** 账号菜单：退出登录（确认框与后端注销由父级负责） */
   (e: 'logout'): void
-  /** 账号菜单：切换到经典版（v2 页面，由父级写偏好标记并跳转） */
-  (e: 'switch-version'): void
 }>()
 
 /** 是否处于聊天页：会话高亮只在聊天页表达「当前正在看这条对话」 */
@@ -418,7 +413,6 @@ function onUserMenu(action: 'profile' | 'appearance' | 'theme' | 'version' | 'lo
   if (action === 'profile') emit('open-profile')
   else if (action === 'appearance') emit('select-menu', '/appearance')
   else if (action === 'theme') emit('toggle-theme')
-  else if (action === 'version') emit('switch-version')
   else emit('logout')
 }
 

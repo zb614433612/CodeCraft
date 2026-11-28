@@ -6,28 +6,26 @@ import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * SPA 路由回退：前端路由（/ai-assistant、/chat-assistant 等）直接访问时返回 index.html，
- * 交由 Vue Router 处理客户端路由。
- * API 路径如 /api/** 由对应 Controller 处理，不受影响。
+ * SPA 路由与静态资源：v3 是唯一前端，产物挂在子路径 {@code /v3/}，
+ * 根路径与旧版 SPA 路由统一 302 过去（兼容旧书签与 Electron 的根地址启动）。
  *
- * <h3>两套前端产物并存</h3>
- * <ul>
- *   <li><b>经典版（v2）</b>：挂在根路径 {@code /}，产物在 {@code classpath:/static/}
- *       （由 Spring Boot 默认静态资源映射处理）；</li>
- *   <li><b>新版（v3）</b>：挂在子路径 {@code /v3/}，产物在 {@code classpath:/v3-static/}
- *       （见下方 ResourceHandler）。</li>
- * </ul>
- * 两者共用同一个后端与同一份数据，用户通过 localStorage 的 {@code cc.uiVersion} 偏好选择进哪个。
+ * <h3>为什么 v3 不直接挂在 /</h3>
+ * <p>v3 的 Vite 配置是 {@code base: './'}（产物里写的是 {@code ./assets/xxx.js}），
+ * 依赖「当前 URL 以目录结尾」来解析相对路径。挂在 {@code /v3/} 下时 {@code ./assets/}
+ * 解析成 {@code /v3/assets/} 是正确的；若让 {@code /} 直接 forward 到 v3 的 index.html，
+ * 浏览器地址栏仍是 {@code /}，相对路径会变成 {@code /assets/}（根目录没有该文件）
+ * → 全 404 白屏。所以根路径必须用 <b>302</b> 而不是 forward：浏览器会真正走到
+ * {@code /v3/}，相对路径基准才正确。</p>
  *
- * <h3>为什么 v3 不放在 static/v3/ 下</h3>
- * 经典版的构建（{@code frontend/vite.config}）把 outDir 指向 {@code src/main/resources/static}
- * 并开启了 emptyOutDir —— 每次构建都会清空整个 static 目录。曾经把 v3 产物放在
- * {@code static/v3/}，结果「刚构建完 v3，一打包又没了」。改到独立目录后彻底解耦。
+ * <h3>历史</h3>
+ * <p>4.x 之前这里并存两套产物：经典版（v2）在 {@code classpath:/static/} 挂 {@code /}，
+ * v3 在 {@code classpath:/v3-static/} 挂 {@code /v3/}，用户靠 localStorage 的
+ * {@code cc.uiVersion} 选择。v3 稳定后经典版已删除，只剩 v3。</p>
  */
 @Configuration
 public class SpaConfig implements WebMvcConfigurer {
 
-    /** v3 产物的 classpath 位置（与 static 分离，避免被经典版构建清空） */
+    /** v3 产物的 classpath 位置 */
     private static final String V3_RESOURCE_LOCATION = "classpath:/v3-static/";
 
     @Override
@@ -45,24 +43,28 @@ public class SpaConfig implements WebMvcConfigurer {
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {
         /*
-         * 新版（v3）必须拆成两条规则，缺一不可：
+         * v3 入口必须两条规则，缺一不可：
          *
          *   /v3  -> 302 /v3/
-         *     v3 的 Vite 配置是 `base: './'`（产物里写的是 ./assets/xxx.js）。
-         *     若浏览器停在 /v3（无尾斜杠），相对路径会解析成 /assets/xxx.js —— 那是
-         *     经典版的目录，结果是一堆 404 + 白屏。所以先 302 补上尾斜杠。
+         *     无尾斜杠时相对路径会解析错（见类注释），先把斜杠补上。
          *
          *   /v3/ -> forward:/v3/index.html
          *     v3 用 hash 路由（#/chat），服务器只需在任何 /v3/ 请求上返回入口 HTML。
-         *
-         * 注意：字面量 "/v3" 比下面的 "/{path}" 模板更精确，Spring 的
-         * RequestMappingHandlerMapping 会优先匹配它，不会被兜底规则抢走。
          */
         registry.addRedirectViewController("/v3", "/v3/");
         registry.addViewController("/v3/").setViewName("forward:/v3/index.html");
 
-        // 经典版（v2）：匹配前端 SPA 路由（不含 . 的路径，排除 api/、swagger- 等系统路径）
-        registry.addViewController("/{path:[a-zA-Z0-9\\-]+}")
-                .setViewName("forward:/index.html");
+        /*
+         * 根路径 + 旧版 SPA 路由统一 302 到 /v3/：
+         *   · Electron 的 BACKEND_URL 仍是 http://127.0.0.1:8084（根），
+         *     loadURL 会自动跟随这条 302 进 v3，壳层无需改启动地址；
+         *   · 旧书签 /#/chat、/chat-assistant 等也能落到新版首页，不出现 404。
+         *
+         * /{path} 模板只匹配「不含点号」的单段路径：
+         *   /assets/x.js、/v3/**、/api/** 都是多段或含点，不会被它抢走；
+         *   /swagger-ui.html 含点，同样不受影响。
+         */
+        registry.addRedirectViewController("/", "/v3/");
+        registry.addRedirectViewController("/{path:[a-zA-Z0-9\\-]+}", "/v3/");
     }
 }

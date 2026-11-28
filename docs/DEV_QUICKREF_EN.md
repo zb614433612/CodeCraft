@@ -20,10 +20,10 @@ After startup visit: **http://localhost:8084**
 
 ```bash
 # Windows
-scripts\build.bat v4.0.3
+scripts\build.bat v4.1.0
 
 # Mac / Linux
-./scripts/build.sh v4.0.3
+./scripts/build.sh v4.1.0
 ```
 
 ---
@@ -117,7 +117,7 @@ project root
 │   ├── p2p/                 → P2P remote collaboration
 │   └── service/lesson/      -> Growth system (lesson retrieval/record/review/normalizer)
 │   └── service/impl/        → Core business logic
-├── frontend/src/            → Vue 3 frontend source
+├── frontend-v3/src/         → Vue 3 frontend source
 │   ├── views/               → 16 page views
 │   ├── components/          → 19 common components
 │   └── api/                 → 25 API call modules

@@ -8,14 +8,14 @@
 ## 发布前检查
 
 > 🚀 **推荐方式**：使用一键构建脚本，自动完成下面 Step 1~3：
-> - Windows：`scripts\build.bat v4.0.3`
-> - Mac/Linux：`./scripts/build.sh v4.0.3`
+> - Windows：`scripts\build.bat v4.1.0`
+> - Mac/Linux：`./scripts/build.sh v4.1.0`
 >
 > 以下为手动步骤，供需要精细控制的场景参考。
 
 - [ ] `pom.xml` 中 `<version>` 已更新为目标版本
 - [ ] `electron/package.json` 中 `version` 已同步，且 `build.extraResources` 的 `../target/code-craft-{版本号}.jar` 路径同步
-- [ ] `frontend-v3/package.json`（v3 前端）与 `frontend/package.json`（经典版）的 `version` 与后端一致
+- [ ] `frontend-v3/package.json` 的 `version` 与后端一致（4.1.0 起经典版已移除，只剩一套前端）
 - [ ] `CodeCraftMcpServer.SERVER_VERSION`（MCP 握手版本）已同步
 - [ ] `application.yml` 的 `app.version` 保持占位符 `@project.version@`（**不要写死数字**，否则「版本与更新」页会与 jar 实际版本脱节）
 - [ ] `CHANGELOG.md` 已更新

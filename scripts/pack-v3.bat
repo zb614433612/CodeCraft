@@ -11,11 +11,11 @@ REM    src\main\resources\v3-static\    served at  http://localhost:8084/v3/
 REM
 REM  Notes:
 REM    * vite.config.ts already points outDir at resources\v3-static, no copy step.
-REM    * v3 output is deliberately OUTSIDE src\main\resources\static\ : the classic
-REM      frontend (frontend\) builds into static\ with emptyOutDir=true, which wipes
-REM      the whole folder on every build. Putting v3 there means "rebuild classic ->
-REM      v3 disappears".
-REM    * /v3/** is mapped by SpaConfig (ResourceHandler) to classpath:/v3-static/.
+REM    * v3 is the ONLY frontend since 4.x (classic frontend\ has been removed).
+REM      Output stays in its own v3-static\ folder so a backend-only clean of
+REM      static\ can never wipe the frontend by accident.
+REM    * /v3/** is mapped by SpaConfig (ResourceHandler) to classpath:/v3-static/,
+REM      and the site root / 302-redirects to /v3/.
 REM    * restart the backend (or run scripts\relink-backend.bat) after packing,
 REM      otherwise the running jar still serves the old resources.
 REM ============================================================================
@@ -55,7 +55,7 @@ echo.
 echo ============================================================================
 echo  Done.
 echo  Output : %ROOT%\src\main\resources\v3-static
-echo  Entry  : /v3/    (classic version stays at /)
+echo  Entry  : /v3/    (site root / 302-redirects to /v3/)
 echo  Next   : restart backend or run scripts\relink-backend.bat to refresh jar
 echo ============================================================================
 endlocal

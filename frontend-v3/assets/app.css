@@ -10419,3 +10419,588 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
   .cc-about-readonly__row .cc-vercard__label { width: auto; }
   .cc-about-inline { align-items: flex-start; flex-direction: column; }
 }
+
+/* ============================ 56. 代码视角（P5） ============================
+ * 布局：活动栏 48px → 侧边面板（store 控宽）→ 编辑区 flex:1 → 聊天面板（store 控宽）
+ *
+ * 与对话视角的关系：
+ *   · 对话视角：.cc-chat 是主列（flex:1），右侧 WorkspacePanel 是工作区；
+ *   · 代码视角：.cc-chat 变成右侧固定宽面板（.is-panel），左侧三块由 ChatView 渲染。
+ *   聊天 DOM 共用同一份，只切 class —— 切视角不丢滚动位置、草稿与折叠状态。
+ *
+ * 颜色全部走 tokens.css；壁纸模式的半透明档位对齐 §37 的既有口径（见 56.6）。
+ * ========================================================================== */
+
+/* ---- 56.1 外壳 ---- */
+.cc-chat-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+/* 代码视角：聊天列变右侧固定宽面板（宽度由 store 通过 --ide-chat-w 注入） */
+.cc-chat-page.is-code .cc-chat {
+  flex: none;
+  width: var(--ide-chat-w);
+  border-left: 1px solid var(--border);
+}
+/* 聊天面板左边缘拖拽条（仅代码视角渲染）：7px 命中区，hover / 拖动显 accent 细线。
+ * left:-4px 盖住 border 那一像素，拖起来不会「差一像素对不上」。 */
+.cc-chat__resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 7px;
+  z-index: 12;
+  cursor: col-resize;
+  touch-action: none;
+}
+.cc-chat__resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition: background-color var(--tr);
+}
+.cc-chat__resizer:hover::after { background: var(--accent); }
+/* 折叠聊天：整列隐藏（恢复入口在编辑区工具条 / Ctrl+Alt+C） */
+.cc-chat.is-panel.is-collapsed { display: none; }
+/* 编辑器全屏：只留编辑区（聊天 DOM 保留，退出全屏立即恢复） */
+.cc-chat-page.is-zen .cc-chat { display: none; }
+/* 全屏退出浮层：全屏时活动栏 / 聊天都隐藏，只剩这一个显式入口（Esc 亦可）
+ * top 取 44px 而不是 10px：编辑器工具条（34px 高）右侧还有布局 / 终端 / 全屏按钮，
+ * 贴顶放会和它们叠在一起，下移一档正好落在编辑区空白处。 */
+.cc-ide-zen-exit {
+  position: absolute;
+  top: 44px;
+  right: 14px;
+  z-index: 20;
+  height: 28px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition: border-color var(--tr), color var(--tr), transform var(--tr);
+}
+.cc-ide-zen-exit:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+/*
+ * 外壳让位：侧栏在 AppShell 里已 v-if 掉，但 .cc-shell 仍是两列 grid，
+ * 不收成一列会在左侧留一条 268px 的空白。
+ */
+.cc-shell.is-code-layout { grid-template-columns: 1fr; }
+/* Electron 自绘标题栏同理：两段收成一整条（由 AppShell 写 <html class="cc-code-layout">） */
+html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
+
+/* ---- 56.2 活动栏 ---- */
+.cc-ide-rail {
+  width: var(--ide-rail-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 0 8px;
+  background: var(--bg-sub);
+  border-right: 1px solid var(--border);
+  z-index: 6;
+}
+.cc-ide-rail__btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background-color var(--tr), color var(--tr);
+}
+.cc-ide-rail__btn:hover { background: var(--card-2); color: var(--text-1); }
+.cc-ide-rail__btn.is-on { background: var(--card); color: var(--accent); box-shadow: var(--shadow-sm); }
+.cc-ide-rail__btn.is-on::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 11px;
+  bottom: 11px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.cc-ide-rail__btn .cc-i { width: 20px; height: 20px; }
+.cc-ide-rail__dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  border: 2px solid var(--bg-sub);
+}
+.cc-ide-rail__spacer { flex: 1; }
+.cc-ide-rail__avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dk));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform var(--tr);
+}
+.cc-ide-rail__avatar:hover { transform: translateY(-1px); }
+.cc-ide-rail__avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+/* ---- 56.3 侧边面板 ---- */
+.cc-ide-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--card);
+  border-right: 1px solid var(--border);
+  position: relative;
+  z-index: 5;
+}
+/* 右边缘拖拽条：7px 命中区（本身透明），hover / 拖动时显一条 accent 细线。
+ * 放在 right: -4px 是为了盖住 border 那一像素，拖起来不会「差一像素对不上」。 */
+.cc-ide-side__resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 7px;
+  z-index: 12;
+  cursor: col-resize;
+  touch-action: none;
+}
+.cc-ide-side__resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition: background-color var(--tr);
+}
+.cc-ide-side__resizer:hover::after { background: var(--accent); }
+.cc-ide-side__head {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.cc-ide-side__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-ide-side__body { flex: 1; min-height: 0; overflow: auto; }
+
+/* 会话面板 */
+.cc-ide-side__search {
+  margin: 10px 10px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg);
+  color: var(--text-4);
+}
+.cc-ide-side__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+}
+.cc-ide-side__search input::placeholder { color: var(--text-4); }
+.cc-ide-side__new {
+  margin: 0 10px 8px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color var(--tr), color var(--tr), background-color var(--tr);
+}
+.cc-ide-side__new:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-lt);
+}
+.cc-ide-side__convs { padding-bottom: 12px; }
+.cc-ide-side__group {
+  padding: 10px 14px 4px;
+  color: var(--text-4);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .3px;
+}
+.cc-ide-conv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% - 12px);
+  margin: 1px 6px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--tr), color var(--tr);
+}
+.cc-ide-conv:hover { background: var(--card-2); color: var(--text-1); }
+.cc-ide-conv.is-active { background: var(--accent-lt); color: var(--text-1); font-weight: 600; }
+.cc-ide-conv__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-ide-conv__tasks {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-full);
+  background: var(--accent-lt);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+}
+.cc-ide-conv__pending {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--warn-lt);
+  color: var(--warn);
+  font-size: 10px;
+  font-weight: 800;
+}
+.cc-ide-conv__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.cc-ide-side__empty {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--text-4);
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+}
+.cc-ide-side__hint {
+  padding: 10px 12px;
+  color: var(--text-4);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+
+/* ---- 56.4 编辑区 ---- */
+.cc-ide-editor {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.cc-ide-editor__bar {
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.cc-ide-editor__crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cc-ide-editor__crumbs span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-ide-editor__crumbs .is-last { color: var(--text-1); font-weight: 600; }
+.cc-ide-editor__crumbs .cc-i { width: 11px; height: 11px; color: var(--text-4); }
+.cc-ide-editor__crumb-empty { color: var(--text-4); }
+.cc-ide-editor__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.cc-ide-bar-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--tr), color var(--tr);
+}
+.cc-ide-bar-btn:hover { background: var(--card-2); color: var(--text-1); }
+.cc-ide-bar-btn.is-on { background: var(--accent-lt); color: var(--accent); }
+.cc-ide-bar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.cc-ide-editor__main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* WorkspacePane 的根是 .cc-wsp（flex column），这里保证它能撑满 */
+.cc-ide-editor__main > .cc-wsp { flex: 1; min-height: 0; }
+
+/* 底部终端 */
+.cc-ide-editor__term {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  position: relative;
+}
+.cc-ide-editor__term-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  height: 7px;
+  z-index: 5;
+  cursor: row-resize;
+  transition: background-color var(--tr);
+}
+.cc-ide-editor__term-resizer:hover { background: var(--accent-lt); }
+.cc-ide-editor__term-head {
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.cc-ide-editor__term-title {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.cc-ide-editor__term-body { flex: 1; min-height: 0; position: relative; }
+/*
+ * 必须给 body 定 position：TerminalPanel 的 .cc-xterm 是 position:absolute; inset: var(--sp-3)
+ * （它按「抽屉内容区」设计，铺满最近定位祖先）。body 不定位时它会相对整个 .cc-ide-editor__term
+ * 铺开，把上面的「终端 / 收起」标题栏盖死。
+ */
+.cc-ide-editor__term-body .cc-xterm { height: 100%; }
+
+/* ---- 56.5 状态栏 ---- */
+.cc-ide-status {
+  height: var(--ide-status-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  background: var(--bg-sub);
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11.5px;
+  user-select: none;
+  overflow: hidden;
+}
+.cc-ide-status__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.cc-ide-status__item:hover { background: var(--card-2); color: var(--text-1); }
+.cc-ide-status__item .cc-i { width: 12px; height: 12px; }
+.cc-ide-status__item.is-path {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  line-height: 20px;
+}
+.cc-ide-status__item.is-warn { color: var(--warn); }
+.cc-ide-status__item.is-brand { color: var(--accent); font-weight: 700; }
+.cc-ide-status__spacer { flex: 1; }
+
+/* ---- 56.5b 视角切换（对话 | 代码）：两态共用同一控件 ----
+ * 之前是「单按钮 + 图标随状态翻转」：切过去后按钮外观与整体宽度都变，像换了个入口。
+ * 现在固定显示两个分段项，只切选中态 —— 位置、图标、尺寸在两种视角下完全一致。
+ * 尺寸刻意不做 is-panel 覆写：哪怕 1px 的差异也会让用户觉得「不是一个东西」。 */
+.cc-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-sub);
+}
+.cc-view-switch__btn {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--tr), color var(--tr), box-shadow var(--tr);
+}
+.cc-view-switch__btn .cc-i { width: 13px; height: 13px; }
+.cc-view-switch__btn:hover { color: var(--text-1); }
+.cc-view-switch__btn.is-on {
+  background: var(--card);
+  color: var(--text-1);
+  box-shadow: var(--shadow-sm);
+}
+.cc-view-switch__btn.is-on .cc-i { color: var(--accent); }
+
+/* ---- 56.6 聊天面板紧凑化（.cc-chat.is-panel） ----
+ * 400px 宽度下沿用桌面端大间距会只剩 300px 读文空间，逐项收紧但不改组件：
+ * 头部工具组隐藏（文件 / Git / 终端入口在左侧活动栏）、快捷指令隐藏、输入区收窄。 */
+.cc-chat.is-panel .cc-header {
+  height: 44px;
+  padding: 0 10px;
+  gap: 6px;
+}
+.cc-chat.is-panel .cc-header__title { font-size: var(--fs-base); }
+/* 模型名在编辑区状态栏里已经常驻，窄栏再放一份会把标题挤没 */
+.cc-chat.is-panel .cc-header__meta { display: none; }
+.cc-chat.is-panel .cc-toolgroup { display: none; }
+.cc-chat.is-panel .cc-stream { padding: 14px 12px 8px; }
+.cc-chat.is-panel .cc-stream__inner { max-width: none; gap: var(--sp-4); }
+.cc-chat.is-panel .cc-composer-wrap { padding: 8px 10px 10px; }
+.cc-chat.is-panel .cc-composer { max-width: none; }
+.cc-chat.is-panel .cc-empty { padding: 20px 14px; }
+.cc-chat.is-panel .cc-empty__logo { width: 40px; height: 40px; font-size: 18px; }
+.cc-chat.is-panel .cc-empty__title { font-size: var(--fs-lg); }
+/* 快捷指令卡在 400px 会变成一列巨块，窄栏只留输入框 */
+.cc-chat.is-panel .cc-quick { display: none; }
+/* 窄栏 runbar：400px 放不下「状态 + 计时 + 补充需求 + 任务 + 改动 + 轮次」，
+ * 直接挤会把中文压成竖排（实测过）。处理：
+ *   1) 「补充需求」收成 💡 图标 —— 输入框的流式提示文案还在指向它，不能整个隐藏；
+ *   2) 状态文字限宽 + 不换行（省略号），计时保留；
+ *   3) 允许换行兜底，runbar 最多两行，不会把输入区顶掉。 */
+.cc-chat.is-panel .cc-runbar {
+  height: auto;
+  min-height: 34px;
+  padding: 4px 8px;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.cc-chat.is-panel .cc-runbar__supp {
+  width: 22px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  /* 只留 💡：文本节点无法单独选中，用 font-size:0 收起，再给图标单独恢复字号 */
+  font-size: 0;
+}
+.cc-chat.is-panel .cc-runbar__supp .cc-runbar__supp-icon { font-size: 11px; }
+.cc-chat.is-panel .cc-runbar__text {
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-chat.is-panel .cc-runbar__ops { margin-left: auto; }
+
+/* ---- 56.7 壁纸模式：面板保持与对话视角同一档半透明 ---- */
+.cc-shell.has-bg .cc-ide-rail {
+  background: color-mix(in srgb, var(--card-solid) 74%, transparent);
+  backdrop-filter: blur(16px) saturate(1.08);
+}
+.cc-shell.has-bg .cc-ide-side {
+  background: color-mix(in srgb, var(--card-solid) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.06);
+}
+.cc-shell.has-bg .cc-ide-status {
+  background: color-mix(in srgb, var(--card-solid) 74%, transparent);
+  backdrop-filter: blur(16px) saturate(1.08);
+}
+
+/* ---- 56.8 响应式：窄屏优先保编辑区 ---- */
+@media (max-width: 1200px) {
+  .cc-chat-page.is-code .cc-chat { width: 360px; }
+}
+@media (max-width: 1080px) {
+  /* 侧边面板先让位：文件树可以 Ctrl+B 唤回，编辑区不能压没 */
+  .cc-ide-side { display: none; }
+}
+@media (max-width: 900px) {
+  .cc-chat-page.is-code .cc-chat { width: 320px; }
+  .cc-ide-editor__bar { padding-left: 8px; }
+  .cc-ide-editor__crumbs { font-size: 10.5px; }
+}

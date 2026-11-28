@@ -55,7 +55,6 @@
     @switch-agent="onSwitchAgent"
     @open-profile="onOpenProfile"
     @logout="onLogout"
-    @switch-version="onSwitchVersion"
   >
     <!--
       页面容器（L5：v-if 链 → <router-view>）
@@ -170,7 +169,6 @@ import { clearSession } from './utils/session'
 /* token 失效出口：聊天流里的 401 / 「登录已过期」必须把用户送回登录页（见 consumeChatStream 的 catch） */
 /* 登录成功出口：重新登录后清掉各页残留的鉴权错误（否则「LLM 提供商」等页会一直显示「未登录」） */
 import { notifyUnauthorized, onLoginSuccess } from './utils/http-client'
-import { switchToLegacy } from './utils/ui-version'
 import { logout as apiLogout } from './api/user'
 import type { ApprovalPayload, ConversationDetail } from './views/ChatView.vue'
 import ChatModelPicker from './components/ChatModelPicker.vue'
@@ -2841,30 +2839,8 @@ async function onLogout() {
 }
 
 /**
- * 切换到经典版（v2 页面）。
- *
- * <p>两套前端产物同源部署：新版在 `/v3/`，经典版在 `/`。切换必须整页跳转
- * （两个独立 SPA，无法用前端路由互跳）。偏好写入 `cc.uiVersion='v2'`，
- * 经典版 `index.html` 的注入脚本读到它就不再把人弹回新版。</p>
- *
- * <p>登录态不用迁移：经典版读自己的 pinia `user` 键，新版从未写过它；
- * 而新版登录时用的 token 是经典版签发的那份（或独立登录得到的新 token），
- * 两者在同一个后端 TokenStore 里都有效。</p>
+ * 附件体积展示（KB / MB）
  */
-async function onSwitchVersion() {
-  const ok = await confirm({
-    title: '切换到经典版',
-    content:
-      '将打开旧版界面（页面会整体刷新）。\n' +
-      '两版共用同一份后端数据，登录状态、主题与背景图都会保留。\n' +
-      '想换回来时，点旧版右下角的「体验新版」按钮即可。',
-    okText: '切换到经典版'
-  })
-  if (!ok) return
-  switchToLegacy()
-}
-
-/** 附件体积展示（KB / MB） */
 function formatAttachmentSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
@@ -7739,11 +7715,14 @@ const pageView = computed((): PageBinding => {
           /* P4：右侧面板形态（工作区 / 抽屉），与 settingsStore 双向同步 */
           workspaceMode: settings.workspaceMode,
           /* 界面密度：store 是唯一真相源，AppShell 据此写 <html data-density> */
-          uiDensity: settings.uiDensity
+          uiDensity: settings.uiDensity,
+          /* P5：聊天页工作台形态（对话视角 / 代码视角） */
+          layoutMode: settings.layoutMode
         },
         on: {
           'update:theme': onLookThemeChange,
           'update:workspaceMode': (value: boolean) => settings.setWorkspaceMode(value),
+          'update:layoutMode': (value: string) => settings.setLayoutMode(value === 'code' ? 'code' : 'chat'),
           'update:uiDensity': (value: string) => {
             settings.uiDensity = value === 'compact' ? 'compact' : 'comfortable'
           },

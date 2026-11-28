@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 LLM_PROVIDER_SYSTEM](./LLM_PROVIDER_SYSTEM.md)
 # Multi LLM Provider Support System
 
-> Version: v4.0.3 | Updated: 2026-11-26 | Audience: Developers / AI Collaborators
+> Version: v4.1.0 | Updated: 2026-11-29 | Audience: Developers / AI Collaborators
 > This document describes CodeCraft's multi LLM Provider support system, including architecture design, data model, core components, and usage patterns.
 
 ---
@@ -26,7 +26,7 @@ CodeCraft supports multiple LLM platforms (DeepSeek / OpenAI / Anthropic / Ollam
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                        Vue 3 Frontend (frontend/)                       │
+│                        Vue 3 Frontend (frontend-v3/)                       │
 │                                                                         │
 │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐     │
 │  │ CodeAssistantView│    │ AgentSelector   │    │ProviderConfigView│    │

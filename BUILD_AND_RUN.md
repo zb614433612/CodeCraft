@@ -89,9 +89,9 @@ mvn spring-boot:run
 ### 2. 单独启动前端（开发模式，热更新）
 
 ```bash
-cd frontend
+cd frontend-v3
 npm install
-npm run dev          # 开发服务器，端口 5173（默认无 API 代理；前端使用相对路径 /api，如需代理请自行配置 vite proxy）
+npm run dev          # 开发服务器，端口 5173；/api 默认代理到 http://127.0.0.1:8084（可用 CC_BACKEND 覆盖）
 ```
 
 前端开发模式下需先启动后端（`mvn spring-boot:run`）。
@@ -468,13 +468,14 @@ codecraft/
 │   │       ├── tool/           # AI Agent 工具（29 个工具）
 │   │       └── util/           # 工具类
 │   └── main/resources/         # 配置文件和静态资源
-├── frontend/                   # Vue3 前端源码
+├── frontend-v3/                # Vue3 前端源码（唯一前端；4.x 起经典版 frontend/ 已移除）
 │   ├── src/
 │   │   ├── api/                # 后端 API 调用
 │   │   ├── components/         # 通用组件
 │   │   ├── views/              # 页面视图
 │   │   └── utils/              # 工具函数
-│   └── public/                 # 静态资源
+│   ├── assets/                 # 样式真相源（tokens.css / app.css）
+│   └── scripts/                # 构建辅助脚本（clean-out 等）
 ├── electron/                   # Electron 桌面壳
 │   ├── main.js                 # Electron 主进程（启动画面 / 透明标题栏 / 窗口透明度）
 │   ├── loading.html            # 启动画面（进度条 + 启动日志锚点）

@@ -5,6 +5,110 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.0] - 2026-11-29
+
+> **A shape upgrade**: adds the "Code View" four-pane workbench (activity bar / side panel / editor /
+> chat panel) and **removes the classic frontend** — v3 is now the only frontend, and the site root
+> `/` 302-redirects to `/v3/`.
+
+### ✨ Added: Code View (IDE four-pane workbench)
+
+A segmented control (Chat / Code) is now fixed in the chat header (same control in both modes).
+Switching to Code View lays out:
+
+```
+Activity bar 48px → side panel (resizable) → editor (tabs / split / terminal) → chat panel (resizable)
+```
+
+- **Activity bar**: Project / Source Control / Sessions / Agents + Settings + Account.
+  Clicking the active item again collapses the panel; a badge lights up when background tasks run;
+- **Side panel** reuses existing components: `ProjectFileTree`, `GitChangePanel`, a simplified
+  session list (search / switch / new / status badges) and `ChatAgentPicker`.
+  Full session management (rename / export / delete) stays in Chat View — no features removed;
+- **Editor**: multi-tab + split + CodeMirror 6 + breadcrumbs + bottom terminal (xterm mounted
+  on demand) + a status bar with the real Git branch;
+- **Chat panel** reuses the same `.cc-chat` DOM (scroll position, draft and collapsed state survive
+  the switch), turned from the main column into a fixed-width right pane.
+
+**Drag-to-resize (symmetric)**:
+
+| Pane | Drag edge | Range | Double-click reset | Guard |
+|---|---|---|---|---|
+| Side panel (file tree) | right edge | 190~520px | 260 | editor keeps ≥420px |
+| Chat panel | left edge | 340~720px | 400 | same; relaxed when the side panel is collapsed |
+
+Widths and collapse state persist in the `ideLayout` store (`v3.ide-layout`) and are clamped once
+via an idempotent `normalize()` on restore (persisted values bypass setter clamps).
+
+**Editor fullscreen (zen)**: editor only, exit with Esc or the floating button (not persisted).
+
+**Shortcuts** (all except the mode switch only apply in Code View):
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+L` | toggle Chat / Code view (works in both) |
+| `Ctrl+B` | collapse / expand side panel |
+| `Ctrl+J` | collapse / expand bottom terminal |
+| `Ctrl+Alt+F` | editor fullscreen |
+| `Ctrl+Alt+C` | collapse / expand chat panel |
+
+> `Ctrl+B` / `Ctrl+J` are ignored while typing in an input or the code editor
+> (prevents collapsing the side panel from the chat composer).
+
+### 🗑️ Removed: classic frontend (v3 is the only entry)
+
+- Deleted `frontend/` (classic source) and `src/main/resources/static/` (classic build output);
+- **Root `/` and legacy SPA routes 302 to `/v3/`** (`SpaConfig`). Redirect instead of forward:
+  v3's Vite `base: './'` resolves relative paths from a directory-style URL; forwarding would turn
+  `./assets/` into `/assets/` → 404 white screen;
+- `pom.xml` builds only `frontend-v3` (`install-node-and-npm` workingDirectory now points there);
+- **Electron backend probe accepts 302**: `httpProbe` now returns `location`, and the "is this our
+  backend" check is "page fingerprint **or** 3xx with location → `/v3/`". Otherwise the empty body
+  of the redirect would be misread as "port taken by a foreign program" and the backend would refuse
+  to start;
+- Removed the account-menu "Switch to classic" button, `utils/ui-version.ts` and the
+  `cc.uiVersion` preference; `scripts/sync-version.sh` no longer references `frontend/`.
+
+### ✨ Added: single-child directory compression in the file tree
+
+- A directory whose only child is another directory is merged into one row
+  (e.g. `java/com/example/agentdeepseek`); stops at siblings / files / empty dirs / depth 6;
+- The merged row's identity is the **deepest** directory: expand, context-menu create and drop
+  targets all apply there;
+- Guards: at most 60 directories probed per level (**counted by directories**, files don't consume
+  the budget), results cached per start directory, cache cleared on `refresh()` / root change,
+  failed requests stop merging at the current level.
+
+### 🐛 Fixed
+
+- **Persisted widths bypassed clamps**: `v3.ide-layout` overwrote refs directly, so a bad stored
+  value (0 / null) meant "panel width 0 after refresh and dragging cannot recover" →
+  idempotent `normalize()` on entering the chat page;
+- **Three drag handlers leaked window listeners on unmount** (side panel / terminal / chat panel):
+  switching views mid-drag kept rewriting hidden pane widths and left the `col-resize` cursor stuck
+  → saved cleanup + `onBeforeUnmount`, shared by `pointerup / pointercancel / unmount`;
+- **`Ctrl+B` / `Ctrl+J` stole keystrokes from inputs** → typing-state guard;
+- **Concurrent file-tree rebuilds overwrote each other** (compression prefetch made rebuild slower):
+  a stale result could hide a newly expanded level → `rebuildSeq` drops stale results;
+- **`cc-code-layout` left on `<html>` after AppShell unmount** (login page title bar used the
+  single-column layout).
+
+### 🔢 Version sync
+
+- `pom.xml` (4.1.0, artifact `code-craft-4.1.0.jar`)
+- `frontend-v3/package.json` / `frontend-v3/package-lock.json`
+- `electron/package.json` (`version` + `extraResources` jar path) / `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.0
+- README / README_EN badges, docs header versions
+
+### ⚠️ Upgrade notes
+
+- A **full rebuild is required** (`mvn clean package` also builds the v3 frontend);
+- Old bookmarks (`/chat-assistant` etc.) do not 404 — they 302 to the v3 home;
+- Desktop startup address is unchanged (still the root path; `loadURL` follows the 302);
+- With `-DskipFrontend=true` you must have built the frontend manually first, otherwise the jar
+  contains no `/v3/` resources.
+
 ## [4.0.3] - 2026-11-29
 
 > **⚠️ This version was re-released.** The first 4.0.3 build registered a duplicate

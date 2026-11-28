@@ -1,8 +1,8 @@
 # 上下文系统深描：注入、落库与压缩
 
-> 版本：v4.0.3 | 更新：2026-11-26 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.1.0 | 更新：2026-11-29 | 受众：开发者 / AI 协作伙伴
 > 本文描述一次用户消息从「构建注入 → 落库 → 重建 → 发送 → 压缩」的完整链路，以及背后的取舍。
-> 实现依据：2026-11-26 上下文注入落库改造（全部阶段 A~E 已完成，端到端验证待重启后执行）。
+> 实现依据：2026-11-29 上下文注入落库改造（全部阶段 A~E 已完成，端到端验证待重启后执行）。
 > 行号以 HEAD `de91bd1` 为准；优先按「类名 + 方法名」定位，行号仅作参考。
 
 ---
@@ -354,12 +354,11 @@ i >= cut 的注入块（本轮保护带）→ 保留
 
 ## 八、前端渲染规则
 
-两套前端行为必须一致：
+前端行为（4.1.0 起 v3 是唯一前端，经典版已移除）：
 
 | 文件 | 位置 |
 |---|---|
 | `frontend-v3/src/api/conversation.ts` | 约 242-267 行 |
-| `frontend/src/api/conversation.ts` | 约 190-210 行 |
 
 规则：
 
@@ -400,7 +399,7 @@ i >= cut 的注入块（本轮保护带）→ 保留
 | `DeepSeekServiceImpl` 约 2260-2271 行 | 仍在描述「静态块拼第一条 system、动态块放列表末尾（`placeDynamicBlocksAtTail`）」 | 动态块已删除；执行模式 / 知识库 / 弯路预警均已落库（`placeDynamicBlocksAtTail` 在约 3319-3320 行注明已移除） |
 | `DeepSeekServiceImpl` 约 2804-2809 行 | 说失败提示「只写会话级缓存，由 `placeDynamicBlocksAtTail` 放末尾」 | 已改为落库（`inject_lesson`）+ 直接追加到当前列表末尾 |
 | `DeepSeekServiceImpl#appendToFirstSystem` 注释 | 说「这些注入项都不落库」 | 仅 compact 模式指令还走它，其余已落库 |
-| `ContextBuilder` 类头注释 | 仍列「语言指令注入」 | 语言强制指令已于 2026-11-26 取消 |
+| `ContextBuilder` 类头注释 | 仍列「语言指令注入」 | 语言强制指令已于 2026-11-29 取消 |
 | `SkillCatalogBuilder` 约 86 行文案 | 「优先级仅次于系统注入的语言强制指令」 | 语言指令已删，用户可见文案应改为「仅次于系统提示词」 |
 | `ContextFingerprint` 注释 | 仍以语言指令为例 | 仅作历史说明 |
 | `schema.sql` `message_type` 列 COMMENT | 只写 `desktop_inject` | 实际还有 `inject_*` / `supplement_inject` |
@@ -440,7 +439,6 @@ i >= cut 的注入块（本轮保护带）→ 保留
 | 水位线增量查询 | `mapper/ConversationMessageMapper.java` | `selectForContext`（113-120 行） |
 | 上下文模式 | `common/enums/ContextMode.java` | 全文 |
 | 前端跳过注入块 | `frontend-v3/src/api/conversation.ts` | 242-267 行 |
-| 前端跳过注入块（经典版） | `frontend/src/api/conversation.ts` | 190-210 行 |
 
 ---
 

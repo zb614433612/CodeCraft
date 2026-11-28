@@ -603,8 +603,12 @@ function resolveBackendWorkDir (jarDir) {
 const CODECRAFT_PAGE_RE = /<div\s+id="app"|<title[^>]*>\s*CodeCraft/i
 
 /**
- * 单次 HTTP 探测后端：成功返回 { status, body }，连接失败/超时返回 null。
+ * 单次 HTTP 探测后端：成功返回 { status, body, location }，连接失败/超时返回 null。
  * 只读前 4KB，足够做页面特征与状态码判断。
+ *
+ * 为什么要带上 location：4.x 起只剩 v3 一套前端，根路径 / 不再直接返回页面，
+ * 而是 302 → /v3/。此时 body 为空，只能靠 location 区分「自家后端的重定向」
+ * 与「第三方服务的空响应」。
  */
 function httpProbe (pathName, timeoutMs = 1500) {
   return new Promise((resolve) => {
@@ -614,7 +618,7 @@ function httpProbe (pathName, timeoutMs = 1500) {
       res.on('data', (chunk) => {
         if (body.length < 4096) body += chunk
       })
-      res.on('end', () => resolve({ status: res.statusCode, body }))
+      res.on('end', () => resolve({ status: res.statusCode, body, location: res.headers.location || '' }))
     })
     req.on('error', () => resolve(null))
     req.setTimeout(timeoutMs, () => {
@@ -662,8 +666,17 @@ async function detectBackendGeneration () {
     }
     return 'none'
   }
-  const isCodeCraft = root.status >= 200 && root.status < 400 && CODECRAFT_PAGE_RE.test(root.body)
-  if (!isCodeCraft) return 'foreign'
+  /*
+   * 4.x 起只剩 v3 一套前端：根路径 / 不再直接返回页面，而是 302 → /v3/。
+   * 两种形态都认作自家后端：
+   *   · 直接返回含 #app 的 HTML（v3 之前的 jar，或将来把入口挂回根路径）；
+   *   · 3xx 且 location 指向 /v3/（当前形态）。
+   * 分开判断而不是只看状态码：第三方服务也可能返回 302，但不会指向 /v3/，
+   * 误判成 foreign 才会拦住「盲目 spawn / 误杀用户进程」这条路径。
+   */
+  const isPage = root.status >= 200 && root.status < 400 && CODECRAFT_PAGE_RE.test(root.body)
+  const isV3Redirect = root.status >= 300 && root.status < 400 && /\/v3\/?$/.test(root.location || '')
+  if (!isPage && !isV3Redirect) return 'foreign'
 
   const v3 = await httpProbe('/v3/', 1500)
   if (v3 && v3.status === 200 && /<div\s+id="app"|<html/i.test(v3.body)) return 'current'
@@ -918,7 +931,8 @@ async function probeExistingBackend (timeoutMs = 1500) {
   const root = await httpProbe('/', timeoutMs)
   if (!root) return false
   const okStatus = root.status >= 200 && root.status < 400
-  return okStatus && CODECRAFT_PAGE_RE.test(root.body)
+  // 4.x 起 / 是 302 → /v3/（body 为空），需要把重定向也算作「后端可用」
+  return okStatus && (CODECRAFT_PAGE_RE.test(root.body) || /\/v3\/?$/.test(root.location || ''))
 }
 
 /**

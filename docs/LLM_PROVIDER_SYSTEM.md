@@ -1,7 +1,7 @@
 > 🌐 English Version：[🇬🇧 LLM_PROVIDER_SYSTEM_EN](./LLM_PROVIDER_SYSTEM_EN.md)
 # 多 LLM Provider 支持系统
 
-> 版本：v4.0.3 | 更新：2026-11-26 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.1.0 | 更新：2026-11-29 | 受众：开发者 / AI 协作伙伴
 > 本文档描述 CodeCraft 的多 LLM Provider 支持系统，包括架构设计、数据模型、核心组件和使用方式。
 
 ---
@@ -26,7 +26,7 @@ CodeCraft 支持多种 LLM 平台（DeepSeek / OpenAI / Anthropic / Ollama / MiM
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                        Vue 3 前端 (frontend/)                          │
+│                        Vue 3 前端 (frontend-v3/)                          │
 │                                                                         │
 │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐     │
 │  │ CodeAssistantView│    │ AgentSelector   │    │ProviderConfigView│    │
@@ -863,8 +863,9 @@ llm:
 因此**不必**再与新模板逐条同步（不同步最多退化成「旧结论」，不会显示错误能力）。
 `ProviderEditDrawer.vue` 的模板下拉已改为从 `/templates` 拉取。
 
-**旧版前端**（`frontend/`）：`ConfigView.vue` / `ProviderConfigView.vue` / `CodeAssistantView.vue`
-（`BALANCE_TEMPLATES`）是**已标注废弃的遗留副本**，新增模板时**不要在此扩展**。
+**旧版前端已移除**（4.1.0）：`frontend/` 目录及其中的 `ConfigView.vue` /
+`ProviderConfigView.vue` / `CodeAssistantView.vue`（`BALANCE_TEMPLATES`）已随经典版一起删除，
+现在只剩 v3 一套实现（见上）。
 
 #### E. 单测（main 方法式，pom 无 junit 依赖）
 

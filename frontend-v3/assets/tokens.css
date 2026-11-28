@@ -82,6 +82,12 @@
   --content-max: 820px;     /* 消息区与输入区最大宽度 */
   --drawer-w: 340px;        /* 右侧工具抽屉 */
 
+  /* ---------- 布局尺寸（代码视角 · P5） ---------- */
+  --ide-rail-w: 48px;       /* 活动栏 */
+  --ide-side-w: 260px;      /* 侧边面板默认宽（实际宽度由布局 store 内联，这里是兜底） */
+  --ide-chat-w: 400px;      /* 聊天面板默认宽（代码视角由 store 写行内变量覆盖） */
+  --ide-status-h: 26px;     /* 编辑器状态栏 */
+
   /* ---------- 字体 ---------- */
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;

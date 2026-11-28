@@ -1,7 +1,7 @@
 > 🌐 English Version：[🇬🇧 TOOL_SYSTEM_EN](./TOOL_SYSTEM_EN.md)
 # 工具系统深描：如何新增一个 AI Tool
 
-> 版本：v4.0.3 | 更新：2026-11-26 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.1.0 | 更新：2026-11-29 | 受众：开发者 / AI 协作伙伴
 > 本文档覆盖工具系统的完整架构、执行链路，以及新增一个 Tool 的 step-by-step checklist。
 
 ---
@@ -317,7 +317,7 @@ Spring 自动发现 `@Component` → `ToolInitializer` 自动注册到 `ToolRegi
 
 ### Step 6：更新前端（如需要）
 
-如果新工具需要特殊的前端展示（如命令终端卡片、文件清单卡片），在 `frontend/src/` 中：
+如果新工具需要特殊的前端展示（如命令终端卡片、文件清单卡片），在 `frontend-v3/src/` 中：
 - `utils/markdown.ts`：添加渲染逻辑
 - 相关组件：添加交互处理
 
@@ -489,7 +489,7 @@ Chromium CDP
 
 #### 8.6.4 前端状态可视化
 
-模型开的浏览器窗口在 Electron 主进程里，用户看不到，只能翻任务栏猜「AI 是不是在操作什么」。所以两套前端都加了状态条 + 面板，数据来自后端 REST（窗口是进程级资源，不落库，每次实时问 bridge）：
+模型开的浏览器窗口在 Electron 主进程里，用户看不到，只能翻任务栏猜「AI 是不是在操作什么」。所以前端加了状态条 + 面板，数据来自后端 REST（窗口是进程级资源，不落库，每次实时问 bridge）：
 
 | 接口 | 说明 |
 |------|------|
@@ -501,7 +501,7 @@ Chromium CDP
 - **入口只在有标签时出现**：常驻空按钮会让人以为功能坏了。
 - **轮询策略**：4 秒间隔，仅本会话有标签时运行，标签归零立即停；非 `/chat` 路由跳过；`tool_call_start` 出现 `browser` 时插队刷新一次（`refreshBrowserOnToolCall`），不等轮询——「模型刚开了一个网页」正是最想马上看到状态的时刻。子 Agent 的 `agent_tool_call` 同样插队刷新。
 - **切会话必须立刻换状态**：标签按 `conversationId` 隔离，`selectConversation` 内同步调 `loadBrowserSessions()`，不能沿用上一个会话的列表。
-- **两套前端实现一致**：v3 用 header 下拉面板（`ChatView` 的 `.cc-browser`），经典版用 `chat-messages-area` 顶部的状态条 + 展开面板（`.ai-browser-bar`），均为普通流布局不遮挡消息。
+- **实现**：v3 用 header 下拉面板（`ChatView` 的 `.cc-browser`），普通流布局不遮挡消息。
 
 ---
 

@@ -118,7 +118,7 @@ agent_invoke
 【模式】create_session（新会话 #1024「[A 委托] 实现登录页」）
 【耗时】86 秒
 【结果摘要】B 已完成登录页组件实现，修改 3 个文件：
-  - frontend/src/views/LoginView.vue（新建）
+  - frontend-v3/src/views/LoginView.vue（新建）
   ...
 【后续】继续让 B 干活：agent_invoke action=invoke mode=continue_session session_id=1024 ...
         或按调用追查：agent_invoke action=poll call_id=call_8f3a2c

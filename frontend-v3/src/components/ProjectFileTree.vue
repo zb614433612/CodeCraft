@@ -120,6 +120,8 @@
       <div
         class="cc-ftree__list"
         :class="{ 'is-editing': activeFile && !externalOpen, 'is-root-drop': rootDropActive }"
+        role="tree"
+        :aria-label="localRoot || '项目文件树'"
         @dragover="onDragOverRoot"
         @dragleave="onDragLeaveRoot"
         @drop.prevent="onDropRoot"
@@ -128,6 +130,8 @@
           v-for="row in rows"
           :key="row.path"
           class="cc-tree__row"
+          role="treeitem"
+          :aria-expanded="row.directory ? row.expanded : undefined"
           :class="{
             'is-active': row.path === activeFile,
             'is-drop-target': dropTarget === row.path,
@@ -1321,30 +1325,107 @@ async function loadChildren(path: string): Promise<DirectoryEntry[]> {
   return list
 }
 
+/**
+ * 单链目录压缩（对应 IDEA / VS Code 的 compact folders）
+ * ----------------------------------------------------------------------------
+ * 规则：一个目录如果「只有一个子项，且子项也是目录」，就并成一行
+ * （`com` + `example` + `agentdeepseek` → `com/example/agentdeepseek`）。
+ * 有兄弟、有文件、空目录时立即停止合并 —— 有内容的地方必须让用户自己决定展开。
+ *
+ * 为什么在 rebuild 里做：两种视角（对话视角抽屉 / 代码视角侧栏）共用本组件，
+ * 扁平化前统一处理一次，渲染层不需要知道自己画的是不是合并行。
+ *
+ * 三个保护：
+ *   1) COMPACT_MAX_DEPTH   超深链（node_modules 那种）最多合 6 段，避免一行吃掉整屏；
+ *   2) COMPACT_MAX_ENTRIES 单层超过 60 个目录只探测前 60 个，避免一次打几百个请求；
+ *   3) compactCache        结果按起始目录缓存，刷新 / 换根目录时清空。
+ *
+ * 合并行的身份（path）取**链最深处**那个目录：展开、右键新建、拖拽落点都在最深层生效，
+ * 与用户「我点的是 com/example/agentdeepseek」的直觉一致。
+ */
+const COMPACT_MAX_DEPTH = 6
+const COMPACT_MAX_ENTRIES = 60
+const compactCache = new Map<string, { node: DirectoryEntry; label: string }>()
+
+/** 从 entry 一路向下合并「独占子目录」，返回末端节点与显示名 */
+async function resolveCompact(entry: DirectoryEntry): Promise<{ node: DirectoryEntry; label: string }> {
+  if (!entry.directory) return { node: entry, label: entry.name }
+  const cached = compactCache.get(entry.path)
+  if (cached) return cached
+
+  let current = entry
+  const names = [entry.name]
+  for (let i = 0; i < COMPACT_MAX_DEPTH; i++) {
+    let children: DirectoryEntry[]
+    try {
+      children = await loadChildren(current.path)
+    } catch {
+      // 读不到就按当前层收手：压缩只是展示优化，不能因为一次请求失败把整棵树搞挂
+      break
+    }
+    if (children.length !== 1) break
+    const only = children[0]
+    if (!only.directory) break
+    current = only
+    names.push(only.name)
+  }
+
+  const result = { node: current, label: names.join('/') }
+  compactCache.set(entry.path, result)
+  return result
+}
+
+/**
+ * rebuild 序号。
+ * 快速连续点开多个目录时会有多次 rebuild 并发：单链压缩要预取子目录，单次 rebuild 变慢，
+ * 不设序号就会出现「后发起的先完成、先发起的后完成」，旧结果把新结果覆盖 → 少展开一层。
+ * 只应用最后一次的结果，过期结果直接丢弃。
+ */
+let rebuildSeq = 0
+
 /** 按当前展开集合重建扁平行列表 */
 async function rebuild() {
   if (!localRoot.value) {
     rows.value = []
     return
   }
+  const seq = ++rebuildSeq
   loading.value = true
   error.value = ''
   try {
     const out: TreeRow[] = []
     const walk = async (path: string, level: number) => {
       const list = await loadChildren(path)
-      for (const entry of list) {
-        const isExpanded = entry.directory && expanded.value.has(entry.path)
-        out.push({ ...entry, level, expanded: isExpanded })
-        if (isExpanded) await walk(entry.path, level + 1)
+      /*
+       * 同层并行探测压缩链：串行 await 会把「十几个子目录」放大成十几倍等待。
+       * 预算按「目录个数」计（不是列表下标）：前面一堆文件不该占掉目录的探测名额。
+       */
+      let probeBudget = COMPACT_MAX_ENTRIES
+      const metas = await Promise.all(
+        list.map(entry => {
+          if (!entry.directory || probeBudget <= 0) {
+            return Promise.resolve({ node: entry, label: entry.name })
+          }
+          probeBudget -= 1
+          return resolveCompact(entry)
+        })
+      )
+      for (const meta of metas) {
+        const rowPath = meta.node.path
+        const isExpanded = meta.node.directory && expanded.value.has(rowPath)
+        out.push({ ...meta.node, name: meta.label, level, expanded: isExpanded })
+        if (isExpanded) await walk(rowPath, level + 1)
       }
     }
     await walk(localRoot.value, 0)
+    // 过期结果直接丢弃：rows 只由最后一次 rebuild 写入
+    if (seq !== rebuildSeq) return
     rows.value = out
   } catch (err) {
+    if (seq !== rebuildSeq) return
     error.value = err instanceof Error ? err.message : '读取目录失败'
   } finally {
-    loading.value = false
+    if (seq === rebuildSeq) loading.value = false
   }
 }
 
@@ -1362,6 +1443,8 @@ async function rebuild() {
  */
 function refresh(keepExpanded = true) {
   childrenCache.clear()
+  // 目录内容变了（新建 / 删除 / 重命名），单链可能变成多兄弟，压缩结果必须一起失效
+  compactCache.clear()
   if (!keepExpanded) expanded.value = new Set()
   void rebuild()
   // 正在搜索时刷新：结果也要跟着重算（文件可能刚被新建 / 删除）
@@ -1512,6 +1595,7 @@ watch(
     if (dirty.value) toast.warning('已切换工作目录，未保存的编辑已丢弃')
     localRoot.value = value
     childrenCache.clear()
+    compactCache.clear()
     expanded.value = new Set()
     // 搜索关键字属于「旧目录」的上下文，换 Agent 后必须清掉，否则会拿新根去搜旧关键字
     resetSearch()

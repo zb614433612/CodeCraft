@@ -20,10 +20,10 @@ mvn clean package -DskipTests && mvn spring-boot:run
 
 ```bash
 # Windows
-scripts\build.bat v4.0.3
+scripts\build.bat v4.1.0
 
 # Mac / Linux
-./scripts/build.sh v4.0.3
+./scripts/build.sh v4.1.0
 ```
 
 ---
@@ -117,7 +117,7 @@ SELECT status, COUNT(*) FROM sub_agent_log GROUP BY status;
 │   ├── p2p/                 → P2P 远程协作
 │   └── service/lesson/      → 成长体系（经验库：检索/记录/复盘/归一化）
 │   └── service/impl/        → 核心业务逻辑
-├── frontend/src/            → Vue3 前端源码
+├── frontend-v3/src/         → Vue3 前端源码
 │   ├── views/               → 16 个页面视图
 │   ├── components/          → 19 个通用组件
 │   └── api/                 → 25 个 API 调用模块

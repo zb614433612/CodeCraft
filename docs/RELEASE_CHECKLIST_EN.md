@@ -8,14 +8,14 @@
 ## Pre-Release Checks
 
 > 🚀 **Recommended**: Use one-click build scripts to automatically complete Steps 1-3:
-> - Windows: `scripts\build.bat v4.0.3`
-> - Mac/Linux: `./scripts/build.sh v4.0.3`
+> - Windows: `scripts\build.bat v4.1.0`
+> - Mac/Linux: `./scripts/build.sh v4.1.0`
 >
 > Below are manual steps for scenarios requiring fine-grained control.
 
 - [ ] `<version>` in `pom.xml` updated to target version
 - [ ] `version` in `electron/package.json` synced, and `build.extraResources` points to `../target/code-craft-{version}.jar`
-- [ ] `frontend-v3/package.json` (v3 frontend) and `frontend/package.json` (classic) versions match the backend
+- [ ] `frontend-v3/package.json` version matches the backend (classic frontend removed in 4.1.0)
 - [ ] `CodeCraftMcpServer.SERVER_VERSION` (MCP handshake version) synced
 - [ ] `app.version` in `application.yml` stays as the placeholder `@project.version@` (**never hardcode a number**, otherwise the Version & Updates page drifts from the actual jar version)
 - [ ] `CHANGELOG.md` updated

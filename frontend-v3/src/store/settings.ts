@@ -53,6 +53,21 @@ export type ThemeMode = 'light' | 'dark' | 'auto'
  */
 export type UiDensity = 'comfortable' | 'compact'
 
+/**
+ * 聊天页工作台形态（代码视角 / 对话视角）
+ *
+ * <p>chat = 对话视角（现状：左侧栏 + 聊天主列 + 右侧工作区）；
+ * code = 代码视角（活动栏 + 侧边面板 + 编辑区 + 右侧聊天面板）。</p>
+ *
+ * <p><b>为什么放 settings 而不是单独的 store</b>：它是「我怎么用这个软件」的持久化偏好，
+ * 与主题 / 界面密度同一层语义，刷新 / 重启后要保持上次选择。
+ * 代码视角的临时 UI 状态（面板选中、宽度、折叠）在 store/layout.ts。</p>
+ *
+ * <p><b>生效范围</b>：仅在 /chat 路由生效。进入管理页时 AppShell 仍按普通布局渲染，
+ * 否则设置页会被迫挤进四区骨架。</p>
+ */
+export type LayoutMode = 'chat' | 'code'
+
 export const useSettingsStore = defineStore('settings', () => {
   // 各助手的执行模式，默认 manual
   const executionModes = ref<ExecutionModes>({
@@ -101,6 +116,14 @@ export const useSettingsStore = defineStore('settings', () => {
   const workspaceMode = ref(true)
 
   /**
+   * 聊天页工作台形态（代码视角）
+   *
+   * <p>默认 chat：不改变现有用户的习惯与肌肉记忆，新形态作为「可选视角」提供。
+   * 切换入口：聊天页头部按钮 / 外观设置页下拉（两处都写同一份 store，改完立即生效）。</p>
+   */
+  const layoutMode = ref<LayoutMode>('chat')
+
+  /**
    * 界面密度（v3 补全）
    *
    * <p>此前外观设置页里这个下拉只有一个本地 ref，既不入 store 也不落到 DOM，
@@ -112,6 +135,11 @@ export const useSettingsStore = defineStore('settings', () => {
   // 切换右侧面板形态
   function setWorkspaceMode(value: boolean) {
     workspaceMode.value = value
+  }
+
+  // 切换工作台形态（对话 / 代码）
+  function setLayoutMode(value: LayoutMode) {
+    layoutMode.value = value === 'code' ? 'code' : 'chat'
   }
 
   /**
@@ -207,6 +235,7 @@ export const useSettingsStore = defineStore('settings', () => {
     projectRoot,
     contextMode,
     workspaceMode,
+    layoutMode,
     fimMode,
     uiDensity,
     // 外观
@@ -224,6 +253,7 @@ export const useSettingsStore = defineStore('settings', () => {
     getTheme,
     setTheme,
     setWorkspaceMode,
+    setLayoutMode,
     setFimMode,
     resetAppearance
   }
