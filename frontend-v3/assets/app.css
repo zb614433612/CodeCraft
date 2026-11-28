@@ -1078,6 +1078,35 @@ html.cc-electron .cc-login { padding-top: 32px; }
 .cc-overview__dot { width: 3px; height: 3px; border-radius: 50%; background: var(--text-4); }
 .cc-overview__right { margin-left: auto; font-size: var(--fs-xs); color: var(--text-4); }
 
+/*
+  项目说明书加载提示（role=notice）：
+  居中的一行轻提示，胶囊底 + 灰字。刻意做得比气泡「轻」——
+  它的作用是让用户知道「项目里的 AGENTS.md 已经读进来了」，
+  不该抢对话内容的视觉焦点，也不该需要点击确认。
+*/
+.cc-msg-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  margin: var(--sp-1) auto;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  background: var(--card-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.cc-msg-notice__icon { flex: none; font-size: 11px; }
+.cc-msg-notice__text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* 用户消息：浅紫气泡，右对齐；气泡右侧跟头像（与助手消息头像对称） */
 .cc-msg-me { display: flex; justify-content: flex-end; align-items: flex-start; gap: var(--sp-2); }
 /* 气泡 + 附件的纵向容器：宽度上限落在这一层，附件行与气泡右对齐 */
@@ -1857,9 +1886,35 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
    .cc-code（容器）/ .cc-code__lang（语言标签）/ .cc-code__pre（代码区）+ highlight.js 主题。
    原 .cc-code__head + .cc-k/.cc-s/.cc-c/.cc-f 手写高亮已废弃（preview.html 与 Vue 均改用 hljs）。 */
 
-/* ============================ 13. 输入区 ============================ */
-.cc-composer-wrap { flex: none; padding: var(--sp-2) var(--sp-6) var(--sp-5); }
+/* ============================ 13. 输入区 ============================ */.cc-composer-wrap { position: relative; flex: none; padding: var(--sp-2) var(--sp-6) var(--sp-5); }
 .cc-composer { max-width: var(--content-max); margin: 0 auto; }
+
+/*
+ * 拖拽文件到输入框的放置态。
+ * 两处输入框（新会话空状态 / 正常会话）共用 ChatComposer，所以样式写在全局即可同时生效。
+ */
+.cc-composer-wrap.is-drag-over .cc-composer {
+  outline: 1.5px dashed var(--accent, #4f8cff);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+.cc-composer-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  margin: var(--sp-2) var(--sp-6) var(--sp-5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1.5px dashed var(--accent, #4f8cff);
+  border-radius: 12px;
+  background: rgba(79, 140, 255, 0.08);
+  color: var(--accent, #4f8cff);
+  font-size: 13px;
+  /* 关键：遮罩不能接收指针事件，否则它会吃掉紧随其后的 drop，表现为「松手没反应」 */
+  pointer-events: none;
+}
 
 /* 附件 chips */
 .cc-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: var(--sp-2); }
@@ -2264,6 +2319,175 @@ body.cc-resizing { user-select: none; }
 .cc-tree__row:hover { background: var(--card-2); color: var(--text-1); }
 .cc-tree__row.is-active { background: var(--accent-lt); color: var(--accent); }
 .cc-tree__indent { width: 14px; flex: none; }
+
+/* ---------------------------------------------------------------------------
+ * 文件树「可读性」三件套（2026-11-28）
+ *
+ * 原来的问题不是没有 hover/圆角（那些早就有），而是：
+ *   1) 所有文件都显示同一个灰色文档图标 → 看不出文件类型；
+ *   2) 深层目录只靠左缩进，没有引导线 → 眼睛跟不住层级；
+ *   3) 选中态只有淡紫底，没有左侧竖条 → 扫描时定位不到。
+ * ------------------------------------------------------------------------- */
+
+/*
+ * 缩进引导线：每层一条 1px 竖线，条数 = 层级。
+ *
+ * 为什么用 background 渐变而不是伪元素堆叠：
+ * 线的条数必须等于层级，而层级只有 JS 知道。这里让模板把 level 写成
+ * CSS 变量 --depth，再用 width = depth × 14px 去限制渐变的重复范围，
+ * 于是「宽度内重复几次 = 画几条线」，天然对齐。
+ *
+ * left 取 6px 而不是 14px：行内 paddingLeft = 6 + level*14，
+ * 第 0 层的子项从 20px 起，所以第一根线要落在父级的 6px 处。
+ */
+.cc-tree__row { position: relative; isolation: isolate; }
+.cc-tree__row::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--depth, 0) * 14px);
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--border) 0 1px,
+    transparent 1px 14px
+  );
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: -1;
+}
+.cc-tree__row:hover::before { opacity: 0.9; }
+
+/* 选中态左侧竖条：比整块淡紫底更容易在快速扫视时定位 */
+.cc-tree__row.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+/*
+ * 文件类型徽章：固定 18×16 的彩色小方块 + 缩写。
+ *
+ * 固定宽度是为了让所有文件名的起始 x 坐标完全一致——宽度自适应会让文件名参差，
+ * 那才是真的丑。代价是长缩写（HTML/SCSS）要靠字号和字距压进 18px。
+ * 颜色区分类别为主，文字只是辅助，所以 6.5px 是够用的。
+ */
+.cc-ftree__badge {
+  flex: none;
+  width: 18px;
+  height: 16px;
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  font-family: var(--mono);
+  font-size: 6.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.3px;
+  color: #fff;
+  user-select: none;
+}
+
+/* 拖拽落点高亮：拖文件/目录到某个目录上时，那一行整体加边框 */
+.cc-tree__row.is-drop-target {
+  background: var(--accent-lt);
+  color: var(--accent);
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1.5px;
+}
+
+/* 键盘操作的当前行（Ctrl+C / Ctrl+V 作用于它）；与「已打开」的 is-active 区分开 */
+.cc-tree__row.is-selected {
+  background: var(--card-2);
+  color: var(--text-1);
+}
+.cc-tree__row.is-selected::after {
+  content: '';
+  flex: 1;
+}
+
+/* 树获得焦点时给一圈极淡的轮廓，提示「快捷键在这块生效」 */
+.cc-ftree:focus { outline: none; }
+.cc-ftree:focus-visible { outline: 1px solid var(--accent-lt); outline-offset: 2px; }
+
+/* 文件树右键菜单（Teleport 到 body，所以用 fixed 定位） */
+.cc-ftree__menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+.cc-ftree__menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.cc-ftree__menu-item:hover { background: var(--card-2); color: var(--text-1); }
+.cc-ftree__menu-item.is-danger { color: var(--danger); }
+.cc-ftree__menu-item.is-danger:hover { background: var(--danger-lt, rgba(220, 60, 60, 0.12)); }
+.cc-ftree__menu-hint {
+  margin: 4px 2px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-4);
+}
+
+/* 重命名 / 新建文件夹的输入浮层 */
+.cc-ftree__mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.32);
+}
+.cc-ftree__dialog {
+  width: 320px;
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24);
+}
+.cc-ftree__dialog-title { margin: 0 0 var(--sp-3); font-size: 13px; color: var(--text-1); }
+.cc-ftree__dialog-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--card-2);
+  color: var(--text-1);
+  font-size: 13px;
+  outline: none;
+}
+.cc-ftree__dialog-input:focus { border-color: var(--accent); }
+.cc-ftree__dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
 
 /* 终端示意 */
 .cc-term {
@@ -6574,6 +6798,29 @@ a.cc-filelist__path:hover { color: var(--accent); text-decoration: underline; }
 .cc-git__badge.is-staged { color: var(--ok); background: var(--ok-lt); }
 .cc-git__badge.is-modified { color: var(--warn); background: var(--warn-lt); }
 .cc-git__badge.is-untracked { color: var(--info); background: var(--info-lt); }
+
+/*
+ * 文件类型徽章：形状复用 .cc-ftree__badge（同样 3px 圆角 + 白字），
+ * 但 Git 行的信息密度更高（状态徽章 + 文件名 + 目录 + 撤销按钮），
+ * 所以这里缩一档尺寸，避免一行里两个徽章互相抢注意力。
+ */
+.cc-git__type {
+  width: 16px;
+  height: 14px;
+  font-size: 6px;
+  letter-spacing: -0.4px;
+}
+
+/*
+ * 父目录：跟在文件名后面弱化显示。
+ * 用 inline 的 <small> 而不是独立 flex 子项——这样 .cc-git__file 的
+ * text-overflow: ellipsis 仍然整体生效，窄抽屉下不会把撤销按钮挤出去。
+ */
+.cc-git__dir {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
 .cc-git__file {
   flex: 1;
   min-width: 0;
@@ -7970,11 +8217,38 @@ body.cc-lb-lock { overflow: hidden; }
 
 /* ============================ 46. 代码编辑器（F11） ============================ */
 /*
- * 伪富文本三层结构：行号栏 + 高亮层（pre）+ 透明输入层（textarea）。
- * 高亮层与 textarea 必须共用同一套排版常量，改任何一个都要同步另一个：
- *   font-family: var(--mono) / font-size: 13px / line-height: 20px / padding: 8px 12px
- * 行高固定 20px 也是组件里「当前行高亮条」「查找跳转」的定位基准（见 CodeEditor.vue 的 LINE_HEIGHT）。
+ * 2026-11-28：已由「伪富文本三层结构」换成 CodeMirror 6。
+ *
+ * 下方 .cc-code-ed__gutter / __layer / __area / __active-line / __find 等规则
+ * 目前是**死样式**（新模板不再产出这些节点）。刻意没有一并删掉：
+ * 它们与 .cc-code-ed / __head / __path / __lang / __dirty 混在同一节，
+ * 逐条删容易误伤仍在使用的头部样式；等编辑器稳定一周后再单独清理。
+ *
+ * CM6 需要的只有一条：挂载点必须撑满剩余高度（.cc-code-ed 是 flex column）。
  */
+.cc-code-ed__cm {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.cc-code-ed__cm .cm-editor { height: 100%; }
+
+/*
+ * FIM 灰字补全：光标处那一段「预测你接下来要打什么」的文本。
+ *
+ * 用 italic + 低透明度做视觉弱化，让用户一眼看出「这不是我打的、也不是已经存盘的」。
+ * white-space: pre 保住缩进和连续空格（补全常常从行中间开始，前导空格有意义）。
+ * pointer-events: none 交给 CM6 的 ignoreEvent 兜底，双保险。
+ */
+.cc-ghost {
+  color: var(--text-4);
+  opacity: 0.62;
+  font-style: italic;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+}
+
 .cc-code-ed {
   display: flex;
   flex-direction: column;

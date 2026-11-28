@@ -27,6 +27,24 @@ public class Skill {
     private Long userId;
     private String agentType;
     private Long agentConfigId;
+
+    /*
+      ===== Agent Skills 开放标准字段（2026-11 补齐）=====
+
+      补齐这三项后，技能可以无损落成标准 SKILL.md，也能被其他支持该格式的工具读取。
+      它们对「技能在本机怎么执行」没有直接影响，价值在于「可携带、可分享、可版本管理」——
+      也就是把技能从「这台机器上的数据库记录」变成「能发给别人的文件」。
+    */
+
+    /** 许可证名称或 LICENSE 文件名（如 Apache-2.0）。标准里可选。 */
+    private String license;
+
+    /** 环境要求（所需系统包 / 网络 / 目标产品）。标准限制 ≤500 字符。 */
+    private String compatibility;
+
+    /** 附加元数据，JSON 对象字符串（任意 string→string 键值）。标准里用于放厂商自定义属性。 */
+    private String metadata;
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

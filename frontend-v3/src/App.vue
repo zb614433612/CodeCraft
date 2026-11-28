@@ -79,7 +79,16 @@
           三个组件都以「当前 Agent 工作目录」为根，切换 Agent 时由 chatProjectRoot 驱动重载
         -->
         <template #drawer="{ tab }">
-          <ProjectFileTree v-if="tab === 'files'" :root="chatProjectRoot" />
+          <!--
+            @open-file：抽屉里的文件树是「内嵌编辑」模式，点文件直接在树下面打开。
+            但用户有时想把它摊到右侧标签里（能分屏、能同时开多个），
+            这个绑定就是「抽屉 → 标签」的出口。
+          -->
+          <ProjectFileTree
+            v-if="tab === 'files'"
+            :root="chatProjectRoot"
+            @open-file="onDrawerOpenFile"
+          />
           <GitChangePanel v-else-if="tab === 'git'" :root="chatProjectRoot" />
           <TerminalPanel v-else :root="chatProjectRoot" />
         </template>
@@ -134,6 +143,12 @@
   <PromptHost />
   <!-- F14：全站图片放大（调用方只需 import { openLightbox }） -->
   <LightboxHost />
+  <!-- 技能导入 / 导出共用的目录选择器：挂在全局而不是技能页，避免页面切换时丢了「已填好的 slug」状态 -->
+  <DirectoryPicker
+    v-model:open="skillPickerOpen"
+    :title="skillPickerTitle"
+    @pick="onPickSkillDir"
+  />
 </template>
 
 <script setup lang="ts">
@@ -142,6 +157,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppShell from './layouts/AppShell.vue'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmHost from './components/ConfirmHost.vue'
+import DirectoryPicker from './components/DirectoryPicker.vue'
 import { toast } from './utils/toast'
 import { confirm, confirmDelete } from './utils/confirm'
 import { prompt } from './utils/prompt'
@@ -160,6 +176,7 @@ import type { ApprovalPayload, ConversationDetail } from './views/ChatView.vue'
 import ChatModelPicker from './components/ChatModelPicker.vue'
 import FilePickerDialog from './components/FilePickerDialog.vue'
 import type { AgentPickerItem } from './components/ChatAgentPicker.vue'
+import { useWorkspaceStore } from './store/workspace'
 /* 聊天页右侧抽屉三件套：文件树 / Git 变更 / 终端（均以当前 Agent 工作目录为根） */
 import ProjectFileTree from './components/ProjectFileTree.vue'
 import GitChangePanel from './components/GitChangePanel.vue'
@@ -300,7 +317,7 @@ import {
   type SubAgentRun
 } from './utils/agent-event'
 /* ---- L4 逐页接线：技能（按 userId 隔离的 CRUD） ---- */
-import { listSkills, createSkill, updateSkill, deleteSkillApi } from './api/skill'
+import { listSkills, createSkill, updateSkill, deleteSkillApi, exportSkill, importSkill } from './api/skill'
 import type { SkillData } from './api/skill'
 /* ---- L4 逐页接线：MCP 服务器（配置 + 实时连接状态） ---- */
 import {
@@ -585,6 +602,26 @@ const chatViewRef = ref<{
   applyOptimizedDraft?: (before: string, result: string) => void
 } | null>(null)
 const chatFileInput = ref<HTMLInputElement | null>(null)
+
+/** 右侧工作区（多标签）：抽屉里的「在标签中打开」需要它来开标签 */
+const workspace = useWorkspaceStore()
+
+/**
+ * 抽屉里的文件树请求「在标签中打开」。
+ *
+ * <p>抽屉的文件树是内嵌编辑模式（点文件直接在树下面打开），标签区则是另一个独立实例
+ * （{@code external-open}，点文件开新标签）。两者是同一份文件的两个视图，
+ * 用户会想「这个文件我摊开看」——这就是那个出口。</p>
+ *
+ * <p>打开失败只可能是标签数到上限（{@code openTab} 返回 null），必须告诉用户，
+ * 否则表现为「点了没反应」。</p>
+ */
+function onDrawerOpenFile(path: string) {
+  const id = workspace.openTab('file', { path })
+  if (!id) {
+    toast.error('标签已达上限', { description: '请先关闭几个标签再试' })
+  }
+}
 
 /** 侧栏会话列表（真实数据） */
 const conversationList = ref<
@@ -2718,7 +2755,11 @@ function toSkillRow(data: SkillData): SkillRow {
     triggerWords: data.triggerWords,
     icon: guessSkillIcon(data.name),
     instructions: data.instructions,
-    tools: parseJsonArray(data.toolNames)
+    tools: parseJsonArray(data.toolNames),
+    // Agent Skills 标准字段：必须一路带到编辑抽屉，否则回填为空 → 一保存就把原值清空
+    license: data.license,
+    compatibility: data.compatibility,
+    metadata: data.metadata
   }
 }
 
@@ -4124,10 +4165,46 @@ async function onChatFileChange(ev: Event) {
   const input = ev.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
+  await addChatFiles(files)
+}
+
+/**
+ * 把一批本地文件加进附件区（图片 / 文档分流）。
+ *
+ * <p><b>三条入口共用这一份分流规则</b>：文件选择框（onChatFileChange）、
+ * 粘贴（onPaste）、拖拽（onChatDropFiles）。规则只写一处，避免三条通道各判一次、
+ * 将来改分流策略时漏改其中一条。</p>
+ *
+ * <p>分流依据：图片必须走文件资产通道（`/api/files` → fileAssetId，发送时注入 vision
+ * 内容块），文档走 `/deepseek/upload`（attachmentId，LLM 用 chat_attachment 工具读取）。
+ * 早期把所有文件都塞进 /deepseek/upload，图片就拿不到视觉能力了。</p>
+ */
+async function addChatFiles(files: File[]): Promise<void> {
   for (const file of files) {
+    /*
+     * 拖进来的是文件夹时，Chromium 给的是一个 type 为空、size 为 0 的 File 占位对象。
+     * 直接上传只会得到一个 0 字节的假附件（后端读不到内容，发送时还会报错），所以跳过。
+     *
+     * 判据必须是「两者同时成立」：某些系统上无扩展名的空文件也可能 size 为 0，
+     * 而正常的 .md / .txt 即使 type 为空，size 也不为 0。
+     */
+    if (!file.type && file.size === 0) {
+      toast.error('无法添加文件夹', { description: `${file.name}：附件只支持单个文件` })
+      continue
+    }
     if (file.type.startsWith('image/')) await uploadChatImage(file)
     else await uploadChatAttachment(file)
   }
+}
+
+/**
+ * 输入框拖入文件 → 加入附件区。
+ *
+ * <p>与点「上传新文件」完全同一条通道，用户不必区分「点按钮选」还是「直接拖进来」。</p>
+ */
+function onChatDropFiles(files: File[]): void {
+  if (!files.length) return
+  void addChatFiles(files)
 }
 
 /**
@@ -4828,7 +4905,13 @@ async function onSkillSave(payload: Record<string, unknown>) {
     // 0 = 全局（后端 > 0 才绑定到具体 Agent）
     agentConfigId: (payload.agentConfigId as number | null | undefined) ?? 0,
     // agent_type 为 NOT NULL 列，管理页固定写默认助手类型（后端也有同值兜底）
-    agentType: 'code_assistant'
+    agentType: 'code_assistant',
+    // Agent Skills 标准元信息：空串 = 清空该字段。
+    // 后端补丁语义里 null 才表示「保持不变」，所以这里必须显式给值——
+    // 否则用户永远清不掉已经填过的许可证。
+    license: String(payload.license ?? '').trim(),
+    compatibility: String(payload.compatibility ?? '').trim(),
+    metadata: String(payload.metadata ?? '').trim()
   }
   if (!body.name) {
     toast.warning('请填写技能名称')
@@ -4863,6 +4946,121 @@ async function onSkillDelete(id: number | string) {
     await loadSkills()
   } catch (err) {
     toast.error('删除失败', { description: readErrorMessage(err, '请稍后重试') })
+  }
+}
+
+/* ---------------- 技能导入 / 导出：选目录 → 调接口 ---------------- */
+
+/*
+  交互集中在这里而不是 SkillListView，是因为它需要两样页面组件拿不到的东西：
+  currentUserId（本组件持有）与全局 prompt / toast。把 userId 硬塞成 prop 反而更绕。
+
+  两个动作共用一个 DirectoryPicker，靠 pickerMode 分流：
+    · 导出：先填 slug（它同时是目录名与 SKILL.md 的 name，标准要求两者一致），再选「导出到哪个目录」
+    · 导入：直接选「包含 SKILL.md 的那个目录」，不用先填东西
+  共用而不是建两个实例，是为了保证页面上同一时刻只会有一个目录弹窗。
+*/
+const skillPickerOpen = ref(false)
+const pickerMode = ref<'export' | 'import'>('export')
+const exportTarget = ref<{ id: number | string; name: string } | null>(null)
+const exportSlug = ref('')
+
+const skillPickerTitle = computed(() =>
+  pickerMode.value === 'import' ? '选择包含 SKILL.md 的技能目录' : '选择导出到哪个目录'
+)
+
+async function onSkillExport(skill: { id: number | string; name: string }) {
+  if (!currentUserId.value) {
+    toast.warning('未获取到当前用户身份，无法导出技能')
+    return
+  }
+  // 第一步：填目录名（= frontmatter 的 name）
+  const slug = await prompt({
+    title: `导出「${skill.name}」`,
+    label: '目录名 / SKILL.md 的 name（小写字母、数字、单个连字符）',
+    value: `skill-${skill.id}`,
+    validate: v => {
+      const text = (v || '').trim()
+      if (!text) return '不能为空'
+      if (text.length > 64) return '不能超过 64 个字符'
+      // 与后端 SkillExportService 的校验逐条对齐，避免「填完点了确定才被后端拒绝」
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(text)) {
+        return '只能用小写字母、数字和单个连字符（不能以连字符开头或结尾）'
+      }
+      return ''
+    }
+  })
+  if (!slug) return // 用户取消
+
+  exportSlug.value = slug.trim()
+  exportTarget.value = skill
+  pickerMode.value = 'export'
+  // 第二步：选父目录（Electron 原生对话框由 DirectoryPicker 统一处理）
+  skillPickerOpen.value = true
+}
+
+/** 导入：直接选目录，不用先填任何东西 */
+function onSkillImport() {
+  if (!currentUserId.value) {
+    toast.warning('未获取到当前用户身份，无法导入技能')
+    return
+  }
+  pickerMode.value = 'import'
+  skillPickerOpen.value = true
+}
+
+/** 目录选定后按模式分流 */
+async function onPickSkillDir(dir: string) {
+  skillPickerOpen.value = false
+  if (!dir) return
+  if (pickerMode.value === 'import') {
+    await doImport(dir)
+  } else {
+    await doExport(dir)
+  }
+}
+
+/** 导出：调接口并把路径/警告写进 toast */
+async function doExport(dir: string) {
+  const skill = exportTarget.value
+  const uid = currentUserId.value
+  if (!skill || !uid) return
+  try {
+    const res: any = await exportSkill(Number(skill.id), uid, exportSlug.value, dir)
+    const data = res?.data ?? res
+    const warnings: string[] = Array.isArray(data?.warnings) ? data.warnings : []
+    toast.success('已导出', {
+      description: warnings.length ? warnings.join('；') : `目录：${data?.outputDir ?? dir}`
+    })
+  } catch (err) {
+    toast.error('导出失败', { description: readErrorMessage(err, '请稍后重试') })
+  } finally {
+    exportTarget.value = null
+    exportSlug.value = ''
+  }
+}
+
+/** 导入：调接口 + 立刻刷新列表 */
+async function doImport(dir: string) {
+  const uid = currentUserId.value
+  if (!uid) return
+  try {
+    const res: any = await importSkill(uid, dir)
+    const data = res?.data ?? res
+    const warnings: string[] = Array.isArray(data?.warnings) ? data.warnings : []
+    // 跳过数量单独提一句：用户看到「附件 3 个」时不该以为 10 个文件全进来了。
+    // warnings 里是「哪个文件过大 / 哪个子目录没复制 / 描述被截断」这类必须让用户知道的细节，
+    // 与导出保持一致的展示方式 —— 只报个数字等于把原因藏起来了。
+    const skipped = data?.skippedAssets ? `，跳过 ${data.skippedAssets} 个` : ''
+    const summary = `附件 ${data?.assetCount ?? 0} 个${skipped}`
+    toast.success(`已导入「${data?.name ?? '技能'}」`, {
+      description: warnings.length ? `${summary}；${warnings.join('；')}` : summary
+    })
+    // 新技能要立刻出现在列表里，否则用户会以为没导进去
+    await loadSkills()
+  } catch (err) {
+    // 目录里没有 SKILL.md / YAML 坏了 —— 后端 400 的文案已经是给用户看的，直接透出
+    toast.error('导入失败', { description: readErrorMessage(err, '请确认目录里有 SKILL.md') })
   }
 }
 
@@ -7151,6 +7349,7 @@ const pageView = computed((): PageBinding => {
           optimize: onOptimize,
           'select-model': onSelectModel,
           paste: onPaste,
+          'drop-files': onChatDropFiles,
           'remove-attachment': onRemoveAttachment,
           copy: onCopy,
           regenerate: onRegenerate,
@@ -7217,7 +7416,9 @@ const pageView = computed((): PageBinding => {
         },
         on: {
           save: onSkillSave,
-          delete: onSkillDelete
+          delete: onSkillDelete,
+          export: onSkillExport,
+          import: onSkillImport
         }
       }
 

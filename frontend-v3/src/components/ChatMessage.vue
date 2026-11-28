@@ -31,7 +31,17 @@
     历史消息由 loadMessageFileRefs 按 file_reference 回填。
     以前用户发的图片 / 文件在气泡里完全看不出来，只剩一句文本（甚至空气泡）。
   -->
-  <div v-if="message.role === 'user'" class="cc-msg-me">
+  <!--
+    项目说明书加载提示（role=notice）：一行轻量提示，告诉用户「已经读到项目里的 AGENTS.md」。
+    刻意不做成可点击卡片、不加展开按钮——它的作用是「让用户知道功能生效了」，
+    而不是让人去读一遍文件（文件本身用户随时能打开）。
+  -->
+  <div v-if="message.role === 'notice'" class="cc-msg-notice">
+    <span class="cc-msg-notice__icon">📄</span>
+    <span class="cc-msg-notice__text">{{ message.content }}</span>
+  </div>
+
+  <div v-else-if="message.role === 'user'" class="cc-msg-me">
     <div class="cc-msg-me__col">
       <div v-if="message.fileAssets?.length" class="cc-msg-me__files">
         <template v-for="asset in message.fileAssets" :key="`${asset.kind}-${asset.id || asset.filename}`">
@@ -307,7 +317,8 @@ export interface MessageFileAsset {
 
 export interface ChatMessageModel {
   id: string
-  role: 'user' | 'assistant'
+  /** notice：系统级轻提示（如「已读取项目说明书」），不是对话内容，不参与 API 上下文 */
+  role: 'user' | 'assistant' | 'notice'
   content: string
   /** 前端渲染后的 HTML（可选，优先于 content） */
   contentHtml?: string

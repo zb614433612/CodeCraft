@@ -1,7 +1,21 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   selectDirectory: () => ipcRenderer.invoke('dialog:selectDirectory'),
+  // 拖入文件取真实路径。浏览器里 File 对象拿不到磁盘路径，只有 Electron 的
+  // webUtils 能拿到（Electron 32+ 官方通道，替代已被移除的 File.path）。
+  // 文件树「从桌面拖入 → 复制到目标目录」依赖它。
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
+  // 把文件拖出到系统（资源管理器 / Finder）。
+  // 浏览器做不到这件事，必须主进程 webContents.startDrag；用 send 而不是 invoke，
+  // 因为 startDrag 必须在 dragstart 的同步上下文里尽快发出，等 Promise 回来就晚了。
+  startDrag: (filePath) => ipcRenderer.send('fs:startDrag', filePath),
   setTheme: (mode) => ipcRenderer.invoke('theme:setTheme', mode),
   // 设置窗口整体透明度（0.2~1），用于「外观设置」中的整体透明度调节
   setWindowOpacity: (value) => ipcRenderer.invoke('window:setOpacity', value),

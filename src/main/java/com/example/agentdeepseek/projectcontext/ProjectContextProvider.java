@@ -2,290 +2,164 @@ package com.example.agentdeepseek.projectcontext;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import reactor.core.scheduler.Schedulers;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 项目知识库注入层：把 {@code .codecraft/} 的内容压成一段紧凑摘要，塞进请求的系统消息。
+ * 项目上下文注入层：把「项目里写下来的东西」压成紧凑段落，交给 {@code DeepSeekServiceImpl}
+ * 按轮落库。
  *
- * <p><b>铁律一：只读不写。</b>本类没有任何 {@code Files.create*} 调用。
- * {@code .codecraft/} 是否存在完全由模型是否调用过 {@code bootstrap} 决定——
- * 「用户只是让我改某个目录下的一个文件」时，整个功能对仓库零影响。</p>
+ * <h3>只管两件事</h3>
+ * <ol>
+ *   <li><b>项目说明书</b>（{@code AGENTS.md} / {@code CLAUDE.md}）：人写的通用约定；</li>
+ *   <li><b>任务台账摘要</b>（{@code .codecraft/tasks/}）：进行中任务做到哪一步了。</li>
+ * </ol>
  *
- * <p><b>铁律二：只读一个文件。</b>数据源是 {@code .state.json}（内含每个模块的职责首行），
- * 不是 {@code INDEX.md}，也不是 N 个 {@code map/*.md}。每轮请求最多读一次文件，
- * 命中缓存时连内容都不读。</p>
+ * <p>原先的「代码地图注入」已经移除。理由不是它做得不好，而是<b>它提供的信息模型自己查得到</b>：
+ * 33 个模块的索引每轮要花约 1100 token，而模型用一次 {@code tree}（约 800 token、
+ * 且永远是最新的）就能拿到同样的东西。任务台账相反——「这件事做到第几步」它在任何工具里都查不到。</p>
  *
- * <p><b>铁律三：每轮现注入、不落库。</b>注入的 system 消息只存在于本次请求的 messages 列表里，
- * 下一轮从 DB 重建历史时它本来就不在，因此会自动重新注入。指纹标记的真实作用是
- * <b>防止同一轮内重复注入</b>（重试 / 多条补注路径被调用两次），而不是跨轮去重。</p>
+ * <h3>铁律：本类是纯文本生成器</h3>
+ * <p>不碰消息列表、不调用落库，只产出字符串。注入位置由调用方
+ * （{@code DeepSeekServiceImpl.persistTurnInjection}）按数据库 id 顺序固定。</p>
+ *
+ * <p>这条约束的由来：注入内容若每轮落点不同，断裂点会直接落到上一轮中段
+ * （本项目实测过一次：其后约 14 万字符全部作废，TTFB 从 1~2 秒涨到 14~25 秒）。
+ * 所以<b>同一内容跨轮重建后必须落在同一个相对位置</b>——位置由落库顺序保证，不是由本类保证。</p>
  */
 @Slf4j
 @Component
 public class ProjectContextProvider {
 
-    /** 注入指纹（HTML 注释，前端不渲染但会进入模型上下文；压缩后消失即触发补注） */
+    /** 注入指纹（HTML 注释，前端不渲染但会进入模型上下文） */
     private static final String FINGERPRINT_MARK = "<!--pc v=1";
 
-    /** 缓存条目上限（多项目切换时不至于堆积） */
-    private static final int MAX_CACHE_ENTRIES = 50;
-
-    private record CacheEntry(long stateMtime, String snippet) {
-    }
-
     private final ProjectContextConfig config;
-    private final ProjectMapService mapService;
-    private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    private final AgentsDocService agentsDocService;
+    private final TaskLedgerService taskLedgerService;
 
-    public ProjectContextProvider(ProjectContextConfig config, ProjectMapService mapService) {
+    public ProjectContextProvider(ProjectContextConfig config,
+                                  AgentsDocService agentsDocService,
+                                  TaskLedgerService taskLedgerService) {
         this.config = config;
-        this.mapService = mapService;
+        this.agentsDocService = agentsDocService;
+        this.taskLedgerService = taskLedgerService;
     }
 
+    // ==================== 项目说明书（AGENTS.md / CLAUDE.md） ====================
+
     /**
-     * 把项目知识库摘要注入到消息列表末尾（靠近响应位置，与语言指令同范式）。
+     * 若本次写入的目标是「项目说明书」，返回一句留痕提醒；否则返回 {@code null}。
      *
-     * <p>历史里已存在指纹则直接返回，不重复占用 token。</p>
+     * <p><b>为什么是提醒而不是拦截</b>：产品决策是「允许按用户指令修改、禁止擅自修改」。
+     * 技术上无法区分这两者（都是同一个 {@code file_writer} 调用），所以选择「不阻止、但让它可见」——
+     * 一旦 AI 擅自改动，用户能在工具结果里立刻看到。这是成本最低、又没有误伤的审计手段。</p>
      *
-     * @param messages 已构建好的历史消息列表（会被就地修改）
-     * @param root     当前会话的工作目录
+     * @param filePath 目标文件路径（相对或绝对均可）
      */
-    public void injectBootstrap(List<Map<String, Object>> messages, String root) {
-        if (!config.isEnabled() || !config.isInjectBootstrap()) {
-            return;
+    public String agentsDocWriteNotice(String filePath) {
+        if (!config.isEnabled() || !config.isInjectAgentsDoc()
+                || filePath == null || filePath.isBlank()) {
+            return null;
         }
-        if (messages == null || messages.isEmpty() || root == null || root.isBlank()) {
-            return;
+        try {
+            Path path = Paths.get(filePath);
+            Path fileName = path.getFileName();
+            if (fileName == null || !agentsDocService.isAgentsDocFileName(fileName.toString())) {
+                return null;
+            }
+            return "\nⓘ 这是项目说明书（团队共享的项目约定，改动需进代码评审）。"
+                    + "请确认本次修改是用户明确要求的；若不是，应主动撤销该修改。\n";
+        } catch (RuntimeException e) {
+            // 只是个提醒，路径解析失败就当没有
+            return null;
         }
-        if (alreadyInjected(messages)) {
-            return;
-        }
-        String section = buildBootstrapSection(root);
-        if (section == null || section.isEmpty()) {
-            return;
-        }
-        Map<String, Object> msg = new HashMap<>();
-        msg.put("role", "system");
-        msg.put("content", section);
-        messages.add(msg);
-        log.debug("项目知识库已注入: root={}, 摘要长度={}", root, section.length());
     }
 
     /**
-     * 只构建知识库摘要文本，不决定注入位置。
-     *
-     * <p><b>为什么需要这个重载（2026-11-24 修复）</b>：工具循环路径（真正发请求的那条）每轮都会
-     * 从 DB 重建消息列表，而知识库摘要不落库 —— 若沿用「追加到末尾」的写法，它每轮落点都不同，
-     * 断裂点会直接落到上一轮中段（弯路预警 2026-11-17 实测：其后 14 次工具结果 ≈14 万字符全部作废，
-     * TTFB 14~25 秒）。因此工具循环改用本方法取文本，再<b>拼到第一条 system 末尾</b>（位置固定）。</p>
+     * 构建「项目说明书」段落（{@code AGENTS.md} / {@code CLAUDE.md}）。
      *
      * @param root 当前会话的工作目录
-     * @return 摘要文本；开关关闭或知识库不存在时返回 {@code null}
+     * @return 段落文本；开关关闭、项目里没有说明书、或读取异常时返回 {@code null}
      */
-    public String buildBootstrapSection(String root) {
-        if (!config.isEnabled() || !config.isInjectBootstrap()) {
+    public String buildAgentsSection(String root) {
+        if (!config.isEnabled() || !config.isInjectAgentsDoc()) {
             return null;
         }
         if (root == null || root.isBlank()) {
             return null;
         }
-        String snippet = snippetCached(root);
-        if (snippet == null || snippet.isEmpty()) {
-            return null;     // 知识库不存在 → 什么都不做（绝不创建）
-        }
-        return "【目录知识库】以下是本工作目录的索引（自动维护，可能与实际有偏差，冲突时以文件为准）：\n"
-                + snippet
-                + "\n查看某项详情：project_map action=read module=<模块名或文件名>；"
-                + "补充职责/摘要：action=annotate；检查是否过期：action=status。\n"
-                + FINGERPRINT_MARK + " -->";
-    }
-
-    /**
-     * 单文件上下文提示（P2 接入写类工具）：该文件属于哪个模块、这个模块负责什么。
-     * 知识库不存在或无匹配模块时返回 null。
-     */
-    public String fileHint(String root, String relPath) {
-        if (!config.isEnabled() || !config.isInjectFileHint() || root == null || relPath == null) {
-            return null;
-        }
         try {
-            Path stateFile = Paths.get(root, ProjectMapService.DIR_NAME, ".state.json");
-            if (!Files.isRegularFile(stateFile)) {
-                return null;
-            }
-            String hint = mapService.moduleHintFor(Paths.get(root), relPath);
-            if (hint == null || hint.isEmpty()) {
-                return null;
-            }
-            int budget = config.getBudgetFileHint();
-            return hint.length() <= budget ? hint : hint.substring(0, budget) + "…";
+            return agentsDocService.buildSection(root);
         } catch (RuntimeException e) {
-            log.debug("生成文件上下文提示失败: {} - {}", relPath, e.getMessage());
+            // 锦上添花的功能，任何异常都不能影响对话主流程
+            log.warn("项目说明书构建失败（已跳过）: {}", e.getMessage());
             return null;
         }
-    }
-
-    /** 当前是否已有可用知识库（供工具判断是否提示「先建库」） */
-    public boolean hasKnowledgeBase(String root) {
-        if (root == null || root.isBlank()) {
-            return false;
-        }
-        return Files.isRegularFile(Paths.get(root, ProjectMapService.DIR_NAME, "INDEX.md"));
     }
 
     /**
-     * 技能规则片段：{@code rules.md} 里 key 以 {@code skill.all.} / {@code skill.<技能名>.} /
-     * {@code skill.<技能ID>.} 开头的条目，随 {@code skill action=load} 一起返回。
+     * 构建本轮要注入的项目说明书段：内容未变时<b>返回 null（本轮完全不注入，也不落库）</b>。
      *
-     * <p>为什么放在这里而不是塞进 system prompt：技能目录每轮都在，
-     * 而具体某条技能规则只在真正加载该技能时才有意义；混在一起会把常驻预算吃光。</p>
+     * <p><b>为什么只能是「不注入」，不能是「注入但不落库」</b>——这是这个功能唯一会踩的致命坑：</p>
      *
-     * @return 形如「- `skill.all.x`：正文（证据：…）」的多行文本；无匹配时返回 null
+     * <p>发给模型的 messages 序列，必须与将来「从数据库重建的序列」逐字节一致，否则前缀缓存
+     * 从分叉点起全部失效。假如某一轮「注入了但不落库」：当轮发出去的列表里多出一条
+     * {@code inject_agents}，而数据库里没有——下一轮重建时那个位置是别的块，两条序列从该点
+     * 开始分叉，其后所有内容都要重新 prefill。更糟的是每轮都会新增一个分叉点，越走越贵。</p>
+     *
+     * <p>所以只有两种合法状态：<b>不注入 + 不落库</b>，或<b>注入 + 必须落库</b>。中间态不存在。</p>
+     *
+     * <p>本方法刻意做成无状态的：判断依据是调用方从数据库取来的「上一份注入内容 + 它是否仍在上下文里」，
+     * 而不是内存指纹。这样服务重启、多会话并发都不会出问题。</p>
+     *
+     * @param root                     当前会话的工作目录
+     * @param previousInjectionContent 当前上下文里仍可见的上一份注入内容；没有或已被压缩覆盖时传 {@code null}
+     * @return 要注入的全文；与上一份完全一致、项目里没有说明书、或开关关闭时返回 {@code null}
      */
-    public String skillRuleHint(String root, String skillName, long skillId) {
-        if (!config.isEnabled() || !config.isInjectSkillRules()
-                || root == null || root.isBlank()) {
+    public String buildAgentsSectionForTurn(String root, String previousInjectionContent) {
+        String section = buildAgentsSection(root);
+        if (section == null || section.isBlank()) {
+            return null;
+        }
+        if (previousInjectionContent != null && section.equals(previousInjectionContent)) {
+            // 内容一字不差，且上一份仍在模型可见的上下文里 → 本轮不注入（也不会落库）
+            return null;
+        }
+        return section;
+    }
+
+    // ==================== 任务台账 ====================
+
+    /**
+     * 构建本轮要注入的任务台账段。
+     *
+     * <p>只列<b>进行中</b>的任务域：已完成的域对「我接下来该干什么」毫无帮助，
+     * 只会吃掉预算。没有任何进行中的任务时返回 {@code null}——不注入、不落库，
+     * 于是简单对话的请求体与没有这个功能时逐字节一致。</p>
+     *
+     * @param root 当前会话的工作目录
+     * @return 段落文本；开关关闭、没有进行中任务、或读取失败时返回 {@code null}
+     */
+    public String buildTaskLedgerSection(String root) {
+        if (!config.isEnabled() || !config.isInjectTaskLedger()) {
+            return null;
+        }
+        Path rootPath = taskLedgerService.rootOf(root);
+        if (rootPath == null) {
             return null;
         }
         try {
-            Path rulesFile = Paths.get(root, ProjectMapService.DIR_NAME, "rules.md");
-            if (!Files.isRegularFile(rulesFile)) {
+            String snippet = taskLedgerService.buildSnippet(rootPath, config.getBudgetTaskLedger());
+            if (snippet == null || snippet.isBlank()) {
                 return null;
             }
-            return mapService.skillRules(Paths.get(root), skillName, skillId, config.getBudgetSkillRule());
+            return "【任务台账】本工作目录进行中的任务（自动维护，供跨会话恢复）：\n"
+                    + snippet
+                    + FINGERPRINT_MARK + " -->";
         } catch (RuntimeException e) {
-            log.debug("生成技能规则片段失败: skill={} - {}", skillName, e.getMessage());
-            return null;
-        }
-    }
-
-    // ==================== 任务结束自动维护（v3.1 新增） ====================
-
-    /** 写类工具集合：本轮出现即视为产生了文件/数据变更，任务结束后需要维护知识库 */
-    private static final Set<String> WRITE_TOOLS = Set.of("file_writer", "execute_sql");
-
-    /** 会话级脏标记：本轮对话是否有写盘操作（key = storageConversationId） */
-    private final Set<Long> dirtyConversations = ConcurrentHashMap.newKeySet();
-
-    /** 正在维护中的项目根（防止并发维护同一目录产生交错写） */
-    private final Set<String> inFlightRoots = ConcurrentHashMap.newKeySet();
-
-    /** 本轮工具结果中是否出现写类工具（供工具结果汇聚点判定，避免 projectcontext 依赖 tool 包） */
-    public static boolean isWriteTool(String toolName) {
-        return toolName != null && WRITE_TOOLS.contains(toolName);
-    }
-
-    /** 标记会话本轮有写盘操作（由 DeepSeekServiceImpl 的工具结果汇聚点调用） */
-    public void markConversationDirty(long conversationId) {
-        dirtyConversations.add(conversationId);
-    }
-
-    /**
-     * 任务结束后自动维护知识库：本轮有写盘 → 异步执行增量 bootstrap。
-     *
-     * <p>设计要点：</p>
-     * <ul>
-     *   <li>增量模式（force=false）幂等：无变化零写入、保留 annotate 手工区，重复触发无害；</li>
-     *   <li>目录不存在时自动创建（这是「任务完成后软件自动建库」的需求入口）；</li>
-     *   <li>异步执行（boundedElastic，阻塞 IO 专用池），不阻塞对话响应；</li>
-     *   <li>全链路 try-catch，失败只记日志，绝不影响主链路；</li>
-     *   <li>同 root 防重入：上一轮维护未完成时跳过本轮（下轮写盘后再次触发）。</li>
-     * </ul>
-     */
-    public void maintainAfterTask(long conversationId, String root) {
-        try {
-            if (!config.isEnabled() || !config.isAutoMaintain()) {
-                dirtyConversations.remove(conversationId);   // 开关关闭时不留残留标记
-                return;
-            }
-            if (!dirtyConversations.remove(conversationId)) {
-                return;                                       // 本轮无写盘，无需维护
-            }
-            if (root == null || root.isBlank() || !Files.isDirectory(Paths.get(root))) {
-                log.debug("知识库自动维护跳过：工作目录无效 root={}", root);
-                return;
-            }
-            if (!inFlightRoots.add(root)) {
-                log.debug("知识库自动维护跳过（上一轮维护尚未完成）: root={}", root);
-                return;
-            }
-            Schedulers.boundedElastic().schedule(() -> {
-                try {
-                    ProjectMapService.WriteResult result = mapService.bootstrap(Paths.get(root), false);
-                    if (result.ok()) {
-                        cache.remove(root);   // 结构可能已变化，让下轮注入重新构建摘要
-                        log.info("项目知识库自动维护完成: root={}, {}", root, result.message());
-                    } else {
-                        log.debug("项目知识库自动维护未执行: root={}, {}", root, result.message());
-                    }
-                } catch (RuntimeException e) {
-                    log.warn("项目知识库自动维护失败（不影响对话）: root={} - {}", root, e.getMessage());
-                } finally {
-                    inFlightRoots.remove(root);
-                }
-            });
-        } catch (RuntimeException e) {
-            log.warn("知识库自动维护调度失败（不影响对话）: {}", e.getMessage());
-        }
-    }
-
-    // ==================== 内部实现 ====================
-
-    private boolean alreadyInjected(List<Map<String, Object>> messages) {
-        // 只扫最近 6 条：注入点固定在末尾，绝大多数情况一次就命中，避免每轮全量遍历长历史
-        int from = Math.max(0, messages.size() - 6);
-        for (int i = from; i < messages.size(); i++) {
-            Object content = messages.get(i).get("content");
-            if (content instanceof String text && text.contains(FINGERPRINT_MARK)) {
-                return true;
-            }
-        }
-        // 尾部没找到（压缩可能把注入块挪到了中部）→ 全量扫一次
-        for (Map<String, Object> message : messages) {
-            Object content = message.get("content");
-            if (content instanceof String text && text.contains(FINGERPRINT_MARK)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 带缓存的摘要获取：以 {@code .state.json} 的 mtime 作为失效依据——
-     * {@code annotate} 会同时改 map 文件与 state，所以 mtime 变化能准确反映「职责变了」。
-     */
-    private String snippetCached(String root) {
-        Path stateFile = Paths.get(root, ProjectMapService.DIR_NAME, ".state.json");
-        try {
-            if (!Files.isRegularFile(stateFile)) {
-                cache.remove(root);
-                return null;
-            }
-            long mtime = Files.getLastModifiedTime(stateFile).toMillis();
-            CacheEntry cached = cache.get(root);
-            if (cached != null && cached.stateMtime() == mtime) {
-                return cached.snippet();
-            }
-            String snippet = mapService.buildContextSnippet(Paths.get(root), config.getBudgetBootstrap());
-            if (snippet == null) {
-                return null;
-            }
-            if (cache.size() > MAX_CACHE_ENTRIES) {
-                cache.clear();
-            }
-            cache.put(root, new CacheEntry(mtime, snippet));
-            return snippet;
-        } catch (IOException | RuntimeException e) {
-            log.debug("读取项目知识库状态失败: root={} - {}", root, e.getMessage());
+            log.debug("任务台账摘要构建失败（已跳过）: root={} - {}", root, e.getMessage());
             return null;
         }
     }

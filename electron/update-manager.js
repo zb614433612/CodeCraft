@@ -173,7 +173,32 @@ function httpGetJson (url) {
         clearTimeout(timer)
         const text = Buffer.concat(chunks).toString('utf8')
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          return done(reject, new Error(`GitHub API HTTP ${response.statusCode}`))
+          /*
+            保留 GitHub 的错误响应体（2026-11-25 修复「只剩一个光秃秃的 HTTP 403」）。
+
+            GitHub 在 403 时会返回 JSON 说明具体原因，例如：
+              {"message":"API rate limit exceeded for 1.2.3.4. ..."}
+              {"message":"You have exceeded a secondary rate limit. ..."}
+            旧实现直接丢弃 text，只抛状态码 —— 于是界面只有一个「HTTP 403」，
+            既分不清是「匿名配额 60 次/小时用完」还是「代理出口 IP 被风控」，也无法提示何时可重试。
+          */
+          let detail = ''
+          try {
+            const parsed = JSON.parse(text)
+            if (parsed && parsed.message) detail = String(parsed.message)
+          } catch (_) {
+            detail = text.trim().slice(0, 200)
+          }
+          const err = new Error(
+            `GitHub API HTTP ${response.statusCode}${detail ? '：' + detail.slice(0, 240) : ''}`)
+          err.statusCode = response.statusCode
+          err.body = text
+          // 限流时带出配额与重置时间：界面可据此提示「约 N 分钟后再试」，而不是让用户反复点
+          const remaining = response.headers['x-ratelimit-remaining']
+          const reset = response.headers['x-ratelimit-reset']
+          err.rateRemaining = Array.isArray(remaining) ? remaining[0] : remaining
+          err.rateReset = Array.isArray(reset) ? reset[0] : reset
+          return done(reject, err)
         }
         try {
           done(resolve, JSON.parse(text))
@@ -251,7 +276,27 @@ async function checkForUpdates (force) {
 
   checking = true
   try {
-    const release = await httpGetJson(API_LATEST)
+    let release
+    try {
+      release = await httpGetJson(API_LATEST)
+    } catch (apiErr) {
+      /*
+        API 失败降级（2026-11-25）
+
+        403 的两个常见原因（匿名配额 60 次/小时用完、代理出口 IP 被服务端风控）都不是用户的错。
+        旧实现会把它原样抛给前端，变成「Error invoking remote method 'update:check'」弹窗，
+        让用户以为应用坏了 —— 而它其实只是一次失败的「后台检查」。
+
+        现在：
+          · 自动检查（force=false）→ 静默返回上次成功的结果（没有则返回「无更新」），绝不打扰；
+          · 手动点击（force=true）→ 抛出带真实原因的错误（响应体已在 httpGetJson 中保留，
+            形如「GitHub API HTTP 403：API rate limit exceeded …」），界面可提示「稍后重试」。
+      */
+      if (!force) {
+        return buildResult(latestInfo || null)
+      }
+      throw apiErr
+    }
     latestInfo = normalizeRelease(release)
     lastCheckedAt = Date.now()
     cache = { checkedAt: lastCheckedAt, release: latestInfo }

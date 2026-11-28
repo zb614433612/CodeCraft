@@ -27,6 +27,20 @@
         <span class="cc-tag" :class="statusTagClass">{{ statusText }}</span>
 
         <div class="cc-skill-row__actions" @click.stop>
+          <button
+            class="cc-icon-btn cc-icon-btn--sm"
+            title="导出为标准 SKILL.md（可给 Cursor / Claude Code 使用）"
+            @click="$emit('export', skill)"
+          >
+            <svg class="cc-i cc-i--sm"><use href="#i-archive" /></svg>
+          </button>
+          <button
+            class="cc-icon-btn cc-icon-btn--sm"
+            title="附件资源（脚本 / 参考文档 / 素材）"
+            @click="$emit('assets', skill)"
+          >
+            <svg class="cc-i cc-i--sm"><use href="#i-folder" /></svg>
+          </button>
           <button class="cc-icon-btn cc-icon-btn--sm" title="编辑" @click="$emit('edit', skill)">
             <svg class="cc-i cc-i--sm"><use href="#i-brush" /></svg>
           </button>
@@ -82,6 +96,16 @@ export interface SkillItem {
   updatedAt?: string | number
   /** 图标 symbol id（默认 i-skill） */
   icon?: string
+  /**
+   * 以下三项是 Agent Skills 开放标准字段，编辑抽屉要回填它们。
+   *
+   * <p><b>必须从列表接口一路带下来</b>：抽屉的回填是 `form.license = s?.license ?? ''`，
+   * 这里少带一个字段，用户下次编辑技能时输入框就是空的，一保存就把原值清成空串
+   * （后端补丁语义里空串是「清空」，null 才是「保持不变」）。</p>
+   */
+  license?: string
+  compatibility?: string
+  metadata?: string
 }
 
 const props = defineProps<{ skill: SkillItem }>()
@@ -89,6 +113,10 @@ const props = defineProps<{ skill: SkillItem }>()
 defineEmits<{
   (e: 'edit', skill: SkillItem): void
   (e: 'delete', skill: SkillItem): void
+  /** 查看附件资源（scripts / references / assets 所在目录） */
+  (e: 'assets', skill: SkillItem): void
+  /** 导出为标准 SKILL.md 目录 */
+  (e: 'export', skill: SkillItem): void
 }>()
 
 /** 置信度百分比（0~100） */

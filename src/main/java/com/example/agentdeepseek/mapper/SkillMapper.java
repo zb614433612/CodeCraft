@@ -14,16 +14,28 @@ import java.util.Optional;
 @Repository
 public interface SkillMapper {
 
-    @Insert("INSERT INTO skill (name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at) " +
-            "VALUES (#{name}, #{description}, #{toolNames}, #{instructions}, #{triggerWords}, #{confidence}, " +
-            "#{usageCount}, #{successCount}, #{failCount}, #{userId}, #{agentType}, #{agentConfigId}, #{createdAt}, #{updatedAt})")
+    /**
+     * 查询列清单。
+     *
+     * <p>抽成常量是因为本接口有 5 处 SELECT，加一个字段要同步改 5 行 SQL + 1 个 ResultMap ——
+     * 靠人工逐处补，漏一处就是「某个入口读出来字段永远是 null」这种极难发现的 bug。
+     * 接口常量是编译期常量，可以直接拼进注解值。</p>
+     *
+     * <p>末尾三项 {@code license / compatibility / metadata} 是 Agent Skills 开放标准字段。</p>
+     */
+    String COLS = "id, name, description, tool_names, instructions, trigger_words, confidence, "
+            + "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, "
+            + "license, compatibility, metadata, created_at, updated_at";
+
+    String INSERT_VALUES = "(#{name}, #{description}, #{toolNames}, #{instructions}, #{triggerWords}, #{confidence}, "
+            + "#{usageCount}, #{successCount}, #{failCount}, #{userId}, #{agentType}, #{agentConfigId}, "
+            + "#{license}, #{compatibility}, #{metadata}, #{createdAt}, #{updatedAt})";
+
+    @Insert("INSERT INTO skill (" + COLS + ") VALUES " + INSERT_VALUES)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Skill skill);
 
-    @Select("SELECT id, name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at " +
-            "FROM skill WHERE id = #{id}")
+    @Select("SELECT " + COLS + " FROM skill WHERE id = #{id}")
     @Results(id = "skillResultMap", value = {
         @Result(property = "id", column = "id"),
         @Result(property = "name", column = "name"),
@@ -38,47 +50,48 @@ public interface SkillMapper {
         @Result(property = "userId", column = "user_id"),
         @Result(property = "agentType", column = "agent_type"),
         @Result(property = "agentConfigId", column = "agent_config_id"),
+        @Result(property = "license", column = "license"),
+        @Result(property = "compatibility", column = "compatibility"),
+        @Result(property = "metadata", column = "metadata"),
         @Result(property = "createdAt", column = "created_at"),
         @Result(property = "updatedAt", column = "updated_at")
     })
     Optional<Skill> selectById(Long id);
 
-    @Select("SELECT id, name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at " +
-            "FROM skill WHERE user_id = #{userId} AND agent_type = #{agentType} " +
-            "ORDER BY confidence DESC, usage_count DESC")
+    @Select("SELECT " + COLS + " FROM skill WHERE user_id = #{userId} AND agent_type = #{agentType} "
+            + "ORDER BY confidence DESC, usage_count DESC")
     @ResultMap("skillResultMap")
     List<Skill> selectByUserAndAgent(@Param("userId") Long userId, @Param("agentType") String agentType);
 
-    @Select("SELECT id, name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at " +
-            "FROM skill WHERE user_id = #{userId} AND agent_type = #{agentType} " +
-            "AND confidence >= 0.1 ORDER BY confidence DESC, usage_count DESC")
+    @Select("SELECT " + COLS + " FROM skill WHERE user_id = #{userId} AND agent_type = #{agentType} "
+            + "AND confidence >= 0.1 ORDER BY confidence DESC, usage_count DESC")
     @ResultMap("skillResultMap")
     List<Skill> selectActiveByUserAndAgent(@Param("userId") Long userId, @Param("agentType") String agentType);
 
-    @Select("SELECT id, name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at " +
-            "FROM skill WHERE user_id = #{userId} ORDER BY created_at DESC")
+    @Select("SELECT " + COLS + " FROM skill WHERE user_id = #{userId} ORDER BY created_at DESC")
     @ResultMap("skillResultMap")
     List<Skill> selectByUserId(@Param("userId") Long userId);
 
     /**
      * 按 agentConfigId 查询活跃技能
      */
-    @Select("SELECT id, name, description, tool_names, instructions, trigger_words, confidence, " +
-            "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, created_at, updated_at " +
-            "FROM skill WHERE (agent_config_id = #{agentConfigId} OR agent_config_id IS NULL) AND confidence >= 0.1 " +
-            "ORDER BY confidence DESC, usage_count DESC")
+    @Select("SELECT " + COLS + " FROM skill "
+            + "WHERE (agent_config_id = #{agentConfigId} OR agent_config_id IS NULL) AND confidence >= 0.1 "
+            + "ORDER BY confidence DESC, usage_count DESC")
     @ResultMap("skillResultMap")
     List<Skill> selectActiveByAgentConfigId(@Param("agentConfigId") Long agentConfigId);
 
-    @Update("UPDATE skill SET name = #{name}, description = #{description}, " +
-            "tool_names = #{toolNames}, instructions = #{instructions}, " +
-            "trigger_words = #{triggerWords}, " +
-            "confidence = #{confidence}, usage_count = #{usageCount}, " +
-            "success_count = #{successCount}, fail_count = #{failCount} " +
-            "WHERE id = #{id}")
+    /**
+     * 更新技能的可编辑字段。
+     *
+     * <p>只覆盖「用户/模型能改的内容」，不动置信度与三组计数——那些由
+     * {@link #atomicReportResult} 在 SQL 层原子维护，放进这里会造成并发覆盖。</p>
+     */
+    @Update("UPDATE skill SET name = #{name}, description = #{description}, "
+            + "tool_names = #{toolNames}, instructions = #{instructions}, "
+            + "trigger_words = #{triggerWords}, "
+            + "license = #{license}, compatibility = #{compatibility}, metadata = #{metadata} "
+            + "WHERE id = #{id}")
     int update(Skill skill);
 
     @Delete("DELETE FROM skill WHERE id = #{id}")

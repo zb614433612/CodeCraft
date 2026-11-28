@@ -1,21 +1,23 @@
 <!--
-  代码编辑器（伪富文本）
+  代码编辑器（CodeMirror 6）
   ----------------------------------------------------------------------------
-  实现路线：`<pre><code>` 高亮层 + 透明 `<textarea>` 叠加。
-    - 高亮层负责「好看」，pointer-events:none、user-select:none；
-    - textarea 负责「输入」，文字透明、只留 caret，光标/选区/IME/原生撤销栈全部照旧。
-  为什么不引 CodeMirror / Monaco：两者主包都在 1MB 量级，而这里的需求只有
-  「着色 + 行号 + 查找 + 保存」，伪富文本约 300 行就能覆盖，体积代价为 0。
+  ★ 2026-11-28 重构：从「自研伪富文本（pre+textarea 叠加）」换成 CodeMirror 6。
 
-  严格对齐的三个前提（改样式时务必保持）：
-    1) 高亮层与 textarea 的 font-family / font-size(13px) / line-height(20px) /
-       padding(8px 12px) / tab-size / letter-spacing 必须完全一致；
-    2) 行高固定 20px——行号栏、当前行高亮条、查找跳转全部按 `(行号-1)*20` 算位置；
-    3) 滚动由 textarea 驱动，高亮层与行号栏用 translate 跟随（不用 scrollTop，
-       因为二者都设了 overflow:hidden）。
+  为什么换：
+    1) 伪富文本每加一个编辑器基本功（行号、当前行高亮、查找、滚动同步）都要自己实现，
+       文件已经涨到 800+ 行，还是在「重新发明轮子」；
+    2) 下一步要做 FIM 灰字补全，伪富文本需要**像素级光标测量**（镜像 span 测宽度），
+       要处理 tab / 全角 / 折行 / 滚动四种边界，是最容易出 bug 的部分；
+       CM6 的 Decoration.widget 直接锚定文档位置，完全不需要算像素。
 
-  数据接缝：props.modelValue / emit('update:modelValue') 双向绑定，
-  保存方法由父级注入（emit('save')），本组件不直接调接口。
+  为什么不是 Monaco：项目用 Vite 8（很新），Monaco 依赖 worker + 构建插件，
+  那类插件普遍滞后于 mainline Vite；CM6 是纯 ESM，Vite 原生支持，零构建配置。
+
+  数据接缝保持不变（调用方零改动）：
+    props.modelValue / emit('update:modelValue')
+    props.original  → 未保存标记
+    emit('save')    → 保存动作由父级注入（本组件不直接调接口）
+    emit('close')
 -->
 <template>
   <div class="cc-code-ed" :class="{ 'is-readonly': effectiveReadonly }">
@@ -26,16 +28,9 @@
       <span v-if="dirty && !effectiveReadonly" class="cc-code-ed__dirty">未保存</span>
       <span v-if="sizeVerdict.tooLarge" class="cc-code-ed__limit" :title="sizeVerdict.reason">只读</span>
       <span class="cc-code-ed__spacer" />
-      <!--
-        外部动作插槽（如「用默认程序打开」「在文件夹中显示」）：
-        由父级按运行环境决定要不要放（浏览器环境没有这些能力），不放时完全不占位。
-      -->
       <slot name="actions" />
-      <button
-        class="cc-icon-btn cc-icon-btn--sm"
-        :title="searchOpen ? '关闭查找（Esc）' : '查找（Ctrl+F）'"
-        @click="toggleSearch"
-      >
+      <!-- 查找交给 CM6 官方面板：比自己画一个输入框+上一个/下一个更省事，也更准 -->
+      <button class="cc-icon-btn cc-icon-btn--sm" title="查找（Ctrl+F）" @click="openFind">
         <svg class="cc-i cc-i--sm"><use href="#i-search" /></svg>
       </button>
       <button
@@ -52,90 +47,41 @@
       </button>
     </div>
 
-    <!-- 查找条 -->
-    <div v-if="searchOpen" class="cc-code-ed__find">
-      <input
-        ref="findInput"
-        v-model="findText"
-        class="cc-code-ed__find-input"
-        type="text"
-        placeholder="在当前文件中查找"
-        spellcheck="false"
-        @keydown.enter.exact.prevent="jumpMatch(1)"
-        @keydown.shift.enter.prevent="jumpMatch(-1)"
-        @keydown.esc.prevent="toggleSearch"
-      />
-      <span class="cc-code-ed__find-count">{{ findCountText }}</span>
-      <button class="cc-icon-btn cc-icon-btn--sm" title="上一个（Shift+Enter）" :disabled="!matchCount" @click="jumpMatch(-1)">
-        <svg class="cc-i cc-i--sm" style="transform: rotate(-90deg)"><use href="#i-chev" /></svg>
-      </button>
-      <button class="cc-icon-btn cc-icon-btn--sm" title="下一个（Enter）" :disabled="!matchCount" @click="jumpMatch(1)">
-        <svg class="cc-i cc-i--sm" style="transform: rotate(90deg)"><use href="#i-chev" /></svg>
-      </button>
-    </div>
-
-    <div v-if="sizeVerdict.tooLarge" class="cc-code-ed__notice">
-      {{ sizeVerdict.reason }}（{{ sizeVerdict.detail }}）
-    </div>
-
-    <!-- 主体：行号 + 编辑区 -->
-    <div class="cc-code-ed__body">
-      <div class="cc-code-ed__gutter">
-        <div class="cc-code-ed__gutter-inner" :style="gutterStyle">
-          <div
-            v-for="n in lineCount"
-            :key="n"
-            class="cc-code-ed__ln"
-            :class="{ 'is-active': n === cursorLine }"
-          >{{ n }}</div>
-        </div>
-      </div>
-
-      <div class="cc-code-ed__pane">
-        <!-- 当前行高亮条：随滚动平移，行高固定 20px 才能这样算 -->
-        <div class="cc-code-ed__active-line" :style="activeLineStyle" />
-        <div class="cc-code-ed__layer">
-          <pre class="cc-code-ed__pre cc-code" :style="layerStyle"><code class="hljs" v-html="highlighted"></code></pre>
-        </div>
-        <textarea
-          ref="areaRef"
-          class="cc-code-ed__area"
-          :value="inner"
-          :readonly="effectiveReadonly"
-          spellcheck="false"
-          wrap="off"
-          autocapitalize="off"
-          autocomplete="off"
-          @input="onInput"
-          @scroll="onScroll"
-          @keydown="onKeydown"
-          @click="syncCursor"
-          @keyup="syncCursor"
-          @select="syncCursor"
-        />
-      </div>
-    </div>
-
-    <!-- 状态栏 -->
-    <div class="cc-code-ed__foot">
-      <span>行 {{ cursorLine }}, 列 {{ cursorColumn }}</span>
-      <span>{{ lineCount }} 行</span>
-      <span>{{ sizeVerdict.detail }}</span>
-      <span class="cc-code-ed__spacer" />
-      <span v-if="effectiveReadonly && !sizeVerdict.tooLarge">只读</span>
-      <span v-else>Tab 缩进 · Ctrl+S 保存 · Ctrl+F 查找</span>
-    </div>
+    <!-- CM6 挂载点 -->
+    <div ref="hostRef" class="cc-code-ed__cm" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import hljs from 'highlight.js/lib/core'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  WidgetType,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers
+} from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search'
+import { bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language'
+import { defaultHighlightStyle } from '@codemirror/language'
+import { requestCompletion } from '../api/code'
+import { javascript } from '@codemirror/lang-javascript'
+import { json } from '@codemirror/lang-json'
+import { html } from '@codemirror/lang-html'
+import { css } from '@codemirror/lang-css'
+import { markdown } from '@codemirror/lang-markdown'
+import { python } from '@codemirror/lang-python'
+import { java } from '@codemirror/lang-java'
+import { sql } from '@codemirror/lang-sql'
 import {
   checkFileSize,
-  countLines,
   detectLanguage,
-  isLanguageReady,
   languageLabel
 } from '../utils/language-detect'
 
@@ -145,13 +91,13 @@ const props = withDefaults(
     path?: string
     /** 当前内容（v-model） */
     modelValue?: string
-    /** 读取到的原始内容：与 modelValue 不同即视为「未保存」 */
+    /** 磁盘上的原始内容：与 modelValue 不同即视为未保存 */
     original?: string
-    /** 外部强制只读（如后端返回只读/权限不足） */
+    /** 强制只读（只读模式下不显示保存按钮） */
     readonly?: boolean
-    /** 保存中（父级请求进行中） */
+    /** 保存中：禁用保存按钮并改文案 */
     saving?: boolean
-    /** 是否显示头部「关闭」按钮（由父级决定是否托管关闭动作） */
+    /** 是否显示右上角关闭按钮（抽屉内嵌时用） */
     showClose?: boolean
   }>(),
   { path: '', modelValue: '', original: '', readonly: false, saving: false, showClose: false }
@@ -163,288 +109,394 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
-/** 行高（px）：行号栏、当前行高亮、查找跳转全部依赖它 */
-const LINE_HEIGHT = 20
-/** 编辑区上内边距（px）：与 CSS `.cc-code-ed__pre` / `.cc-code-ed__area` 的 padding 一致 */
-const PAD_TOP = 8
+/* ---------------- 派生状态 ---------------- */
 
-const areaRef = ref<HTMLTextAreaElement | null>(null)
-const findInput = ref<HTMLInputElement | null>(null)
-
-/** 组件内部的内容副本：受控于 props，但输入时先本地更新以免光标跳动 */
-const inner = ref(normalize(props.modelValue))
-watch(
-  () => props.modelValue,
-  value => {
-    const next = normalize(value)
-    if (next !== inner.value) inner.value = next
-  }
-)
-/** 切换文件时重置滚动与查找态 */
-watch(
-  () => props.path,
-  () => {
-    scrollTop.value = 0
-    scrollLeft.value = 0
-    searchOpen.value = false
-    findText.value = ''
-    matchIndex.value = 0
-    cursorLine.value = 1
-    cursorColumn.value = 1
-  }
-)
-
+/** 统一换行：CRLF / CR 一律当 LF，否则同一份内容会被判成「改动过」 */
 function normalize(text: string): string {
   return (text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 }
 
 const language = computed(() => detectLanguage(props.path))
 const langLabel = computed(() => languageLabel(language.value))
-const lineCount = computed(() => countLines(inner.value))
-const sizeVerdict = computed(() => checkFileSize(inner.value))
+const sizeVerdict = computed(() => checkFileSize(props.modelValue ?? ''))
 const effectiveReadonly = computed(() => props.readonly || sizeVerdict.value.tooLarge)
-const dirty = computed(() => normalize(inner.value) !== normalize(props.original))
+const dirty = computed(() => normalize(props.modelValue ?? '') !== normalize(props.original ?? ''))
 
-/* ---------------- 高亮 ---------------- */
+/* ---------------- CM6 实例 ---------------- */
 
-/** 输入时的高亮结果（防抖写入；输入瞬间先用上一次结果，避免闪白） */
-const renderedHtml = ref('')
-let highlightTimer: ReturnType<typeof setTimeout> | null = null
+const hostRef = ref<HTMLElement | null>(null)
+let view: EditorView | null = null
 
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+/**
+ * 可重配置槽位：语言、只读状态会随文件变化，用 Compartment 单独换掉，
+ * 不必销毁重建编辑器（重建会丢撤销栈和滚动位置）。
+ */
+const langSlot = new Compartment()
+const readonlySlot = new Compartment()
+
+/** 按 detectLanguage 的结果挑语言扩展；不认识的返回空数组（纯文本） */
+function languageExtension() {
+  switch (language.value) {
+    case 'javascript':
+      return javascript()
+    case 'typescript':
+      return javascript({ typescript: true })
+    case 'json':
+      return json()
+    // Vue SFC 没有官方 CM6 语言包，按 HTML 处理（内嵌 script/style 也能正确高亮大部分内容）
+    case 'html':
+    case 'vue':
+      return html()
+    case 'css':
+    case 'scss':
+    case 'less':
+      return css()
+    case 'markdown':
+      return markdown()
+    case 'python':
+      return python()
+    case 'java':
+      return java()
+    case 'sql':
+      return sql()
+    default:
+      return []
+  }
 }
 
-function renderHighlight(): void {
-  const code = inner.value
-  if (!code) {
-    renderedHtml.value = '&nbsp;'
-    return
+/** 只读配置：两种都要设——readOnly 拦住修改，editable 让光标不再显示 */
+function readonlyExtension(readonly: boolean) {
+  return [EditorState.readOnly.of(readonly), EditorView.editable.of(!readonly)]
+}
+
+/* ---------------- Ghost text（FIM 灰字补全） ---------------- */
+
+/**
+ * 灰字补全的实现——选 CM6 而不是自己拼伪富文本，最大理由就在这里。
+ *
+ * <p>伪富文本方案要先算出「光标在屏幕上第几像素」，再叠一个绝对定位的 span。
+ * 那要处理 tab 宽度、全角字符、折行、横向滚动四种边界，每种都会错位。
+ * CM6 的 widget 直接挂在**文档位置**上，位置由编辑器自己算，不需要任何像素测量。</p>
+ */
+class GhostWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super()
   }
-  if (!isLanguageReady(language.value)) {
-    renderedHtml.value = escapeHtml(code)
-    return
+
+  /** 文本相同则复用同一个 DOM，避免每次 dispatch 都重建节点导致闪烁 */
+  eq(other: GhostWidget): boolean {
+    return other.text === this.text
   }
-  try {
-    renderedHtml.value = hljs.highlight(code, { language: language.value, ignoreIllegals: true }).value
-  } catch {
-    renderedHtml.value = escapeHtml(code)
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = 'cc-ghost'
+    span.textContent = this.text
+    return span
+  }
+
+  /** 事件不穿透到 widget 内部，否则点灰字会像点了正文 */
+  ignoreEvent(): boolean {
+    return true
   }
 }
 
-const highlighted = computed(() => renderedHtml.value || '&nbsp;')
+/** 设置灰字：传 null 表示清除 */
+const setGhost = StateEffect.define<string | null>()
 
-// 首次与内容/语言变化时重渲染；100ms 防抖，连续输入只渲染最后一次
-watch(
-  [() => inner.value, () => language.value],
-  () => {
-    if (highlightTimer) clearTimeout(highlightTimer)
-    highlightTimer = setTimeout(renderHighlight, 100)
+/**
+ * 标记「这次文档变化来自外部回写」，不是用户在打字。
+ *
+ * <p>用途：打开文件、父级更新 modelValue 时，我们会 dispatch 一次全文替换。
+ * 那也是一次 docChanged，如果不区分，就会在「用户还没碰键盘」的时候
+ * 白发一次补全请求（而且前缀是整份文件，白花 token）。</p>
+ */
+const ExternalSync = Annotation.define<boolean>()
+
+/**
+ * 当前灰字文本。
+ *
+ * <p>一旦文档或选区变化就自动清空——灰字是对「某个确定光标位置」的预测，
+ * 用户一动，那个预测就不再对应任何东西了，继续显示会误导。</p>
+ */
+const ghostField = StateField.define<string | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setGhost)) return effect.value
+    }
+    if (tr.docChanged || tr.selection) return null
+    return value
+  }
+})
+
+/** 把 ghostField 里的文本渲染成光标处的一个 widget */
+const ghostDecoration: Extension = EditorView.decorations.compute([ghostField], state => {
+  const text = state.field(ghostField)
+  if (!text) return Decoration.none
+  const head = state.selection.main.head
+  // side: 1 让 widget 排在光标右侧，不会被光标本身挤到前面
+  return Decoration.set([
+    Decoration.widget({ widget: new GhostWidget(text), side: 1 }).range(head)
+  ])
+})
+
+/**
+ * Tab 接受 / Esc 取消。
+ *
+ * <p>必须排在 indentWithTab **之前**：CM6 的快捷键按数组顺序试探，先注册的赢得这次按键。
+ * 否则 Tab 会先被缩进吃掉，灰字永远接受不了。</p>
+ */
+const ghostKeymap = keymap.of([
+  {
+    key: 'Tab',
+    run: view => {
+      const text = view.state.field(ghostField)
+      if (!text) return false
+      const head = view.state.selection.main.head
+      view.dispatch({
+        changes: { from: head, insert: text },
+        effects: setGhost.of(null),
+        selection: { anchor: head + text.length }
+      })
+      return true
+    }
   },
-  { immediate: true }
-)
+  {
+    key: 'Escape',
+    run: view => {
+      if (!view.state.field(ghostField)) return false
+      view.dispatch({ effects: setGhost.of(null) })
+      return true
+    }
+  }
+])
 
-/* ---------------- 滚动同步 ---------------- */
+/**
+ * 后端明确说「没启用 / 没配置」时，本会话不再请求。
+ *
+ * <p>否则用户每敲一个字都会往一个必然失败的接口发请求——
+ * 既浪费带宽，也会把控制台刷满失败的 XHR。</p>
+ */
+let fimDisabled = false
 
-const scrollTop = ref(0)
-const scrollLeft = ref(0)
+/**
+ * 主题：全部走 CSS 变量，自动跟随浅色/深色，不需要维护两套配色。
+ * 注意 font-family / line-height 必须与 .cm-content 一致，否则行号与正文会错位。
+ */
+const theme = EditorView.theme({
+  '&': {
+    height: '100%',
+    fontSize: '13px',
+    backgroundColor: 'transparent',
+    color: 'var(--text-1)'
+  },
+  '&.cm-focused': { outline: 'none' },
+  '.cm-scroller': {
+    fontFamily: 'var(--mono)',
+    lineHeight: '20px',
+    overflow: 'auto'
+  },
+  '.cm-content': { padding: '8px 0', caretColor: 'var(--text-1)' },
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    border: 'none',
+    color: 'var(--text-4)',
+    paddingLeft: '4px'
+  },
+  '.cm-activeLine': { backgroundColor: 'var(--card-2)' },
+  '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-2)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
+    backgroundColor: 'var(--accent-lt)'
+  },
+  '.cm-cursor': { borderLeftColor: 'var(--text-1)' },
+  '.cm-panels': { backgroundColor: 'var(--card)', color: 'var(--text-2)' },
+  '.cm-searchMatch': { backgroundColor: 'var(--warn-lt, rgba(230, 170, 60, 0.3))' }
+})
 
-function onScroll(): void {
-  const area = areaRef.value
-  if (!area) return
-  scrollTop.value = area.scrollTop
-  scrollLeft.value = area.scrollLeft
-}
+/** 保存快捷键：CM6 不会自动接管 Mod-s，必须显式拦截 */
+const saveKeymap = keymap.of([
+  {
+    key: 'Mod-s',
+    preventDefault: true,
+    run: () => {
+      requestSave()
+      return true
+    }
+  }
+])
 
-const layerStyle = computed(() => ({
-  transform: `translate(${-scrollLeft.value}px, ${-scrollTop.value}px)`
-}))
-const gutterStyle = computed(() => ({
-  transform: `translateY(${-scrollTop.value}px)`
-}))
-const activeLineStyle = computed(() => ({
-  transform: `translateY(${PAD_TOP + (cursorLine.value - 1) * LINE_HEIGHT - scrollTop.value}px)`
-}))
-
-/* ---------------- 光标与输入 ---------------- */
-
-const cursorLine = ref(1)
-const cursorColumn = ref(1)
-
-function syncCursor(): void {
-  const area = areaRef.value
-  if (!area) return
-  const before = inner.value.slice(0, area.selectionStart)
-  const rows = before.split('\n')
-  cursorLine.value = rows.length
-  cursorColumn.value = rows[rows.length - 1].length + 1
-}
-
-function onInput(): void {
-  const area = areaRef.value
-  if (!area) return
-  inner.value = normalize(area.value)
-  emit('update:modelValue', inner.value)
-  syncCursor()
-}
-
-/** 用新内容替换选区，并恢复光标位置（保证撤销栈之外的行为一致） */
-function replaceRange(start: number, end: number, text: string, caret: number): void {
-  const value = inner.value
-  const next = value.slice(0, start) + text + value.slice(end)
-  inner.value = next
-  emit('update:modelValue', next)
-  const area = areaRef.value
-  if (!area) return
-  nextTick(() => {
-    area.value = next
-    area.selectionStart = area.selectionEnd = caret
-    syncCursor()
+function buildState(doc: string) {
+  return EditorState.create({
+    doc,
+    extensions: [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      highlightActiveLine(),
+      drawSelection(),
+      history(),
+      indentOnInput(),
+      bracketMatching(),
+      highlightSelectionMatches(),
+      // 默认高亮样式：跟随编辑器主题色，深色下对比度够用
+      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      // ghostKeymap 必须排在含 indentWithTab 的 keymap 之前：CM6 按键按注册顺序试探，
+      // 先注册的先响应。反过来的话 Tab 会先被缩进吃掉，灰字永远接受不了。
+      ghostKeymap,
+      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      saveKeymap,
+      ghostField,
+      ghostDecoration,
+      theme,
+      // 内容变化 → 抛给父级（不直接改 props，避免单向数据流被打穿）
+      EditorView.updateListener.of(update => {
+        if (!update.docChanged) return
+        emit('update:modelValue', update.state.doc.toString())
+        // 外部回写（打开文件 / 父级同步）不是用户输入，不触发补全
+        if (update.transactions.some(tr => tr.annotation(ExternalSync))) return
+        scheduleCompletion()
+      }),
+      langSlot.of(languageExtension()),
+      readonlySlot.of(readonlyExtension(effectiveReadonly.value))
+    ]
   })
 }
 
-/** 当前行行首空白（用于回车自动缩进） */
-function indentOfLine(lineIndex: number): string {
-  const line = inner.value.split('\n')[lineIndex] ?? ''
-  const matched = line.match(/^[ \t]*/)
-  return matched ? matched[0] : ''
-}
+onMounted(() => {
+  if (!hostRef.value) return
+  view = new EditorView({ state: buildState(normalize(props.modelValue)), parent: hostRef.value })
+})
 
-function onKeydown(event: KeyboardEvent): void {
-  const area = areaRef.value
-  if (!area) return
-  const mod = event.ctrlKey || event.metaKey
+onBeforeUnmount(() => {
+  // 必须先取消待触发的补全：否则组件卸载后定时器仍会醒来，
+  // 拿着已经置空的 view 去发一次没人要的请求（fetchCompletion 会早退，但请求本身已发出）
+  window.clearTimeout(completionTimer)
+  // 让在途请求的结果回来后被丢弃
+  completionSeq++
+  view?.destroy()
+  view = null
+})
 
-  // Ctrl+F / Ctrl+S：只读态也能查找
-  if (mod && (event.key === 'f' || event.key === 'F')) {
-    event.preventDefault()
-    toggleSearch()
-    return
+/**
+ * 外部内容变化 → 写回编辑器。
+ *
+ * <p>必须先比较「当前文档内容」，否则会死循环：
+ * 用户输入 → emit → 父级更新 modelValue → 这里再 dispatch → 又触发 updateListener → …</p>
+ */
+watch(
+  () => props.modelValue,
+  value => {
+    if (!view) return
+    const next = normalize(value ?? '')
+    if (next === view.state.doc.toString()) return
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: next },
+      // 打上标记：这是外部回写，updateListener 见到就不会触发补全
+      annotations: ExternalSync.of(true)
+    })
   }
-  if (mod && (event.key === 's' || event.key === 'S')) {
-    event.preventDefault()
-    if (!effectiveReadonly.value) requestSave()
-    return
+)
+
+/**
+ * 切换文件：换语言 + 回到顶部 + **清掉灰字**。
+ *
+ * <p>最后一点是必需的，而且当初漏了：这里只重配语言、不动文档内容，
+ * 所以 ghostField 的「文档变了就失效」保护不会触发。结果是——在文件 A 的光标处
+ * 出现了补全，切到文件 B 后，那段灰字会**原样出现在文件 B 的光标位置**，
+ * 看起来就像 B 里本来就有这段内容。</p>
+ *
+ * <p>撤销栈同理不用清：history 是按文档状态隔离的，切文件后自然走不到上一个文件的步骤。</p>
+ */
+watch(
+  () => props.path,
+  () => {
+    if (!view) return
+    view.dispatch({
+      effects: [
+        setGhost.of(null),
+        langSlot.reconfigure(languageExtension()),
+        EditorView.scrollIntoView(0, { y: 'start' })
+      ]
+    })
   }
+)
+
+/** 只读状态变化：重配置（大文件被判定只读时需要即时生效） */
+watch(effectiveReadonly, readonly => {
+  view?.dispatch({ effects: readonlySlot.reconfigure(readonlyExtension(readonly)) })
+})
+
+/* ---------------- 补全触发 ---------------- */
+
+/** debounce 定时器；用 number 而不是 NodeJS.Timeout，浏览器环境只有前者 */
+let completionTimer: number | undefined
+
+/** 请求序号：回来的响应如果不是最新一发，直接丢弃 */
+let completionSeq = 0
+
+/**
+ * 用户停止输入 350ms 后请求一次补全。
+ *
+ * <p>350ms 是取舍：更短会在打字中间疯狂发请求（每次都白花钱）；
+ * 更长用户会觉得自己已经打完才看到灰字。VS Code 的默认值也在 300~400ms 区间。</p>
+ */
+function scheduleCompletion(): void {
   if (effectiveReadonly.value) return
-
-  // Tab / Shift+Tab：有选区时整块缩进，否则插入两空格
-  if (event.key === 'Tab') {
-    event.preventDefault()
-    const start = area.selectionStart
-    const end = area.selectionEnd
-    if (start === end) {
-      replaceRange(start, end, '  ', start + 2)
-      return
-    }
-    const value = inner.value
-    const lineStart = value.lastIndexOf('\n', start - 1) + 1
-    const block = value.slice(lineStart, end)
-    const shifted = event.shiftKey
-      ? block.replace(/^ {1,2}/gm, '')
-      : block.replace(/^/gm, '  ')
-    const delta = shifted.length - block.length
-    replaceRange(lineStart, end, shifted, Math.max(lineStart, end + delta))
-    return
-  }
-
-  // Enter：沿用上一行缩进；上一行以 { ( [ : 结尾再加一级；当前行以 } ) ] 开头时先补一级缩进
-  if (event.key === 'Enter') {
-    event.preventDefault()
-    const start = area.selectionStart
-    const value = inner.value
-    const lineStart = value.lastIndexOf('\n', start - 1) + 1
-    const currentLine = value.slice(lineStart, start)
-    const baseIndent = indentOfLine(value.slice(0, start).split('\n').length - 1)
-    const opensBlock = /[{([:]\s*$/.test(currentLine)
-    const extra = opensBlock ? '  ' : ''
-    const afterCursor = value.slice(start)
-    const closesNext = /^\s*[}\])]/.test(afterCursor) && opensBlock
-    if (closesNext) {
-      // 形如 `{|}`：回车后新行多一级，闭合符留在下一行并退回一级
-      replaceRange(start, start, `\n${baseIndent}${extra}\n${baseIndent}`, start + 1 + baseIndent.length + extra.length)
-    } else {
-      replaceRange(start, start, `\n${baseIndent}${extra}`, start + 1 + baseIndent.length + extra.length)
-    }
-    return
-  }
-
-  if (event.key === 'Escape' && searchOpen.value) {
-    event.preventDefault()
-    toggleSearch()
-  }
+  window.clearTimeout(completionTimer)
+  completionTimer = window.setTimeout(() => void fetchCompletion(), 350)
 }
+
+/**
+ * 真正发请求。
+ *
+ * <p>三个早退条件：没有编辑器实例 / 只读 / 有选区（选中状态下补全没有意义）。
+ * prefix 截最近 4000 字符、suffix 截 1000 字符——再长对 FIM 也没有增益，
+ * 只会拖慢响应、抬高成本。</p>
+ */
+async function fetchCompletion(): Promise<void> {
+  if (fimDisabled) return
+  const instance = view
+  if (!instance || effectiveReadonly.value) return
+
+  const main = instance.state.selection.main
+  if (main.from !== main.to) return
+
+  const doc = instance.state.doc.toString()
+  const head = main.head
+  const prefix = doc.slice(Math.max(0, head - 4000), head)
+  // 只有空白的前缀不补全：此时模型没有上下文，只会瞎编
+  if (!prefix.trim()) return
+  const suffix = doc.slice(head, head + 1000)
+
+  const seq = ++completionSeq
+  const result = await requestCompletion(prefix, suffix, language.value)
+  // 期间又输入过 → 这次的补全已经对不上光标了，丢弃
+  if (seq !== completionSeq || !view) return
+
+  // 后端明确说「没配好」时本会话彻底停手，别让用户每敲一个字都发一次注定失败的请求。
+  // 关键词要覆盖后端的几种 disabled 文案：未启用 / 未配置 / 未找到 Provider / 未填写 API Key。
+  // 刻意不用「只要 reason 非空就停用」——超时和限流是暂时的，恢复后应该自动能补全。
+  if (result.reason && /未启用|未配置|未找到|未填写/.test(result.reason)) {
+    // 后端没开就彻底停手，别让用户每敲一个字都发一次注定失败的请求
+    fimDisabled = true
+    return
+  }
+  if (!result.text) return
+
+  // 只取第一行：多行补全在行内 widget 里会把整段文档的排版顶乱
+  const singleLine = result.text.split('\n')[0]
+  if (!singleLine) return
+  view.dispatch({ effects: setGhost.of(singleLine) })
+}
+
+/* ---------------- 动作 ---------------- */
 
 function requestSave(): void {
   if (effectiveReadonly.value || props.saving) return
   emit('save')
 }
 
-/* ---------------- 查找 ---------------- */
-
-const searchOpen = ref(false)
-const findText = ref('')
-const matchIndex = ref(0)
-const matches = ref<number[]>([])
-
-const matchCount = computed(() => matches.value.length)
-const findCountText = computed(() => {
-  if (!findText.value) return '输入关键词'
-  if (!matchCount.value) return '无匹配'
-  return `${matchIndex.value + 1} / ${matchCount.value}`
-})
-
-watch(findText, () => {
-  const keyword = findText.value
-  const list: number[] = []
-  if (keyword) {
-    const haystack = inner.value.toLowerCase()
-    const needle = keyword.toLowerCase()
-    let from = 0
-    while (list.length < 500) {
-      const hit = haystack.indexOf(needle, from)
-      if (hit < 0) break
-      list.push(hit)
-      from = hit + Math.max(1, needle.length)
-    }
-  }
-  matches.value = list
-  matchIndex.value = 0
-  if (list.length) revealMatch(0)
-})
-
-async function toggleSearch(): Promise<void> {
-  searchOpen.value = !searchOpen.value
-  if (searchOpen.value) {
-    await nextTick()
-    findInput.value?.focus()
-    findInput.value?.select()
-  } else {
-    findText.value = ''
-    areaRef.value?.focus()
-  }
-}
-
-function jumpMatch(step: number): void {
-  if (!matchCount.value) return
-  const next = (matchIndex.value + step + matchCount.value) % matchCount.value
-  matchIndex.value = next
-  revealMatch(next)
-}
-
-/** 选中第 index 个匹配并滚动到可见（用原生选区体现高亮，不做 DOM 着色以免破坏高亮层） */
-function revealMatch(index: number): void {
-  const area = areaRef.value
-  const start = matches.value[index]
-  if (!area || start == null) return
-  const end = start + findText.value.length
-  area.focus()
-  area.setSelectionRange(start, end)
-  // 滚动：目标行居中
-  const line = inner.value.slice(0, start).split('\n').length
-  const target = PAD_TOP + (line - 1) * LINE_HEIGHT - Math.max(0, area.clientHeight / 2 - LINE_HEIGHT)
-  area.scrollTop = Math.max(0, target)
-  onScroll()
-  syncCursor()
+function openFind(): void {
+  if (view) openSearchPanel(view)
 }
 </script>

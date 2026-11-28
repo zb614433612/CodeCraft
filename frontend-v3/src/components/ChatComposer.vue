@@ -12,7 +12,23 @@
     contextTokens / balance -> 来自会话统计与余额接口
 -->
 <template>
-  <div class="cc-composer-wrap">
+  <div
+    class="cc-composer-wrap"
+    :class="{ 'is-drag-over': dragOver }"
+    @dragenter.prevent="onDragEnter"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop.prevent="onDrop"
+  >
+    <!--
+      拖拽文件时的放置提示。
+      pointer-events:none 是必须的：遮罩若接收指针事件，会吃掉紧随其后的 drop，
+      表现为「松手后什么都没发生」——这是拖拽实现里最常见的一个坑。
+    -->
+    <div v-if="dragOver" class="cc-composer-drop">
+      <svg class="cc-i cc-i--sm"><use href="#i-plus" /></svg>
+      <span>松开即可加为附件</span>
+    </div>
     <div class="cc-composer">
       <!-- 附件 chips：图片显示缩略图（可点开大图），文档保留图标 + 文件名 -->
       <div v-if="attachments.length" class="cc-attachments">
@@ -297,11 +313,56 @@ const emit = defineEmits<{
   (e: 'select-model'): void
   (e: 'remove-attachment', id: string): void
   (e: 'paste', ev: ClipboardEvent): void
+  /** 文件被拖进输入框：由父级决定上传策略（图片走资产通道、文档走 attachment 通道） */
+  (e: 'drop-files', files: File[]): void
 }>()
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const attachEntry = ref<HTMLElement | null>(null)
 const attachMenuOpen = ref(false)
+
+/**
+ * 拖拽文件进输入框 → 交给父级上传为附件（与「上传新文件」走同一条通道）。
+ *
+ * <p><b>为什么用「进入次数」而不是布尔值</b>：鼠标从一个子元素移到另一个子元素时，
+ * 浏览器会先发 dragleave 再发 dragenter。只用布尔值的话遮罩会疯狂闪烁。</p>
+ */
+const dragOver = ref(false)
+let dragDepth = 0
+
+/** 只接管「文件」拖拽，其余（选中一段文字、页面内元素）一律放行 */
+function isFileDrag(ev: DragEvent): boolean {
+  const types = ev.dataTransfer?.types
+  if (!types) return false
+  return Array.from(types).includes('Files')
+}
+
+function onDragEnter(ev: DragEvent) {
+  if (!isFileDrag(ev)) return
+  dragDepth += 1
+  dragOver.value = true
+}
+
+function onDragOver(ev: DragEvent) {
+  if (!isFileDrag(ev)) return
+  // 必须持续 preventDefault：否则浏览器不把这里当成有效放置区，drop 事件根本不会来
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave() {
+  // 注意：这里不能再判断 isFileDrag —— dragleave 触发时 dataTransfer.types 可能已被清空，
+  // 判断会得到 false 导致计数永不归零、遮罩卡住不消失
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragOver.value = false
+}
+
+function onDrop(ev: DragEvent) {
+  dragDepth = 0
+  dragOver.value = false
+  const files = Array.from(ev.dataTransfer?.files ?? [])
+  if (files.length) emit('drop-files', files)
+}
 
 /** 附件菜单两项分发：收起菜单再抛给父级（父级负责开文件框 / 开历史文件弹窗） */
 function onMenuPick(kind: 'upload' | 'history') {

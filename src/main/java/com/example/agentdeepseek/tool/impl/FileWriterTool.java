@@ -55,7 +55,7 @@ public class FileWriterTool implements Tool {
     private final Diagnostic diagnostic;
     private final PostEditPipeline postEditPipeline;
     private final DeleteFileConfig deleteFileConfig;
-    /** 项目知识库注入层：写成功后补一句「这个文件属于哪个模块」（只读，不创建目录） */
+    /** 项目上下文注入层：写成功后给「项目说明书」追加一句留痕提醒（只读，不创建目录） */
     private final ProjectContextProvider projectContextProvider;
 
     public FileWriterTool(ObjectMapper objectMapper,
@@ -165,53 +165,12 @@ public class FileWriterTool implements Tool {
                     + "正确示例：{ \"action\": \"write\", \"file_path\": \"Demo.java\", \"content\": \"...\" }\n"
                     + "错误示例：{ \"file_path\": \"Demo.java\", \"content\": \"...\" } ← 缺少 action！";
         }
-        String result = switch (action) {
+        return switch (action) {
             case "write"  -> doWrite(arguments);
             case "edit"   -> doEdit(arguments);
             case "delete" -> doDelete(arguments);
             default -> "❌ 错误：未知的 action '" + action + "'，仅支持 write / edit / delete 三种取值，请改为其中之一。";
         };
-        return appendProjectHint(action, arguments, result);
-    }
-
-    /**
-     * 写类操作成功后，补一条「这个文件属于哪个模块、那个模块负责什么」。
-     *
-     * <p>动机很实在：模型改完一个文件，接着往往去改「它以为的邻居」，
-     * 而真实耦合方可能完全在另一个目录。这条提示把模块归属摆到眼前，约 40 字符。</p>
-     *
-     * <p>只在成功（以 ✅ 开头）且知识库存在时追加：失败输出本身已经很长，
-     * 再叠上下文提示只会把真正的错误埋掉。</p>
-     */
-    private String appendProjectHint(String action, JsonNode arguments, String result) {
-        if (result == null || !result.startsWith("✅")) {
-            return result;
-        }
-        String raw = arguments.path("file_path").asText("");
-        if (raw.isEmpty()) {
-            raw = arguments.path("path").asText("");
-        }
-        if (raw.isEmpty()) {
-            return result;
-        }
-        try {
-            Path root = Paths.get(ProjectRootContext.get()).toAbsolutePath().normalize();
-            Path target = resolvePath(raw).toAbsolutePath().normalize();
-            String rel;
-            try {
-                rel = root.relativize(target).toString().replace('\\', '/');
-            } catch (IllegalArgumentException e) {
-                return result;      // 不在项目根下（例如写到临时目录），没有模块归属可言
-            }
-            if (rel.startsWith("..")) {
-                return result;
-            }
-            String hint = projectContextProvider.fileHint(root.toString(), rel);
-            return (hint == null || hint.isBlank()) ? result : result + "\n【上下文】" + hint;
-        } catch (RuntimeException e) {
-            log.debug("追加文件上下文提示失败: action={}, path={} - {}", action, raw, e.getMessage());
-            return result;
-        }
     }
 
     // ================================================================
@@ -318,6 +277,9 @@ public class FileWriterTool implements Tool {
             }
             if (!formatMsg.isEmpty()) sb.append("\n").append(formatMsg);
             if (!diagMsg.isEmpty()) sb.append("\n").append(diagMsg);
+            // 项目说明书留痕：允许用户要求改，但要在结果里看得见（详见 ProjectContextProvider#agentsDocWriteNotice）
+            String agentsNotice = projectContextProvider.agentsDocWriteNotice(absPath);
+            if (agentsNotice != null) sb.append(agentsNotice);
             sb.append("\n").append(DiffUtil.toJsonSnippet(diffResult, absPath, fileSize));
             return sb.toString();
 
@@ -462,6 +424,9 @@ public class FileWriterTool implements Tool {
         sb.append("\n文件现总行数：").append(totalLines).append(" 行\n");
         if (!diff.isEmpty()) sb.append("\n变更预览：\n").append(diff);
         if (postResult.hasInfo()) sb.append("\n").append(postResult.toReport());
+        // 项目说明书留痕：允许用户要求改，但要在结果里看得见
+        String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
+        if (agentsNotice != null) sb.append(agentsNotice);
         log.info("编辑文件成功: {} (第{}~{}行, {}行→{}行)", filePath.toAbsolutePath(), startLine, endLine, oldLineCount, newLineCount);
         return sb.toString();
     }
@@ -600,6 +565,9 @@ public class FileWriterTool implements Tool {
             sb.append("\n");
             if (!diff.isEmpty()) sb.append("\n变更预览：\n").append(diff);
             if (postResult.hasInfo()) sb.append("\n").append(postResult.toReport());
+            // 项目说明书留痕：允许用户要求改，但要在结果里看得见
+            String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
+            if (agentsNotice != null) sb.append(agentsNotice);
             log.info("编辑文件成功(宽松匹配): {} ({}行→{}行, {})", filePath.toAbsolutePath(), oldLineCount, newLineCount, relaxNote);
             return sb.toString();
         } catch (IOException e) {

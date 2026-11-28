@@ -20,6 +20,7 @@ import com.example.agentdeepseek.model.dto.ChatRequest;
 import com.example.agentdeepseek.model.entity.AgentTask;
 import com.example.agentdeepseek.model.entity.AgentConfig;
 import com.example.agentdeepseek.model.entity.Conversation;
+import com.example.agentdeepseek.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.entity.FileAsset;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.model.entity.ProviderConfig;
@@ -978,22 +979,37 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         List<Long> imageAssetIdsForTurn = new ArrayList<>();
         String attachSectionForTurn = buildAttachmentSectionForTurn(request, userId, imageAssetIdsForTurn);
 
-        // 4) 目录知识库摘要（会话级快照）
-        String kbSectionForTurn = resolveKbSectionSnapshot(conversationId, ProjectRootContext.get());
+        // 4) 项目说明书（AGENTS.md / CLAUDE.md）：人写的通用约定，排在自动维护的索引之前。
+        //    判断依据是「这个会话的数据库里，上一份注入还在不在、内容变没变」：
+        //      · 还在且一字不差  → 本轮不注入（也不落库，保持发送与 DB 严格同步）
+        //      · 已被压缩覆盖 / 内容变了 / 从没注入过 → 注入全文并落库
+        //    「注入」与「落库」必须严格同步：只注入不落库，下一轮从 DB 重建出的序列会与
+        //    上一轮实际发送的序列分叉，前缀缓存从该点起全部失效（每轮都会新增一个分叉点）。
+        String agentsSectionForTurn = projectContextProvider.buildAgentsSectionForTurn(
+                ProjectRootContext.get(), latestVisibleAgentsContent(conversationId));
 
-        // 5) 弯路预警（会话级缓存）
+        // 5) 任务台账摘要：每轮现算，不做会话级快照。
+        //    旧代码这里是「知识库快照」，目的是让拼接在 system 头部的代码地图在同一会话内
+        //    逐字节恒定。改成按轮落库之后快照已无必要，对任务台账更是有害——
+        //    它记的是进度，冻结成第一次的内容等于「模型永远停在开工那一刻」。
+        String taskSectionForTurn = projectContextProvider.buildTaskLedgerSection(ProjectRootContext.get());
+
+        // 6) 弯路预警（会话级缓存）
         String detourHintForTurn = buildDetourHintForTurn(conversationId, userMessage, ProjectRootContext.get());
 
-        // 6) 按方案顺序落库：弯路预警 → 技能目录 → 执行模式 → 目录知识库
+        // 7) 按固定顺序落库：弯路预警 → 技能目录 → 执行模式 → 项目说明书 → 任务台账
+        //    顺序决定这些段落落在历史里的相对位置；位置一乱，提示词缓存的稳定前缀就被打断，
+        //    后续所有工具结果都要重新计费（本项目实测过一次，代价约 14 万字符）。非必要勿调整。
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_DETOUR, detourHintForTurn, turnIdForInjections);
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_SKILL_CATALOG, skillCatalogForTurn, turnIdForInjections);
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_EXEC_MODE, execModeInjection, turnIdForInjections);
-        persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_KB, kbSectionForTurn, turnIdForInjections);
+        persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_AGENTS, agentsSectionForTurn, turnIdForInjections);
+        persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_TASK, taskSectionForTurn, turnIdForInjections);
 
-        // 7) 图片引用占位（不保存图片二进制）
+        // 8) 图片引用占位（不保存图片二进制）
         String imageRefMark = buildImageRefMark(imageAssetIdsForTurn);
 
-        // 8) 保存用户消息（附件提示开头 + 原文 + 图片引用占位）
+        // 9) 保存用户消息（附件提示开头 + 原文 + 图片引用占位）
         String userContentToSave = (attachSectionForTurn == null ? "" : attachSectionForTurn)
                 + userMessage
                 + (imageRefMark == null ? "" : imageRefMark);
@@ -2253,9 +2269,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // ★ 静态与动态分两类处理（前缀缓存铁律）：
         //   · 静态块（compact 说明、技能目录、弯路预警、语言指令）→ 拼第一条 system / add(0)，
         //     位置绝对固定，跨轮与轮内都稳定。
-        //   · 动态块（执行模式、项目知识库摘要）→ 每次请求前放到消息列表<b>绝对末尾</b>
-        //     （见 placeDynamicBlocksAtTail）。它们确实会变（手动/自动切换、INDEX.md 异步维护），
-        //     拼头部一变就全量未命中；放末尾只影响尾部，代价是每次请求多 prefill 这一小段。
+        //   · 动态块（执行模式、项目知识库摘要）→ 曾用「每次请求前重排到列表绝对末尾」的做法
+        //     （placeDynamicBlocksAtTail），现已改为<b>按轮落库、以数据库 id 顺序固定位置</b>。
+        //     好处是跨轮重建后位置天然稳定、不再依赖每轮重排；代价是历史里会按轮累积注入块，
+        //     由压缩水位线统一覆盖（移除说明见本文件 DYNAMIC_BLOCK_MARK 旁的注释）。
 
         // ① compact 模式说明（文本含 conversationId，会话内恒定）
         if (loopContextMode.shouldCompactToolResults()) {
@@ -2346,22 +2363,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         Flux<String> notifyEvent = Flux.just(createReasoningSSEEvent(
                                 "所有子Agent任务已完成，正在生成最终汇总报告..."));
 
-                        // 📚 项目知识库自动维护：子 Agent 拥有独立会话 ID，其写盘不会置位本会话脏标记，
-                        // 收集过子 Agent 的任务强制维护一次（异步增量，幂等）
-                        projectContextProvider.markConversationDirty(storageConversationId);
-                        projectContextProvider.maintainAfterTask(storageConversationId,
-                                (String) initialApiRequest.get("_projectRoot"));
-
                         return notifyEvent.concatWith(handleToolCallIteration(
                                 conversationId, storageConversationId, initialApiRequest,
                                 messages, 0, summaryMaxIterations));
                     }
-
-                    // 📚 项目知识库自动维护（v3.1）：本轮对话有写盘（file_writer / execute_sql）→
-                    // 任务结束后异步增量 bootstrap——.codecraft/ 不存在则自动创建，已存在则只更新变化模块。
-                    // 幂等且不阻塞响应；开关 codecraft.project-context.auto-maintain=false 可关闭
-                    projectContextProvider.maintainAfterTask(storageConversationId,
-                            (String) initialApiRequest.get("_projectRoot"));
 
                     return Flux.empty();
                 }));
@@ -3094,50 +3099,9 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     @Autowired
     private DetourHintCacheStore detourHintCacheStore;
 
-    /**
-     * 会话级「项目知识库摘要」快照。
-     *
-     * <p><b>为什么必须快照（2026-11-24）</b>：该摘要拼接在第一条 system 末尾，而
-     * {@code .codecraft/INDEX.md} 会在任务结束后被 {@code maintainAfterTask} 异步维护 ——
-     * 内容一变，整段 system 头就变，从第 1 个 token 起全部未命中（一次全断 = 十几万 token
-     * 按未命中计价）。这里按会话缓存首次取到的文本，同一会话内逐字节恒定；
-     * 代价是该会话看不到后续的知识库更新，新会话会自然取到新版本。</p>
-     *
-     * <p>空串表示「本会话确认没有知识库」，同样缓存，避免每轮重复探测。</p>
-     */
-    private final Map<Long, String> kbSectionSnapshot = new ConcurrentHashMap<>();
-
     // sessionLessonHintCache / takeLessonHintOnce 已移除：工具失败提示改为落库 + 直接追加到消息列表。
-
-    /**
-     * 取「本会话的知识库摘要」——首次构建后固定，之后永远返回同一份字节。
-     *
-     * @param conversationId 会话 ID（为 null 时退化为不缓存，仅本次使用）
-     * @param projectRoot    工作目录
-     * @return 摘要文本；无知识库或构建失败时返回 {@code null}
-     */
-    private String resolveKbSectionSnapshot(Long conversationId, String projectRoot) {
-        if (conversationId == null) {
-            return projectContextProvider.buildBootstrapSection(projectRoot);
-        }
-        String cached = kbSectionSnapshot.get(conversationId);
-        if (cached != null) {
-            return cached.isEmpty() ? null : cached;
-        }
-        String section;
-        try {
-            section = projectContextProvider.buildBootstrapSection(projectRoot);
-        } catch (RuntimeException e) {
-            log.warn("项目知识库摘要构建失败（已跳过）: {}", e.getMessage());
-            section = null;
-        }
-        if (kbSectionSnapshot.size() > 1000) {
-            log.warn("kbSectionSnapshot 大小超过 1000，清理旧条目");
-            kbSectionSnapshot.clear();
-        }
-        kbSectionSnapshot.put(conversationId, section == null ? "" : section);
-        return section;
-    }
+    // kbSectionSnapshot / resolveKbSectionSnapshot 已移除：任务台账必须每轮反映最新进度，
+    // 会话级快照会把「做到第几步」冻结在开工那一刻。
 
     /**
      * 移除请求体中消息内部的 {@code _} 前缀字段（如 {@code _messageType}），避免发给 LLM。
@@ -3178,6 +3142,46 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             }
         }
         requestBody.put("messages", cleanedMessages);
+    }
+
+    /**
+     * 取「当前上下文里仍然可见的」上一份项目说明书注入内容；没有或已被压缩覆盖时返回 {@code null}。
+     *
+     * <p><b>为什么要判断「是否被压缩覆盖」</b>：压缩后那条注入块被水位线挡在上下文之外，
+     * 模型已经看不到它了。此时若还按「内容没变」跳过注入，模型会在毫无提示的情况下丢失项目约定——
+     * 它不会报错，只会安静地开始不按规矩办事，这是最坏的一种失效方式：
+     * 用户以为规矩还在生效，实际早就没了。</p>
+     *
+     * <p><b>为什么用数据库而不是内存指纹</b>：数据库是「这个会话到底存了什么」的唯一事实来源。
+     * 内存方案在服务重启后会丢失（导致重复注入一次全文，虽无害但白花钱），
+     * 多会话并发时还容易串味（导致新会话漏注入，属于功能失效）。</p>
+     *
+     * @param conversationId 会话 ID
+     * @return 仍可见的上一份内容；不可见、不存在、或查询失败时返回 {@code null}（宁可多注入一次）
+     */
+    private String latestVisibleAgentsContent(Long conversationId) {
+        if (conversationId == null) {
+            return null;
+        }
+        try {
+            ConversationMessage latest = conversationMessageMapper.selectLatestByMessageType(
+                    conversationId, MessagePersister.TYPE_INJECT_AGENTS);
+            if (latest == null || latest.getContent() == null || latest.getContent().isBlank()) {
+                return null;
+            }
+            long watermark = compactionService.loadSnapshot(conversationId).watermark();
+            if (watermark > 0 && latest.getId() != null && latest.getId() <= watermark) {
+                // 已被压缩覆盖：模型看不到那条了，必须重新注入
+                log.debug("项目说明书注入块已被压缩覆盖（id={} <= 水位线={}），本轮重新注入",
+                        latest.getId(), watermark);
+                return null;
+            }
+            return latest.getContent();
+        } catch (Exception e) {
+            // 查询失败按「需要注入」处理：多注入一次是良性代价，漏注入会让模型丢规矩
+            log.debug("检查项目说明书历史注入状态失败（本轮按需注入）: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -5394,15 +5398,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                           List<ToolExecutor.ToolCallResult> results,
                                           Long storageConversationId,
                                           Map<String, Object> apiRequest) {
-        // 0. 📚 项目知识库自动维护前置：本轮出现写类工具 → 置会话脏标记，
-        //    工具循环正常结束后由 maintainAfterTask 消费（异步增量 bootstrap）
-        for (ToolExecutor.ToolCallResult toolResult : results) {
-            if (ProjectContextProvider.isWriteTool(toolResult.getToolName())) {
-                projectContextProvider.markConversationDirty(storageConversationId);
-                break;
-            }
-        }
-
         // 1. 工具结果消息（role=tool）+ 存库（保持原有行为）
         List<ObjectNode> toolMessages = toolExecutor.buildToolMessages(results);
         Set<String> answeredIds = new HashSet<>();

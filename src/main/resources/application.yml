@@ -645,59 +645,36 @@ codecraft:
       # 默认只读集：file_explorer / git_query / web_search / web_fetch / check_network / project_info
       exposed-tools: []
 
-  # ==================== 项目知识库（.codecraft/） ====================
-  # 建库方式（两条通道并存）：
-  # 1. 模型显式调用 project_map action=bootstrap（增量幂等，无变化零写入）；
-  # 2. 任务结束自动维护（v3.1）：本轮对话出现写类工具（file_writer / execute_sql）时，
-  #    工具循环结束后异步执行一次增量 bootstrap——目录不存在则自动创建，已存在则只更新变化模块，
-  #    保留 annotate 手工区。见 auto-maintain 开关。
+  # ==================== 项目上下文注入 ====================
+  # 两个注入源（都按轮落库，历史里的相对位置由数据库 id 顺序固定）：
+  # 1. 项目说明书 AGENTS.md / CLAUDE.md —— 人写的通用约定，可进代码评审、跨工具复用；
+  # 2. 任务台账 .codecraft/tasks/ —— 进行中任务做到哪一步了。
+  #
+  # 代码地图（按目录索引模块与符号）已于 v4 移除。原因不是实现得不好，而是
+  # 「它给的信息模型自己查得到」：33 个模块的索引每轮约 1100 token，
+  # 而模型用一次 tree（约 800 token、且永远最新）就能拿到同样内容。
+  # 任务台账相反——「这件事做到第几步」在任何工具里都查不到，只能靠文件承载。
   project-context:
-    # 总开关：false 时不注入任何内容（请求体与未启用前逐字节一致），工具仍可手动调用
+    # 总开关：false 时不注入任何内容（请求体与未启用前逐字节一致）
     enabled: true
-    # 任务结束后自动维护知识库（默认开）：写盘轮次结束后异步增量 bootstrap，不阻塞对话响应
-    auto-maintain: true
-    # 是否把知识库摘要注入每轮请求（代码模式 ≤ budget-bootstrap 字符，文档模式 ≤ budget-doc-list 字符）
-    inject-bootstrap: true
-    # 是否在写类工具成功后追加单文件上下文提示（写哪个模块、模块负责什么）
-    inject-file-hint: true
-    # 是否在 skill action=load 时追加「本项目专属规则」（rules.md 里的 skill.all.* / skill.<技能>.xxx）
-    inject-skill-rules: true
-    # 常驻注入预算（字符，约 650 token）：超预算时先裁模块行，再裁收尾说明
-    # 「模块 + 职责首行」是语义密度最高的部分，所以预算比纯结构摘要高一档
-    budget-bootstrap: 1100
-    # 文档模式注入预算（字符，约 900 token）：索引主体是「一行一篇文档」，条目多但单条信息量低，
-    # 所以单独给一档更高预算（代码模式的模块表条目少、每条信息量大）
-    budget-doc-list: 1500
-    # 文档模式判定阈值：代码文件数 × 本值 < 总文件数 → 判为「纯文档目录」走文档模式
-    # 10 表示代码占比低于 10%；CodeCraft 自身是 84%，纯 md 目录是 0%，两端都能正确落位
-    doc-mode-code-ratio: 10
-    # 单文件上下文提示预算（字符）
-    budget-file-hint: 120
-    # 技能规则片段预算（字符）：按 rules.md 里的先后顺序截断
-    budget-skill-rule: 800
-    # 扫描上限：超过 5000 个文件截断（超大仓库只索引前 5000 个）
-    max-files: 5000
-    # 单文件大小上限（字节）：超出跳过，避免扫压缩产物/大 JSON
+
+    # ---- 项目说明书 ----
+    inject-agents-doc: true
+    agents-doc-files:
+      - AGENTS.md
+      - CLAUDE.md
+    # 全文注入上限（字符）：超出则降级为章节标题清单，不截断——半句话的规则比没有更危险
+    budget-agents-doc: 4000
+    agents-doc-outline-fallback: true
+    # 单文件大小上限（字节）：512KB 以上的「说明书」通常是误放了别的文件
     max-file-size: 524288
-    # 模块划分：文件数 ≤ max(module-min-files, 总文件数 × module-file-ratio) 的目录收为一个模块
-    # 0.04 / 10 是实测值：0.15 时 1030 文件的项目里前端 99 个文件被并成一个大模块，components/views/api 的区分全丢
-    # max-modules 60 是软上限：强制合并会造出 example(1)、main(4) 这种碎片，展示数量交给注入预算自然控制
-    max-modules: 60
-    module-file-ratio: 0.04
-    module-min-files: 10
-    # 单文件扫描行数上限（大文件只看前 N 行）
-    max-scan-lines-per-file: 2000
-    # 单次 read 返回上限（字符）
-    budget-read: 6000
-    # rules.md 活跃条目上限与单条长度上限
-    # 400 字符是刻意的：联动约束（改 A 要同步改 B）一句话写不清，早期限 140 时全被截断
-    max-rules: 60
-    max-rule-length: 400
-    # 模块职责描述（annotate）上限：支持多行联动说明，INDEX 与注入摘要只取首行
-    max-note-length: 600
-    # 建库软闸门：可扫描文件数低于此值时 bootstrap 拒绝执行（除非 force=true）
-    # 8 而不是 20：纯文档仓库 / 需求库 / 单模块运维脚本集往往只有十来个文件
-    bootstrap-min-files: 8
+
+    # ---- 任务台账 ----
+    inject-task-ledger: true
+    # 摘要预算（字符，约 300 token）：只列进行中的域，通常 1~3 个
+    budget-task-ledger: 500
+    # 已完成域的保留天数，超期整目录移到 tasks/_archive/
+    task-archive-days: 30
 
   # ==================== 浏览器自动化（browser 工具）====================
   # 能力定位：DOM 级网页操作。与 web_fetch（只读正文）、screen_capture/desktop_control

@@ -51,8 +51,30 @@ public class MessagePersister {
     /** 消息类型：执行模式注入块（当前模式，每轮用户消息只注入一次）。 */
     public static final String TYPE_INJECT_EXEC_MODE = "inject_exec_mode";
 
-    /** 消息类型：目录知识库注入块（每轮用户消息只注入一次）。 */
+    /**
+     * 消息类型：项目说明书注入块（{@code AGENTS.md} / {@code CLAUDE.md}，每轮用户消息只注入一次）。
+     *
+     * <p>刻意排在 {@link #TYPE_INJECT_KB} 之前落库：项目说明书是「人写的通用约定」，优先级高于
+     * AI 自动维护的目录索引；两者在历史里的相对位置固定，才谈得上模型对它们的稳定理解。</p>
+     */
+    public static final String TYPE_INJECT_AGENTS = "inject_agents";
+
+    /**
+     * 消息类型：目录知识库注入块（{@code inject_kb}）。
+     *
+     * <p><b>v4 起不再产生新数据</b>：代码地图注入已被任务台账取代（见 {@link #TYPE_INJECT_TASK}）。
+     * 常量保留是因为<b>历史会话里仍存有这类消息</b>——删掉常量会让那些记录变成无法识别的类型。</p>
+     */
     public static final String TYPE_INJECT_KB = "inject_kb";
+
+    /**
+     * 消息类型：任务台账注入块（每轮用户消息只注入一次）。
+     *
+     * <p>内容与 {@link #TYPE_INJECT_KB} 完全不同：记录「这件事做到哪一步了」，
+     * 而不是「项目里有哪些文件」。后者模型用 {@code tree} 自己查得到，前者查不到——
+     * 这正是它值得每轮占预算的原因。</p>
+     */
+    public static final String TYPE_INJECT_TASK = "inject_task";
 
     /** 消息类型：工具失败经验提示注入块（失败后写入，只消费一次）。 */
     public static final String TYPE_INJECT_LESSON = "inject_lesson";

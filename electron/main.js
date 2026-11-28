@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell } = require('electron')
 const { spawn, exec, execFile } = require('child_process')
 const path = require('path')
 const fs = require('fs')
@@ -1505,6 +1505,37 @@ ipcMain.handle('shell:showItemInFolder', async (_event, targetPath) => {
   } catch (e) {
     console.warn('在文件夹中显示失败:', e.message)
     return false
+  }
+})
+
+/**
+ * 把文件拖出到系统（文件树 → 资源管理器 / Finder）。
+ *
+ * <p>渲染进程没有能力把文件「拖出浏览器」，这是 Electron 独有的
+ * {@code webContents.startDrag}。因此前端只能 {@code ipcRenderer.send}，
+ * 由主进程接手完成拖拽。</p>
+ *
+ * <p><b>用 send 而不是 invoke</b>：startDrag 必须在用户按下并开始拖动的瞬间触发，
+ * 等一次 Promise 往返回来时 gesture 已经结束，拖拽会静默失效。</p>
+ *
+ * <p>图标用一张内嵌的 16×16 PNG：startDrag 的 icon 参数不可省略，
+ * 而桌面端不像网页那样有现成的拖拽缩略图可借用。</p>
+ */
+const DRAG_ICON_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQklEQVR4nGNgGAWjYBSMglEwCkbBKBgFo2AUjIJRMApGwSgYBaNgFIyCUTAKRsEoGAWjYBSMglEwCkbBKBgFo2AUjAIAHqQAAcKv2ckAAAAASUVORK5CYII='
+
+ipcMain.on('fs:startDrag', (event, filePath) => {
+  try {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return
+    if (!fs.existsSync(filePath)) return
+    const icon = nativeImage.createFromDataURL(DRAG_ICON_DATA_URL)
+    event.sender.startDrag({
+      file: filePath,
+      // macOS 要求 icon 非空，否则拖拽不会启动
+      icon: icon.isEmpty() ? nativeImage.createEmpty() : icon
+    })
+  } catch (e) {
+    console.warn('拖出文件失败:', e.message)
   }
 })
 

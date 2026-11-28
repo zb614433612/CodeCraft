@@ -56,8 +56,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import CodeEditor from './CodeEditor.vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+/**
+ * 异步加载：CodeMirror 6 全家桶约 300KB（未压缩），同步引入会全部塞进首屏主 chunk。
+ * 编辑器只在「打开文件」时才需要，改成异步后 CM6 单独成 chunk，
+ * 首屏少下载约 300KB，打开文件的瞬间再从本地读（Electron 下几乎无感）。
+ */
+const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
+
 import { readProjectFile, writeProjectFile } from '../api/project'
 import { describeMissingFile, resolveFileTarget } from '../utils/file-path'
 import { canOpenWithSystem, canRevealInFolder, openPathWithSystem, revealInFileManager } from '../utils/shell'

@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.tool;
 
+import com.example.agentdeepseek.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.service.SnapshotService;
 import com.example.agentdeepseek.service.lesson.LessonRecorder;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;
@@ -15,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -40,13 +42,23 @@ public class ToolExecutor {
     private final LessonRecorder lessonRecorder;
     private final ToolResultBudget toolResultBudget;
 
+    /**
+     * 任务台账：把本轮工具失败记进 {@code .codecraft/tasks/<domain>/findings.md}。
+     *
+     * <p>与 {@code LessonRecorder} 的分工：成长体系记「跨项目的通用经验」，
+     * 台账记「这个任务里踩过的坑」——下次回到同一任务域时直接能看到，
+     * 不用翻聊天记录。</p>
+     */
+    private final TaskLedgerService taskLedgerService;
+
     public ToolExecutor(ToolRegistry toolRegistry, ObjectMapper objectMapper,
                         SnapshotService snapshotService,
                         ToolExecutionPipeline executionPipeline,
                         ToolPermissionRegistry permissionRegistry,
                         OperationDetailGenerator detailGenerator,
                         LessonRecorder lessonRecorder,
-                        ToolResultBudget toolResultBudget) {
+                        ToolResultBudget toolResultBudget,
+                        TaskLedgerService taskLedgerService) {
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
         this.snapshotService = snapshotService;
@@ -55,6 +67,7 @@ public class ToolExecutor {
         this.detailGenerator = detailGenerator;
         this.lessonRecorder = lessonRecorder;
         this.toolResultBudget = toolResultBudget;
+        this.taskLedgerService = taskLedgerService;
     }
 
     // ============================================================
@@ -196,12 +209,51 @@ public class ToolExecutor {
             }
         }
 
+        // 任务台账：把本轮失败记进 findings（跨会话不再重踩同一个坑）
+        recordFailuresToLedger(results);
+
         return results;
     }
 
-    // ============================================================
-    // 单个工具执行
-    // ============================================================
+    /**
+     * 把本轮工具失败写进任务台账的 findings 段。
+     *
+     * <p><b>只在任务域已存在时写</b>：简单任务不会调 {@code task_manager create}，
+     * 也就没有域——这时不该因为「顺手记个日志」而凭空造出一个目录。</p>
+     *
+     * <p>失败只记日志，绝不影响工具结果返回：台账是记忆增强，不是关键路径。</p>
+     */
+    private void recordFailuresToLedger(List<ToolCallResult> results) {
+        if (results == null || results.isEmpty()) {
+            return;
+        }
+        try {
+            Path root = taskLedgerService.rootOf(ProjectRootContext.get());
+            if (root == null) {
+                return;
+            }
+            String domain = taskLedgerService.resolveDomain(
+                    root, null, ToolContext.getConversationId());
+            Path domainDir = taskLedgerService.domainDir(root, domain);
+            if (domainDir == null || !Files.isDirectory(domainDir)) {
+                return;     // 没有进行中的任务域，不写
+            }
+            for (ToolCallResult result : results) {
+                if (!result.isError()) {
+                    continue;
+                }
+                String error = result.getContent();
+                if (error == null || error.isBlank()) {
+                    // isError() 对 null content 也返回 true，但这种情况没内容可记
+                    continue;
+                }
+                taskLedgerService.appendError(root, domain,
+                        result.getToolName() + "：" + error, "（未记录）", false);
+            }
+        } catch (RuntimeException e) {
+            log.debug("记录任务台账失败信息时出错（已忽略）: {}", e.getMessage());
+        }
+    }
 
     /**
      * 执行单个工具调用

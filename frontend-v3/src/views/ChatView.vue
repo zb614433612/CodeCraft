@@ -172,6 +172,7 @@
         @select-model="$emit('select-model')"
         @remove-attachment="$emit('remove-attachment', $event)"
         @paste="$emit('paste', $event)"
+        @drop-files="$emit('drop-files', $event)"
       />
     </div>
 
@@ -568,6 +569,7 @@
       @select-model="$emit('select-model')"
       @remove-attachment="$emit('remove-attachment', $event)"
       @paste="$emit('paste', $event)"
+      @drop-files="$emit('drop-files', $event)"
     />
   </template>
     </div>
@@ -859,6 +861,8 @@ const emit = defineEmits<{
   (e: 'optimize'): void
   (e: 'select-model'): void
   (e: 'paste', ev: ClipboardEvent): void
+  /** 文件被拖进输入框：与「上传新文件」走同一条通道（图片 / 文档分流的判定在 App 层） */
+  (e: 'drop-files', files: File[]): void
   (e: 'remove-attachment', id: string): void
   (e: 'copy', msg: ChatMessageModel): void
   (e: 'regenerate', msg: ChatMessageModel): void

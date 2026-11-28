@@ -93,6 +93,31 @@
             已选 {{ form.tools.length }} 个工具；高风险工具仍受手动模式审批约束
           </div>
         </div>
+
+        <!--
+          标准元信息（Agent Skills 开放标准的三项 frontmatter 字段）：
+          它们不影响技能在本机怎么执行，作用是让技能能无损导出成标准 SKILL.md 给别人用。
+          默认折叠 —— 绝大多数用户不需要填，但填了技能就「可分享」。
+        -->
+        <details style="margin-top: 2px">
+          <summary style="cursor: pointer; font-size: var(--fs-sm); color: var(--text-2); padding: 6px 0">
+            标准元信息（可选，用于导出 SKILL.md）
+          </summary>
+          <div class="cc-field">
+            <label class="cc-field__label">许可证</label>
+            <input v-model="form.license" class="cc-input" placeholder="如 Apache-2.0 / Proprietary" maxlength="100" />
+          </div>
+          <div class="cc-field">
+            <label class="cc-field__label">环境要求</label>
+            <input v-model="form.compatibility" class="cc-input" placeholder="如 需要 git、docker 与网络访问" maxlength="500" />
+            <div class="cc-field__hint">仅在技能对环境有明确要求时填写（≤500 字符）</div>
+          </div>
+          <div class="cc-field">
+            <label class="cc-field__label">附加元数据</label>
+            <input v-model="form.metadata" class="cc-input" placeholder='JSON 对象，如 {"author":"me","version":"1.0"}' />
+            <div class="cc-field__hint">任意自定义键值，导出时原样写入 frontmatter</div>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -113,10 +138,24 @@ interface ToolGroup {
   tools: Array<{ name: string; description?: string; risk?: boolean }>
 }
 
+/**
+ * 可编辑的技能视图：列表模型 + 编辑态才需要的字段。
+ *
+ * <p>标准元信息三项（license / compatibility / metadata）在列表里不展示，
+ * 所以没往 {@link SkillItem} 上加，避免列表组件被无关字段污染。</p>
+ */
+type EditableSkill = SkillItem & {
+  instructions?: string
+  tools?: string[]
+  license?: string
+  compatibility?: string
+  metadata?: string
+}
+
 const props = withDefaults(
   defineProps<{
     open: boolean
-    skill?: (SkillItem & { instructions?: string; tools?: string[] }) | null
+    skill?: EditableSkill | null
     agents?: Array<{ id: number; name: string }>
     toolGroups?: ToolGroup[]
   }>(),
@@ -163,7 +202,11 @@ const form = reactive({
   description: '',
   agentConfigId: null as number | null,
   instructions: '',
-  tools: [] as string[]
+  tools: [] as string[],
+  // Agent Skills 标准字段（可选）：导出 SKILL.md 时写入 frontmatter
+  license: '',
+  compatibility: '',
+  metadata: ''
 })
 
 /** 触发词输入（逗号分隔），实时解析为数组 */
@@ -181,12 +224,15 @@ watch(
   () => [props.open, props.skill] as const,
   () => {
     if (!props.open) return
-    const s = props.skill as (SkillItem & { instructions?: string; tools?: string[] }) | null
+    const s = props.skill as EditableSkill | null
     form.name = s?.name ?? ''
     form.description = s?.description ?? ''
     form.agentConfigId = s?.agentConfigId ?? null
     form.instructions = s?.instructions ?? ''
     form.tools = s?.tools ?? []
+    form.license = s?.license ?? ''
+    form.compatibility = s?.compatibility ?? ''
+    form.metadata = s?.metadata ?? ''
 
     // 回填触发词：兼容 JSON 字符串与数组
     const raw = s?.triggerWords
@@ -229,6 +275,11 @@ function onSave() {
     instructions: form.instructions,
     tools: [...form.tools],
     triggerWords: triggerList.value,   // 后端按 JSON 数组存储
+    // 标准元信息：空串表示「清空该字段」（后端补丁语义下 null 才是「保持不变」，
+    // 所以这里必须给空串而不是省略，否则用户清不掉已经填过的许可证）
+    license: form.license.trim(),
+    compatibility: form.compatibility.trim(),
+    metadata: form.metadata.trim(),
     confidence: props.skill?.confidence ?? 0.5
   })
   // 立即关闭：新建不幂等，抽屉一直开着再点一次「保存」会重复创建同名技能；

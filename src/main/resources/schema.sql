@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS skill (
   user_id BIGINT NOT NULL COMMENT '所属用户ID',
   agent_type VARCHAR(50) NOT NULL COMMENT '所属助手类型 code_assistant',
   agent_config_id BIGINT COMMENT '所属Agent配置ID（null=全局技能）',
+  license VARCHAR(100) COMMENT '许可证名称或 LICENSE 文件名（Agent Skills 标准字段）',
+  compatibility VARCHAR(500) COMMENT '环境要求：所需系统包/网络/目标产品（标准字段，≤500 字符）',
+  metadata TEXT COMMENT '附加元数据，JSON 对象字符串（标准字段，任意 string→string 键值）',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -775,3 +778,19 @@ SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 
 -- 普通用户分配成本看板菜单（页面只读：本机全部会话的用量汇总）
 INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'user' AND m.id = 19;
+
+-- ============================================================
+-- 技能导入导出：Agent Skills 开放标准字段（老库兼容）
+-- 背景：license / compatibility / metadata 已并入上面 skill 表的 CREATE 定义，
+--      但 CREATE TABLE IF NOT EXISTS 对已存在的表不生效 —— 老库升级后这 3 列并不存在。
+--      而 SkillMapper.COLS 是显式列清单（SELECT/INSERT/UPDATE 全用它），
+--      缺列会让技能列表、编辑、加载全线报 Column "LICENSE" not found。
+-- 说明：H2 支持 IF NOT EXISTS；MySQL/MariaDB 不支持时由 continue-on-error 容忍，
+--      下一句不带 IF NOT EXISTS 的写法作为 MySQL 兜底（列已存在时同样被容忍）。
+-- ============================================================
+ALTER TABLE skill ADD COLUMN IF NOT EXISTS license VARCHAR(100);
+ALTER TABLE skill ADD COLUMN license VARCHAR(100);
+ALTER TABLE skill ADD COLUMN IF NOT EXISTS compatibility VARCHAR(500);
+ALTER TABLE skill ADD COLUMN compatibility VARCHAR(500);
+ALTER TABLE skill ADD COLUMN IF NOT EXISTS metadata TEXT;
+ALTER TABLE skill ADD COLUMN metadata TEXT;

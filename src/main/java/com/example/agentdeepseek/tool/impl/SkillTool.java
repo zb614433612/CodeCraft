@@ -2,6 +2,7 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.model.entity.Skill;
 import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
+import com.example.agentdeepseek.service.SkillAssetService;
 import com.example.agentdeepseek.service.SkillService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.ToolRegistry;
@@ -17,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -35,16 +37,16 @@ public class SkillTool implements Tool {
     private final SkillService skillService;
     private final ToolRegistry toolRegistry;
     private final JdbcTemplate jdbcTemplate;
-    /** 项目知识库注入层：加载技能时附带该项目特有的规则片段（只读，不创建目录） */
-    private final ProjectContextProvider projectContextProvider;
+    /** 技能附件仓库：把 scripts/references/assets 的清单告诉模型（渐进式披露 L3） */
+    private final SkillAssetService skillAssetService;
 
     public SkillTool(ObjectMapper objectMapper, SkillService skillService, ToolRegistry toolRegistry,
-                     JdbcTemplate jdbcTemplate, ProjectContextProvider projectContextProvider) {
+                     JdbcTemplate jdbcTemplate, SkillAssetService skillAssetService) {
         this.objectMapper = objectMapper;
         this.skillService = skillService;
         this.toolRegistry = toolRegistry;
         this.jdbcTemplate = jdbcTemplate;
-        this.projectContextProvider = projectContextProvider;
+        this.skillAssetService = skillAssetService;
     }
 
     @Override
@@ -59,6 +61,7 @@ public class SkillTool implements Tool {
                 + "  delete — 删除技能\n"
                 + "  list   — 查看技能列表\n"
                 + "  load   — 加载指定技能的完整使用说明（目录只给简介，判断相关后必须先 load 再按说明执行）\n"
+                + "  assets — 查看某技能的附件资源（脚本/参考文档/素材所在的目录，技能不只有文字说明）\n"
                 + "  report — 反馈技能执行结果（成功/失败），系统据此自动调整置信度\n"
                 + "【典型工作流】\n"
                 + "  1) list 查看已有技能\n"
@@ -81,10 +84,11 @@ public class SkillTool implements Tool {
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
         action.put("description", "【必填】操作类型。create=创建技能；update=编辑技能；delete=删除技能；list=查看技能列表；"
-                + "load=加载指定技能的完整使用说明（配合 system prompt 中的技能目录使用）；report=反馈执行结果。"
+                + "load=加载指定技能的完整使用说明（配合 system prompt 中的技能目录使用）；"
+                + "assets=查看该技能的附件资源目录（scripts/references/assets）；report=反馈执行结果。"
                 + "各操作所需参数不同，详见各参数字段说明。");
         ArrayNode enumValues = objectMapper.createArrayNode();
-        enumValues.add("create").add("update").add("delete").add("list").add("load").add("report");
+        enumValues.add("create").add("update").add("delete").add("list").add("load").add("assets").add("report");
         action.set("enum", enumValues);
         properties.set("action", action);
 
@@ -139,6 +143,27 @@ public class SkillTool implements Tool {
                 + "不提供触发词时，技能仅依赖名称和描述匹配，召回率会显著降低。");
         properties.set("trigger_words", triggerWords);
 
+        // === license / compatibility / metadata（Agent Skills 开放标准字段） ===
+        // 三者都是元信息：只影响「技能导出成标准 SKILL.md 时带什么」，不影响本机怎么执行。
+        // 描述里逐条标「可选」并写清用途，否则模型会以为必填，硬凑出无意义的许可证/环境要求。
+        ObjectNode license = objectMapper.createObjectNode();
+        license.put("type", "string");
+        license.put("description", "【可选】许可证名称或 LICENSE 文件名（如 Apache-2.0、Proprietary）。"
+                + "Agent Skills 标准字段，导出 SKILL.md 时写入 frontmatter。");
+        properties.set("license", license);
+
+        ObjectNode compatibility = objectMapper.createObjectNode();
+        compatibility.put("type", "string");
+        compatibility.put("description", "【可选】环境要求，≤500 字符。例如「需要 git、docker、jq 与网络访问」。"
+                + "只在技能对环境有明确要求时才填，大多数技能不需要。");
+        properties.set("compatibility", compatibility);
+
+        ObjectNode metadata = objectMapper.createObjectNode();
+        metadata.put("type", "string");
+        metadata.put("description", "【可选】附加元数据，JSON 对象字符串。例如 {\"author\":\"me\",\"version\":\"1.0\"}。"
+                + "用于存放标准未定义的自定义属性，导出时原样写入 frontmatter 的 metadata 段。");
+        properties.set("metadata", metadata);
+
         // === success（仅 report 时有效） ===
         ObjectNode success = objectMapper.createObjectNode();
         success.put("type", "boolean");
@@ -159,7 +184,7 @@ public class SkillTool implements Tool {
     public String execute(JsonNode arguments) {
         String action = arguments.path("action").asText();
         if (action.isEmpty()) {
-            return "【参数缺失】必填参数 action 未提供。可选值：create、update、delete、list、report。";
+            return "【参数缺失】必填参数 action 未提供。可选值：create、update、delete、list、load、assets、report。";
         }
 
         Long userId = ToolContext.getUserId();
@@ -171,9 +196,10 @@ public class SkillTool implements Tool {
             case "delete" -> handleDelete(arguments, userId);
             case "list"   -> handleList(userId, agentConfigId);
             case "load"   -> handleLoad(arguments, userId, agentConfigId);
+            case "assets" -> handleAssets(arguments, userId);
             case "report" -> handleReport(arguments, userId);
             default -> "【无效操作】action=\"" + action + "\" 不是有效操作。"
-                    + "可选值：create、update、delete、list、load、report。";
+                    + "可选值：create、update、delete、list、load、assets、report。";
         };
     }
 
@@ -187,6 +213,11 @@ public class SkillTool implements Tool {
         String instructions = args.path("instructions").asText();
         JsonNode toolNamesNode = args.path("tool_names");
         JsonNode triggerWordsNode = args.path("trigger_words");
+        // Agent Skills 开放标准的三个可选字段（都是元信息，不影响技能在本机怎么执行，
+        // 价值在于技能能无损导出成标准 SKILL.md 给别人用）
+        String license = args.path("license").asText();
+        String compatibility = args.path("compatibility").asText();
+        String metadata = args.path("metadata").asText();
 
         if (name.isEmpty() || description.isEmpty() || instructions.isEmpty() || !toolNamesNode.isArray()) {
             return "【参数缺失】create 操作需要以下必填参数：name、description、tool_names、instructions。"
@@ -240,7 +271,13 @@ public class SkillTool implements Tool {
             }
         }
 
-        Skill skill = skillService.createSkill(name, description, toolNamesStr, instructions, triggerWordsStr, userId, "custom");
+        // 用「完整对象」入口创建：老入口已经 7 个参数，再加三个元信息字段就成 10 个，
+        // 清一色 String 参数堆在一起，调用点一多必然出现「传错位置」的静默 bug
+        Skill toCreate = new Skill(name, description, toolNamesStr, instructions, triggerWordsStr, userId, "custom");
+        toCreate.setLicense(license.isBlank() ? null : license.trim());
+        toCreate.setCompatibility(compatibility.isBlank() ? null : compatibility.trim());
+        toCreate.setMetadata(metadata.isBlank() ? null : metadata.trim());
+        Skill skill = skillService.createSkill(toCreate);
         if (agentConfigId != null) {
             skill.setAgentConfigId(agentConfigId);
             jdbcTemplate.update("UPDATE skill SET agent_config_id = ? WHERE id = ?", agentConfigId, skill.getId());
@@ -293,6 +330,10 @@ public class SkillTool implements Tool {
         String instructions = args.path("instructions").asText();
         JsonNode toolNamesNode = args.path("tool_names");
         JsonNode triggerWordsNode = args.path("trigger_words");
+        // Agent Skills 标准字段（空串表示「本次不改这个字段」，保持库里原值）
+        String license = args.path("license").asText();
+        String compatibility = args.path("compatibility").asText();
+        String metadata = args.path("metadata").asText();
 
         // 校验工具名
         if (toolNamesNode.isArray()) {
@@ -317,13 +358,17 @@ public class SkillTool implements Tool {
             return "【格式错误】tool_names 或 trigger_words 不是合法的 JSON 数组。";
         }
 
-        Skill updated = skillService.updateSkill(skillId,
-                name.isEmpty() ? null : name,
-                description.isEmpty() ? null : description,
-                toolNamesStr,
-                instructions.isEmpty() ? null : instructions,
-                triggerWordsStr,
-                userId);
+        // 走「补丁对象」入口：null 表示保持原值，这样只改许可证不会把执行步骤冲掉
+        Skill patch = new Skill();
+        patch.setName(name.isEmpty() ? null : name);
+        patch.setDescription(description.isEmpty() ? null : description);
+        patch.setToolNames(toolNamesStr);
+        patch.setInstructions(instructions.isEmpty() ? null : instructions);
+        patch.setTriggerWords(triggerWordsStr);
+        patch.setLicense(license.isEmpty() ? null : license.trim());
+        patch.setCompatibility(compatibility.isEmpty() ? null : compatibility.trim());
+        patch.setMetadata(metadata.isEmpty() ? null : metadata.trim());
+        Skill updated = skillService.updateSkill(skillId, patch, userId);
 
         StringBuilder result = new StringBuilder();
         result.append("技能「").append(updated.getName()).append("」(ID:").append(skillId).append(") 更新成功。");
@@ -351,7 +396,16 @@ public class SkillTool implements Tool {
 
         try {
             skillService.deleteSkill(skillId, userId);
-            return "技能 (ID:" + skillId + ") 已删除。若误删，可用 action=create 重新创建。";
+            // 附件目录一并清理。失败不影响删除结果：技能已经从库里删掉了，
+            // 若因为某个附件文件被别的程序占用就报「删不掉」，用户看到的结果更糟；
+            // 残留目录在下次同 ID 技能创建时会被直接复用，不会造成故障。
+            boolean assetsCleared = skillAssetService.deleteSkillDir(skillId);
+            StringBuilder sb = new StringBuilder();
+            sb.append("技能 (ID:").append(skillId).append(") 已删除。若误删，可用 action=create 重新创建。");
+            if (!assetsCleared) {
+                sb.append("\n注：技能附件目录未能完全清理（可能被其他程序占用），不影响后续使用。");
+            }
+            return sb.toString();
         } catch (IllegalArgumentException | SecurityException e) {
             return "错误：" + e.getMessage();
         }
@@ -444,29 +498,116 @@ public class SkillTool implements Tool {
         sb.append("\n--- 使用说明（请严格按此执行） ---\n");
         sb.append(skill.getInstructions() == null || skill.getInstructions().isBlank()
                 ? "（该技能未提供详细使用说明，请依据描述与常识执行）" : skill.getInstructions());
-        // 项目特有规则片段：技能本身是跨项目通用的流程，而「在这个项目里执行它还要注意什么」
-        // 属于项目知识，写在 .codecraft/rules.md 里、只在此处加载，不污染技能本身
-        appendProjectRules(sb, skill);
+        // 附件资源（渐进式披露 L3）：有才输出，没有就一个字都不加——空清单不该占 token
+        appendAssets(sb, skill);
         sb.append("\n\n【提示】按上述说明执行完毕后，请调用 skill action=report（skill_id=")
                 .append(skill.getId()).append(", success=true/false）反馈结果，以更新技能置信度。");
         return sb.toString();
     }
 
+    // ============================================================
+    // assets（L3：附件资源目录）
+    // ============================================================
+
     /**
-     * 把 {@code .codecraft/rules.md} 里与本技能相关的条目追加到加载结果。
-     * <p>失败一律静默：知识库不存在是常态，不该让技能加载因它报错。</p>
+     * 查看某技能的附件资源目录。
+     *
+     * <p><b>与 {@code load} 的分工</b>：{@code load} 只在确实有附件时才附带清单（省 token），
+     * 本操作则<b>总是</b>返回目录路径——哪怕一个附件都没有。两种真实需求都靠它：
+     * 用户想知道「这个技能的脚本该放哪儿」，以及确认「我刚放进去的文件有没有被识别」。</p>
      */
-    private void appendProjectRules(StringBuilder sb, Skill skill) {
-        try {
-            String rules = projectContextProvider.skillRuleHint(ProjectRootContext.get(),
-                    skill.getName(), skill.getId() == null ? 0L : skill.getId());
-            if (rules != null && !rules.isBlank()) {
-                sb.append("\n\n--- 本项目专属规则（来自 .codecraft/rules.md，与上面说明冲突时以本节为准） ---\n");
-                sb.append(rules);
-            }
-        } catch (RuntimeException e) {
-            log.debug("追加项目规则片段失败: skill={} - {}", skill.getName(), e.getMessage());
+    private String handleAssets(JsonNode args, Long userId) {
+        if (!args.has("skill_id") || args.path("skill_id").isNull()) {
+            return "【参数缺失】action=assets 需要 skill_id 参数。请先 action=list 查看技能列表，确认目标 ID。";
         }
+        if (userId == null) {
+            return "【会话上下文丢失】无法获取当前用户信息。请重试，若持续失败请联系管理员。";
+        }
+        long skillId = safeLong(args, "skill_id");
+
+        Skill skill;
+        try {
+            skill = skillService.getSkillById(skillId);
+        } catch (IllegalArgumentException e) {
+            return "【技能不存在】未找到 ID=" + skillId + " 的技能。请用 action=list 查看全部技能。";
+        }
+        if (skill.getUserId() != null && !skill.getUserId().equals(userId)) {
+            return "【权限拒绝】技能 ID=" + skillId + " 不属于当前用户，无法查看。";
+        }
+
+        SkillAssetService.AssetListing listing = skillAssetService.list(skillId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("【技能附件】").append(skill.getName()).append(" (ID:").append(skillId).append(")\n");
+        sb.append("技能目录：").append(displayPath(listing.dir())).append("\n");
+
+        if (listing.isEmpty()) {
+            sb.append("\n当前还没有附件。三个子目录各自装什么：\n");
+            sb.append("- scripts/    可执行脚本（Python / Bash）。用 command 直接跑，代码本身不进上下文，最省 token\n");
+            sb.append("- references/ 参考文档（API 说明、schema、长表格）。需要时用 file_explorer 读指定段落\n");
+            sb.append("- assets/     输出用素材（模板、图片、样板代码）。只被引用，不被读取\n");
+            sb.append("\n把文件放进对应目录即可生效，不需要额外注册或上传。");
+            return sb.toString();
+        }
+
+        appendAssetLines(sb, listing);
+        return sb.toString();
+    }
+
+    /**
+     * 把附件清单追加到 {@code load} 的输出。
+     *
+     * <p>只在确实有附件时追加——空清单一个字都不加，不给每一轮加载平白增加 token。
+     * 扫描失败也静默：附件是锦上添花，绝不能成为技能加载的新故障点。</p>
+     */
+    private void appendAssets(StringBuilder sb, Skill skill) {
+        try {
+            SkillAssetService.AssetListing listing = skillAssetService.list(skill.getId());
+            if (listing.isEmpty()) {
+                return;
+            }
+            sb.append("\n\n--- 附件资源（技能自带，按需取用）---\n");
+            sb.append("技能目录：").append(displayPath(listing.dir())).append("\n");
+            appendAssetLines(sb, listing);
+        } catch (RuntimeException e) {
+            log.debug("扫描技能附件失败（已跳过）: skillId={} - {}", skill.getId(), e.getMessage());
+        }
+    }
+
+    /**
+     * 附件逐行渲染（{@code load} 与 {@code assets} 共用一份文案，避免两处说法走样）。
+     *
+     * <p>每一行都刻意带上「怎么用」，而不是只列文件名——模型看到 {@code scripts/x.py}
+     * 并不知道该执行还是该读，给它一句可执行的命令比让它猜要可靠得多。
+     * 脚本路径用<b>绝对路径</b>：当前工作目录是项目根，而技能目录在用户数据区，
+     * 相对路径在这里一定解析不到。</p>
+     */
+    private void appendAssetLines(StringBuilder sb, SkillAssetService.AssetListing listing) {
+        sb.append("\n以下文件已随技能存放。**不要一次性全部读进上下文**，按需取用：\n");
+        for (SkillAssetService.Asset asset : listing.assets()) {
+            String absPath = displayPath(listing.dir().resolve(asset.relativePath()));
+            sb.append("- ").append(asset.relativePath())
+                    .append("（").append(SkillAssetService.humanSize(asset.sizeBytes())).append("）");
+            if ("scripts".equals(asset.category())) {
+                sb.append(" → 用 command 直接执行，例如：python \"").append(absPath).append("\"");
+            } else if ("references".equals(asset.category())) {
+                sb.append(" → 需要时用 file_explorer action=read 读取（").append(absPath).append("）");
+            } else {
+                sb.append(" → 输出用素材，按此路径引用：").append(absPath);
+            }
+            if (asset.oversized()) {
+                sb.append("（文件较大，整份读取会占用大量上下文）");
+            }
+            sb.append("\n");
+        }
+        if (listing.truncated()) {
+            sb.append("- …（每类最多列出 ").append(SkillAssetService.MAX_FILES_PER_CATEGORY)
+                    .append(" 个，其余请直接查看技能目录）\n");
+        }
+    }
+
+    /** 统一成正斜杠：提示词里给模型看的路径，Windows 反斜杠在 shell 命令里更容易出转义问题 */
+    private String displayPath(Path path) {
+        return path == null ? "" : path.toString().replace('\\', '/');
     }
 
     // ============================================================

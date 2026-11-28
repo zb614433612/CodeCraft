@@ -129,9 +129,13 @@ public class ContextFingerprint {
     /**
      * 是否为「动态运行时注入」块。
      *
-     * <p>这类消息（执行模式、项目知识库摘要）按设计<b>固定在消息列表末尾</b>，位置随消息数增长而后移、
-     * 内容也可能变化 —— 这是刻意的取舍（详见 {@code placeDynamicBlocksAtTail}）。
-     * 若把它们计入前缀比对，监控会每轮必报「断裂」，噪音会把真正的断裂点淹没。</p>
+     * <p><b>这是历史遗留兼容，不是现行设计。</b>这类块出自 v3.4.1 时期的做法：每轮请求前重排到
+     * 消息列表末尾、不落库，位置随消息数增长而后移。后来注入块统一改为<b>按轮落库、以数据库 id
+     * 顺序固定位置</b>（{@code placeDynamicBlocksAtTail} 已移除），新产生的注入块不再带这个标记。</p>
+     *
+     * <p>但<b>老会话的数据库里仍存着带标记的旧消息</b>，所以判定逻辑必须保留——否则那些会话的
+     * 前缀监控会一直误报。跳过它们的原因不变：旧块位置每轮后移、内容也可能变，计入前缀比对会让
+     * 监控每轮必报「断裂」，噪音把真正的断裂点淹没。</p>
      */
     private boolean isDynamicRuntimeBlock(Map<String, Object> msg) {
         if (msg == null || !"system".equals(String.valueOf(msg.get("role")))) {

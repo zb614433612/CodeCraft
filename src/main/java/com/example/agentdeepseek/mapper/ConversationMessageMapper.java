@@ -74,6 +74,26 @@ public interface ConversationMessageMapper {
                                      @Param("turnId") String turnId,
                                      @Param("messageType") String messageType);
 
+    /**
+     * 查询某会话中指定类型的<b>最新一条</b>消息。
+     *
+     * <p><b>用途</b>：判断「某类注入块上一次注入的内容是什么」，供按需注入的功能（如项目说明书）
+     * 与当前内容比对——内容一致且那条还在上下文里，本轮就不必重复注入。</p>
+     *
+     * <p>调用方还需配合压缩水位线判断它是否已被覆盖（{@code id <= watermark} 即不可见），
+     * 否则会出现「内容确实没变、但模型已经看不到了」却仍跳过注入的情况。</p>
+     *
+     * @param conversationId 会话 ID
+     * @param messageType    消息类型（见 {@code MessagePersister.TYPE_INJECT_*}）
+     * @return 最新一条消息；没有则返回 {@code null}
+     */
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+            + "FROM conversation_message WHERE conversation_id = #{conversationId} "
+            + "AND message_type = #{messageType} ORDER BY id DESC LIMIT 1")
+    @ResultMap("ConversationMessageResultMap")
+    ConversationMessage selectLatestByMessageType(@Param("conversationId") Long conversationId,
+                                                 @Param("messageType") String messageType);
+
     // countByConversationTypeAndContent 已移除：无 turnId 时改为每轮落库并记录告警。
 
     /**

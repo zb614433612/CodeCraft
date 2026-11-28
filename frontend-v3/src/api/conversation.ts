@@ -209,6 +209,13 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
   const result: any[] = []
   let currentAssistantMsg: any = null
   const pendingThinking: string[] = []
+  /**
+   * 项目说明书提示是否已渲染过。
+   * 后端每轮都会落库一条 inject_agents（保证模型每次都能看到最新约定），
+   * 但提示只需要在整个会话里出现一次——每轮都弹「已读取 AGENTS.md」会变成噪音，
+   * 用户反而会去设置里把它关掉，那就本末倒置了。
+   */
+  let agentsNoticeRendered = false
 
   const flushAssistantMsg = () => {
     if (!currentAssistantMsg) return
@@ -238,6 +245,32 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
   for (const msg of messages) {
     const role = msg.role.toLowerCase()
     const timestamp = new Date(msg.createdAt).getTime()
+
+    /*
+      项目说明书加载提示（inject_agents）：转成一行轻提示（role=notice）。
+
+      必须放在下面「inject_ 一律跳过」之前，否则用户永远看不到这个功能生效——
+      一个默默生效的功能，用户根本不知道它存在，等于没做。
+      只取内容首行（后端段落首行就是那句人话提示），不把整份说明书画到界面上。
+    */
+    if (msg.messageType === 'inject_agents') {
+      if (!agentsNoticeRendered) {
+        const noticeLine = (msg.content || '').split('\n')[0].trim()
+        if (noticeLine) {
+          flushAssistantMsg()
+          result.push({
+            id: msg.id.toString(),
+            role: 'notice',
+            content: noticeLine,
+            timestamp,
+            isStreaming: false,
+            tokenCount: 0
+          })
+          agentsNoticeRendered = true
+        }
+      }
+      continue
+    }
 
     // 上下文注入块（弯路预警/技能目录/执行模式/目录知识库/工具失败经验）只参与模型上下文，
     // 不渲染为聊天消息，也不打断助手消息聚合。

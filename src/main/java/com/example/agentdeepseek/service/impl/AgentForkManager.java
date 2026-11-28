@@ -9,6 +9,7 @@ import com.example.agentdeepseek.model.entity.Skill;
 import com.example.agentdeepseek.model.entity.SubAgentLog;
 import com.example.agentdeepseek.service.SkillService;
 import com.example.agentdeepseek.model.dto.PendingQuestion;
+import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.llm.LLMClientManager;
 import com.example.agentdeepseek.service.llm.LLMClient;
@@ -55,6 +56,8 @@ public class AgentForkManager {
     private final DeepSeekAnalyzer deepSeekAnalyzer;
     private final ToolLoopManager toolLoopManager;
     private final LLMClientManager llmClientManager;
+    /** 项目说明书（AGENTS.md / CLAUDE.md）注入：子 Agent 必须继承主 Agent 看到的项目约定 */
+    private final ProjectContextProvider projectContextProvider;
 
     /** 子Agent结果存储：agentId → CompletableFuture */
     private final ConcurrentHashMap<String, CompletableFuture<SubAgentResult>> agentFutures = new ConcurrentHashMap<>();
@@ -139,7 +142,8 @@ public class AgentForkManager {
             ConfigService configService,
             DeepSeekAnalyzer deepSeekAnalyzer,
             ToolLoopManager toolLoopManager,
-            LLMClientManager llmClientManager) {
+            LLMClientManager llmClientManager,
+            ProjectContextProvider projectContextProvider) {
         this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
@@ -152,6 +156,7 @@ public class AgentForkManager {
         this.deepSeekAnalyzer = deepSeekAnalyzer;
         this.toolLoopManager = toolLoopManager;
         this.llmClientManager = llmClientManager;
+        this.projectContextProvider = projectContextProvider;
     }
 
     // ================================================================
@@ -993,6 +998,14 @@ public class AgentForkManager {
         sb.append("当前项目根目录：").append(workDir).append("\n");
         sb.append("所有文件操作（file_explorer/file_writer 等）和命令执行（command）都基于此目录。\n");
         sb.append("使用相对路径时以此目录为基准，例如 \"src/main/java/App.java\" 表示 \"").append(workDir).append("/src/main/java/App.java\"。\n\n");
+
+        // 注入项目说明书（AGENTS.md / CLAUDE.md）：子 Agent 与主 Agent 在同一个项目里干活，
+        // 规矩当然一样。不继承会出现「主 Agent 用 pnpm、子 Agent 用 npm」这种自相矛盾的行为，
+        // 而这类冲突恰恰是最难排查的——两个 Agent 各说各话，报告都对，产物却互相打架。
+        String agentsSection = projectContextProvider.buildAgentsSection(workDir);
+        if (agentsSection != null && !agentsSection.isBlank()) {
+            sb.append(agentsSection).append("\n");
+        }
 
         // 注入技能（如果指定了skills）
         if (request.getSkills() != null && !request.getSkills().isEmpty()) {

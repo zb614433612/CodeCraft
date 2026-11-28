@@ -111,7 +111,20 @@
               @change="toggleStage(c)"
             />
             <span class="cc-git__badge" :class="badgeClass(c)" :title="c.label">{{ badgeText(c) }}</span>
-            <span class="cc-git__file" :title="c.file" @click="openDiff(c)">{{ baseName(c.file) }}</span>
+            <!--
+              文件类型徽章：与文件树用同一套 fileBadgeOf 映射，两处视觉一致。
+              放在状态徽章之后——M/A/U 是 Git 的核心信息，优先级高于文件类型。
+            -->
+            <span
+              v-if="fileBadgeOf(baseName(c.file))"
+              class="cc-ftree__badge cc-git__type"
+              :style="{ background: fileBadgeOf(baseName(c.file))!.color }"
+              aria-hidden="true"
+            >{{ fileBadgeOf(baseName(c.file))!.label }}</span>
+            <span class="cc-git__file" :title="c.file" @click="openDiff(c)">{{ baseName(c.file) }}<small
+              v-if="dirOf(c.file)"
+              class="cc-git__dir"
+            >{{ dirOf(c.file) }}</small></span>
             <button
               class="cc-git__act"
               title="撤销该文件的改动（不可恢复）"
@@ -125,22 +138,6 @@
           <div v-else-if="!filteredChanges.length" class="cc-git__state">
             没有匹配「{{ changeKeyword }}」的变更
           </div>
-        </div>
-
-        <!-- diff 预览：DiffViewer 负责渲染与逐块/逐行撤销，请求仍由本组件发（只有这里知道 projectRoot） -->
-        <div v-if="diffFile" class="cc-git__diff">
-          <div v-if="diffLoading" class="cc-git__state">读取 diff…</div>
-          <DiffViewer
-            v-else
-            :title="diffFile"
-            :unified="diffText"
-            :restorable="restorable"
-            :busy="restoreBusy"
-            :error="diffError"
-            @restore-hunk="onRestorePatch"
-            @restore-line="onRestorePatch"
-            @close="closeDiff"
-          />
         </div>
 
         <!-- 折叠区：储藏记录 / 分支 / 标签 -->
@@ -323,11 +320,15 @@ import {
   type GitStatusResult,
   type GitOperationResult
 } from '../api/git'
+import { fileBadgeOf } from '../utils/file-icon'
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
-import DiffViewer from './DiffViewer.vue'
+import { useWorkspaceStore } from '../store/workspace'
 
 const props = withDefaults(defineProps<{ root?: string }>(), { root: '' })
+
+/** 右侧工作区：变更文件的 diff 摊在独立标签里打开，与文件树「点文件」的行为保持一致 */
+const workspace = useWorkspaceStore()
 
 /* ---------------- 仓库状态 ---------------- */
 
@@ -423,6 +424,18 @@ function baseName(file: string): string {
   return parts[parts.length - 1] || file
 }
 
+/**
+ * 取父目录用于在文件名后显示。
+ *
+ * <p>变更列表只显示文件名时，`src/api/user.ts` 和 `src/model/user.ts`
+ * 会显示成两行一模一样的 `user.ts`，完全分不清改的是哪个。</p>
+ */
+function dirOf(file: string): string {
+  const parts = file.split(/[\\/]/)
+  // 只剩文件名本身（在仓库根目录）→ 不显示目录，避免出现「.」或空片段
+  return parts.length > 1 ? parts.slice(0, -1).join('/') : ''
+}
+
 function badgeClass(change: GitChange): string {
   if (change.status === 'staged') return 'is-staged'
   if (change.status === 'untracked') return 'is-untracked'
@@ -474,14 +487,19 @@ async function fetchDiff(file: string, staged: boolean): Promise<void> {
   }
 }
 
-async function openDiff(change: GitChange) {
+/**
+ * 打开某个变更文件的 diff。
+ *
+ * <p><b>为什么开成独立标签而不是内联展开</b>：内联会把变更列表顶下去，文件一长就得在
+ * 「列表」和「diff」之间来回滚；右侧工作区本就支持多标签与分屏，diff 摊在标签里
+ * 既能和文件内容并排看，也不会把 git 面板撑变形。</p>
+ *
+ * <p>撤销能力没有丢：{@link WorkspaceDiffView} 已经把逐块 / 逐行撤销接上了，
+ * 与原先内联时调的是同一个后端接口。</p>
+ */
+function openDiff(change: GitChange) {
   if (!props.root) return
-  if (diffFile.value === change.file) {
-    closeDiff()
-    return
-  }
-  diffFile.value = change.file
-  await fetchDiff(change.file, change.status === 'staged')
+  workspace.openTab('diff', { path: change.file, staged: change.status === 'staged' })
 }
 
 /**

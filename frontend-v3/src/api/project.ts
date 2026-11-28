@@ -104,6 +104,42 @@ export async function writeProjectFile(path: string, content: string): Promise<A
   })
 }
 
+// ===== 文件 / 目录写操作（复制、移动、删除、重命名、新建目录） =====
+
+/** 后端支持的动作，与 ProjectFsController 的端点一一对应 */
+export type FsAction = 'copy' | 'move' | 'delete' | 'rename' | 'mkdir' | 'touch' | 'restore'
+
+export interface FsPayload {
+  /** 工作目录（安全边界）：所有路径必须落在它之内，后端会校验 */
+  root: string
+  /** 源路径（copy / move / delete / rename） */
+  source?: string
+  /** 目标目录（copy / move / mkdir 的父目录） */
+  targetDir?: string
+  /** 新名字（rename / mkdir） */
+  newName?: string
+  /** 目标已存在时是否覆盖（仅 copy） */
+  overwrite?: boolean
+  /** 回收站条目 id（仅 restore）：由 delete 的返回值给出 */
+  trashId?: string
+}
+
+/**
+ * 调用文件系统写操作。
+ *
+ * <p>后端对每个路径做 {@code normalize + 前缀校验}，越界（如 {@code ../../etc}）直接拒绝；
+ * 同时拒绝删除 / 移动工作目录本身。前端不需要自己再算一遍边界。</p>
+ */
+export async function fsOperation(
+  action: FsAction,
+  payload: FsPayload
+): Promise<ApiResponse<Record<string, string> | null>> {
+  return request<Record<string, string> | null>(`/project/fs/${action}`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  })
+}
+
 // ===== 编译/运行/停止 =====
 
 export interface BuildResult {

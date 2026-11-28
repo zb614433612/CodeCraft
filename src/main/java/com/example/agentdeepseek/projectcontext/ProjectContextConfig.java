@@ -4,123 +4,100 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.List;
+
 /**
- * 项目知识库（.codecraft/）配置。
+ * 项目上下文注入配置（{@code codecraft.project-context.*}）。
  *
- * <p>建库方式（两条通道并存）：</p>
+ * <h3>v4 变更：任务台账取代代码地图</h3>
+ * <p>原先这里配置的是「目录知识库」（按目录索引符号的代码地图）。实测下来它的收益
+ * 无法覆盖成本：33 个模块的索引每轮注入约 1100 token，而模型用 {@code tree} 自己看
+ * 一次只需约 800 token、且不会过期。更要紧的是——<b>代码地图能提供的信息，模型自己查得到</b>。</p>
+ *
+ * <p>现在注入的是<b>任务台账</b>：记录「这件事做到哪一步了」。这类信息模型查不到，只能靠文件承载，
+ * 因此每轮注入是有回报的。详见 {@link TaskLedgerService}。</p>
+ *
+ * <h3>两个注入源</h3>
  * <ol>
- *   <li><b>模型显式调用</b> {@code project_map action=bootstrap}（沿用既有约定）；</li>
- *   <li><b>任务结束自动维护</b>（v3.1 新增）：本轮对话出现写类工具（file_writer / execute_sql）时，
- *       工具循环结束后异步执行一次增量 bootstrap——目录不存在则自动创建，已存在则只更新变化的模块
- *       （幂等：无变化零写入，保留 annotate 手工区）。由 {@code autoMaintain} 开关控制，默认开启。</li>
+ *   <li><b>项目说明书</b>（{@code AGENTS.md} / {@code CLAUDE.md}）：人写的通用约定；</li>
+ *   <li><b>任务台账</b>（{@code .codecraft/tasks/}）：进行中任务的状态与最近进展。</li>
  * </ol>
- *
- * <p>对应 application.yml 的 {@code codecraft.project-context.*} 配置块。</p>
  */
 @Data
 @Configuration
 @ConfigurationProperties(prefix = "codecraft.project-context")
 public class ProjectContextConfig {
 
-    /** 总开关：false 时工具仍可查询，但不会做任何注入（请求体与未启用前逐字节一致） */
+    /** 总开关：false 时不做任何注入（请求体与未启用前逐字节一致） */
     private boolean enabled = true;
 
-    /**
-     * 任务结束后是否自动维护知识库（v3.1）。
-     * <p>触发条件：本轮对话出现过写类工具（file_writer / execute_sql）。执行方式：异步增量 bootstrap，
-     * 不阻塞对话响应；失败只记日志。false 时回退到「仅模型显式调用 bootstrap 才落盘」的旧行为。</p>
-     */
-    private boolean autoMaintain = true;
-
-    /** 是否把 INDEX.md 摘要注入到每轮请求的系统消息中（≤ budgetBootstrap 字符） */
-    private boolean injectBootstrap = true;
-
-    /** 是否在写类工具成功后追加上下文提示（写哪个模块、这个模块负责什么） */
-    private boolean injectFileHint = true;
+    // ==================== 项目说明书 ====================
 
     /**
-     * 是否在 {@code skill action=load} 结果末尾追加「项目规则片段」。
+     * 是否读取并注入「项目说明书」（{@code AGENTS.md} / {@code CLAUDE.md}）。
      *
-     * <p>只匹配 key 前缀为 {@code skill.<技能 slug>.} / {@code skill.<技能 ID>.} /
-     * {@code skill.all.} 的规则条目——即「这个技能在本项目里该怎么用」。
-     * 不注入全部规则：规则是全局知识，全量塞进一次技能加载既浪费 token 又冲淡重点。</p>
+     * <p>这是行业标准格式：AGENTS.md 由 Linux 基金会 AAIF 托管，Cursor / Codex / Copilot /
+     * Gemini CLI / Claude Code 均已支持。读进来后，用户不必每次开新会话都重复交代
+     * 「用 pnpm 不用 npm」「改完跑哪个测试」「别碰 migrations 目录」。</p>
      */
-    private boolean injectSkillRules = true;
-
-    /** 技能规则片段预算（字符数）；超预算时按规则文件中的先后顺序截断 */
-    private int budgetSkillRule = 800;
-
-    /** 常驻注入预算（字符数，约 650 token）；模块职责优先占用，代表符号只保留 1~2 个 */
-    private int budgetBootstrap = 1100;
+    private boolean injectAgentsDoc = true;
 
     /**
-     * 文档模式下的注入预算（字符数）。
-     * <p>工作目录可能一个代码文件都没有（例如桌面上的「V2.0需求文档」），
-     * 这时索引就是「文件清单 + 每个文件的标题」，信息密度比模块表低但条目多，
-     * 所以单独给一档预算（约 900 token）。</p>
+     * 项目说明书文件名清单，<b>按优先级排列，靠前的优先</b>。
+     *
+     * <p>默认 {@code AGENTS.md} 优先于 {@code CLAUDE.md}：前者是跨工具行业标准（6 万+ 仓库采用），
+     * 后者是单一厂商格式；两个文件同时存在的用户通常正处在迁移中，跟着标准走。</p>
      */
-    private int budgetDocList = 1500;
+    private List<String> agentsDocFiles = List.of("AGENTS.md", "CLAUDE.md");
 
     /**
-     * 文档模式判定阈值：代码文件数 × 本值 &lt; 总文件数 时判定为「纯文档目录」。
-     * <p>10 表示代码占比低于 10% 就走文档模式。CodeCraft 自身是 84%，
-     * 纯 md 目录是 0%，都能正确落位。</p>
+     * 项目说明书<b>全文</b>注入上限（字符数，约 1300 token）。
+     *
+     * <p>超过此长度时不直接截断（截断会切在半句话上，规则读一半比不读更危险），
+     * 而是降级为「章节标题清单」——模型先知道有哪些章节，需要细节再自己读文件。</p>
      */
-    private int docModeCodeRatio = 10;
+    private int budgetAgentsDoc = 4000;
 
-    /** 单个文件上下文提示预算（字符数） */
-    private int budgetFileHint = 120;
+    /**
+     * 超过 {@link #budgetAgentsDoc} 时的处理方式。
+     *
+     * <p>{@code true}（默认）= 降级为章节标题清单；{@code false} = 整份跳过并说明原因。
+     * 默认降级的理由：标题清单仍能让模型知道「这个项目有构建/测试/禁区这些约定」。</p>
+     */
+    private boolean agentsDocOutlineFallback = true;
 
-    /** 扫描文件数上限（超出后截断，避免超大仓库拖慢） */
-    private int maxFiles = 5000;
-
-    /** 单文件大小上限（字节，超出跳过，避免扫压缩产物/大 JSON） */
+    /**
+     * 项目说明书单文件大小上限（字节）。
+     *
+     * <p>512KB 以上的「说明书」通常不是写得细，而是误放了别的文件（整个 README、
+     * 一份长文档重命名过来等）。读进来只会把预算撑爆，不如直接跳过并在提示里说明。</p>
+     */
     private long maxFileSize = 512L * 1024;
 
-    /**
-     * 模块数软上限。这里刻意设得宽（60）而不追求「合并到 24 个」——
-     * 强制把最小的模块并进父目录会造出 {@code example(1)}、{@code main(4)} 这种碎片，
-     * 反而让结构更难读。展示数量由注入预算自然控制，INDEX.md 里全列出来没有坏处。
-     */
-    private int maxModules = 60;
+    // ==================== 任务台账 ====================
 
     /**
-     * 模块划分阈值：某目录下文件数 ≤ max(moduleMinFiles, 总文件数 × 本值) 时不再下钻，收为一个模块。
-     * 0.04 是实测调出来的：0.15 时 1030 个文件的项目里前端 99 个文件被并成一个大模块，
-     * components / views / api 的区分全丢了；0.06 时仍会漏掉一级。
+     * 是否把任务台账摘要注入到每轮请求里。
+     *
+     * <p>与代码地图不同，这个开关默认开是有依据的：摘要只列<b>进行中</b>的任务域
+     * （通常 1~3 个），预算 500 字符——远小于原先 1100 的模块表，
+     * 而且给的是「模型查不到」的信息。</p>
      */
-    private double moduleFileRatio = 0.04;
-
-    /** 模块划分的文件数下限（小项目不细分；10 个文件以下单独成模块基本没有信息量） */
-    private int moduleMinFiles = 10;
-
-    /** 单文件扫描的最大行数（只看前 N 行，大文件不深扫） */
-    private int maxScanLinesPerFile = 2000;
-
-    /** 单次 read 返回的最大字符数 */
-    private int budgetRead = 6000;
+    private boolean injectTaskLedger = true;
 
     /**
-     * rules.md 活跃条目上限（超出提示归档）。
-     * 60 条是经验值：中等项目「模块间联动 + 构建/禁区约定」通常 20~40 条，留一倍余量。
+     * 任务台账摘要预算（字符数，约 300 token）。
+     *
+     * <p>500 能覆盖 3~4 个任务域（每域两行：进度 + 最近一条进展），
+     * 再多就说明同时开的任务过多，该先收口而不是继续加预算。</p>
      */
-    private int maxRules = 60;
+    private int budgetTaskLedger = 500;
 
     /**
-     * 单条规则最大字符数。
-     * 400 字符（约 200 汉字）足够写清一条联动约束，例如
-     * 「改前端 settings.ts 的 uiDensity 必须同步 AppearanceView 与 AppShell 的 IPC 调用」。
-     * 早期试过 140，联动类规则全被截断，语义丢失严重。
+     * 已完成任务域的保留天数；超过后整目录移到 {@code tasks/_archive/}。
+     *
+     * <p>30 天是「还能想起来回看」的窗口；再久的任务记录留着也没人会翻，
+     * 反而让 {@code tasks/} 目录越来越长。</p>
      */
-    private int maxRuleLength = 400;
-
-    /** 模块职责描述（annotate）最大字符数：允许写多行联动说明，INDEX 只取首行 */
-    private int maxNoteLength = 600;
-
-    /**
-     * 建库软闸门：项目可扫描文件数低于此值时，bootstrap 拒绝建库（除非 force=true）。
-     * 8 而不是 20：纯文档仓库、需求库、单模块运维脚本集往往只有十来个文件，
-     * 门槛太高会让「非代码项目」用不了这个功能。
-     */
-    private int bootstrapMinFiles = 8;
+    private int taskArchiveDays = 30;
 }

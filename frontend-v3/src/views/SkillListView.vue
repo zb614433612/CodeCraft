@@ -27,6 +27,9 @@
           <p class="cc-page-head__sub">管理编码助手的技能库：触发词、指令与工具组合</p>
         </div>
         <div class="cc-page-head__actions">
+          <button class="cc-btn" @click="$emit('import')">
+            <svg class="cc-i cc-i--sm"><use href="#i-cloud-down" /></svg>导入
+          </button>
           <button class="cc-btn cc-btn--primary" @click="openCreate">
             <svg class="cc-i cc-i--sm"><use href="#i-plus" /></svg>新建技能
           </button>
@@ -98,6 +101,8 @@
           :skill="skill"
           @edit="openEdit"
           @delete="$emit('delete', $event.id)"
+          @assets="openAssets"
+          @export="$emit('export', $event)"
         />
       </div>
 
@@ -127,6 +132,10 @@
       :tool-groups="toolGroups"
       @save="$emit('save', { ...$event, id: editingSkill?.id })"
     />
+
+    <!-- 附件资源抽屉：显示技能目录与 scripts/references/assets 下的文件 -->
+    <div v-if="assetsOpen" class="cc-mask is-open" @click="assetsOpen = false" />
+    <SkillAssetsDrawer v-model:open="assetsOpen" :skill="assetsSkill" />
   </div>
 </template>
 
@@ -134,6 +143,7 @@
 import { computed, ref, onMounted } from 'vue'
 import SkillRow, { type SkillItem } from '../components/SkillRow.vue'
 import SkillEditDrawer from '../components/SkillEditDrawer.vue'
+import SkillAssetsDrawer from '../components/SkillAssetsDrawer.vue'
 
 type FilterValue = 'all' | 'active' | 'hidden'
 
@@ -166,6 +176,10 @@ const props = withDefaults(
 defineEmits<{
   (e: 'save', payload: Record<string, unknown>): void
   (e: 'delete', id: number | string): void
+  /** 导出为标准 SKILL.md 目录（流程集中在 App.vue：它持有 userId 与全局弹窗） */
+  (e: 'export', skill: SkillItem): void
+  /** 从标准 SKILL.md 目录导入技能（同上，流程在 App.vue） */
+  (e: 'import'): void
 }>()
 
 /* ---------------- 统计 ---------------- */
@@ -236,6 +250,20 @@ function openCreate() {
 function openEdit(skill: SkillItem) {
   editingSkill.value = skill as (SkillItem & { instructions?: string; tools?: string[] })
   drawerOpen.value = true
+}
+
+/* ---------------- 附件抽屉 ---------------- */
+/*
+  与编辑抽屉分开：附件面板只在技能已保存（有 id）时有意义——
+  新建流程里还没有 ID，后端也就没有对应的技能目录可查。
+*/
+const assetsOpen = ref(false)
+const assetsSkill = ref<{ id: number | string; name: string } | null>(null)
+
+function openAssets(skill: SkillItem) {
+  if (!skill.id) return
+  assetsSkill.value = { id: skill.id, name: skill.name }
+  assetsOpen.value = true
 }
 
 /**

@@ -1,6 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.util.ProjectRootContext;
 import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -8,6 +10,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+
+import java.nio.file.Path;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -50,8 +54,18 @@ public class TaskManagerTool implements Tool {
     /** 会话超时时间（毫秒）：30分钟 */
     private static final long SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
-    public TaskManagerTool(ObjectMapper objectMapper) {
+    /**
+     * 任务台账：把任务状态额外落到 {@code .codecraft/tasks/}。
+     *
+     * <p><b>为什么 DB 里有一份还要再落文件</b>：内存里的 {@code taskMap} 只活在当前会话，
+     * 上下文一压缩或换会话，模型就再也想不起来「做到第几步」——而这恰恰是长任务最容易断的地方。
+     * 文件是唯一能跨会话被读到的载体。</p>
+     */
+    private final TaskLedgerService taskLedgerService;
+
+    public TaskManagerTool(ObjectMapper objectMapper, TaskLedgerService taskLedgerService) {
         this.objectMapper = objectMapper;
+        this.taskLedgerService = taskLedgerService;
     }
 
     @Override
@@ -64,8 +78,11 @@ public class TaskManagerTool implements Tool {
         return "管理任务的生命周期，将拆解后的子任务登记、追踪、标记完成。每次 create 都是一个全新的任务清单，编号必须从 T1 开始连续递增，禁止延续历史清单的编号。\n"
                 + "【适用场景】任何需要多步骤完成的复杂任务，如「实现用户注册功能」需拆解为建表、写API、写前端等子任务\n"
                 + "【使用方式】① 先用 action=create 批量登记任务（task_id 格式 T1/T2/T3...），② 每完成一项调用 action=batch_complete 标记（推荐批量，减少调用次数），③ 执行失败需重试时用 action=batch_reopen 重新打开，④ 汇总输出前必须调用 action=list 确认全部完成\n"
-                + "【区别】batch_complete 比 complete 更高效，一次可标记多个任务；batch_reopen 用于将已完成的任务回退到待处理\n"
-                + "【字段说明】priority（HIGH/MEDIUM/LOW）控制任务优先级，depends_on 指定前置依赖任务，group 指定任务所属分组（同组可并行）";
+                + "【任务台账】create / complete 会把任务状态自动落到工作目录的 .codecraft/tasks/<域>/ 下"
+                + "（task_plan=阶段清单、progress=进度日志、findings=发现与错误），跨会话保留，无需你手工维护。"
+                + "换会话后想接着做，用 action=ledger 读台账；有值得记下的结论或坑，用 action=note 写进 findings\n"
+                + "【list 与 ledger 的区别】list 读本会话内存里的清单（换会话即空）；ledger 读磁盘台账（跨会话，含阶段/进度/发现）\n"
+                + "【字段说明】priority（HIGH/MEDIUM/LOW）控制任务优先级，depends_on 指定前置依赖任务，group 指定任务所属分组（同组可并行），domain 指定任务域（不传则按当前会话自动派生）";
     }
 
     @Override
@@ -78,15 +95,51 @@ public class TaskManagerTool implements Tool {
         // action
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
-        action.put("description", "【必填】操作类型。用法：create=首次登记任务列表，batch_complete=完成任务后批量标记（推荐），batch_reopen=执行失败需重试时回退任务，list=汇总前确认进度");
+        action.put("description", "【必填】操作类型。用法：create=首次登记任务列表，batch_complete=完成任务后批量标记（推荐），batch_reopen=执行失败需重试时回退任务，list=汇总前确认进度，ledger=读任务台账全文（跨会话恢复），note=往台账记一条发现或错误");
         ArrayNode enumValues = objectMapper.createArrayNode();
         enumValues.add("create");
         enumValues.add("complete");
         enumValues.add("batch_complete");
         enumValues.add("batch_reopen");
         enumValues.add("list");
+        enumValues.add("ledger");
+        enumValues.add("note");
         action.set("enum", enumValues);
         properties.set("action", action);
+
+        // domain（可选）：任务域标识，不传按会话派生
+        ObjectNode domainField = objectMapper.createObjectNode();
+        domainField.put("type", "string");
+        domainField.put("description", "【可选】任务域标识——一个「抽屉」，装围绕同一件事的所有工作。不传则按当前会话自动派生。"
+                + "同一会话里做两件不相关的事时，传两个不同的 domain 分开记录。小写英文与连字符，如 skill-import-export");
+        properties.set("domain", domainField);
+
+        // text（note 时必填）
+        ObjectNode textField = objectMapper.createObjectNode();
+        textField.put("type", "string");
+        textField.put("description", "【note 时必填】要记入台账的内容（一条发现，或一条错误现象）");
+        properties.set("text", textField);
+
+        // kind（note 时可选）
+        ObjectNode kindField = objectMapper.createObjectNode();
+        kindField.put("type", "string");
+        kindField.put("description", "【note 时可选】记录类型：finding=发现（默认），error=错误");
+        ArrayNode kindEnum = objectMapper.createArrayNode();
+        kindEnum.add("finding");
+        kindEnum.add("error");
+        kindField.set("enum", kindEnum);
+        properties.set("kind", kindField);
+
+        // attempt / solved（kind=error 时可选）
+        ObjectNode attemptField = objectMapper.createObjectNode();
+        attemptField.put("type", "string");
+        attemptField.put("description", "【kind=error 时可选】已经尝试过的解法");
+        properties.set("attempt", attemptField);
+
+        ObjectNode solvedField = objectMapper.createObjectNode();
+        solvedField.put("type", "boolean");
+        solvedField.put("description", "【kind=error 时可选】是否已解决（默认 false）");
+        properties.set("solved", solvedField);
 
         // tasks (for create)
         ObjectNode tasks = objectMapper.createObjectNode();
@@ -186,9 +239,77 @@ public class TaskManagerTool implements Tool {
                 return handleComplete(sessionId, arguments, lock, true);
             case "list":
                 return handleList(sessionId, lock);
+            case "ledger":
+                return handleLedger(sessionId, arguments);
+            case "note":
+                return handleNote(sessionId, arguments);
             default:
-                return buildError("【不支持的操作】action 值 '" + action + "' 无效。支持的操作：create / batch_complete / batch_reopen / list。完整流程：先 create 登记任务，执行后用 batch_complete 标记完成，最后 list 确认");
+                return buildError("【不支持的操作】action 值 '" + action + "' 无效。支持的操作：create / batch_complete / batch_reopen / list / ledger / note。完整流程：先 create 登记任务，执行后用 batch_complete 标记完成，最后 list 确认");
         }
+    }
+
+    // ==================== handleLedger / handleNote（任务台账） ====================
+
+    /**
+     * 读任务台账全文（跨会话恢复用）。
+     *
+     * <p>与 {@code list} 的区别：{@code list} 读内存里的当前清单，换个会话就没了；
+     * {@code ledger} 读磁盘文件，能拿到上个会话留下的阶段、进度、发现——
+     * 这正是「关了应用第二天接着干」时唯一能接上的东西。</p>
+     */
+    private String handleLedger(Long sessionId, JsonNode arguments) {
+        Path root = taskLedgerService.rootOf(ProjectRootContext.get());
+        if (root == null) {
+            return buildError("【无法读取】当前没有有效的工作目录");
+        }
+        String domain = taskLedgerService.resolveDomain(
+                root, arguments.path("domain").asText(null), sessionId);
+        String content = taskLedgerService.readDomain(root, domain);
+        if (content == null) {
+            // 没有台账不算错误：说明这个会话还没建过清单，可能是个简单任务
+            return "任务域「" + domain + "」还没有台账记录。\n"
+                    + "复杂任务（预计 5+ 次工具调用）请先用 action=create 登记清单，"
+                    + "台账会自动建在 .codecraft/tasks/" + domain + "/ 下。\n"
+                    + "已有其他域时可用 action=list 查看当前清单，或直接指定 domain 读取。";
+        }
+        return "📒 任务台账「" + domain + "」：\n" + content;
+    }
+
+    /**
+     * 往台账补一条发现或错误（模型主动调用）。
+     *
+     * <p>为什么自动捕获之外还要手动入口：自动只能覆盖「工具失败」，
+     * 而架构级的结论（「这两处共用同一份缓存，改一处必须同步另一处」）只有模型自己知道，
+     * 不写下来下次会话就重新踩一遍。</p>
+     */
+    private String handleNote(Long sessionId, JsonNode arguments) {
+        String text = arguments.path("text").asText("");
+        if (text.isBlank()) {
+            return buildError("【缺少参数】note 操作需要 text。示例：{\"action\": \"note\", \"text\": \"UserService 与 AuthService 共用同一份缓存\"}");
+        }
+        Path root = taskLedgerService.rootOf(ProjectRootContext.get());
+        if (root == null) {
+            return buildError("【无法写入】当前没有有效的工作目录");
+        }
+        String domain = taskLedgerService.resolveDomain(
+                root, arguments.path("domain").asText(null), sessionId);
+
+        // 域不存在时自动建一个：note 往往是「任务开始前先记下已知信息」，此时清单可能还没建
+        if (!java.nio.file.Files.isDirectory(taskLedgerService.domainDir(root, domain))) {
+            // 首个待办传 null：note 只是想要个放发现的地方，不该顺手造一条
+            // `- [ ] conv-123` 的假任务（那会让该域永远「进行中」，每轮白占预算）
+            taskLedgerService.ensureDomain(root, domain, null, sessionId);
+        }
+
+        String kind = arguments.path("kind").asText("finding");
+        if ("error".equalsIgnoreCase(kind)) {
+            String attempt = arguments.path("attempt").asText("（未记录）");
+            boolean solved = arguments.path("solved").asBoolean(false);
+            taskLedgerService.appendError(root, domain, text, attempt, solved);
+        } else {
+            taskLedgerService.appendFinding(root, domain, text);
+        }
+        return "✅ 已记入任务台账「" + domain + "」：\n- " + text;
     }
 
     // ==================== handleCreate ====================
@@ -291,10 +412,71 @@ public class TaskManagerTool implements Tool {
         if (tasks.stream().anyMatch(t -> !t.dependsOn.isEmpty())) {
             sb.append("\n注意：部分任务有依赖关系，请确保依赖任务完成后再开始。");
         }
+        // 任务台账：把清单同步落一份到 .codecraft/tasks/<domain>/
+        // 只在建清单时建域；后续 complete 只往里追加，域不存在时不凭空创建
+        writeLedgerOnCreate(sessionId, arguments, tasks);
+
         // 附加结构化 JSON
         sb.append("\n\n---TASK_JSON---\n");
         sb.append(toTaskListJson(tasks));
         return sb.toString();
+    }
+
+    /**
+     * 建任务清单时同步创建台账域并登记待办。
+     *
+     * <p>失败只记日志：台账是记忆增强，写不进去也不能让 create 失败——
+     * 否则「日志目录权限不对」会把整个任务管理拖死。</p>
+     */
+    private void writeLedgerOnCreate(Long sessionId, JsonNode arguments, List<TaskItem> tasks) {
+        try {
+            Path root = taskLedgerService.rootOf(ProjectRootContext.get());
+            if (root == null) {
+                return;
+            }
+            // 域：默认按会话派生，模型显式传 domain 时用它（一个会话里做两件不相关的事时分开）
+            String domain = taskLedgerService.resolveDomain(
+                    root, arguments.path("domain").asText(null), sessionId);
+            // 跨重启后内存清单已空，磁盘上可能还压着上次未完成的清单：
+            // 先归档它，否则新任务会追加到旧清单下面，两份混成一份、进度彻底失真
+            taskLedgerService.archiveExistingPlan(root, domain);
+            // 域标题取第一项任务名——清单通常是围绕一件事拆出来的
+            String title = tasks.isEmpty() ? domain : tasks.get(0).description;
+            taskLedgerService.ensureDomain(root, domain, title, sessionId);
+            // 逐条写入阶段清单：ensureDomain 只放第一条，其余必须在这里补齐，
+            // 否则 complete 时找不到目标项，勾选会静默失败（清单永远停在 0/1）
+            for (TaskItem task : tasks) {
+                taskLedgerService.addPlanItem(root, domain, task.description);
+                taskLedgerService.appendProgress(root, domain,
+                        "登记：" + task.id + " " + task.description);
+            }
+        } catch (RuntimeException e) {
+            log.debug("同步任务台账失败（已忽略）: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 标记完成时同步台账：勾选阶段清单 + 追加一条进度。
+     *
+     * <p>只对「完成」生效，reopen 不写——重新打开不是进展，写进去会把日志搞乱。</p>
+     */
+    private void writeLedgerOnComplete(Long sessionId, TaskItem task) {
+        try {
+            Path root = taskLedgerService.rootOf(ProjectRootContext.get());
+            if (root == null) {
+                return;
+            }
+            String domain = taskLedgerService.resolveDomain(root, null, sessionId);
+            boolean marked = taskLedgerService.completePlanItem(root, domain, task.description);
+            if (!marked) {
+                // 清单里找不到（描述被改过，或台账是后来补建的）→ 补一条已完成项，
+                // 保证 plan 反映真实进度；否则该任务永远挂在未完成，域也不会归档
+                taskLedgerService.addCompletedItem(root, domain, task.description);
+            }
+            taskLedgerService.appendProgress(root, domain, "完成：" + task.id + " " + task.description);
+        } catch (RuntimeException e) {
+            log.debug("同步任务台账失败（已忽略）: {}", e.getMessage());
+        }
     }
 
     // ==================== handleComplete (单个) ====================
@@ -322,6 +504,10 @@ public class TaskManagerTool implements Tool {
                     lastAccessTime.put(sessionId, System.currentTimeMillis());
                     log.info("会话 {} 任务 {} {}", sessionId, taskId, isReopen ? "重新打开" : "标记完成");
 
+                    // 台账：完成时勾选阶段 + 记一条进度（reopen 不算进展，不写）
+                    if (!isReopen) {
+                        writeLedgerOnComplete(sessionId, task);
+                    }
                     String icon = isReopen ? "🔄" : "✅";
                     String actionText = isReopen ? "已重新打开" : "已完成";
                     return buildResult(icon + " 任务 " + taskId + " " + actionText + "！\n" + getProgressSummary(tasks), tasks);
@@ -378,6 +564,16 @@ public class TaskManagerTool implements Tool {
 
             lastAccessTime.put(sessionId, System.currentTimeMillis());
             log.info("会话 {} 批量完成任务: {}", sessionId, completed);
+
+            // 台账：批量完成时逐条勾选 + 记进度（复用单条的逻辑，保证两条路径写出的内容一致）
+            for (String id : completed) {
+                for (TaskItem task : tasks) {
+                    if (task.id.equals(id)) {
+                        writeLedgerOnComplete(sessionId, task);
+                        break;
+                    }
+                }
+            }
 
             StringBuilder sb = new StringBuilder();
             if (!completed.isEmpty()) {
@@ -466,7 +662,11 @@ public class TaskManagerTool implements Tool {
         try {
             List<TaskItem> tasks = getTasksOrNull(sessionId);
             if (tasks == null) {
-                return buildResult("当前会话没有任务记录");
+                // 内存里的清单只活在本会话；换会话后模型会以为「什么都没做过」。
+                // 这里主动指路到磁盘台账，否则它永远不会想到去读历史任务。
+                return buildResult("当前会话没有任务记录。\n"
+                        + "若需要接着之前的任务继续做，可用 action=ledger 读取本工作目录的任务台账"
+                        + "（.codecraft/tasks/ 下，跨会话保留）。");
             }
 
             lastAccessTime.put(sessionId, System.currentTimeMillis());

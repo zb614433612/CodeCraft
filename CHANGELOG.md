@@ -5,6 +5,92 @@
 
 ---
 
+## [4.0.0] - 2026-11-28
+
+> **编辑器内核换代 + AI 代码补全**：代码编辑器从自研伪富文本（`pre` + 透明 `textarea` 叠加）
+> 换成 **CodeMirror 6**，文件树与 Git 面板补上文件类型识别与层级引导线；
+> 新增 **FIM（Fill-In-the-Middle）灰字补全**，光标处直接预测你接下来要打的代码，
+> `Tab` 接受、`Esc` 取消。补全复用聊天已配置的 DeepSeek 密钥，无需额外配置。
+
+### ✨ 代码编辑器换成 CodeMirror 6
+
+- **为什么换**：原实现是 `pre` 高亮层 + 透明 `textarea` 输入层，约 800 行代码，
+  每加一项编辑器基本功（行号、当前行高亮、查找、滚动同步）都要自己实现；
+  且下一步的灰字补全需要**像素级光标测量**（镜像 span 测宽度），
+  要处理 tab / 全角 / 折行 / 滚动四种边界，是最容易出 bug 的部分；
+- **关键取舍**：没有选 Monaco。项目用 Vite 8，Monaco 依赖 worker + 构建插件，
+  那类插件普遍滞后于 mainline Vite；CM6 是纯 ESM，Vite 原生支持，零构建配置；
+- `CodeEditor.vue` 重写，**净减 153 行**，同时白得语法高亮、括号匹配、
+  自动缩进、撤销栈、查找面板、选区绘制；
+- **接缝零改动**：`modelValue` / `original` / `save` / `close` 全部保持原样，
+  `ProjectFileTree`（抽屉内嵌）和 `WorkspaceFileView`（标签页）一行未改；
+- **主题走 CSS 变量**：`.cm-activeLine` → `var(--card-2)`、选区 → `var(--accent-lt)`，
+  深浅色自动跟随，不维护两套配色；
+- **首屏体积减半**：`CodeEditor` 改为 `defineAsyncComponent` 异步引入，
+  CM6 全家桶（660 kB）单独成 chunk，**主 chunk gzip 331.55 → 188.22 kB（-43.6%）**。
+
+### ✨ FIM 灰字补全（新增）
+
+- 新增 `FimService` + `POST /api/code/complete`，走 DeepSeek 的 `/beta/completions`
+  独立端点（不是 `chat/completions`——FIM 传的是 `prompt` + `suffix`，模型只填中间那段）；
+- **凭据复用聊天配置**：`api_key` / `base_url` / `model` 全部从 `llm_provider` 表读取，
+  不新增任何 yml 配置项，也不会出现「聊天能通、补全 401」的双份密钥错位；
+- `base_url` 自动归一化：`https://api.deepseek.com` / `.../v1` /
+  `.../v1/chat/completions` 统一改写为 `.../beta`（12 个用例覆盖，含幂等与网关路径保护）；
+- **灰字用 `Decoration.widget`**：挂在文档位置上，位置由 CM6 自己算，不做任何像素测量；
+- 三个易错点已处理：`ghostKeymap` 必须排在 `indentWithTab` 之前（否则 `Tab` 被缩进吃掉）；
+  文档或选区一变灰字立即失效；过期响应按序号丢弃；
+- 前端防抖 350ms + 后端 30 秒 Provider 缓存 + 结果 LRU，
+  未配置时收到一次「没配好」就本会话停手，不会每敲一个字发一次注定失败的请求。
+
+### ✨ 文件树与 Git 面板可读性
+
+- **文件类型徽章**：新增 `file-icon.ts`，约 60 个扩展名 + 12 个特殊文件名映射成
+  彩色缩写块（`TS` 蓝、`VUE` 绿、`JSON` 灰），替换原来「所有文件同一个灰图标」；
+  不引 `@iconify-json/*`（全量 JSON 约 3 MB，无法 tree-shake），
+  改为 18×16 固定宽度色块，文件名起始位置完全对齐；
+- **缩进引导线**：每层一条 1px 竖线，条数 = 层级。
+  实现上让模板把 `level` 写成 CSS 变量 `--depth`，再用
+  `width: calc(var(--depth) * 14px)` 限制渐变重复范围；
+- 选中态加左侧 2px 竖条，扫描时比整块淡紫底更好定位；
+- Git 变更行补上类型徽章 + **父目录**（原来只显示 `baseName`，
+  `src/api/user.ts` 和 `src/model/user.ts` 会显示成两行一样的 `user.ts`）。
+
+### 🐛 修复
+
+- **切换文件时灰字残留**：`watch(path)` 只重配语言、不改文档内容，
+  触发不到「文档变了就失效」的保护，导致文件 A 的补全原样出现在文件 B 上；
+- **打开文件时多发一次补全请求**：外部回写也是 `docChanged`，
+  改用 CM6 `Annotation`（`ExternalSync`）标记，跟着 transaction 走，不依赖布尔标志；
+- **补全缓存 key 位污染**：原写法 `((long) prefix.hashCode() << 32) ^ suffix.hashCode()`
+  中 `int` 会符号扩展，负数的 `0xFFFFFFFF` 把高 32 位的 prefix hash 全部污染，
+  不同 prefix 可能命中同一缓存项、返回别人的补全；改为标准 64 位滚动 hash；
+- **每次补全查一次数据库**：Provider 配置加 30 秒缓存（`null` 结果同样缓存）；
+- **占位符 API Key 被当成真 Key**：`__MUST_CONFIGURE_API_KEY__` 会通过判空检查，
+  拿假 Key 发请求得 401，用户看不出是「没配」还是「配错」；
+- **`.env.local` 没有徽章**：扩展名取到 `local` 查不到，补 `.env.*` 前缀判断；
+- **组件卸载后定时器仍在跑**：`onBeforeUnmount` 补 `clearTimeout` + 序号自增。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.0.0，产物 `code-craft-4.0.0.jar`）
+- `frontend-v3/package.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.0.0.jar` 路径）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.0.0
+
+### ⬆️ 升级说明
+
+- 无数据库结构变更，无需迁移；覆盖安装即可；
+- 必须重启后端（新增 `FimService` Bean 与 `/api/code/complete` 端点）；
+- **前端新增 14 个 CodeMirror 依赖**，开发模式必须重启 `npm run dev`
+  （Vite 需重新预构建），打包版需重新 `npm run build`；
+- 代码补全默认可用，前提是设置页里有一条启用中、已填 API Key 的 DeepSeek Provider；
+  未配置时编辑器表现与升级前完全一致，只是没有灰字；
+- **FIM 目前只支持 DeepSeek**：`/beta/completions` 端点目前只有 DeepSeek 提供，
+  OpenAI / 豆包 / 通义等 Provider 配置了也不会触发补全。
+
+---
+
 ## [3.6.2] - 2026-11-26
 
 > **修复 3.6.1 安装版发送消息 400（unknown language）**：安装包内置 JRE 由 jlink 裁剪，
