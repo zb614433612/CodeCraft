@@ -1588,31 +1588,6 @@ ipcMain.handle('clipboard:readFiles', () => {
   }
 })
 
-/**
- * 在系统资源管理器 / Finder 中显示某个文件（高亮选中它）。
- *
- * <p><b>这是「把文件弄到桌面」最实际的替代路径</b>。浏览器内核禁止向系统剪贴板
- * 写入文件（只允许文本 / HTML / 图片），所以「文件树 Ctrl+C → 桌面 Ctrl+V」
- * 在技术上做不到；但打开所在文件夹后，用户自己复制只需要一次操作。</p>
- *
- * <p>用 {@code showItemInFolder} 而不是 {@code openPath}：前者会在文件夹里
- * 高亮选中目标文件，用户不用在一堆文件里再找一遍。</p>
- */
-ipcMain.handle('shell:showItemInFolder', (event, filePath) => {
-  try {
-    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
-      return { ok: false, error: '路径必须是绝对路径' }
-    }
-    if (!fs.existsSync(filePath)) {
-      return { ok: false, error: '文件不存在' }
-    }
-    shell.showItemInFolder(filePath)
-    return { ok: true }
-  } catch (err) {
-    return { ok: false, error: err && err.message }
-  }
-})
-
 ipcMain.on('fs:startDrag', (event, filePath) => {
   try {
     if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return

@@ -7,6 +7,14 @@ This document records all important version changes of the CodeCraft project.
 
 ## [4.0.3] - 2026-11-29
 
+> **⚠️ This version was re-released.** The first 4.0.3 build registered a duplicate
+> main-process IPC channel (`shell:showItemInFolder` was registered twice — the project
+> already had that handler). Electron throws while **loading the main process** when
+> `ipcMain.handle` is registered twice, so the **app crashed on startup**.
+> The duplicate handler has been removed and the same version number re-published —
+> if you installed the crashing build, please download and install again.
+> Functionality matches the rest of this entry; no other changes.
+
 > **Fixes "drag to desktop does nothing" and "paste from desktop fails"**, and adds
 > "Reveal in Explorer" as the practical way to get a file onto the desktop.
 > Drag-out never actually worked in 4.0.1 / 4.0.2 — the required `preventDefault()` was missing.

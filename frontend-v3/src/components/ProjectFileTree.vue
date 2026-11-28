@@ -368,7 +368,7 @@ function desktopFs():
       startDrag?: (p: string) => void
       getPathForFile?: (f: File) => string
       readClipboardFiles?: () => Promise<string[]>
-      showItemInFolder?: (p: string) => Promise<{ ok: boolean; error?: string }>
+      showItemInFolder?: (p: string) => Promise<boolean>
     }
   | undefined {
   if (typeof window === 'undefined') return undefined
@@ -379,8 +379,8 @@ function desktopFs():
           getPathForFile?: (f: File) => string
           /** 读系统剪贴板里的文件路径（Windows CF_HDROP），只在桌面客户端存在 */
           readClipboardFiles?: () => Promise<string[]>
-          /** 在资源管理器 / Finder 中高亮显示文件 */
-          showItemInFolder?: (p: string) => Promise<{ ok: boolean; error?: string }>
+          /** 在资源管理器 / Finder 中高亮显示文件（返回 boolean：是否成功发起定位） */
+          showItemInFolder?: (p: string) => Promise<boolean>
         }
       }
     ).electronAPI
@@ -622,9 +622,17 @@ async function doRevealInExplorer() {
     })
     return
   }
-  const res = await api.showItemInFolder(toAbsolutePath(row.path))
-  if (!res?.ok) {
-    toast.error('无法打开所在文件夹', { description: res?.error || '未知原因' })
+  /*
+   * 主进程的 handler 返回 boolean（不是 { ok, error }）——
+   * 项目里原本就有 shell:showItemInFolder，签名是「成功发起定位返回 true」。
+   * 我最初新写了一个同名的 { ok } 版本，导致 ipcMain.handle 重复注册，
+   * Electron 在加载主进程时就抛错、应用启动即崩溃。现在统一用原有的那个。
+   */
+  const ok = await api.showItemInFolder(toAbsolutePath(row.path))
+  if (ok === false) {
+    toast.error('无法打开所在文件夹', {
+      description: '文件可能已被移动或删除，请刷新文件树后重试'
+    })
   }
 }
 
