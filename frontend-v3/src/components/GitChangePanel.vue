@@ -115,8 +115,15 @@
               文件类型徽章：与文件树用同一套 fileBadgeOf 映射，两处视觉一致。
               放在状态徽章之后——M/A/U 是 Git 的核心信息，优先级高于文件类型。
             -->
+            <!-- 与文件树同一套：有图形图标用图标，没有回退文字徽章 -->
+            <Icon
+              v-if="fileBadgeOf(baseName(c.file))?.icon"
+              :icon="fileBadgeOf(baseName(c.file))!.icon!"
+              class="cc-ftree__ficon cc-git__ficon"
+              aria-hidden="true"
+            />
             <span
-              v-if="fileBadgeOf(baseName(c.file))"
+              v-else-if="fileBadgeOf(baseName(c.file))"
               class="cc-ftree__badge cc-git__type"
               :style="fileBadgeStyle(fileBadgeOf(baseName(c.file))!)"
               aria-hidden="true"
@@ -321,6 +328,11 @@ import {
   type GitOperationResult
 } from '../api/git'
 import { fileBadgeOf, fileBadgeStyle } from '../utils/file-icon'
+import { Icon } from '@iconify/vue'
+import { ensureFileIcons } from '../utils/file-icons'
+
+// 图标离线注册（幂等），与文件树共用同一套
+ensureFileIcons()
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
 import { useWorkspaceStore } from '../store/workspace'

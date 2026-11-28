@@ -5,6 +5,99 @@
 
 ---
 
+## [4.0.2] - 2026-11-28
+
+> **文件图标换成真图形 + 补全手动模式 + 快捷键说明页 + 系统剪贴板粘贴**。
+> 上一版的文字徽章换成 vscode-icons 的真实图形图标；FIM 补全新增 `Alt+Q` 手动触发
+> 与自动/手动切换；新增快捷键说明页；支持从资源管理器复制文件后直接粘进文件树。
+
+### ✨ 文件类型图标：文字徽章 → 真图形
+
+- 从 Iconify 的 **`vscode-icons`** 图标集取回 **14 个真实图标**（Java 咖啡杯、Vue 三段 V、
+  TypeScript 的 T 方块、Markdown 的 M↓ 框…），替换上一版的「淡底 + 缩写」文字徽章；
+- **为什么内联而不装 `@iconify-json/vscode-icons`**：那是约 3 MB 的全量 JSON，
+  `import` 后 Rollup 无法按属性访问做 tree-shaking；只取用到的 14 个约 8 KB；
+- **为什么必须 `addIcon` 离线注册**：`@iconify/vue` 默认会去 `api.iconify.design` 实时拉图标，
+  Electron 打包后离线环境会一个都不显示。内联 body 后完全本地化；
+- **三层兜底**：图形图标 → 文字徽章 → 通用文档图标，任何文件名都不会渲染成空白格；
+- 图标集覆盖：`java / ts,tsx / js,jsx / vue / json / yml,yaml / md / xml / html / css,scss,less /
+  py / sql / sh,bat,ps1 / 图片 / txt / 配置(.env,.ini,.toml,.lock)`；
+- **体积代价**：主 chunk gzip +13.87 kB（含 `@iconify/vue` 运行时约 6 kB + 图标数据约 8 kB）。
+
+### ✨ FIM 补全支持手动模式
+
+- 新增 **`Alt+Q`** 手动触发。选它的理由是**单手键位**：左拇指按 Alt + 左无名指按 Q，
+  高频操作不用换手（`Ctrl+I` 需要左右手配合，`Ctrl+Space` 会被中文输入法抢占）；
+- **两种模式下都生效**：自动模式下按它可跳过 350ms 防抖等待、立即请求；
+- 编辑器头部新增「**自动 / 手动**」切换按钮。用文字而非图标——
+  用户按 `Alt+Q` 没反应时，第一件要确认的就是「我是不是在手动模式」，一个 ⚡ 图标说不清这件事；
+- **手动模式输入时完全不发请求**，只有按 `Alt+Q` 才请求。切到手动时弹一次提示说明按键组合；
+- 手动模式下按 `Alt+Q` 先在光标处显示 **`…` 占位**：
+  从按键到拿到结果有 200~1500ms，屏幕上若毫无变化，用户会以为没生效并反复按；
+- 模式存在 `settings` store 的 `fimMode`，随 `persist: true` 跨会话记忆，默认 `auto`。
+
+### ✨ 快捷键说明页
+
+- 新增 **设置 → 系统配置 → 快捷键**（`/shortcuts`），**5 组共 24 条**键位，
+  每条包含上下文说明（如「文件树面板获得焦点时」）与边界行为备注（如「未选中行时粘到项目根目录」）；
+- **单一真相源**：数据全部来自新增的 `utils/shortcuts.ts`，页面只负责渲染。
+  快捷键文档最常见的失败方式是「代码改了文档没改，用户按了没反应」——
+  沿用项目里 `menu.config.ts` 是唯一权威的同一原则；
+- 键位清单来自**全项目代码扫描**（`CodeEditor` / `ProjectFileTree` / `ChatComposer` /
+  `ImageLightbox` / 各弹层的键盘处理），不是凭记忆编写；
+- 新增 `i-keyboard` 图标（sprite 里原本没有这个图标）。
+
+### ✨ 从系统剪贴板粘贴文件
+
+- 支持「在资源管理器 / 桌面 `Ctrl+C` 复制文件 → 文件树 `Ctrl+V` 粘贴」；
+- **为什么必须在主进程做**：Windows 剪贴板里存的是 `CF_HDROP` 格式，
+  Chromium 出于安全考虑**不会**把它暴露成 `clipboardData.files`，
+  渲染进程的 paste 事件里文件列表是空的——这不是 bug，是浏览器沙箱的硬限制；
+- 主进程按 `FileNameW` 读取原始 Buffer 并解析 DROPFILES 结构：
+  首 4 字节是文件列表相对结构起点的偏移，之后是一串以 `\0` 结尾的 UTF-16LE 路径，整个列表以双 `\0` 结束；
+- `preload.js` 暴露 `readClipboardFiles`，前端拿到绝对路径后复用现有 `fsOperation('copy')`；
+- 目标目录规则与内部粘贴一致：选中目录 → 粘进去；选中文件 → 粘它旁边；未选中 → 根目录。
+
+### 🐛 修复
+
+- **`Ctrl+V` 完全失效**：粘贴逻辑被挡在 `if (!row) return` **之后** —— 没有选中行时按 Ctrl+V
+  直接返回，**且没有任何报错**。用户复制文件后点一下空白处取消选中，再粘就完全没反应；
+- **拖拽覆盖框出现两个框**：`.cc-composer` 的 `outline` 和 `.cc-composer-drop` 的 `border`
+  同时在画框，后者盖住整个 `cc-composer-wrap`（比输入框大一圈）。
+  已删除后者的边框与底色，只保留居中提示文字，现在只有一个框且正好是输入框边界；
+- **Git 面板徽章样式错乱**（4.0.1 遗留）：文件树改用内联样式注入颜色后，
+  Git 面板仍传实色 `background`，变成「实色底 + 继承来的深灰字」，比改动前更难读。
+  现两处统一走 `fileBadgeStyle()`。
+
+### 🔄 交互调整
+
+- **移除 4.0.1 新增的「粘贴到根」按钮**：那个按钮是为「根目录不是一行、右键菜单够不着它」加的，
+  但摆在工具栏上像个体外功能。改为更自然的规则——**`Ctrl+V` 时若没有选中行，直接粘到根目录**。
+  按钮是多余的。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.0.2，产物 `code-craft-4.0.2.jar`）
+- `frontend-v3/package.json` / `frontend-v3/package-lock.json`
+- `frontend/package.json` / `frontend/package-lock.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.0.2.jar` 路径）/
+  `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.0.2
+- README / README_EN 徽章、13 个 docs 头部、DEV_QUICKREF / RELEASE_CHECKLIST 打包命令示例、FAQ 版本示例
+
+### ⬆️ 升级说明
+
+- 无数据库结构变更，无需迁移；覆盖安装即可；
+- **Electron 侧有改动**（`main.js` / `preload.js` 新增剪贴板读取 IPC），
+  **必须重新打包**才生效，`npm run dev` 不足以让主进程代码热更新；
+- **系统剪贴板粘贴目前只支持 Windows**：`FileNameW` 是 Windows 专用剪贴板格式，
+  macOS / Linux 上读取会返回空数组（前端有明确提示）；
+- 行为变化：文件树 `Ctrl+V` 在未选中任何行时粘到项目根目录
+  （4.0.1 需要先选中某一行才能粘，否则毫无反应）；
+- 行为变化：文件图标从文字徽章换成图形图标，视觉变化较大。
+
+---
+
 ## [4.0.1] - 2026-11-28
 
 > **文件树交互修正 + 拖拽到系统打通 + 右侧面板出口补齐**。

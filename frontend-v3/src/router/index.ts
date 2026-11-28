@@ -47,6 +47,8 @@ const ROUTE_COMPONENTS: Record<string, () => Promise<unknown>> = {
   '/users': () => import('../views/UserListView.vue'),
   '/menu-permission': () => import('../views/MenuPermissionView.vue'),
   '/appearance': () => import('../views/AppearanceView.vue'),
+  // 快捷键速查：纯静态页，数据来自 utils/shortcuts.ts，无 props / 无接口
+  '/shortcuts': () => import('../views/ShortcutsView.vue'),
   '/settings': () => import('../views/SettingsView.vue'),
   '/profile': () => import('../views/ProfileView.vue'),
   '/about': () => import('../views/AboutView.vue')

@@ -29,6 +29,21 @@
       <span v-if="sizeVerdict.tooLarge" class="cc-code-ed__limit" :title="sizeVerdict.reason">只读</span>
       <span class="cc-code-ed__spacer" />
       <slot name="actions" />
+      <!--
+        补全模式切换。放在编辑器头部而不是设置页：
+        它是「随手切」的偏好——写小脚本时切手动省 token，改大文件时切自动更省事，
+        进两层菜单才能切的话没人会用。
+      -->
+      <button
+        class="cc-code-ed__fim-mode"
+        :class="{ 'is-manual': settings.fimMode === 'manual' }"
+        :title="settings.fimMode === 'manual'
+          ? '代码补全：手动（Alt+Q 触发 · Tab 接受 · Esc 取消）｜点击切回自动'
+          : '代码补全：自动（停止输入 350ms 触发）｜点击切换到手动（Alt+Q 触发）'"
+        @click="toggleFimMode"
+      >
+        {{ settings.fimMode === 'manual' ? '手动' : '自动' }}
+      </button>
       <!-- 查找交给 CM6 官方面板：比自己画一个输入框+上一个/下一个更省事，也更准 -->
       <button class="cc-icon-btn cc-icon-btn--sm" title="查找（Ctrl+F）" @click="openFind">
         <svg class="cc-i cc-i--sm"><use href="#i-search" /></svg>
@@ -71,6 +86,11 @@ import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codem
 import { bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { defaultHighlightStyle } from '@codemirror/language'
 import { requestCompletion } from '../api/code'
+import { useSettingsStore } from '../store/settings'
+import { toast } from '../utils/toast'
+
+/** 补全模式（auto / manual）就存在 settings store 里，随 persist 记住 */
+const settings = useSettingsStore()
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { html } from '@codemirror/lang-html'
@@ -248,6 +268,18 @@ const ghostDecoration: Extension = EditorView.decorations.compute([ghostField], 
  * 否则 Tab 会先被缩进吃掉，灰字永远接受不了。</p>
  */
 const ghostKeymap = keymap.of([
+  {
+    // 手动触发补全。Alt+Q 是单手键位（左拇指 + 左无名指），高频操作不用换手。
+    // 两种模式下都生效：自动模式下按它可以立刻打断 350ms 等待、马上请求。
+    key: 'Alt-q',
+    preventDefault: true,
+    run: () => {
+      // 先取消待触发的自动补全，避免和这次手动触发撞在一起
+      window.clearTimeout(completionTimer)
+      void fetchCompletion()
+      return true
+    }
+  },
   {
     key: 'Tab',
     run: view => {
@@ -442,6 +474,14 @@ let completionSeq = 0
  */
 function scheduleCompletion(): void {
   if (effectiveReadonly.value) return
+  /*
+   * 手动模式：输入完全不触发补全，只有 Alt+Q 才请求。
+   *
+   * 放在这里而不是 onChange 的最外层，是因为「只读」和「手动」是同一类前置条件——
+   * 都是「这次输入根本不该产生请求」，早退越早越省事。
+   * 手动模式的价值就在于省 token：用户不按 Alt+Q，就一个请求都不发。
+   */
+  if (settings.fimMode === 'manual') return
   window.clearTimeout(completionTimer)
   completionTimer = window.setTimeout(() => void fetchCompletion(), 350)
 }
@@ -469,6 +509,16 @@ async function fetchCompletion(): Promise<void> {
   const suffix = doc.slice(head, head + 1000)
 
   const seq = ++completionSeq
+  /*
+   * 手动模式下先放一个 "…" 占位。
+   *
+   * 按 Alt+Q 到拿到结果有 200~1500ms，如果屏幕上完全没有变化，
+   * 用户会以为按键没生效、反复按——这比没有反馈更糟。
+   */
+  if (settings.fimMode === 'manual') {
+    instance.dispatch({ effects: setGhost.of('…') })
+  }
+
   const result = await requestCompletion(prefix, suffix, language.value)
   // 期间又输入过 → 这次的补全已经对不上光标了，丢弃
   if (seq !== completionSeq || !view) return
@@ -479,17 +529,45 @@ async function fetchCompletion(): Promise<void> {
   if (result.reason && /未启用|未配置|未找到|未填写/.test(result.reason)) {
     // 后端没开就彻底停手，别让用户每敲一个字都发一次注定失败的请求
     fimDisabled = true
+    view.dispatch({ effects: setGhost.of(null) })
     return
   }
-  if (!result.text) return
+  if (!result.text) {
+    // 必须显式清掉：手动模式的占位 "…" 否则会一直挂在光标后面
+    view.dispatch({ effects: setGhost.of(null) })
+    return
+  }
 
   // 只取第一行：多行补全在行内 widget 里会把整段文档的排版顶乱
   const singleLine = result.text.split('\n')[0]
-  if (!singleLine) return
+  if (!singleLine) {
+    view.dispatch({ effects: setGhost.of(null) })
+    return
+  }
   view.dispatch({ effects: setGhost.of(singleLine) })
 }
 
 /* ---------------- 动作 ---------------- */
+
+/**
+ * 切换补全模式（自动 ↔ 手动）。
+ *
+ * <p>切到手动时**必须**弹一次提示：否则用户切完发现打字不再出灰字，
+ * 会以为补全坏了。切回自动则不必——那是「恢复默认」，用户本来就知道自动是什么样。</p>
+ */
+function toggleFimMode(): void {
+  const next = settings.fimMode === 'manual' ? 'auto' : 'manual'
+  settings.setFimMode(next)
+  if (next === 'manual') {
+    // 取消可能正在等待的自动请求，避免切完还冒出一个旧结果
+    window.clearTimeout(completionTimer)
+    toast.info('已切换到手动补全', {
+      description: '按 Alt+Q 触发，Tab 接受，Esc 取消；输入时不再自动请求'
+    })
+  } else {
+    toast.success('已切换到自动补全', { description: '停止输入 350ms 后自动请求' })
+  }
+}
 
 function requestSave(): void {
   if (effectiveReadonly.value || props.saving) return

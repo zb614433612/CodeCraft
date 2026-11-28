@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 浏览器做不到这件事，必须主进程 webContents.startDrag；用 send 而不是 invoke，
   // 因为 startDrag 必须在 dragstart 的同步上下文里尽快发出，等 Promise 回来就晚了。
   startDrag: (filePath) => ipcRenderer.send('fs:startDrag', filePath),
+  // 读取系统剪贴板里的文件路径（Windows 的 CF_HDROP）。
+  // Chromium 不会把「在资源管理器里复制的文件」暴露成 clipboardData.files，
+  // 只能由主进程按 FileNameW 格式读原始 Buffer 再解析。
+  readClipboardFiles: () => ipcRenderer.invoke('clipboard:readFiles'),
   setTheme: (mode) => ipcRenderer.invoke('theme:setTheme', mode),
   // 设置窗口整体透明度（0.2~1），用于「外观设置」中的整体透明度调节
   setWindowOpacity: (value) => ipcRenderer.invoke('window:setOpacity', value),

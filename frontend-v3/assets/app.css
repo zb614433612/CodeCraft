@@ -1886,20 +1886,16 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
    .cc-code（容器）/ .cc-code__lang（语言标签）/ .cc-code__pre（代码区）+ highlight.js 主题。
    原 .cc-code__head + .cc-k/.cc-s/.cc-c/.cc-f 手写高亮已废弃（preview.html 与 Vue 均改用 hljs）。 */
 
-/* 拖入文件到列表空白区域（落点 = 当前根目录）时的整块高亮 */
-.cc-ftree__list.is-root-drop {
-  outline: 1.5px dashed var(--accent);
-  outline-offset: -3px;
-  border-radius: var(--r-sm);
-  background: var(--accent-lt);
-}
-
 /*
- * 文件树工具栏的「粘贴到根」按钮。
- * 与抽屉的「标签模式」按钮同一套视觉语言：淡 accent 底 + accent 文字，
- * 提示这是一个「可以立刻点」的动作，而不是一个灰着的状态。
+ * 代码编辑器头部的「补全模式」切换按钮（自动 / 手动）。
+ *
+ * 用文字而不是图标：这个状态必须一眼看懂——用户按 Alt+Q 没反应时，
+ * 第一个要看的就是它是不是「手动」。一个 ⚡ 图标说明不了这么明确的事。
+ *
+ * 自动 = accent 淡底（默认、积极状态）；手动 = 中性灰（用户主动收窄了能力）。
  */
-.cc-ftree__paste-btn {
+.cc-code-ed__fim-mode {
+  flex: none;
   padding: 2px 7px;
   border: none;
   border-radius: var(--r-xs);
@@ -1912,7 +1908,125 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   cursor: pointer;
   transition: background var(--tr), color var(--tr);
 }
-.cc-ftree__paste-btn:hover { background: var(--accent); color: #fff; }
+.cc-code-ed__fim-mode:hover { background: var(--accent); color: #fff; }
+.cc-code-ed__fim-mode.is-manual { background: var(--card-2); color: var(--text-3); }
+.cc-code-ed__fim-mode.is-manual:hover { background: var(--text-3); color: #fff; }
+
+/* ============================ 快捷键说明页 ============================ */
+
+/*
+ * 分组卡片：与设置页的 .cc-set-group 保持同一套骨架（边框 + 圆角 + card 底），
+ * 让「设置 → 快捷键」进来看起来还是同一个产品的页面。
+ */
+.cc-keys__group {
+  margin-bottom: var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  overflow: hidden;
+}
+.cc-keys__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--card-2);
+}
+.cc-keys__icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: var(--r-xs);
+  background: var(--accent-lt);
+  color: var(--accent);
+}
+.cc-keys__titles { min-width: 0; }
+.cc-keys__title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+/* scope 说明「这组键在哪个上下文生效」——快捷键最容易踩的坑就是按了没反应，因为焦点不在那个区域 */
+.cc-keys__scope {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.cc-keys__list { padding: var(--sp-1) var(--sp-4) var(--sp-3); }
+.cc-keys__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  padding: 9px 0;
+  border-bottom: 1px dashed var(--border);
+}
+.cc-keys__row:last-child { border-bottom: none; }
+
+/* 按键列固定宽度，让右侧说明文字整体对齐成一列，扫视时不用横着找 */
+.cc-keys__combo {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  width: 168px;
+  flex-wrap: wrap;
+}
+
+/*
+ * <kbd> 用真实按键质感：浅底 + 边框 + 底部 2px 的"厚度"，
+ * 比纯文字更能让用户一眼看出"这是个要按的键"。
+ */
+.cc-keys__kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--card-2);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cc-keys__plus {
+  font-size: 10px;
+  color: var(--text-4);
+}
+.cc-keys__desc { min-width: 0; flex: 1; }
+.cc-keys__label {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+.cc-keys__note {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.cc-keys__footer {
+  margin: var(--sp-2) 0 0;
+  font-size: 11.5px;
+  color: var(--text-4);
+}
+
+/* 拖入文件到列表空白区域（落点 = 当前根目录）时的整块高亮 */
+.cc-ftree__list.is-root-drop {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -3px;
+  border-radius: var(--r-sm);
+  background: var(--accent-lt);
+}
 
 /*
  * 抽屉头部的「切回标签模式」按钮。
@@ -1952,12 +2066,13 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   inset: 0;
   z-index: 6;
   /*
-   * 必须和输入框同宽居中。
+   * 这一层**不画任何边框和底色**，只放中间那行提示文字。
    *
-   * .cc-composer-wrap 撑满整个聊天区宽度，而真正的输入框 .cc-composer 是
-   * max-width: var(--content-max) + margin: 0 auto 居中的。遮罩如果只写 inset: 0，
-   * 就会铺满 wrap 的全宽——宽屏下比输入框宽出一大圈，看起来像「覆盖了整个聊天面板」。
-   * max-width + 左右 auto 让它跟输入框的边界严丝合缝。
+   * 原因：外框已经由 .cc-composer-wrap.is-drag-over .cc-composer 的 outline 提供了，
+   * 那正好是输入框本身的边界。如果这里再画一个虚线框 + 半透明底，会出现两个大小不同的框
+   * （外层盖住整个 wrap，内层是输入框），看起来像"覆盖了整个聊天面板"。
+   *
+   * 保留 inset: 0 + flex 居中，是为了让提示文字落在输入框正中。
    */
   max-width: var(--content-max);
   margin: var(--sp-2) auto var(--sp-5);
@@ -1965,9 +2080,6 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1.5px dashed var(--accent, #4f8cff);
-  border-radius: 12px;
-  background: rgba(79, 140, 255, 0.08);
   color: var(--accent, #4f8cff);
   font-size: 13px;
   /* 关键：遮罩不能接收指针事件，否则它会吃掉紧随其后的 drop，表现为「松手没反应」 */
@@ -2430,17 +2542,26 @@ body.cc-resizing { user-select: none; }
 }
 
 /*
- * 文件类型徽章。
+ * 文件类型图形图标（vscode-icons 图标集，viewBox 32×32）。
  *
- * 2026-11-28 二次调整：第一版是「高饱和实色底 + 6.5px 白字」，效果很差——
- * 一排彩色色块在浅色 UI 里像贴纸，和周围的淡紫/灰白色阶不在一个体系；
- * 字又小到只能看出「有个方块」，看不出是什么字母。
+ * 取代原来的文字徽章作为主显示：真实的彩色图形（Java 咖啡杯、Vue 的三段 V、
+ * TypeScript 的 T 方块）比「淡底 + 缩写」更接近 IDEA / VS Code 的原生观感。
+ * 固定 16×16 是为了让所有文件名的起始 x 坐标一致。
+ */
+.cc-ftree__ficon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0 1px;
+}
+
+/*
+ * 文件类型徽章（兜底）。
  *
- * 现在改成「同色 14% 淡底 + 主色文字 + 38% 细边框」（颜色由 fileBadgeStyle() 内联注入）：
- * 饱和度降下来不抢眼，文字对比度反而更高，深浅色主题都不会变成刺眼的亮块。
+ * 只在图标集覆盖不到的类型上出现（现在已很少），保留是为了「任何文件都有标识，
+ * 不会渲染成空白」。
  *
- * 固定 20×16 是为了让所有文件名的起始 x 坐标完全一致——宽度自适应会让文件名参差，
- * 那才是真的丑。字号提到 7.5px 并放宽字距，四个字符（HTML/SCSS）也放得下。
+ * 2026-11-28 调整：高饱和实色底 + 6.5px 白字 → 同色 14% 淡底 + 主色文字 + 38% 细边框。
  */
 .cc-ftree__badge {
   flex: none;

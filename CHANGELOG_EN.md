@@ -5,6 +5,92 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.0.2] - 2026-11-28
+
+> **Real file icons + manual completion mode + shortcuts page + system clipboard paste.**
+> Text badges are replaced by the real `vscode-icons` glyphs. FIM completion gains an
+> `Alt+Q` manual trigger and an auto/manual switch. Adds a keyboard-shortcuts reference page
+> and support for pasting files copied in Explorer straight into the file tree.
+
+### ✨ File icons: text badges → real glyphs
+
+- 14 real icons fetched from Iconify's **`vscode-icons`** set (Java cup, Vue's three-segment V,
+  TypeScript's T block, Markdown's M↓ frame) replace the tinted text badges;
+- **Why inlined instead of installing `@iconify-json/vscode-icons`**: that package is a ~3 MB
+  full JSON bundle which Rollup cannot tree-shake by property access; the 14 icons used here
+  total ~8 KB;
+- **Why `addIcon` offline registration is mandatory**: `@iconify/vue` fetches from
+  `api.iconify.design` at runtime by default, so a packaged Electron app with no network
+  would show nothing at all;
+- **Three-tier fallback**: glyph → text badge → generic document icon. No filename renders blank;
+- **Cost**: main chunk gzip +13.87 kB (≈6 kB iconify runtime + ≈8 kB icon data).
+
+### ✨ Manual completion mode
+
+- **`Alt+Q`** manual trigger, chosen for being a **single-handed** combination
+  (left thumb on Alt, left ring finger on Q). `Ctrl+I` needs both hands; `Ctrl+Space`
+  is almost always captured by Chinese IMEs;
+- Works in **both** modes: in auto mode it skips the 350 ms debounce and requests immediately;
+- New **auto / manual** toggle in the editor header, using text rather than an icon —
+  when `Alt+Q` appears to do nothing, the first thing a user needs to check is the current mode;
+- **Manual mode sends no requests while typing**; only `Alt+Q` triggers. Switching to manual
+  shows a one-time toast with the key combination;
+- Manual mode renders a **`…` placeholder** immediately: the 200–1500 ms gap between keypress
+  and result with no visual feedback makes users press repeatedly;
+- Mode lives in `settings.fimMode`, persisted via `persist: true`, default `auto`.
+
+### ✨ Shortcuts reference page
+
+- New **Settings → System → Shortcuts** (`/shortcuts`), **5 groups, 24 bindings**, each with
+  a context note ("active when the file tree has focus") and edge-case remarks;
+- **Single source of truth**: all data comes from `utils/shortcuts.ts`; the page only renders it.
+  The usual failure of shortcut docs is code changing while the doc doesn't;
+- Bindings were collected by scanning the codebase, not from memory;
+- Adds `i-keyboard` (previously missing from the sprite).
+
+### ✨ Paste from the system clipboard
+
+- Supports copying files in Explorer/desktop and pasting them into the file tree with `Ctrl+V`;
+- **Why it must run in the main process**: Windows stores this as `CF_HDROP`, and Chromium
+  deliberately does **not** expose it as `clipboardData.files` — the renderer receives nothing;
+- The main process reads the raw `FileNameW` buffer and parses the DROPFILES structure
+  (first 4 bytes are the offset to the file list, then NUL-terminated UTF-16LE paths,
+  the list terminated by a double NUL);
+- `preload.js` exposes `readClipboardFiles`; the renderer reuses the existing `fsOperation('copy')`.
+
+### 🐛 Fixes
+
+- **`Ctrl+V` was completely dead**: paste sat behind `if (!row) return`, so with no selected row
+  it returned silently. Copying a file, clicking empty space to deselect, then pasting did nothing;
+- **Two drag overlays**: `.cc-composer`'s outline and `.cc-composer-drop`'s border both drew a box,
+  the latter covering the whole wrapper (larger than the input). The border and background are gone;
+- **Git panel badge styling broken** (regression from 4.0.1): the file tree moved to inline styles
+  while the Git panel still passed a solid `background`, producing solid fill plus dark text.
+
+### 🔄 Interaction change
+
+- **Removed the "paste to root" button added in 4.0.1.** It existed because the root is not a row
+  the context menu can target, but a toolbar button for it felt bolted on. The rule is now natural:
+  **if no row is selected, `Ctrl+V` pastes into the root.**
+
+### 🔢 Version sync
+
+`pom.xml` (4.0.2, artifact `code-craft-4.0.2.jar`) / `frontend-v3` / `frontend` / `electron`
+(including the `extraResources` jar path) / `CodeCraftMcpServer.SERVER_VERSION` /
+README badges / 13 docs headers / DEV_QUICKREF and RELEASE_CHECKLIST examples / FAQ.
+
+### ⬆️ Upgrade notes
+
+- No schema changes; overwrite-install works;
+- **Electron-side changes** (`main.js` / `preload.js` gained a clipboard IPC) require a
+  **full repackage** — `npm run dev` will not hot-reload main-process code;
+- **System clipboard paste is Windows-only** for now: `FileNameW` is a Windows clipboard format,
+  macOS/Linux return an empty array with an explicit message;
+- Behaviour change: `Ctrl+V` with no selection pastes into the project root;
+- Behaviour change: file icons switched from text badges to glyphs (visible change).
+
+---
+
 ## [4.0.1] - 2026-11-28
 
 > **File-tree interaction fixes + drag-to-desktop working + drawer escape hatch.**

@@ -63,18 +63,6 @@
       <button class="cc-icon-btn cc-icon-btn--sm" title="刷新文件树" @click="refresh()">
         <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>
       </button>
-      <!--
-        粘贴到根目录：右键菜单的粘贴必须依托某一行，根目录不是一行，此前没有入口。
-        只在剪贴板有内容时出现。
-      -->
-      <button
-        v-if="clipboard"
-        class="cc-ftree__paste-btn"
-        :title="`粘贴「${clipboard.name}」到根目录（${localRoot}）`"
-        @click="pasteToRoot"
-      >
-        粘贴到根
-      </button>
     </div>
 
     <!--
@@ -168,6 +156,17 @@
           <svg v-if="row.directory" class="cc-i cc-i--sm" style="color: var(--warn)">
             <use href="#i-folder" />
           </svg>
+          <!--
+            有图形图标就用图标（vscode-icons，viewBox 32×32）；
+            覆盖不到的类型回退到文字徽章，再不认识就用通用文档图标。
+            三层兜底保证任何文件名都不会渲染成空白。
+          -->
+          <Icon
+            v-else-if="fileBadgeOf(row.name)?.icon"
+            :icon="fileBadgeOf(row.name)!.icon!"
+            class="cc-ftree__ficon"
+            aria-hidden="true"
+          />
           <span
             v-else-if="fileBadgeOf(row.name)"
             class="cc-ftree__badge"
@@ -287,6 +286,12 @@ import {
 } from '../api/project'
 import { absolutizePath, baseNameOf } from '../utils/file-path'
 import { fileBadgeOf, fileBadgeStyle } from '../utils/file-icon'
+import { Icon } from '@iconify/vue'
+import { ensureFileIcons } from '../utils/file-icons'
+
+// 图标用 addIcon 离线注册（幂等）。放在模块顶层是为了在首帧渲染前就注册好，
+// 否则第一批文件会先闪一下文字徽章再变成图形图标。
+ensureFileIcons()
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
 import { fsOperation, type FsAction, type FsPayload } from '../api/project'
@@ -354,12 +359,21 @@ type FsRow = TreeRow
  * 因为 IPC 通道名与参数是主进程的契约，在这里写清形状，改错时能被类型检查立刻拦住。</p>
  */
 function desktopFs():
-  | { startDrag?: (p: string) => void; getPathForFile?: (f: File) => string }
+  | {
+      startDrag?: (p: string) => void
+      getPathForFile?: (f: File) => string
+      readClipboardFiles?: () => Promise<string[]>
+    }
   | undefined {
   if (typeof window === 'undefined') return undefined
   return (
     window as unknown as {
-      electronAPI?: { startDrag?: (p: string) => void; getPathForFile?: (f: File) => string }
+      electronAPI?: {
+        startDrag?: (p: string) => void
+        getPathForFile?: (f: File) => string
+        /** 读系统剪贴板里的文件路径（Windows CF_HDROP），只在桌面客户端存在 */
+        readClipboardFiles?: () => Promise<string[]>
+      }
     }
   ).electronAPI
 }
@@ -601,6 +615,54 @@ async function pasteToRoot() {
   })
 }
 
+/**
+ * 粘贴「系统剪贴板」里的文件。
+ *
+ * <p>覆盖的场景：用户在资源管理器 / 桌面上 Ctrl+C 复制文件，回到文件树按 Ctrl+V。
+ * Chromium 出于安全考虑**不会**把这种复制暴露成 `clipboardData.files`，
+ * 渲染进程拿不到任何东西——所以必须走主进程按 `FileNameW`（CF_HDROP）读原始 Buffer。</p>
+ *
+ * <p>目标目录规则与内部粘贴保持一致：选中目录 → 粘进去；选中文件 → 粘到它旁边；
+ * 什么都没选中 → 粘到当前根目录。</p>
+ */
+async function pasteFromSystem(target: Pick<FsRow, 'path' | 'name' | 'directory'> | null) {
+  const api = desktopFs()
+  if (!api?.readClipboardFiles) {
+    toast.error('当前环境不支持粘贴系统文件', {
+      description: '需要桌面客户端；浏览器无法读取系统剪贴板里的文件'
+    })
+    return
+  }
+  const paths = await api.readClipboardFiles()
+  if (!paths.length) {
+    toast.error('剪贴板里没有文件', {
+      description: '请先在资源管理器或桌面复制文件，再回到此处粘贴'
+    })
+    return
+  }
+  const dir = target ? (target.directory ? target.path : parentDirOf(target.path)) : localRoot.value
+  if (!dir) {
+    toast.error('当前没有打开的工作目录')
+    return
+  }
+  const dirName = lastSegment(dir) || dir
+  let okCount = 0
+  const failed: string[] = []
+  for (const p of paths) {
+    const name = p.split(/[\\/]/).pop() || p
+    const res = await execFs('copy', { source: p, targetDir: dir })
+    if (res.ok) okCount++
+    else failed.push(`${name}（${res.error}）`)
+  }
+  if (okCount > 0) {
+    await refresh()
+    toast.success(`已粘贴 ${okCount} 个文件到 ${dirName}`)
+  }
+  if (failed.length) {
+    toast.error(`${failed.length} 个文件粘贴失败`, { description: failed.join('；') })
+  }
+}
+
 // ---------------- 重命名 / 新建文件夹 / 删除 ----------------
 
 /** 新建操作的落地目录：选中目录就用它，否则落到当前浏览根 */
@@ -815,6 +877,29 @@ function onTreeKeydown(ev: KeyboardEvent) {
     return
   }
 
+  /*
+   * Ctrl+V 必须放在「必须有选中行」的检查**之前**。
+   *
+   * 粘贴的目标天然可以是「根目录」：用户复制了文件、点了空白处取消选中，再按 Ctrl+V，
+   * 期待的是「粘到项目根」，而不是什么都不发生。原先它被挡在 if (!row) return 后面，
+   * 表现为「复制完粘不了」，而且完全没有报错。
+   *
+   * 顺带补上了「根目录不是一行、右键菜单够不着它」的缺口——
+   * 现在不再需要工具栏那个「粘贴到根」按钮。
+   */
+  if (mod && key === 'v') {
+    ev.preventDefault()
+    const target = selectedRow.value
+    // 内部剪贴板为空 → 尝试系统剪贴板（在资源管理器 / 桌面复制的文件）
+    if (!clipboard.value) {
+      void pasteFromSystem(target)
+      return
+    }
+    if (target) void pasteInto(target)
+    else void pasteToRoot()
+    return
+  }
+
   const row = selectedRow.value
   if (!row) return
 
@@ -826,11 +911,6 @@ function onTreeKeydown(ev: KeyboardEvent) {
   if (mod && key === 'x') {
     ev.preventDefault()
     cutRow(row)
-    return
-  }
-  if (mod && key === 'v') {
-    ev.preventDefault()
-    void pasteInto(row)
     return
   }
   if (ev.key === 'Delete') {

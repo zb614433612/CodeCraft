@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell } = require('electron')
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell } = require('electron')
 const { spawn, exec, execFile } = require('child_process')
 const path = require('path')
 const fs = require('fs')
@@ -1523,6 +1523,44 @@ ipcMain.handle('shell:showItemInFolder', async (_event, targetPath) => {
  */
 const DRAG_ICON_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQklEQVR4nGNgGAWjYBSMglEwCkbBKBgFo2AUjIJRMApGwSgYBaNgFIyCUTAKRsEoGAWjYBSMglEwCkbBKBgFo2AUjAIAHqQAAcKv2ckAAAAASUVORK5CYII='
+
+/**
+ * 读取系统剪贴板里的文件路径。
+ *
+ * <p><b>为什么必须在主进程做</b>：用户在资源管理器 / 桌面上 Ctrl+C 复制文件时，
+ * Windows 写进剪贴板的是 CF_HDROP 格式（一串文件路径）。Chromium 出于安全考虑
+ * **不会**把它暴露成 `clipboardData.files`，所以渲染进程的 paste 事件里
+ * `clipboardData.files` 是空的——表现就是「桌面上复制的文件，粘不进文件树」。</p>
+ *
+ * <p><b>为什么读 FileNameW</b>：Electron 的 clipboard 没有 readFilePaths 这类接口，
+ * 只能按格式名读原始 Buffer。`FileNameW` 是 Windows 上存文件路径的标准剪贴板格式，
+ * 内容是一个 DROPFILES 结构：开头 4 字节是「文件列表相对本结构起点的偏移」，
+ * 之后是一串以 \0 结尾的 UTF-16LE 字符串，整个列表以双 \0 结束。</p>
+ *
+ * <p>非 Windows 或读不到时返回空数组，由前端提示用户，不抛异常。</p>
+ */
+ipcMain.handle('clipboard:readFiles', () => {
+  try {
+    const buf = clipboard.readBuffer('FileNameW')
+    if (!buf || buf.length < 20) return []
+    // DROPFILES: 前 4 字节是 pFiles 字段（文件列表相对于结构起点的字节偏移）
+    let offset = buf.readUInt32LE(0)
+    if (offset <= 0 || offset >= buf.length) return []
+    const files = []
+    while (offset + 1 < buf.length) {
+      // 逐个读取 UTF-16LE 字符串，遇到双字节 0 即结束当前路径
+      let end = offset
+      while (end + 1 < buf.length && !(buf[end] === 0 && buf[end + 1] === 0)) end += 2
+      if (end === offset) break                 // 空的 → 说明列表结束
+      files.push(buf.toString('utf16le', offset, end))
+      offset = end + 2
+    }
+    return files
+  } catch (err) {
+    console.warn('[clipboard:readFiles] 读取失败：', err && err.message)
+    return []
+  }
+})
 
 ipcMain.on('fs:startDrag', (event, filePath) => {
   try {

@@ -114,6 +114,21 @@ export const useSettingsStore = defineStore('settings', () => {
     workspaceMode.value = value
   }
 
+  /**
+   * 代码补全（FIM）模式。
+   *
+   * <p>'auto' = 停止输入 350ms 后自动请求（默认，保持原有体验）；
+   * 'manual' = 只有按 Alt+Q 才请求，输入时完全不发请求。</p>
+   *
+   * <p><b>为什么放前端而不是项目/Agent 配置</b>：它影响的是「我怎么打字」，
+   * 不是「这个项目怎么构建」。放 store 里即时生效、无需重启，随设备记忆。</p>
+   */
+  const fimMode = ref<'auto' | 'manual'>('auto')
+
+  function setFimMode(value: 'auto' | 'manual') {
+    fimMode.value = value
+  }
+
   // 获取指定助手的执行模式
   function getMode(agentType: string): ExecutionMode {
     const key = agentType as keyof ExecutionModes
@@ -192,6 +207,7 @@ export const useSettingsStore = defineStore('settings', () => {
     projectRoot,
     contextMode,
     workspaceMode,
+    fimMode,
     uiDensity,
     // 外观
     bgImageUrl,
@@ -208,6 +224,7 @@ export const useSettingsStore = defineStore('settings', () => {
     getTheme,
     setTheme,
     setWorkspaceMode,
+    setFimMode,
     resetAppearance
   }
 }, {

@@ -10,11 +10,20 @@
  * 而且比通用文档图标更能一眼分辨类型（这是文件树「看不清」的主因）。</p>
  */
 
+import { ICON_BY_EXT, ICON_BY_NAME } from './file-icons'
+
 export interface FileBadge {
-  /** 徽章文字，1~3 个字符 */
+  /** 徽章文字，1~3 个字符（没有图形图标时的兜底） */
   label: string
-  /** 背景色：偏饱和但不过亮，保证白字可读 */
+  /** 主色：用作文字色与边框色，也是淡底的基色 */
   color: string
+  /**
+   * Iconify 图标名（如 `file-type-java`）。
+   *
+   * <p>有值时组件优先渲染图形图标，没有才回退到文字徽章——
+   * 图形图标覆盖不到的类型（极少见）不至于变成一个空白格。</p>
+   */
+  icon?: string
 }
 
 /**
@@ -121,18 +130,26 @@ export function fileBadgeOf(name: string): FileBadge | null {
 
   // 1) 精确文件名优先（Dockerfile / .gitignore 这类没有有意义的扩展名）
   const byName = BY_NAME[lower]
-  if (byName) return byName
+  if (byName) return attachIcon(byName, ICON_BY_NAME[lower])
 
   // 1.5) .env 系列：.env.local / .env.production / .env.development.local
   // 它们的「扩展名」其实是环境名而不是文件类型，按扩展名查会全部落空，
   // 表现就是这些最该被认出来的配置文件反而只显示一个通用文档图标。
-  if (lower.startsWith('.env.')) return BY_NAME['.env']
+  if (lower.startsWith('.env.')) return attachIcon(BY_NAME['.env'], ICON_BY_EXT.env)
 
   // 2) 取最后一个点之后作为扩展名。
   //    `index.test.ts` 这种多重扩展名要取最后一段（ts），不是第一段（test）。
   const dot = lower.lastIndexOf('.')
   if (dot <= 0 || dot === lower.length - 1) return null
-  return BY_EXT[lower.slice(dot + 1)] ?? null
+  const ext = lower.slice(dot + 1)
+  const badge = BY_EXT[ext]
+  if (!badge) return null
+  return attachIcon(badge, ICON_BY_EXT[ext])
+}
+
+/** 给文字徽章挂上图形图标名（有则挂，没有就原样返回） */
+function attachIcon(badge: FileBadge, icon?: string): FileBadge {
+  return icon ? { ...badge, icon } : badge
 }
 
 /** #RRGGBB → rgba(r,g,b,a) */
