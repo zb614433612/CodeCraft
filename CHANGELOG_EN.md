@@ -5,6 +5,107 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.0.0] - 2026-11-28
+
+> **Editor engine replacement + AI code completion + project-memory redesign.**
+> The code editor moves from a hand-rolled pseudo-rich-text layer (`pre` + transparent `textarea`)
+> to **CodeMirror 6**. Project files become writable (copy / move / delete / restore / rename / mkdir / touch).
+> The directory knowledge base is **removed entirely** and replaced by a **task ledger**
+> (`task_plan.md` / `progress.md` / `findings.md`).
+> Adds **SKILL.md import / export** with asset directories, **AGENTS.md / CLAUDE.md** project-instruction
+> support, and **FIM ghost-text completion** in the editor.
+
+### ✨ Editor replaced with CodeMirror 6
+
+- `CodeEditor.vue` rewritten, **net -153 lines**, gaining syntax highlighting, bracket matching,
+  auto-indent, undo history, search panel and selection drawing;
+- **Zero changes at the seam**: `modelValue` / `original` / `save` / `close` unchanged —
+  `ProjectFileTree` and `WorkspaceFileView` not touched;
+- Theme runs on CSS variables, follows light/dark automatically;
+- **Why not Monaco**: the project uses Vite 8, Monaco needs workers + build plugins whose ecosystem
+  lags behind mainline Vite; CM6 is plain ESM with native Vite support;
+- Loaded via `defineAsyncComponent`, so CM6 (660 kB) becomes its own chunk:
+  **main chunk gzip 331.55 → 188.22 kB (-43.6%)**.
+
+### ✨ FIM ghost-text completion
+
+- `FimService` + `POST /api/code/complete`, using DeepSeek's `/beta/completions`
+  (not `chat/completions` — FIM sends `prompt` + `suffix`);
+- **Credentials reuse the chat provider**: `api_key` / `base_url` / `model` read from `llm_provider`,
+  no new yml config, no chance of "chat works but completion 401";
+- `base_url` normalisation (`.../v1`, `.../v1/chat/completions` → `.../beta`), 12 test cases;
+- Ghost text via `Decoration.widget` anchored to a document position — **no pixel measurement**;
+- `ghostKeymap` registered before `indentWithTab`; ghost invalidated on any doc/selection change;
+  stale responses dropped by sequence number.
+
+### ✨ Project file panel becomes writable
+
+- `ProjectFsController` (`/api/project/fs/*`) with seven endpoints:
+  `copy` / `move` / `delete` / `restore` / `rename` / `mkdir` / `touch`;
+- `delete` is paired with `restore` — deletions are recoverable rather than destructive;
+- Deliberately its own controller: `ProjectController` holds read-only queries only,
+  so future permission interceptors can be applied per-controller;
+- `ProjectFileTree.vue` (+747): context menu, drag-and-drop move, inline rename, search hits.
+
+### 🔄 Directory knowledge base replaced by a task ledger (net -3062 lines)
+
+- **Removed**: `ProjectMapService` (1872), `ModuleResolver` (403), `SymbolScanner` (504),
+  `ProjectMapTool` (283);
+- **Added** `TaskLedgerService` (832) writing three files for cross-session recovery:
+  `task_plan.md` (rewritten), `progress.md` (append-only), `findings.md` (append-only);
+- **Rationale**: a code map records "what files exist" — the model can `glob`/`grep`/`tree` that itself,
+  so injecting 1100 tokens every turn is a net loss; a task ledger records "how far this job got" —
+  **the model cannot look that up**;
+- Append-only is deliberate: rewriting always loses information.
+
+### ✨ AGENTS.md / CLAUDE.md support
+
+- `AgentsDocService` (424): detects the file, AGENTS.md wins, degrades to a heading list above ~4000 chars,
+  re-injects only when content changed or was covered by compaction (decided from the DB, not memory);
+- Sub-agents inherit it via their system prompt;
+- The agent may only change it on explicit user request — edits are surfaced in the tool result;
+- Front-end shows a one-time pill notice.
+
+### ✨ SKILL.md interoperability
+
+- `SkillExportService` (510): standard `SKILL.md` + directory. Frontmatter serialised with Jackson YAML
+  (never hand-assembled), directory name must equal `name`, existing target refused rather than overwritten;
+- `SkillImportService` (553): copies only the three standard subdirectories plus root files —
+  **no recursion into other root subdirectories** (would copy `node_modules`), skips dotfiles;
+- `SkillAssetService` (288): assets under `skills/<id>/{scripts,references,assets}`,
+  directory named by ID, listing scanned from disk on every call;
+- `SkillAssetsDrawer.vue`, plus changes across `SkillController` / `SkillMapper` / `SkillTool` / `SkillService`.
+
+### 🐛 Fixes
+
+- Ghost text leaking across file switches; spurious completion request on file open (CM6 `Annotation`);
+- Completion cache key corruption from `int` sign-extension; per-request DB lookup (30 s cache);
+- Placeholder API key `__MUST_CONFIGURE_API_KEY__` treated as real; `.env.*` files missing badges;
+  timer surviving component unmount.
+
+### 🧪 Tests
+
+Seven new test classes covering every new subsystem (agents doc ×2, task ledger, skill
+import/export/asset, FIM base-url with 12 cases).
+
+### 🔢 Version sync
+
+`pom.xml` (4.0.0, artifact `code-craft-4.0.0.jar`) / `frontend-v3` / `electron`
+(including the `extraResources` jar path) / `CodeCraftMcpServer.SERVER_VERSION` /
+README badges / 13 docs headers / DEV_QUICKREF and RELEASE_CHECKLIST examples / FAQ.
+
+### ⬆️ Upgrade notes
+
+- No destructive schema migration; overwrite-install works;
+- Backend restart required (`FimService` bean + `/api/code/complete`);
+- **Front end gains 14 CodeMirror dependencies**: restart `npm run dev` (Vite must re-optimise),
+  rebuild for packaged builds;
+- Completion requires an enabled DeepSeek provider with an API key; without one the editor behaves
+  exactly as before, just without ghost text;
+- **FIM supports DeepSeek only** — `/beta/completions` is currently DeepSeek-specific.
+
+---
+
 ## [3.6.2] - 2026-11-26
 
 > **Fixes the 400 (unknown language) error when sending messages in the 3.6.1 installer build**:

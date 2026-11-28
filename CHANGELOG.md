@@ -71,6 +71,105 @@
 - **`.env.local` 没有徽章**：扩展名取到 `local` 查不到，补 `.env.*` 前缀判断；
 - **组件卸载后定时器仍在跑**：`onBeforeUnmount` 补 `clearTimeout` + 序号自增。
 
+### ✨ 项目文件面板从只读变可写
+
+- 新增 `ProjectFsController`（`/api/project/fs/*`），七个写操作端点：
+  `copy` / `move` / `delete` / `restore` / `rename` / `mkdir` / `touch`。
+  原先右侧文件面板只能浏览和打开，想把文件挪到别的目录只能去资源管理器；
+- **`delete` 配 `restore`**：删除走可恢复机制而不是直接抹掉磁盘，误删能拉回来；
+- **刻意与只读查询分开控制器**：`ProjectController` 里全是树/读文件/搜索这类安全操作，
+  写操作独立一个 Controller，将来加权限拦截时按控制器粒度加比按方法粒度加可靠得多；
+- `ProjectFileTree.vue` 大幅扩展（+747）：右键菜单（新建/重命名/复制/剪切/粘贴/删除）、
+  拖拽移动、就地重命名、搜索命中列表；
+- `api/project.ts` 新增 `fsOperation()` 统一入口。
+
+### 🔄 代码地图替换为任务台账（架构级变更，净删 3062 行）
+
+**这是 4.0.0 最大的架构调整。**
+
+- **移除**「目录知识库 / 代码地图」整套子系统：
+  `ProjectMapService`（1872 行）、`ModuleResolver`（403 行）、
+  `SymbolScanner`（504 行）、`ProjectMapTool`（283 行）全部删除；
+- **新增** `TaskLedgerService`（832 行）承接：落成三个磁盘文件，供长任务跨会话恢复——
+  | 文件 | 写什么 | 更新方式 |
+  |---|---|---|
+  | `task_plan.md` | 阶段清单 + 关键决策 | 改写（勾选、追加阶段） |
+  | `progress.md` | 每轮做了什么、改了什么 | **只追加** |
+  | `findings.md` | 查到的结论、踩的错 | **只追加** |
+- **为什么换**：代码地图记录「有哪些文件」——模型用 `glob`/`grep`/`tree` 自己就能查到，
+  每轮注入 1100 token 属于**净亏损**；任务台账记录「这件事做到哪一步了」——
+  **模型查不到**，只能靠文件承载；
+- `progress` / `findings` 坚持「只追加不重写」：重写必然丢信息（模型总结时总会漏），
+  追加是幂等安全的，多写一条的代价远小于写丢一条；
+- 连带改动：`ProjectContextProvider`（注入段落重构）、`ProjectContextConfig`、
+  `DeepSeekServiceImpl`（注入落库顺序）、`TaskManagerTool`（+212，与台账联动）、
+  `ContextFingerprint`（指纹判定同步）。
+
+### ✨ AGENTS.md / CLAUDE.md 项目说明书兼容
+
+- 新增 `AgentsDocService`（424 行）：把「每次开新会话重复交代项目规矩」
+  变成「项目里放一个文件，Agent 自己照着做」；
+- **AGENTS.md 优先**：文件名清单按顺序匹配，第一个存在即命中；
+- **超长约 4000 字降级**：只给 Markdown 章节标题清单（跳过代码块围栏内的 `#`），
+  并告知模型需要细节自行用 `file_explorer` 读，**不截断成半句话**；
+- **去重注入**：内容一字未变 → 不注入也不落库；内容变了或已被压缩覆盖 → 注入全文并落库。
+  判断依据是 `conversation_message` 里的实际内容 + 压缩水位线，**不依赖内存状态**（重启不丢）；
+- **子 Agent 自动继承**：不走落库，拼进自身 system prompt，位置在「工作目录」之后；
+- **Agent 不得自行修改**：注入文本写死「只有用户明确要求时才可修改」，
+  改到说明书时 `FileWriterTool` 会在结果里追加留痕提醒，用户在对话里直接看得见；
+- 前端新增 `notice` 消息角色（居中胶囊「已读取项目说明书 AGENTS.md（1.2 KB）」），全会话只出现一次；
+- `.gitignore` 移除对 `CLAUDE.md` 的排除（与兼容目标自相矛盾）。
+
+### ✨ SKILL.md 技能互操作（导入 / 导出 / 附件）
+
+按 Agent Skills 规范打通双向互操作：
+
+- **`SkillExportService`（510 行）**：把本项目技能导出为标准 `SKILL.md` + 目录结构。
+  三个关键取舍——
+  frontmatter 用 Jackson YAML 序列化而不是手拼字符串（description 里一个冒号或引号就能产出坏 YAML）；
+  导出目录名必须等于 `name`（标准要求 "must match the parent directory name exactly"）；
+  目标目录已存在就拒绝、不覆盖（覆盖会删掉用户自己放进去的东西）；
+- **`SkillImportService`（553 行）**：读取标准 `SKILL.md` 导入为本地技能。
+  两个安全边界——只复制三个标准子目录（`scripts` / `references` / `assets`）+ 技能根目录的普通文件，
+  **不递归根目录下的其他子目录**（用户误选项目目录时会去抄 `node_modules`）；
+  跳过 `.env` / `.npmrc` / 私钥等隐藏文件；
+  `name` 不合标准时规范化并把原名塞进 description 保留，避免导入失败；
+- **`SkillAssetService`（288 行）**：技能附件落在用户数据区 `skills/<技能ID>/{scripts,references,assets}`。
+  目录名用 ID 而不是技能名（名字可改、可重名、可含中文空格）；
+  **不把附件清单存数据库，每次实时扫磁盘**——用户直接往目录里拖文件就能生效，
+  代价只是一次目录遍历；
+- `SkillAssetsDrawer.vue`（+170）附件管理界面；
+- 连带：`SkillController`（+146）、`SkillMapper`（+69）、`Skill` 实体（+18）、
+  `SkillService` / `SkillServiceImpl`（+108）、`SkillTool`（+199，供 Agent 侧调用导入导出）、
+  `api/skill.ts`（+97）、`SkillEditDrawer` / `SkillRow` / `SkillListView`。
+
+### ⚡ 配置与建表
+
+- `application.yml`：配合 FIM / 任务台账 / 技能目录的配置项调整；
+- `schema.sql`：`skill` 表新增列（附件/导入来源相关），无破坏性迁移；
+- `.gitignore`：调整生成物与用户数据目录的排除规则。
+
+### 🧪 测试
+
+新增 7 个测试类，覆盖本轮所有新增逻辑：
+
+| 测试 | 覆盖 |
+|---|---|
+| `AgentsDocServiceTest` | 优先级确定 / 超长不截断 / 不越界 / 可关闭 / 缓存失效（22 项） |
+| `AgentsDocDedupeTest` | 内容未变不重复注入、已压缩覆盖必须重注、会话隔离 |
+| `TaskLedgerServiceTest` | 三文件读写、只追加语义、跨会话恢复 |
+| `SkillImportServiceTest` | 标准目录复制、不递归、跳过隐藏文件、name 规范化 |
+| `SkillExportServiceTest` | YAML 序列化、目录名约束、已存在拒绝覆盖 |
+| `SkillAssetServiceTest` | 目录用 ID、实时扫描、分类截断 |
+| `FimServiceBaseUrlTest` | base_url 归一化 12 用例（幂等、网关路径、空值） |
+
+### ⚡ Electron 与前端其他改动
+
+- `electron/main.js` / `preload.js`：配合新增的 `-Dapp.userdata` 用户数据目录传递；
+- `electron/update-manager.js`：更新检查相关调整；
+- `App.vue`（+211）：布局与路由调整；
+- `ChatComposer.vue`（+63）、`WorkspaceDiffView.vue`（+53）：交互细节。
+
 ### 🔢 版本号同步
 
 - `pom.xml`（项目版本 → 4.0.0，产物 `code-craft-4.0.0.jar`）
