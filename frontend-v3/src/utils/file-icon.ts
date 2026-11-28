@@ -134,3 +134,31 @@ export function fileBadgeOf(name: string): FileBadge | null {
   if (dot <= 0 || dot === lower.length - 1) return null
   return BY_EXT[lower.slice(dot + 1)] ?? null
 }
+
+/** #RRGGBB → rgba(r,g,b,a) */
+function tint(hex: string, alpha: number): string {
+  const h = hex.replace('#', '')
+  const r = parseInt(h.slice(0, 2), 16)
+  const g = parseInt(h.slice(2, 4), 16)
+  const b = parseInt(h.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+/**
+ * 给模板直接用的徽章样式。
+ *
+ * <p><b>为什么不在 CSS 里写死</b>：颜色是每个文件类型不同的，只能内联。</p>
+ *
+ * <p><b>为什么是「淡底 + 同色文字 + 细边框」而不是「实色底 + 白字」</b>：
+ * 实色块是一块高饱和度的色纸，贴在浅色 UI 里像贴纸，和周围的淡紫/灰白色阶完全不在一个体系里；
+ * 而且 18×16 的方块里放 6.5px 白字，字小到只能看出「有个方块」，看不出是什么字母。
+ * 换成同色系淡底 + 深色文字后：饱和度降下来不抢眼，文字对比度反而更高，
+ * 深色主题下也不会变成一排刺眼的亮块。</p>
+ */
+export function fileBadgeStyle(badge: FileBadge): Record<string, string> {
+  return {
+    backgroundColor: tint(badge.color, 0.14),
+    color: badge.color,
+    borderColor: tint(badge.color, 0.38)
+  }
+}

@@ -60,8 +60,20 @@
       <button class="cc-icon-btn cc-icon-btn--sm" title="新建文件夹" @click="askNewFolderHere">
         <svg class="cc-i cc-i--sm"><use href="#i-folder" /></svg>
       </button>
-      <button class="cc-icon-btn cc-icon-btn--sm" title="刷新文件树" @click="refresh">
+      <button class="cc-icon-btn cc-icon-btn--sm" title="刷新文件树" @click="refresh()">
         <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>
+      </button>
+      <!--
+        粘贴到根目录：右键菜单的粘贴必须依托某一行，根目录不是一行，此前没有入口。
+        只在剪贴板有内容时出现。
+      -->
+      <button
+        v-if="clipboard"
+        class="cc-ftree__paste-btn"
+        :title="`粘贴「${clipboard.name}」到根目录（${localRoot}）`"
+        @click="pasteToRoot"
+      >
+        粘贴到根
       </button>
     </div>
 
@@ -112,7 +124,18 @@
     </div>
 
     <template v-else>
-      <div class="cc-ftree__list" :class="{ 'is-editing': activeFile && !externalOpen }">
+      <!--
+        容器级拖放：落点 = 当前根目录。
+        此前只有每一行有 handler，用户把桌面文件拖到树的空白区域时毫无反应——
+        而「拖到空白处」恰恰是最自然的操作。
+      -->
+      <div
+        class="cc-ftree__list"
+        :class="{ 'is-editing': activeFile && !externalOpen, 'is-root-drop': rootDropActive }"
+        @dragover="onDragOverRoot"
+        @dragleave="onDragLeaveRoot"
+        @drop.prevent="onDropRoot"
+      >
         <div
           v-for="row in rows"
           :key="row.path"
@@ -126,6 +149,7 @@
           :title="row.path"
           draggable="true"
           @click="onRowClick(row)"
+          @dblclick="onRowDblClick(row)"
           @contextmenu.prevent="openMenu(row, $event)"
           @dragstart="onDragStart(row, $event)"
           @dragover="onDragOverRow(row, $event)"
@@ -147,7 +171,7 @@
           <span
             v-else-if="fileBadgeOf(row.name)"
             class="cc-ftree__badge"
-            :style="{ background: fileBadgeOf(row.name)!.color }"
+            :style="fileBadgeStyle(fileBadgeOf(row.name)!)"
             aria-hidden="true"
           >{{ fileBadgeOf(row.name)!.label }}</span>
           <svg v-else class="cc-i cc-i--sm" style="color: var(--text-4)">
@@ -262,7 +286,7 @@ import {
   type DirectoryEntry
 } from '../api/project'
 import { absolutizePath, baseNameOf } from '../utils/file-path'
-import { fileBadgeOf } from '../utils/file-icon'
+import { fileBadgeOf, fileBadgeStyle } from '../utils/file-icon'
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
 import { fsOperation, type FsAction, type FsPayload } from '../api/project'
@@ -520,7 +544,7 @@ function lastSegment(p: string): string {
  * <p>目标是目录 → 放进目录；目标是文件 → 放进它所在的目录。
  * 用户在某个文件上按 Ctrl+V，期待的是「放到这个文件旁边」，而不是什么也不发生。</p>
  */
-async function pasteInto(row: FsRow) {
+async function pasteInto(row: Pick<FsRow, 'path' | 'name' | 'directory'>) {
   const clip = clipboard.value
   if (!clip) {
     toast.error('剪贴板为空', { description: '先用 Ctrl+C 或右键「复制」选一个文件' })
@@ -553,6 +577,28 @@ function doPaste() {
   const row = menu.row
   closeMenu()
   if (row) void pasteInto(row)
+}
+
+/**
+ * 粘贴到「当前根目录」。
+ *
+ * <p><b>补的是哪一块</b>：右键菜单的「粘贴」必须依托某一行，而根目录本身不是一行——
+ * 用户复制/剪切一个文件后想粘到项目根下，此前根本没有入口，只能先随便粘到某个子目录、
+ * 或者先建一个子目录再粘进去。工具栏这个按钮把这个缺口补上。</p>
+ *
+ * <p>只在剪贴板非空时显示：没复制东西时摆一个永远灰着的按钮只会让人困惑「为什么点不了」。</p>
+ */
+async function pasteToRoot() {
+  const root = localRoot.value
+  if (!root) {
+    toast.error('当前没有打开的工作目录')
+    return
+  }
+  await pasteInto({
+    path: root,
+    name: lastSegment(root) || root,
+    directory: true
+  })
 }
 
 // ---------------- 重命名 / 新建文件夹 / 删除 ----------------
@@ -803,6 +849,28 @@ function onTreeKeydown(ev: KeyboardEvent) {
 
 // ---------------- 拖拽 ----------------
 
+/**
+ * 把树里的路径转成主进程能用的绝对路径。
+ *
+ * <p><b>这是一个真实 bug 的修复</b>：文件树里存的 `row.path` 是**相对项目根**的路径
+ * （后端用 `resolveInside(root, path)` 拼，对 HTTP 接口完全够用），
+ * 但 Electron 主进程的 `fs:startDrag` 里有这样一行：
+ * {@code if (!path.isAbsolute(filePath)) return} —— 相对路径会被**静默丢弃**，
+ * 前端看到一个"调用成功了"的假象，桌面上什么都没有。
+ * 这就是「按住 Alt 拖拽也没反应」的真正原因。</p>
+ *
+ * <p>用格式判断而不是直接拼：如果后端某天改成返回绝对路径，这里也不会拼出
+ * `E:\root\E:\root\src` 这种畸形结果。</p>
+ */
+function toAbsolutePath(p: string): string {
+  // 已经是绝对路径：Windows 盘符 / UNC 共享 / POSIX 根
+  if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) return p
+  const root = localRoot.value.replace(/[\\/]+$/, '')
+  if (!root) return p
+  const sep = root.includes('\\') ? '\\' : '/'
+  return `${root}${sep}${p.replace(/^[\\/]+/, '')}`
+}
+
 function onDragStart(row: FsRow, ev: DragEvent) {
   dragSource.value = row.path
   if (ev.dataTransfer) {
@@ -811,19 +879,41 @@ function onDragStart(row: FsRow, ev: DragEvent) {
     ev.dataTransfer.setData('application/x-cc-tree', row.path)
     ev.dataTransfer.setData('text/plain', row.path)
   }
+
   /*
-   * 拖出到系统只在「按住 Alt」时启动。
+   * 桌面端：拖起即启动原生拖拽，文件可以直接拖到桌面 / 资源管理器。
    *
-   * 为什么不能默认就调：Electron 的 webContents.startDrag 会直接接管，
-   * 启动一次原生拖拽 —— 之后 DOM 的 dragover / drop 序列不会再派发，
-   * 于是「拖到另一个目录」这个最常用的操作会变成「拖出到桌面」，且移动永远不生效。
+   * 【为什么不需要任何修饰键】
+   * 早先的版本要求按住 Alt 才调 startDrag，理由是"startDrag 会接管整次拖拽，
+   * 导致树内拖放失效"。但用一个隐藏修饰键去换这点好处是错的——
+   * 用户不会知道要按 Alt，看到的就是"拖出去没反应"。
    *
-   * 用修饰键把两种拖拽分开：默认树内移动，Alt 才是拖出。
-   * （title 与菜单里都有提示，避免用户不知道这个按键。）
+   * 【代价，必须明确】
+   * startDrag 启动后，Chromium 的 dragover / drop 序列不再派发，
+   * 因此**桌面端的「拖到另一个目录移动」不可用**，改用右键「剪切 → 粘贴」。
+   * 浏览器端没有 startDrag，仍然走标准 HTML5 拖拽，树内移动照常可用。
+   * 两端的 dragover/drop handler 都保留着，正是因为浏览器端还要用。
+   *
+   * 【目录也能拖】
+   * 不再限制 !row.directory：Electron 的 startDrag 支持目录，
+   * 而"把整个文件夹拖到桌面"是完全合理的需求。
    */
-  if (!row.directory && ev.altKey) {
-    desktopFs()?.startDrag?.(row.path)
-  }
+  const api = desktopFs()
+  if (!api?.startDrag) return          // 浏览器环境：保持 HTML5 拖拽，不报错
+  api.startDrag(toAbsolutePath(row.path))
+
+  /*
+   * 立刻清掉拖拽态。
+   *
+   * startDrag 把整次拖拽交给系统原生层之后，DOM 的 drop / dragend 序列**可能不再派发**，
+   * onDragEnd 就不会被调用，dragSource 会一直残留成「上一次拖拽的路径」。
+   * 而拖入的判断正是靠它区分「树内拖拽」和「从系统拖入」：
+   *   onDragOverRoot 里 if (dragSource.value) return
+   * 一旦残留，用户拖出一次之后，再从桌面往里拖就**永远没有反应**，
+   * 而且症状极难联想回上一次拖拽——必须在这里主动清理。
+   */
+  dragSource.value = ''
+  dropTarget.value = ''
 }
 
 function onDragOverRow(row: FsRow, ev: DragEvent) {
@@ -855,7 +945,20 @@ async function onDropRow(row: FsRow, ev: DragEvent) {
   }
 
   // ② 从系统拖入 → 复制进目标目录
-  const files = Array.from(ev.dataTransfer?.files ?? [])
+  await importFilesInto(row.path, row.name, Array.from(ev.dataTransfer?.files ?? []))
+}
+
+/**
+ * 把「从系统拖入」的文件复制进指定目录。
+ *
+ * <p><b>抽成公共函数的原因</b>：有两个入口——拖到某个目录行上，以及拖到列表空白处。
+ * 后者原先完全没有 handler：用户把桌面上的文件拖到文件树的空白区域时，
+ * 浏览器不给任何反馈，表现为「拖进去什么都没发生」。</p>
+ *
+ * <p>批量复制只弹一次提示、只刷新一次树：逐个 runFs 的话拖 10 个文件会连弹 10 条 toast、
+ * 把目录重新拉 10 遍。</p>
+ */
+async function importFilesInto(targetDir: string, targetName: string, files: File[]) {
   if (!files.length) return
   const paths = files
     .map(f => desktopFs()?.getPathForFile?.(f) || '')
@@ -866,29 +969,60 @@ async function onDropRow(row: FsRow, ev: DragEvent) {
     })
     return
   }
-
-  // 批量复制：只弹一次提示、只刷新一次树。
-  // 逐个 runFs 的话拖 10 个文件会连弹 10 条 toast、把目录重新拉 10 遍。
   let okCount = 0
   const failed: string[] = []
   for (const p of paths) {
     const name = p.split(/[\\/]/).pop() || p
-    const res = await execFs('copy', { source: p, targetDir: row.path })
+    const res = await execFs('copy', { source: p, targetDir })
     if (res.ok) okCount++
     else failed.push(`${name}（${res.error}）`)
   }
   if (okCount > 0) {
     await refresh()
-    toast.success(`已复制 ${okCount} 个文件到 ${row.name}`)
+    toast.success(`已复制 ${okCount} 个文件到 ${targetName}`)
   }
   if (failed.length) {
     toast.error(`${failed.length} 个文件复制失败`, { description: failed.join('；') })
   }
 }
 
+/** 拖到列表空白区域时的落点高亮 */
+const rootDropActive = ref(false)
+
+/** 拖到列表空白处：落点视为当前根目录（与「粘贴到根」同一语义） */
+function onDragOverRoot(ev: DragEvent) {
+  // 树内拖拽交给行上的 handler，这里只接「从系统拖入」
+  if (dragSource.value) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  rootDropActive.value = true
+}
+
+function onDragLeaveRoot(ev: DragEvent) {
+  // 子元素之间移动会连续触发 leave，只有真正离开容器才算
+  const related = ev.relatedTarget as Node | null
+  if (related && (ev.currentTarget as HTMLElement)?.contains(related)) return
+  rootDropActive.value = false
+}
+
+async function onDropRoot(ev: DragEvent) {
+  rootDropActive.value = false
+  if (dragSource.value) return          // 树内拖拽由行上的 handler 处理
+  const root = localRoot.value
+  if (!root) return
+  await importFilesInto(root, lastSegment(root) || root, Array.from(ev.dataTransfer?.files ?? []))
+}
+
+/**
+ * 拖拽结束，仅做状态清理。
+ *
+ * <p>原先这里有一段「拖出到系统请按住 Alt」的提示——现在拖起就启动原生拖拽，
+ * 不再需要教用户按修饰键，那段提示也随之删除。</p>
+ */
 function onDragEnd() {
   dragSource.value = ''
   dropTarget.value = ''
+  rootDropActive.value = false
 }
 
 /**
@@ -1071,10 +1205,21 @@ async function rebuild() {
   }
 }
 
-/** 刷新：清空缓存与展开状态，从头再来（用户手动点刷新时用） */
-function refresh() {
+/**
+ * 刷新：清空目录缓存并重建树。
+ *
+ * <p><b>默认保留展开状态</b>，这一点很关键：新建 / 粘贴 / 删除 / 恢复 / 重命名之后都会调用刷新，
+ * 如果顺手把 expanded 清空，用户刚往某个深层目录里粘贴一个文件，整棵树立刻全部收起——
+ * 等于把用户的操作上下文也一起清掉了，还得重新一层层点开找到刚才那个目录。</p>
+ *
+ * <p>只有「根目录本身变了」（切换 Agent / 手动换目录）才需要清空：那时旧的展开路径
+ * 全部失效，留着只会指向不存在的目录。</p>
+ *
+ * @param keepExpanded 是否保留展开状态，默认 true
+ */
+function refresh(keepExpanded = true) {
   childrenCache.clear()
-  expanded.value = new Set()
+  if (!keepExpanded) expanded.value = new Set()
   void rebuild()
   // 正在搜索时刷新：结果也要跟着重算（文件可能刚被新建 / 删除）
   const kw = keyword.value.trim()
@@ -1093,9 +1238,9 @@ async function onPickRoot(path: string) {
    * 与其让用户点了才发现失效，不如切换时直接清掉。
    */
   undoStack.value = []
-  // 根目录已变，旧缓存、展开状态与搜索结果全部失效
+  // 根目录已变，旧缓存与搜索结果全部失效；展开状态也必须清空——旧路径已指向不存在的目录
   resetSearch()
-  refresh()
+  refresh(false)
   /*
     再把选择交给上层：它知道当前 Agent 是谁，能把这目录写进会话工作目录（并通过确认框
     让用户选「设为工作目录」或「仅浏览」）。以前只改 localRoot，导致「切了工作目录，
@@ -1118,20 +1263,29 @@ async function onRowClick(row: TreeRow) {
   // （行本身不是可聚焦元素，不手动 focus 的话 keydown 会跑到 body 上，快捷键静默失效）
   selectedRow.value = row
   focusTree()
-  if (!row.directory) {
-    // 多标签模式：文件交回父级开标签，本面板只当导航树用
-    if (props.externalOpen) {
-      emit('open-file', row.path)
-      return
-    }
-    await openFile(row.path)
-    return
-  }
+  // 文件：单击只选中，打开动作交给双击。
+  // 否则「点一下就把文件打开了」，用户根本没机会选中它去 Ctrl+C。
+  if (!row.directory) return
   const next = new Set(expanded.value)
   if (next.has(row.path)) next.delete(row.path)
   else next.add(row.path)
   expanded.value = next
   await rebuild()
+}
+
+/**
+ * 双击文件才打开。
+ *
+ * <p>目录不处理双击：单击已经负责展开/收起，双击再去切换一次会变成「点两下又关上了」。</p>
+ */
+async function onRowDblClick(row: TreeRow) {
+  if (row.directory) return
+  // 多标签模式：文件交回父级开标签，本面板只当导航树用
+  if (props.externalOpen) {
+    emit('open-file', row.path)
+    return
+  }
+  await openFile(row.path)
 }
 
 async function openFile(path: string) {

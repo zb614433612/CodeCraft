@@ -118,7 +118,7 @@
             <span
               v-if="fileBadgeOf(baseName(c.file))"
               class="cc-ftree__badge cc-git__type"
-              :style="{ background: fileBadgeOf(baseName(c.file))!.color }"
+              :style="fileBadgeStyle(fileBadgeOf(baseName(c.file))!)"
               aria-hidden="true"
             >{{ fileBadgeOf(baseName(c.file))!.label }}</span>
             <span class="cc-git__file" :title="c.file" @click="openDiff(c)">{{ baseName(c.file) }}<small
@@ -320,7 +320,7 @@ import {
   type GitStatusResult,
   type GitOperationResult
 } from '../api/git'
-import { fileBadgeOf } from '../utils/file-icon'
+import { fileBadgeOf, fileBadgeStyle } from '../utils/file-icon'
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
 import { useWorkspaceStore } from '../store/workspace'

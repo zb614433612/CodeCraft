@@ -5,6 +5,82 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.0.1] - 2026-11-28
+
+> **File-tree interaction fixes + drag-to-desktop working + drawer escape hatch.**
+> Single click now only selects (so `Ctrl+C` finally works), double click opens.
+> Adds a "paste to project root" entry point and stops the whole tree from collapsing
+> after a paste. Drag-and-drop to the desktop now works — the root cause was relative
+> paths being silently dropped by the main process. The drawer gets a way back to tabs.
+
+### ✨ File tree interaction
+
+- **Single click selects, double click opens.** Previously a single click opened the file,
+  leaving no chance to select it for `Ctrl+C`. Directories still expand on single click.
+- **"Paste to root" entry point.** The context-menu paste needs a row to target, and the
+  project root is not a row — pasting into the root was previously impossible.
+  The toolbar now shows a button **only while the clipboard is non-empty**.
+- **Dropping files onto empty list space** now works, with the root as the drop target
+  and a full-width dashed highlight. Previously only individual rows had drop handlers.
+
+### ✨ Drag to desktop / Explorer
+
+- **No modifier key required** — just drag, for both files and folders. The previous
+  version required holding Alt, which is a hidden gesture users could never discover.
+- **Root cause fixed: relative paths were silently discarded.** `row.path` is relative to
+  the project root (the backend resolves it with `resolveInside(root, path)`), but the main
+  process had `if (!path.isAbsolute(filePath)) return`, and `ipcRenderer.send` is one-way,
+  so the renderer never knew. The renderer now converts to an absolute path first,
+  detecting the format so it stays correct if the backend ever returns absolute paths.
+- **Trade-off**: on desktop, "drag to move into another folder" no longer works — use
+  cut/paste from the context menu. The browser has no `startDrag` and keeps standard
+  HTML5 drag, so in-tree moving still works there.
+
+### ✨ Right panel
+
+- **Drawer now has a "tab mode" button.** `workspaceMode` is persisted (`persist: true`),
+  and the only way back was a switch inside the appearance settings page — users could not
+  find it and restarting kept them in drawer mode, effectively trapping them. The drawer
+  header now offers a one-click switch back that also expands the workspace.
+
+### 🐛 Fixes
+
+- **Tree collapsed after every paste**: `refresh()` hard-coded `expanded.value = new Set()`,
+  and five operations (create / paste / delete / restore / rename) all call it. It now keeps
+  the expansion state by default and only clears it when the root itself changes.
+- **Badge styling broken in the Git panel**: the previous release removed the white text
+  from `.cc-ftree__badge` in favour of inline styles, but the Git panel still passed a solid
+  `background`, producing solid fill plus dark inherited text — worse than before.
+  Both panels now share `fileBadgeStyle()`.
+- **`dragSource` residue made drag-in permanently dead**: after `startDrag` takes over,
+  the DOM `dragend` may never fire, leaving the drag state set; drag-in relies on
+  `if (dragSource.value) return`. One drag-out would silently break drag-in afterwards.
+  The state is now cleared immediately after `startDrag`.
+
+### 🎨 Visual
+
+- **File-type badges reworked**: solid saturated block + 6.5px white text →
+  **14% tinted background + primary-colour text + 38% border**, 18×16 → 20×16,
+  6.5px → 7.5px. A row of "coloured paper" becomes a row of subtle tinted chips.
+- **Drop overlay aligned with the composer**: `inset: 0` made it span the full width of
+  `.cc-composer-wrap` while the composer itself is `max-width: var(--content-max)` centred.
+  Added `max-width` + `margin: auto`.
+
+### 🔢 Version sync
+
+`pom.xml` (4.0.1, artifact `code-craft-4.0.1.jar`) / `frontend-v3` / `frontend` / `electron`
+(including the `extraResources` jar path) / `CodeCraftMcpServer.SERVER_VERSION` /
+README badges / 13 docs headers / DEV_QUICKREF and RELEASE_CHECKLIST examples / FAQ.
+
+### ⬆️ Upgrade notes
+
+- No schema changes; overwrite-install works;
+- Front-end only (5 files) — **rebuild and repackage** required;
+- Behaviour change: single click no longer opens files in the tree, double click does;
+- Behaviour change: on desktop, dragging exports to the system; use cut/paste to move in-tree.
+
+---
+
 ## [4.0.0] - 2026-11-28
 
 > **Editor engine replacement + AI code completion + project-memory redesign.**

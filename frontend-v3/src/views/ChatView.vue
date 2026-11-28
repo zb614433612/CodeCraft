@@ -604,7 +604,20 @@
           {{ tool.label }}
         </button>
       </div>
-      <button class="cc-icon-btn" style="margin-left: auto" title="关闭" @click="closeDrawer">
+      <!--
+        切回多标签工作区。
+        抽屉模式由 settings.workspaceMode 控制，而它是持久化设置（persist: true）——
+        没有这个出口的话，用户一旦切到抽屉，退出重进仍然是抽屉，永远回不到标签模式，
+        只能去外观设置页里翻那个开关。这里给一个就地出口。
+      -->
+      <button
+        class="cc-drawer__switch"
+        title="切回多标签工作区（可拆分屏、可同时打开多个文件）"
+        @click="switchToWorkspace"
+      >
+        标签模式
+      </button>
+      <button class="cc-icon-btn" style="margin-left: 4px" title="关闭" @click="closeDrawer">
         <svg class="cc-i cc-i--sm" style="transform: rotate(45deg)"><use href="#i-plus" /></svg>
       </button>
     </div>
@@ -1002,6 +1015,19 @@ const drawerTab = ref<'files' | 'git' | 'term'>('files')
 
 const settings = useSettingsStore()
 const workspace = useWorkspaceStore()
+
+/**
+ * 从抽屉切回多标签工作区。
+ *
+ * <p>必须同时关掉抽屉并打开工作区：`workspaceMode` 只是「哪种形态」的开关，
+ * 而工作区自身的展开状态在 `workspace.open` 里，两个状态不联动的话会出现
+ * 「切到标签模式了但右侧还是空的」。</p>
+ */
+function switchToWorkspace() {
+  settings.setWorkspaceMode(true)
+  workspace.open = true
+  closeDrawer()
+}
 
 /** 工作区是否占位：既要开着开关，也要处于展开状态 */
 const workspaceVisible = computed(() => settings.workspaceMode && workspace.open)
