@@ -5,6 +5,82 @@
 
 ---
 
+## [4.0.3] - 2026-11-29
+
+> **修好「拖拽到桌面无反应」和「桌面复制粘不进来」**，并补上「在资源管理器中显示」
+> 作为「把文件取到桌面」的实际路径。
+> 4.0.1 / 4.0.2 的拖拽导出其实一直没生效——漏了 Electron 要求的 `preventDefault()`。
+
+### 🐛 修复：拖拽到桌面完全没反应（4.0.1 起一直存在）
+
+- **根因**：Electron 官方的 `startDrag` 示例里，`dragstart` 处理器**必须先调
+  `event.preventDefault()`**。不阻止默认行为，Chromium 会继续走自己的 HTML5 拖拽流程，
+  主进程的 `webContents.startDrag` 被完全忽略——前端 `ipcRenderer.send` 返回成功、
+  主进程也确实执行了，但系统层面根本没启动原生拖拽；
+- 表现就是「拖出去，拖影飘回原位，桌面上什么都没有」，且**没有任何报错**；
+- 4.0.1（当时还要求按 Alt）和 4.0.2（去掉 Alt 后）都漏了这一步；
+- **已修**：`onDragStart` 调 `startDrag` 前加上 `ev.preventDefault()`。
+  浏览器环境走不到这行（前面有 `if (!api?.startDrag) return` 提前返回），HTML5 拖拽不受影响。
+
+### 🐛 修复：桌面复制文件 → 文件树粘贴报「剪贴板里没有文件」
+
+- **根因**：4.0.2 只读了 `FileNameW` 一种剪贴板格式。不同 Electron / Windows 版本下，
+  同一个「复制文件」动作写入的格式名不一样——`CF_HDROP` 是系统标准名，
+  `FileNameW` 是 Chromium 内部名，某些环境只有其中一个能读到内容；
+- **已修**：依次尝试 `CF_HDROP` → `FileNameW` → `FileName`，任一读到即返回；
+- 同时兼容**两种数据布局**：DROPFILES 结构（首 4 字节是文件列表偏移）与裸路径列表
+  （直接是 UTF-16LE 路径串，无头部）——判断依据是首 4 字节解出的偏移是否落在 buffer 内；
+- 全部读不到时把 `clipboard.availableFormats()` 打到主进程日志，
+  下次报同样问题时能直接看到该试哪个格式名；
+- 前端错误提示拆成两种情形（「真的没复制」vs「在文件树里复制但没选中行」），
+  原来只说了第一种，用户会以为软件坏了。
+
+### ✨ 新增：在资源管理器中显示
+
+- 文件树右键菜单新增「**在资源管理器中显示**」（仅桌面端可见），
+  打开文件所在文件夹并**高亮选中**它；
+- **为什么需要它**：浏览器内核禁止向系统剪贴板写入**文件**（只允许文本 / HTML / 图片），
+  所以「文件树 `Ctrl+C` → 桌面 `Ctrl+V`」**在技术上不可能实现**，不是没做。
+  这个菜单项是那条路径的替代——打开所在文件夹后用户自己复制一次就完成了意图；
+- 主进程用 `shell.showItemInFolder` 而不是 `openPath`：前者会高亮选中目标文件，
+  源目录有几百个文件时用户不用再找一遍。
+
+### 🔄 文案修正
+
+- 文件树右键菜单底部提示原为「拖文件到目录上可移动；**按住 Alt** 拖出到系统」——
+  4.0.2 已经去掉了 Alt 修饰键，这句一直没同步。现改为
+  「桌面端：直接拖出即可导出到桌面 / 资源管理器；树内移动请用剪切 → 粘贴」。
+
+### 📌 三条路径的完整状态
+
+| 需求 | 状态 |
+|---|---|
+| 桌面 → 文件树（拖拽） | ✅ 容器级 drop，落点可为目录行或空白（根目录） |
+| 桌面 → 文件树（Ctrl+C / Ctrl+V） | ✅ 本版修复（多格式读取） |
+| 文件树 → 桌面（拖拽） | ✅ 本版修复（补 `preventDefault`） |
+| 文件树 → 桌面（Ctrl+C / Ctrl+V） | ❌ **技术上不可能**，用「在资源管理器中显示」替代 |
+| 文件树内部移动 | ✅ 右键剪切 → 粘贴（桌面端拖拽被 startDrag 接管，是明确取舍） |
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.0.3，产物 `code-craft-4.0.3.jar`）
+- `frontend-v3/package.json` / `frontend-v3/package-lock.json`
+- `frontend/package.json` / `frontend/package-lock.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.0.3.jar` 路径）/
+  `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.0.3
+- README / README_EN 徽章、13 个 docs 头部、DEV_QUICKREF / RELEASE_CHECKLIST 打包命令示例、FAQ 版本示例
+
+### ⬆️ 升级说明
+
+- 无数据库结构变更，无需迁移；覆盖安装即可；
+- **Electron 侧有改动**（`main.js` / `preload.js`），**必须重新打包**才生效，
+  `npm run dev` 不会热更新主进程代码；
+- 升级后建议实测三条路径：拖出到桌面、从桌面拖入、从桌面复制后粘贴；
+- 系统剪贴板**读取**仍只支持 Windows（`FileNameW` / `CF_HDROP` 是 Windows 格式）。
+
+---
+
 ## [4.0.2] - 2026-11-28
 
 > **文件图标换成真图形 + 补全手动模式 + 快捷键说明页 + 系统剪贴板粘贴**。

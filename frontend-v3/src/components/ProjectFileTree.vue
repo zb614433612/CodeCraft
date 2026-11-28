@@ -241,7 +241,12 @@
           class="cc-ftree__menu-item"
           @click="doUndoDelete"
         >撤销删除（Ctrl+Z）</button>
-        <p class="cc-ftree__menu-hint">拖文件到目录上可移动；按住 Alt 拖出到系统</p>
+        <button
+          v-if="desktopFs()?.showItemInFolder"
+          class="cc-ftree__menu-item"
+          @click="doRevealInExplorer"
+        >在资源管理器中显示</button>
+        <p class="cc-ftree__menu-hint">桌面端：直接拖出即可导出到桌面 / 资源管理器；树内移动请用剪切 → 粘贴</p>
       </div>
     </Teleport>
 
@@ -363,19 +368,22 @@ function desktopFs():
       startDrag?: (p: string) => void
       getPathForFile?: (f: File) => string
       readClipboardFiles?: () => Promise<string[]>
+      showItemInFolder?: (p: string) => Promise<{ ok: boolean; error?: string }>
     }
   | undefined {
   if (typeof window === 'undefined') return undefined
   return (
-    window as unknown as {
-      electronAPI?: {
-        startDrag?: (p: string) => void
-        getPathForFile?: (f: File) => string
-        /** 读系统剪贴板里的文件路径（Windows CF_HDROP），只在桌面客户端存在 */
-        readClipboardFiles?: () => Promise<string[]>
+      window as unknown as {
+        electronAPI?: {
+          startDrag?: (p: string) => void
+          getPathForFile?: (f: File) => string
+          /** 读系统剪贴板里的文件路径（Windows CF_HDROP），只在桌面客户端存在 */
+          readClipboardFiles?: () => Promise<string[]>
+          /** 在资源管理器 / Finder 中高亮显示文件 */
+          showItemInFolder?: (p: string) => Promise<{ ok: boolean; error?: string }>
+        }
       }
-    }
-  ).electronAPI
+    ).electronAPI
 }
 
 /** 剪贴板：记路径 + 是复制还是剪切 */
@@ -594,6 +602,33 @@ function doPaste() {
 }
 
 /**
+ * 在系统资源管理器中显示选中项。
+ *
+ * <p><b>为什么需要它</b>：浏览器内核禁止向系统剪贴板写入文件（只能写文本 / HTML / 图片），
+ * 所以「文件树 Ctrl+C → 桌面 Ctrl+V」在技术上不可能实现。这个菜单项是那条路径的替代：
+ * 打开所在文件夹并高亮该文件，用户自己复制一次就完成了「把文件取到桌面」的意图。</p>
+ *
+ * <p>用 showItemInFolder 而不是打开文件夹根：源文件夹可能有几百个文件，
+ * 不高亮的话用户还得自己找。</p>
+ */
+async function doRevealInExplorer() {
+  const row = menu.row
+  closeMenu()
+  if (!row) return
+  const api = desktopFs()
+  if (!api?.showItemInFolder) {
+    toast.error('当前环境不支持', {
+      description: '需要桌面客户端；浏览器里请用文件树里的「下载」'
+    })
+    return
+  }
+  const res = await api.showItemInFolder(toAbsolutePath(row.path))
+  if (!res?.ok) {
+    toast.error('无法打开所在文件夹', { description: res?.error || '未知原因' })
+  }
+}
+
+/**
  * 粘贴到「当前根目录」。
  *
  * <p><b>补的是哪一块</b>：右键菜单的「粘贴」必须依托某一行，而根目录本身不是一行——
@@ -635,11 +670,22 @@ async function pasteFromSystem(target: Pick<FsRow, 'path' | 'name' | 'directory'
   }
   const paths = await api.readClipboardFiles()
   if (!paths.length) {
-    toast.error('剪贴板里没有文件', {
-      description: '请先在资源管理器或桌面复制文件，再回到此处粘贴'
+    /*
+     * 走到这里说明「内部剪贴板为空 + 系统剪贴板也读不到文件」。
+     *
+     * 两种可能必须分开说，否则用户根本不知道该往哪个方向排查：
+     *   1) 真的没复制任何文件；
+     *   2) 在文件树里复制了，但内部剪贴板没拿到（多半是没选中行就按了 Ctrl+C）。
+     * 原来的提示只说了第一种，用户会以为软件坏了。
+     */
+    console.warn('[file-tree] 系统剪贴板未读到文件路径')
+    toast.error('没有可粘贴的文件', {
+      description: '若要从资源管理器复制：先在那边 Ctrl+C 选中文件；' +
+        '若要在文件树内复制：先单击选中一行（会高亮），再按 Ctrl+C'
     })
     return
   }
+  console.log(`[file-tree] 系统剪贴板读到 ${paths.length} 个文件`)
   const dir = target ? (target.directory ? target.path : parentDirOf(target.path)) : localRoot.value
   if (!dir) {
     toast.error('当前没有打开的工作目录')
@@ -980,6 +1026,15 @@ function onDragStart(row: FsRow, ev: DragEvent) {
    */
   const api = desktopFs()
   if (!api?.startDrag) return          // 浏览器环境：保持 HTML5 拖拽，不报错
+
+  /*
+   * 必须 preventDefault —— 这是「拖到桌面没反应」的真正原因。
+   *
+   * Electron 官方的 startDrag 示例里这一步是必备的：不阻止默认行为，
+   * Chromium 会继续走自己的 HTML5 拖拽流程，主进程的 startDrag 被忽略。
+   * 前端看起来「调用成功了」，桌面上却什么都没有（4.0.1 / 4.0.2 都漏了这一步）。
+   */
+  ev.preventDefault()
   api.startDrag(toAbsolutePath(row.path))
 
   /*

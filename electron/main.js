@@ -1525,40 +1525,91 @@ const DRAG_ICON_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAQklEQVR4nGNgGAWjYBSMglEwCkbBKBgFo2AUjIJRMApGwSgYBaNgFIyCUTAKRsEoGAWjYBSMglEwCkbBKBgFo2AUjAIAHqQAAcKv2ckAAAAASUVORK5CYII='
 
 /**
+ * 解析 Windows 剪贴板里的文件列表。
+ *
+ * <p>两种可能的数据布局都要兼容：</p>
+ * <ul>
+ *   <li><b>DROPFILES 结构</b>（CF_HDROP）：前 4 字节是文件列表相对结构起点的字节偏移，
+ *       之后是以 \0 结尾的 UTF-16LE 路径串，整个列表以双 \0 结束；</li>
+ *   <li><b>裸路径列表</b>：部分格式（如 FileNameW）直接给一串 UTF-16LE 路径，没有头部。</li>
+ * </ul>
+ * <p>判断依据是：首 4 字节解出来的偏移是否落在 buffer 范围内。不在就当裸列表从 0 开始读。
+ * 这样两种布局都能处理，不用为每种格式写一套解析。</p>
+ */
+function parseClipboardPaths(buf) {
+  if (!buf || buf.length < 4) return []
+  const rawOffset = buf.readUInt32LE(0)
+  let offset = rawOffset > 0 && rawOffset < buf.length ? rawOffset : 0
+  const files = []
+  while (offset + 1 < buf.length) {
+    let end = offset
+    while (end + 1 < buf.length && !(buf[end] === 0 && buf[end + 1] === 0)) end += 2
+    if (end === offset) break            // 空串 → 列表结束
+    const path = buf.toString('utf16le', offset, end)
+    // 只收绝对路径：裸列表布局下偶尔会把前面的垃圾字节解成怪字符串
+    if (/^[a-zA-Z]:[\\/]|^\\\\/.test(path)) files.push(path)
+    offset = end + 2
+  }
+  return files
+}
+
+/**
  * 读取系统剪贴板里的文件路径。
  *
  * <p><b>为什么必须在主进程做</b>：用户在资源管理器 / 桌面上 Ctrl+C 复制文件时，
  * Windows 写进剪贴板的是 CF_HDROP 格式（一串文件路径）。Chromium 出于安全考虑
  * **不会**把它暴露成 `clipboardData.files`，所以渲染进程的 paste 事件里
- * `clipboardData.files` 是空的——表现就是「桌面上复制的文件，粘不进文件树」。</p>
+ * `clipboardData.files` 是空的。</p>
  *
- * <p><b>为什么读 FileNameW</b>：Electron 的 clipboard 没有 readFilePaths 这类接口，
- * 只能按格式名读原始 Buffer。`FileNameW` 是 Windows 上存文件路径的标准剪贴板格式，
- * 内容是一个 DROPFILES 结构：开头 4 字节是「文件列表相对本结构起点的偏移」，
- * 之后是一串以 \0 结尾的 UTF-16LE 字符串，整个列表以双 \0 结束。</p>
+ * <p><b>为什么要试多个格式名</b>：不同 Electron 版本 / Windows 版本下，
+ * 同一个文件复制动作写入的格式名不一样——`CF_HDROP` 是系统标准名，
+ * `FileNameW` 是 Chromium 内部名，某些环境只有其中一个能读到内容。
+ * 只写死一个格式名就会出现「明明复制了却说剪贴板里没有文件」。</p>
  *
- * <p>非 Windows 或读不到时返回空数组，由前端提示用户，不抛异常。</p>
+ * <p>全部失败时把可用格式名列出来（console.warn），方便定位是哪个环境缺了哪种格式。</p>
  */
 ipcMain.handle('clipboard:readFiles', () => {
   try {
-    const buf = clipboard.readBuffer('FileNameW')
-    if (!buf || buf.length < 20) return []
-    // DROPFILES: 前 4 字节是 pFiles 字段（文件列表相对于结构起点的字节偏移）
-    let offset = buf.readUInt32LE(0)
-    if (offset <= 0 || offset >= buf.length) return []
-    const files = []
-    while (offset + 1 < buf.length) {
-      // 逐个读取 UTF-16LE 字符串，遇到双字节 0 即结束当前路径
-      let end = offset
-      while (end + 1 < buf.length && !(buf[end] === 0 && buf[end + 1] === 0)) end += 2
-      if (end === offset) break                 // 空的 → 说明列表结束
-      files.push(buf.toString('utf16le', offset, end))
-      offset = end + 2
+    const formats = ['CF_HDROP', 'FileNameW', 'FileName']
+    for (const fmt of formats) {
+      const files = parseClipboardPaths(clipboard.readBuffer(fmt))
+      if (files.length) {
+        console.log(`[clipboard:readFiles] 命中格式 ${fmt}，共 ${files.length} 个文件`)
+        return files
+      }
     }
-    return files
+    // 读不到时输出可用格式清单：下次用户报「剪贴板里没有文件」能直接看到该试哪个名字
+    console.warn('[clipboard:readFiles] 未读到文件。当前剪贴板可用格式：',
+      clipboard.availableFormats())
+    return []
   } catch (err) {
     console.warn('[clipboard:readFiles] 读取失败：', err && err.message)
     return []
+  }
+})
+
+/**
+ * 在系统资源管理器 / Finder 中显示某个文件（高亮选中它）。
+ *
+ * <p><b>这是「把文件弄到桌面」最实际的替代路径</b>。浏览器内核禁止向系统剪贴板
+ * 写入文件（只允许文本 / HTML / 图片），所以「文件树 Ctrl+C → 桌面 Ctrl+V」
+ * 在技术上做不到；但打开所在文件夹后，用户自己复制只需要一次操作。</p>
+ *
+ * <p>用 {@code showItemInFolder} 而不是 {@code openPath}：前者会在文件夹里
+ * 高亮选中目标文件，用户不用在一堆文件里再找一遍。</p>
+ */
+ipcMain.handle('shell:showItemInFolder', (event, filePath) => {
+  try {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+      return { ok: false, error: '路径必须是绝对路径' }
+    }
+    if (!fs.existsSync(filePath)) {
+      return { ok: false, error: '文件不存在' }
+    }
+    shell.showItemInFolder(filePath)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err && err.message }
   }
 })
 

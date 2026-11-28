@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Chromium 不会把「在资源管理器里复制的文件」暴露成 clipboardData.files，
   // 只能由主进程按 FileNameW 格式读原始 Buffer 再解析。
   readClipboardFiles: () => ipcRenderer.invoke('clipboard:readFiles'),
+  // 在资源管理器 / Finder 中高亮显示文件。
+  // 浏览器内核不能把文件写入系统剪贴板，所以「复制到桌面」只能靠这条路径绕：
+  // 打开所在文件夹，用户自己复制一次。
+  showItemInFolder: (filePath) => ipcRenderer.invoke('shell:showItemInFolder', filePath),
   setTheme: (mode) => ipcRenderer.invoke('theme:setTheme', mode),
   // 设置窗口整体透明度（0.2~1），用于「外观设置」中的整体透明度调节
   setWindowOpacity: (value) => ipcRenderer.invoke('window:setOpacity', value),

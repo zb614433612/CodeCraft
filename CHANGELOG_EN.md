@@ -5,6 +5,79 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.0.3] - 2026-11-29
+
+> **Fixes "drag to desktop does nothing" and "paste from desktop fails"**, and adds
+> "Reveal in Explorer" as the practical way to get a file onto the desktop.
+> Drag-out never actually worked in 4.0.1 / 4.0.2 — the required `preventDefault()` was missing.
+
+### 🐛 Fix: dragging to the desktop did nothing (present since 4.0.1)
+
+- **Root cause**: Electron's official `startDrag` example calls **`event.preventDefault()` first**.
+  Without it, Chromium keeps running its own HTML5 drag flow and the main process's
+  `webContents.startDrag` is silently ignored — `ipcRenderer.send` succeeds, the main process
+  runs, but no native drag ever starts;
+- Symptom: "drag out, the ghost snaps back, nothing on the desktop", with **no error at all**;
+- Both 4.0.1 (when it still required Alt) and 4.0.2 (after Alt was removed) missed this;
+- **Fixed** by calling `ev.preventDefault()` before `startDrag`. The browser path never reaches
+  this line (`if (!api?.startDrag) return` returns earlier), so HTML5 dragging is unaffected.
+
+### 🐛 Fix: copying a file on the desktop then pasting in the tree said "no files in clipboard"
+
+- **Root cause**: 4.0.2 only read the `FileNameW` clipboard format. Different Electron / Windows
+  versions write the same "copy file" action under different format names — `CF_HDROP` is the
+  system standard name, `FileNameW` is Chromium's internal name, and only one of them may be
+  readable in a given environment;
+- **Fixed**: tries `CF_HDROP` → `FileNameW` → `FileName` in order and returns the first that parses;
+- Also handles **two data layouts**: DROPFILES (first 4 bytes are the offset to the file list)
+  and a bare UTF-16LE path list with no header — decided by checking whether the decoded offset
+  falls inside the buffer;
+- When nothing parses, `clipboard.availableFormats()` is logged to the main-process console so the
+  next report of the same issue immediately shows which format name to try;
+- The front-end error now distinguishes "nothing was copied" from "copied in the tree without
+  selecting a row" — previously only the first case was mentioned, which made it look broken.
+
+### ✨ New: Reveal in Explorer
+
+- Right-click menu gains **"Reveal in Explorer"** (desktop client only), opening the containing
+  folder with the file **highlighted**;
+- **Why it exists**: the browser engine forbids writing **files** to the system clipboard
+  (text / HTML / images only), so "tree `Ctrl+C` → desktop `Ctrl+V`" is **technically impossible**.
+  This menu item is the substitute: open the folder, copy once yourself;
+- Uses `shell.showItemInFolder` rather than `openPath` so the file is selected — in a folder with
+  hundreds of entries the user doesn't have to hunt for it.
+
+### 🔄 Copy fix
+
+- The context-menu hint still read "hold **Alt** to drag out to the system" even though 4.0.2
+  removed the modifier. Now reads "desktop: drag straight out to export; move inside the tree via
+  cut → paste".
+
+### 📌 Full state of the three paths
+
+| Requirement | Status |
+|---|---|
+| Desktop → tree (drag) | ✅ Container-level drop, target is a directory row or blank area (root) |
+| Desktop → tree (Ctrl+C / V) | ✅ Fixed in this release (multi-format read) |
+| Tree → desktop (drag) | ✅ Fixed in this release (`preventDefault`) |
+| Tree → desktop (Ctrl+C / V) | ❌ **Impossible by design**; use "Reveal in Explorer" |
+| Moving files inside the tree | ✅ Right-click cut → paste (desktop drag is taken over by startDrag) |
+
+### 🔢 Version sync
+
+`pom.xml` (4.0.3, artifact `code-craft-4.0.3.jar`) / `frontend-v3` / `frontend` / `electron`
+(including the `extraResources` jar path) / `CodeCraftMcpServer.SERVER_VERSION` /
+README badges / 13 docs headers / DEV_QUICKREF and RELEASE_CHECKLIST examples / FAQ.
+
+### ⬆️ Upgrade notes
+
+- No schema changes; overwrite-install works;
+- **Electron-side changes** (`main.js` / `preload.js`) require a **full repackage**;
+- After upgrading, verify all three paths: drag out, drag in, copy-then-paste from the desktop;
+- Clipboard **reading** remains Windows-only (`FileNameW` / `CF_HDROP` are Windows formats).
+
+---
+
 ## [4.0.2] - 2026-11-28
 
 > **Real file icons + manual completion mode + shortcuts page + system clipboard paste.**
