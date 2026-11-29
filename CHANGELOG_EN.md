@@ -5,6 +5,117 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.1] - 2026-11-29
+
+> **A frontend polish release**: the editor's syntax colors move to VSCode palettes and cover a dozen
+> more languages; the file tree gains a project-root node, current-file highlight, dirty dots and a
+> "reveal current file" button. **No backend API, database or config changes** — safe to install over 4.1.0.
+
+### ✨ Added: "Reveal current file" in the file tree
+
+The IDEA *Scroll from Source* equivalent, as a crosshair button in the tree toolbar:
+
+- Expands **every ancestor** from the root down to the target file (works through single-chain
+  compressed rows), scrolls the row into view, and moves the keyboard target to it
+  (so `Ctrl+C` right after acts on that file);
+- Shows an explicit toast when the target is outside the current project or has been deleted,
+  instead of silently doing nothing;
+- The button renders disabled when no file is open (new generic `.cc-icon-btn:disabled` style,
+  including a `:hover` override).
+
+### 🎨 Improved: editor syntax colors now use VSCode palettes
+
+- Replaces CodeMirror's `defaultHighlightStyle`, which is designed for **light backgrounds**
+  (keyword `#708` purple, string `#a11` dark red, type `#085` dark green) and looks neon on the
+  `#1e1e1e` dark surface;
+- Uses VSCode's own theme values — **Dark+** for dark, **Light+** for light — with only 7 hues
+  (keyword blue / control-flow purple-pink / type cyan / string orange / number pale green /
+  function yellow / variable pale blue). **Punctuation and operators are no longer colored**;
+- The highlight style lives in a `Compartment`: switching dark/light reconfigures only that slot and
+  does not rebuild the editor, so undo history, cursor and scroll position survive;
+- `auto` mode follows `prefers-color-scheme` live, and the listener is removed on unmount.
+
+### ✨ Added: syntax highlighting for scripts, configs and frontend files
+
+Fixes "only Java gets highlighted", which had two root causes:
+
+1. **Mismapped language ids**: `.vue` / `.html` were mapped to `xml` while `languageExtension()`
+   switched on `'vue'` / `'html'` — those branches **could never match**, so every frontend file
+   fell through to `default: return []` (plain text);
+2. **Only 8 languages in the switch**: `bash`, `powershell`, `yaml`, `ini`, `dockerfile`, `diff`,
+   `c`, `cpp`, `go`, `rust`, … had no branch at all.
+
+Changes:
+
+- New dependencies: `@codemirror/lang-xml` (real XML / SVG) and `@codemirror/legacy-modes`
+  (CM6 ships no package for scripts/configs — wrapped via `StreamLanguage`);
+- `language-detect.ts`: `vue → 'vue'`, `html/htm → 'html'`, XML/SVG stay `'xml'`; labels add
+  `HTML` / `Vue` / `XML`;
+- Branch count grows from 8 to 20+: official packages cover js/ts/json/vue/html/xml/css/scss/less/
+  md/py/java/sql; legacy modes cover **bash / powershell / yaml / ini / dockerfile / diff / c / cpp /
+  csharp / kotlin / go / ruby / swift / groovy**; Rust falls back to C-like (neither ships a Rust grammar);
+- Color table gains `tagName` / `attributeValue` — without them HTML/Vue/XML tag names and attribute
+  values stayed uncolored, i.e. "parsed but looks unhighlighted"; markdown heading / emphasis /
+  strong / link / strikethrough / quote are added too.
+
+> Bundle cost: the editor chunk grows `662 KB → 740 KB` (gzip `238 → 264 KB`) for a dozen more languages.
+
+### 🎨 Improved: active tab styling and file-tree current-file highlight
+
+- **Tab bar**: the active tab used `--card`, which is *darker* than the tab strip `--card-2` in the dark
+  theme — the selected tab looked "sunken in", the very reason it felt unclear. Now an accent tint +
+  accent border + a 2px top marker (matching the activity bar's `is-on` language);
+- **File tree current file**: `ProjectFileTree` now reads the workspace store's active tab directly, so
+  the drawer / code-view sidebar / workspace "Files" tab all stay consistent (previously only the
+  drawer's embedded editor tracked it, so the code view never highlighted anything). Accent tint +
+  left accent bar, text keeps the normal foreground color;
+- **Dirty dots**: an orange 6px dot at the end of each file row (directories excluded), also in search results.
+
+### ✨ Added: project-root node in the file tree
+
+- The root directory is now a real **level-0** row (as in IDEA / VS Code) and can be collapsed;
+  children start at level 1, so the indent deepens naturally;
+- Collapsed roots skip loading children (one less request); switching roots / refreshing expands the
+  new root by default (otherwise a refresh would leave a lone root row);
+- Right-clicking the root lets you create files/folders at the project root (the context menu's
+  create items already only show for directories).
+
+### 🗑️ Removed: "New file / New folder" buttons from the tree toolbar
+
+With the root as a real row, right-clicking it covers project-root creation; keeping toolbar entries
+too would be a duplicate (both remain in the context menu). The now-uncalled `createTargetDir` /
+`askNewFileHere` / `askNewFolderHere` helpers were removed as well.
+
+### 🐛 Fixed
+
+- **Dirty flag never reset after undo**: `WorkspaceFileView` watched `computed(dirty)`, but `Ctrl+Z`
+  changes `content` and `original` almost simultaneously, so the intermediate `true → false` transition
+  could be coalesced away → now watches the source array `[content, original]`;
+- **Stale dirty flag after reload**: a persisted `tab.dirty=true` never fired the watch when the loaded
+  content matched, leaving the orange dot and the "Unsaved" badge forever → `load()` now syncs it in
+  `finally`;
+- **Root row could be renamed / deleted**: once the root became a real row, the context menu had no
+  row-level filter — renaming it would move the working directory, deleting it would trash the whole
+  project. Menu entries now use `v-if="!isRootRow(row)"`, plus a guard inside `askRename` / `doDelete`;
+- **Path separator mismatch broke highlight / dots / reveal**: workspace `payload.path` comes from chat
+  file links as forward slashes (`E:/a/b`) while the tree's `row.path` is backend-built with backslashes
+  (`E:\a\b`); strict `===` treated one file as two → new module-level `normPath()` (comparison only)
+  used by row highlight, dirty dots and post-reveal selection;
+- **Reveal button greyed out while a panel tab (Files / Git / Terminal) was active**: those tabs carry no
+  `path`, so reading only the active tab blanked `highlightPath` → falls back to the last file-carrying
+  tab in the same pane.
+
+### 🔢 Version bump
+
+- `pom.xml` (project version → 4.1.1, artifact `code-craft-4.1.1.jar`)
+- `frontend-v3/package.json` / `frontend-v3/package-lock.json`
+- `electron/package.json` (`version` + the `code-craft-4.1.1.jar` path in `extraResources`) /
+  `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.1
+- `README` / `README_EN` version badges
+
+---
+
 ## [4.1.0] - 2026-11-29
 
 > **A shape upgrade**: adds the "Code View" four-pane workbench (activity bar / side panel / editor /

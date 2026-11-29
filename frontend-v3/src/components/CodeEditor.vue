@@ -83,8 +83,14 @@ import {
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search'
-import { bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language'
-import { defaultHighlightStyle } from '@codemirror/language'
+import {
+  HighlightStyle,
+  StreamLanguage,
+  bracketMatching,
+  indentOnInput,
+  syntaxHighlighting
+} from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
 import { requestCompletion } from '../api/code'
 import { useSettingsStore } from '../store/settings'
 import { toast } from '../utils/toast'
@@ -99,6 +105,24 @@ import { markdown } from '@codemirror/lang-markdown'
 import { python } from '@codemirror/lang-python'
 import { java } from '@codemirror/lang-java'
 import { sql } from '@codemirror/lang-sql'
+import { xml } from '@codemirror/lang-xml'
+/*
+ * CodeMirror 6 只为常见语言出了独立包，脚本 / 配置类没有对应的 lang-*，
+ * 统一走 legacy-modes（CM5 时代的高亮规则，用 StreamLanguage 包一层）。
+ * 精度不如官方包，但足以把注释 / 字符串 / 关键字 / 数字区分开，
+ * 比「整份纯文本不显示颜色」强得多。
+ */
+import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
+import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
+import { diff } from '@codemirror/legacy-modes/mode/diff'
+import { yaml as yamlMode } from '@codemirror/legacy-modes/mode/yaml'
+import { properties } from '@codemirror/legacy-modes/mode/properties'
+import { c, cpp, csharp, kotlin } from '@codemirror/legacy-modes/mode/clike'
+import { go } from '@codemirror/legacy-modes/mode/go'
+import { ruby } from '@codemirror/legacy-modes/mode/ruby'
+import { swift } from '@codemirror/legacy-modes/mode/swift'
+import { groovy } from '@codemirror/legacy-modes/mode/groovy'
 import {
   checkFileSize,
   detectLanguage,
@@ -163,10 +187,12 @@ function languageExtension() {
       return javascript({ typescript: true })
     case 'json':
       return json()
-    // Vue SFC 没有官方 CM6 语言包，按 HTML 处理（内嵌 script/style 也能正确高亮大部分内容）
-    case 'html':
+    // Vue SFC 没有官方 CM6 语言包，按 HTML 处理（template/script/style 三段都能正确高亮）
     case 'vue':
+    case 'html':
       return html()
+    case 'xml':
+      return xml()
     case 'css':
     case 'scss':
     case 'less':
@@ -179,6 +205,38 @@ function languageExtension() {
       return java()
     case 'sql':
       return sql()
+    /* 以下没有官方 lang-* 包，统一用 legacy-modes（StreamLanguage 包装） */
+    case 'bash':
+      return StreamLanguage.define(shell)
+    case 'powershell':
+      return StreamLanguage.define(powerShell)
+    case 'yaml':
+      return StreamLanguage.define(yamlMode)
+    case 'ini':
+      return StreamLanguage.define(properties)
+    case 'dockerfile':
+      return StreamLanguage.define(dockerFile)
+    case 'diff':
+      return StreamLanguage.define(diff)
+    case 'c':
+      return StreamLanguage.define(c)
+    case 'cpp':
+      return StreamLanguage.define(cpp)
+    case 'csharp':
+      return StreamLanguage.define(csharp)
+    case 'kotlin':
+      return StreamLanguage.define(kotlin)
+    case 'go':
+      return StreamLanguage.define(go)
+    case 'ruby':
+      return StreamLanguage.define(ruby)
+    case 'swift':
+      return StreamLanguage.define(swift)
+    case 'groovy':
+      return StreamLanguage.define(groovy)
+    // CM6 与 legacy-modes 都没有 Rust：用 C-like 近似（关键字 / 字符串 / 注释大体对得上）
+    case 'rust':
+      return StreamLanguage.define(c)
     default:
       return []
   }
@@ -312,6 +370,86 @@ const ghostKeymap = keymap.of([
  */
 let fimDisabled = false
 
+/* ==================== 语法高亮：VSCode 风格配色 ==================== */
+
+/**
+ * 为什么不用 {@code defaultHighlightStyle}：
+ * 它是为**浅色背景**设计的（关键字 #708 紫、字符串 #a11 深红、类型 #085 墨绿），
+ * 放到深色底上（#1e1e1e 级）对比度过剩，满屏荧光色 —— 用户反馈「太浮夸」。
+ *
+ * 这里换成 VSCode 默认主题的取色（Dark+ / Light+），特点是：
+ *   1) 色相少：关键字蓝、控制流紫、类型青、字符串橙、数字浅绿、函数黄、变量浅蓝；
+ *   2) 饱和度低，深色下不刺眼、浅色下不脏；
+ *   3) 标点 / 运算符 / 普通标识符**不额外上色**（跟随正文前景），层次靠缩进与字重。
+ *
+ * 说明：tags 里没有「Java 注解」这个语义，lezer-java 会把 `@Xxx` 归到 meta/annotation，
+ * 两者都取函数的黄色（与 VSCode 一致）。
+ */
+const darkHighlight = HighlightStyle.define([
+  { tag: t.comment, color: '#6A9955' },
+  { tag: [t.keyword, t.modifier, t.definitionKeyword], color: '#569CD6' },
+  { tag: [t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: '#C586C0' },
+  { tag: [t.typeName, t.className, t.namespace], color: '#4EC9B0' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: '#B5CEA8' },
+  { tag: [t.string, t.special(t.string), t.regexp], color: '#CE9178' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: '#DCDCAA' },
+  { tag: [t.variableName, t.propertyName, t.attributeName], color: '#9CDCFE' },
+  { tag: [t.annotation, t.meta], color: '#DCDCAA' },
+  { tag: [t.constant(t.variableName), t.standard(t.variableName)], color: '#4FC1FF' },
+  /*
+   * 以下是「多语言共用」的补充：
+   *   · tagName / attributeValue —— HTML、Vue、XML 用。之前配色表漏了这两项，
+   *     标签名与属性值只落到默认前景色，看起来就像「没高亮」；
+   *   · markdown 的标题 / 强调 / 链接 —— 编辑器里直接看 .md 源码时靠它区分层级。
+   */
+  { tag: [t.tagName], color: '#569CD6' },
+  { tag: [t.attributeValue], color: '#CE9178' },
+  { tag: [t.heading], color: '#569CD6', fontWeight: 'bold' },
+  { tag: [t.emphasis], fontStyle: 'italic' },
+  { tag: [t.strong], fontWeight: 'bold' },
+  { tag: [t.link, t.url], color: '#569CD6', textDecoration: 'underline' },
+  { tag: [t.strikethrough], textDecoration: 'line-through' },
+  { tag: [t.quote], color: '#6A9955' },
+  { tag: t.invalid, color: '#F44747' }
+])
+
+const lightHighlight = HighlightStyle.define([
+  { tag: t.comment, color: '#008000' },
+  { tag: [t.keyword, t.modifier, t.definitionKeyword], color: '#0000FF' },
+  { tag: [t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: '#AF00DB' },
+  { tag: [t.typeName, t.className, t.namespace], color: '#267F99' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: '#098658' },
+  { tag: [t.string, t.special(t.string), t.regexp], color: '#A31515' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: '#795E26' },
+  { tag: [t.variableName, t.propertyName, t.attributeName], color: '#001080' },
+  { tag: [t.annotation, t.meta], color: '#795E26' },
+  { tag: [t.constant(t.variableName), t.standard(t.variableName)], color: '#0070C1' },
+  /* 与深色版一一对应的多语言补充（VSCode Light+ 取值：HTML 标签深红、属性值同字符串） */
+  { tag: [t.tagName], color: '#800000' },
+  { tag: [t.attributeValue], color: '#A31515' },
+  { tag: [t.heading], color: '#0000FF', fontWeight: 'bold' },
+  { tag: [t.emphasis], fontStyle: 'italic' },
+  { tag: [t.strong], fontWeight: 'bold' },
+  { tag: [t.link, t.url], color: '#0000FF', textDecoration: 'underline' },
+  { tag: [t.strikethrough], textDecoration: 'line-through' },
+  { tag: [t.quote], color: '#008000' },
+  { tag: t.invalid, color: '#CD3131' }
+])
+
+/**
+ * 实际是否深色：与 AppShell 同一套公式（light / dark 直接决定，auto 跟随系统）。
+ * 不读 `<html data-theme>`：首屏渲染时该属性可能还没写入，编辑器会先按浅色高亮闪一下。
+ */
+const mediaQuery =
+  typeof window === 'undefined' ? null : window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(mediaQuery ? mediaQuery.matches : false)
+const isDark = computed(
+  () => settings.theme === 'dark' || (settings.theme === 'auto' && systemDark.value)
+)
+
+/** 高亮样式放进 Compartment：主题切换只重配这一项，不重建编辑器（不丢 undo 历史与光标） */
+const highlightSlot = new Compartment()
+
 /**
  * 主题：全部走 CSS 变量，自动跟随浅色/深色，不需要维护两套配色。
  * 注意 font-family / line-height 必须与 .cm-content 一致，否则行号与正文会错位。
@@ -370,8 +508,8 @@ function buildState(doc: string) {
       indentOnInput(),
       bracketMatching(),
       highlightSelectionMatches(),
-      // 默认高亮样式：跟随编辑器主题色，深色下对比度够用
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      // 语法高亮：VSCode 风格配色（深色 Dark+ / 浅色 Light+），见上方 darkHighlight
+      highlightSlot.of(syntaxHighlighting(isDark.value ? darkHighlight : lightHighlight)),
       // ghostKeymap 必须排在含 indentWithTab 的 keymap 之前：CM6 按键按注册顺序试探，
       // 先注册的先响应。反过来的话 Tab 会先被缩进吃掉，灰字永远接受不了。
       ghostKeymap,
@@ -398,6 +536,23 @@ onMounted(() => {
   if (!hostRef.value) return
   view = new EditorView({ state: buildState(normalize(props.modelValue)), parent: hostRef.value })
 })
+
+/**
+ * 主题切换：只重配高亮 Compartment，不重建编辑器。
+ * 重建会丢 undo 历史、光标与滚动位置 —— 用户只是切了深色模式，不该丢这些。
+ */
+watch(isDark, dark => {
+  view?.dispatch({
+    effects: highlightSlot.reconfigure(syntaxHighlighting(dark ? darkHighlight : lightHighlight))
+  })
+})
+
+/** auto 模式下跟随系统深浅色：只在 systemDark 变化时影响 isDark（见其 computed） */
+function onSystemThemeChange(event: MediaQueryListEvent) {
+  systemDark.value = event.matches
+}
+mediaQuery?.addEventListener('change', onSystemThemeChange)
+onBeforeUnmount(() => mediaQuery?.removeEventListener('change', onSystemThemeChange))
 
 onBeforeUnmount(() => {
   // 必须先取消待触发的补全：否则组件卸载后定时器仍会醒来，

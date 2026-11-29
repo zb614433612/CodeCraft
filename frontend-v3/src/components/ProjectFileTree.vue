@@ -54,11 +54,19 @@
         用户第一次用这个面板时不会想到「右键试试」，工具栏上的按钮是唯一可见的发现路径。
         作用目标是「选中的目录」，没有选中或选中的是文件时落到当前浏览根。
       -->
-      <button class="cc-icon-btn cc-icon-btn--sm" title="新建文件" @click="askNewFileHere">
-        <svg class="cc-i cc-i--sm"><use href="#i-file" /></svg>
-      </button>
-      <button class="cc-icon-btn cc-icon-btn--sm" title="新建文件夹" @click="askNewFolderHere">
-        <svg class="cc-i cc-i--sm"><use href="#i-folder" /></svg>
+      <!--
+        定位到当前打开的文件（IDEA 的「Scroll from Source」）：
+        展开从根到目标的全部祖先 → 滚动到那一行。
+        新建文件 / 文件夹已从工具栏移除：根目录现在是一行，右键它就能对项目根新建，
+        工具栏再放一遍属于重复入口（右键菜单里两者都还在）。
+      -->
+      <button
+        class="cc-icon-btn cc-icon-btn--sm"
+        title="定位到当前打开的文件"
+        :disabled="!highlightPath"
+        @click="revealActiveFile"
+      >
+        <svg class="cc-i cc-i--sm"><use href="#i-target" /></svg>
       </button>
       <button class="cc-icon-btn cc-icon-btn--sm" title="刷新文件树" @click="refresh()">
         <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>
@@ -98,6 +106,7 @@
           v-for="hit in searchResults"
           :key="hit"
           class="cc-tree__row cc-tree__row--search"
+          :class="{ 'is-active': isActiveRow({ path: hit }) }"
           :title="hit"
           @click="onSearchPick(hit)"
         >
@@ -105,6 +114,8 @@
           <svg class="cc-i cc-i--sm" style="color: var(--text-4)"><use href="#i-file" /></svg>
           <span class="cc-ftree__name">{{ hitName(hit) }}</span>
           <span class="cc-ftree__dir">{{ hitDir(hit) }}</span>
+          <!-- 当前打开的文件：与主树用同一套高亮 + 未保存小点 -->
+          <span v-if="isDirtyRow(hit)" class="cc-tree__dot" title="有未保存的修改" />
         </div>
         <div class="cc-ftree__search-foot">共 {{ searchResults.length }} 个结果（最多 100 个）</div>
       </template>
@@ -130,10 +141,11 @@
           v-for="row in rows"
           :key="row.path"
           class="cc-tree__row"
+          :data-path="row.path"
           role="treeitem"
           :aria-expanded="row.directory ? row.expanded : undefined"
           :class="{
-            'is-active': row.path === activeFile,
+            'is-active': isActiveRow(row),
             'is-drop-target': dropTarget === row.path,
             'is-selected': selectedRow?.path === row.path
           }"
@@ -181,6 +193,15 @@
             <use href="#i-file" />
           </svg>
           <span class="cc-ftree__name">{{ row.name }}</span>
+          <!--
+            未保存小点：与标签栏的 .cc-wtab__dot 同一套视觉语言（橙色 6px）。
+            只对文件显示 —— 目录的"未保存"没有意义（其下某个文件脏不代表目录脏）。
+          -->
+          <span
+            v-if="!row.directory && isDirtyRow(row.path)"
+            class="cc-tree__dot"
+            title="有未保存的修改"
+          />
         </div>
         <div v-if="loading" class="cc-ftree__state">加载中…</div>
         <div v-else-if="!rows.length" class="cc-ftree__state">该目录为空</div>
@@ -238,8 +259,21 @@
           class="cc-ftree__menu-item"
           @click="openRowInTab"
         >在标签中打开</button>
-        <button class="cc-ftree__menu-item" @click="askRename">重命名</button>
-        <button class="cc-ftree__menu-item is-danger" @click="doDelete">删除（可撤销）</button>
+        <!--
+          重命名 / 删除必须排除「项目根」这一行：
+          根目录现在是树里的真实一行，对它重命名会把工作目录搬走、
+          删除会把整个项目送进回收站 —— 这两个入口一律不给根行。
+        -->
+        <button
+          v-if="menu.row && !isRootRow(menu.row)"
+          class="cc-ftree__menu-item"
+          @click="askRename"
+        >重命名</button>
+        <button
+          v-if="menu.row && !isRootRow(menu.row)"
+          class="cc-ftree__menu-item is-danger"
+          @click="doDelete"
+        >删除（可撤销）</button>
         <button
           v-if="undoStack.length"
           class="cc-ftree__menu-item"
@@ -304,6 +338,7 @@ ensureFileIcons()
 import { toast } from '../utils/toast'
 import { confirm } from '../utils/confirm'
 import { fsOperation, type FsAction, type FsPayload } from '../api/project'
+import { useWorkspaceStore } from '../store/workspace'
 import DirectoryPicker from './DirectoryPicker.vue'
 /**
  * 异步加载：与 WorkspaceFileView 同理，把 CodeMirror 6 移出首屏主 chunk。
@@ -723,59 +758,15 @@ async function pasteFromSystem(target: Pick<FsRow, 'path' | 'name' | 'directory'
 
 // ---------------- 重命名 / 新建文件夹 / 删除 ----------------
 
-/** 新建操作的落地目录：选中目录就用它，否则落到当前浏览根 */
-function createTargetDir(): { path: string; name: string; directory: boolean } | null {
-  const sel = selectedRow.value
-  if (sel?.directory) return sel
-  /*
-   * 选中的是文件 → 建在它所在的目录。
-   * 必须和 pasteInto 的规则一致：那边对文件目标也是「放到它旁边」。
-   * 两处不一致会让用户遇到「粘贴在文件旁、新建却跑到根目录」的莫名跳跃。
-   */
-  if (sel) {
-    const dir = parentDirOf(sel.path)
-    return { path: dir, name: lastSegment(dir), directory: true }
-  }
-  const root = localRoot.value
-  if (!root) return null
-  // 虚拟目录行：新建只需要 path（写在哪）与 name（提示文案），不需要 level / expanded
-  return { path: root, name: lastSegment(root), directory: true }
-}
-
-/** 工具栏「新建文件」 */
-function askNewFileHere() {
-  const dir = createTargetDir()
-  if (!dir) {
-    toast.error('无法新建', { description: '请先选择一个工作目录' })
-    return
-  }
-  promptState.open = true
-  promptState.title = `在「${dir.name}」下新建文件`
-  promptState.value = ''
-  promptState.action = 'touch'
-  promptState.target = dir
-  void nextTick(() => promptInput.value?.focus())
-}
-
-/** 工具栏「新建文件夹」 */
-function askNewFolderHere() {
-  const dir = createTargetDir()
-  if (!dir) {
-    toast.error('无法新建', { description: '请先选择一个工作目录' })
-    return
-  }
-  promptState.open = true
-  promptState.title = `在「${dir.name}」下新建文件夹`
-  promptState.value = ''
-  promptState.action = 'mkdir'
-  promptState.target = dir
-  void nextTick(() => promptInput.value?.focus())
-}
-
 function askRename() {
   const row = menu.row
   closeMenu()
   if (!row) return
+  // 兜底：菜单里已隐藏入口，这里再拦一次（防止菜单状态异常时把项目根改名）
+  if (isRootRow(row)) {
+    toast.warning('不能重命名项目根目录', { description: row.path })
+    return
+  }
   promptState.open = true
   promptState.title = `重命名「${row.name}」`
   promptState.value = row.name
@@ -837,6 +828,11 @@ async function doDelete() {
   const row = menu.row
   closeMenu()
   if (!row) return
+  // 兜底：根目录一旦被删，工作目录与整个会话上下文全部失效
+  if (isRootRow(row)) {
+    toast.warning('不能删除项目根目录', { description: row.path })
+    return
+  }
   // 用原生 confirm：Electron 只禁用 prompt，confirm 仍可用且无额外依赖
   const ok = window.confirm(
     row.directory
@@ -1315,6 +1311,166 @@ const saving = ref(false)
 /** 未保存判定：内容比较，编辑器内部也用它点亮「未保存」徽章 */
 const dirty = computed(() => fileContent.value !== fileOriginal.value)
 
+/* ==================== 「当前文件」高亮 + 未保存小点 ==================== */
+
+/**
+ * 为什么直接读 workspace store 而不是由父级传 props：
+ * 本组件有三个使用点（对话视角抽屉 / 代码视角侧栏 / 工作区「文件树」标签），
+ * 逐个传参必然会漏掉一个 —— 而漏掉的那个恰好就是用户当前看不到高亮的地方。
+ * 直接读全局 store，三处自动一致。
+ */
+const ws = useWorkspaceStore()
+
+/** workspace 里「当前文件」的路径（主栏优先，分屏时看副栏） */
+const wsActivePath = computed(() => {
+  const isFileTab = (kind?: string) =>
+    kind === 'file' || kind === 'image' || kind === 'diff'
+  const pick = (pane: 'main' | 'side'): string => {
+    const active = ws.activeTabOf(pane)
+    if (active?.payload.path && isFileTab(active.kind)) return active.payload.path
+    /*
+     * 激活标签是「文件树 / Git / 终端」这类面板时没有 path —— 直接取它会得到空，
+     * 表现就是「打开文件树标签后，定位按钮变灰、树里也没了当前文件高亮」。
+     * 这里回退到同一栏里最后一个带路径的文件标签，视觉上仍是「你最后看的那份文件」。
+     */
+    const list = ws.tabsOf(pane)
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const tab = list[i]
+      if (tab.payload.path && isFileTab(tab.kind)) return tab.payload.path
+    }
+    return ''
+  }
+  return pick('main') || pick('side')
+})
+
+/**
+ * 高亮哪一行：
+ *   · 抽屉模式（!externalOpen）：组件内部有内嵌编辑器，activeFile 才是真相；
+ *   · 代码视角 / 工作区标签：没有内嵌编辑器，跟 workspace 的激活标签走。
+ * 两者同时非空的场景不存在（内嵌编辑器只在不外开时渲染），取「有值的那个」即可。
+ */
+const highlightPath = computed(() => activeFile.value || wsActivePath.value)
+
+/**
+ * 路径归一化：**只用于比较**，绝不回传后端。
+ *
+ * <p>workspace 标签的 payload.path 来自聊天里的文件链接时是正斜杠（E:/a/b），
+ * 而树里的 row.path 由后端拼成反斜杠（E:\a\b）。直接 === 会把同一个文件判成两个，
+ * 表现为「从聊天打开的文件在树里不高亮 / 不显示未保存小点」。</p>
+ */
+function normPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** 当前高亮文件（归一化），模板里的逐行比较统一走它 */
+const activeNormPath = computed(() => (highlightPath.value ? normPath(highlightPath.value) : ''))
+
+/** 该行是否是「当前打开的文件」 */
+function isActiveRow(row: { path: string }): boolean {
+  return !!activeNormPath.value && normPath(row.path) === activeNormPath.value
+}
+
+/**
+ * 未保存的文件集合（**归一化路径**，与 isActiveRow 同一口径）。
+ * 用 Set 而不是数组：模板里每行都要查一次，数组 includes 是 O(n)，文件树几百行会变慢。
+ */
+const dirtyNormSet = computed(() => {
+  const paths = new Set<string>()
+  if (activeFile.value && dirty.value) paths.add(normPath(activeFile.value))
+  for (const tab of ws.tabs) {
+    if (tab.dirty && tab.payload.path) paths.add(normPath(tab.payload.path))
+  }
+  return paths
+})
+
+/** 该文件是否有未保存的修改 */
+function isDirtyRow(path: string): boolean {
+  return dirtyNormSet.value.has(normPath(path))
+}
+
+/**
+ * 是否是「项目根」这一行。
+ * 根目录现在也是树里的一行，右键菜单必须把它排除在重命名 / 删除之外 ——
+ * 否则用户右键根节点点「删除」，整个工作目录会被送进回收站。
+ */
+function isRootRow(row: { path: string }): boolean {
+  return !!localRoot.value && normPath(row.path) === normPath(localRoot.value)
+}
+
+/**
+ * 定位到当前打开的文件（IDEA 的「Scroll from Source」）。
+ *
+ * 三步：展开根到目标的全部祖先 → 重建行列表 → 滚动到那一行。
+ * 单链压缩的中间层多展开几个路径是无害的：压缩行只认「末端路径是否在集合里」。
+ */
+async function revealActiveFile() {
+  const target = highlightPath.value
+  const root = localRoot.value
+  if (!target) {
+    toast.warning('还没有打开的文件')
+    return
+  }
+  if (!root) {
+    toast.warning('还没有选择目录')
+    return
+  }
+
+  // 规范化后比前缀：Windows 下大小写、\\ 与 / 混用都不该影响判断
+  const normTarget = normPath(target)
+  const normRoot = normPath(root)
+  if (normTarget !== normRoot && !normTarget.startsWith(`${normRoot}/`)) {
+    toast.warning('当前打开的文件不在这个目录下', { description: target })
+    return
+  }
+
+  /*
+   * 逐层向下列出子目录，把**后端返回的真实 path** 塞进 expanded。
+   *
+   * 为什么不能自己按分隔符拼：target 来自 workspace 的 payload（正斜杠 E:/a/b），
+   * 而树里的 row.path 由后端拼接 —— Windows 上用反斜杠，两者混在一棵树里时
+   * 无论按谁的格式拼都会对不上，expanded 里全是无效 key，祖先一个都展不开。
+   * 逐层用 entry.name 匹配、拿 entry.path 作为 key，格式问题彻底绕开。
+   */
+  // 目标相对根的路径段（末段是文件名，不展开）
+  const parts = normTarget.slice(normRoot.length).split('/').filter(Boolean)
+  const next = new Set(expanded.value)
+  next.add(root)
+  let current = root
+  for (const part of parts.slice(0, -1)) {
+    let children: DirectoryEntry[]
+    try {
+      children = await loadChildren(current)
+    } catch {
+      break
+    }
+    const found = children.find(entry => entry.directory && normPath(entry.name) === normPath(part))
+    if (!found) break
+    next.add(found.path)
+    current = found.path
+  }
+  expanded.value = next
+  await rebuild()
+
+  // rows 刚换过、DOM 还没更新：必须等一个 tick，否则查不到目标行
+  await nextTick()
+  const nodes = treeRootRef.value?.querySelectorAll<HTMLElement>('.cc-tree__row')
+  // 比对也要归一化：目标路径与 row.path 的分隔符方向可能不同，严格 === 会漏
+  const targetEl = nodes
+    ? Array.from(nodes).find(
+        node => node.dataset.path && normPath(node.dataset.path) === normTarget
+      )
+    : null
+  if (!targetEl) {
+    // 已被删除 / 被忽略：明确告知，而不是「点了没反应」
+    toast.warning('在文件树里找不到该文件', { description: target })
+    return
+  }
+  targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  // 顺带把键盘操作目标切过去：定位完按 Ctrl+C 就作用在这个文件上
+  const row = rows.value.find(item => normPath(item.path) === normTarget)
+  if (row) selectedRow.value = row
+}
+
 /** 目录内容：命中缓存直接返回，否则请求一次并写入缓存 */
 async function loadChildren(path: string): Promise<DirectoryEntry[]> {
   const cached = childrenCache.get(path)
@@ -1394,6 +1550,25 @@ async function rebuild() {
   error.value = ''
   try {
     const out: TreeRow[] = []
+    const rootPath = localRoot.value
+
+    /*
+     * 根目录本身也占一行（level 0），与 IDEA / VSCode 的项目树一致。
+     * 用户需要一个「整个项目」的锚点：
+     *   · 折叠它 → 整棵树收成一行，视觉上明确「当前在看哪个项目」；
+     *   · 右键它 → 对项目根新建 / 粘贴（右键菜单的新建项只对目录行显示，根行天然满足）；
+     *   · 它在 expanded 集合里，所以和普通目录共用同一套展开逻辑。
+     * 子项从 level 1 起，缩进自然多一层。
+     */
+    const rootExpanded = expanded.value.has(rootPath)
+    out.push({
+      path: rootPath,
+      name: baseNameOf(rootPath) || rootPath,
+      directory: true,
+      level: 0,
+      expanded: rootExpanded
+    })
+
     const walk = async (path: string, level: number) => {
       const list = await loadChildren(path)
       /*
@@ -1417,7 +1592,8 @@ async function rebuild() {
         if (isExpanded) await walk(rowPath, level + 1)
       }
     }
-    await walk(localRoot.value, 0)
+    // 根折叠时不加载子项：省一次目录请求，也避免折叠态下混进不可见的行
+    if (rootExpanded) await walk(rootPath, 1)
     // 过期结果直接丢弃：rows 只由最后一次 rebuild 写入
     if (seq !== rebuildSeq) return
     rows.value = out
@@ -1445,7 +1621,9 @@ function refresh(keepExpanded = true) {
   childrenCache.clear()
   // 目录内容变了（新建 / 删除 / 重命名），单链可能变成多兄弟，压缩结果必须一起失效
   compactCache.clear()
-  if (!keepExpanded) expanded.value = new Set()
+  // 只保留「根默认展开」：清空后必须把新根重新放回集合，
+  // 否则刷新 / 撤销删除后树只剩孤零零一行根目录
+  if (!keepExpanded) expanded.value = new Set(localRoot.value ? [localRoot.value] : [])
   void rebuild()
   // 正在搜索时刷新：结果也要跟着重算（文件可能刚被新建 / 删除）
   const kw = keyword.value.trim()
@@ -1596,7 +1774,8 @@ watch(
     localRoot.value = value
     childrenCache.clear()
     compactCache.clear()
-    expanded.value = new Set()
+    // 换根后默认展开新根（根目录自己也是树里的一行，见 rebuild 的说明）
+    expanded.value = new Set(value ? [value] : [])
     // 搜索关键字属于「旧目录」的上下文，换 Agent 后必须清掉，否则会拿新根去搜旧关键字
     resetSearch()
     closeEditor()

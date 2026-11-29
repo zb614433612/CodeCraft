@@ -118,8 +118,15 @@ async function revealInFolder() {
 
 const dirty = computed(() => content.value !== original.value)
 
-// 标签栏据此亮圆点；组件卸载时清掉，避免关标签后圆点残留在别的标签上
-watch(dirty, value => emit('dirty', value), { immediate: true })
+/*
+ * 标签栏 / 文件树据此亮圆点。
+ *
+ * 直接监听源（content / original），而不是监听 dirty 这个 computed：
+ * 撤销（Ctrl+Z）时两者几乎同时变化，computed 的中间态可能被合并掉，
+ * true → false 这一跳实测会漏（表现为撤销后圆点不消失）。
+ * 监听源数组则每次写入后都重算，不会丢状态。
+ */
+watch([content, original], ([next, base]) => emit('dirty', next !== base), { immediate: true })
 onBeforeUnmount(() => emit('dirty', false))
 
 async function load() {
@@ -150,6 +157,15 @@ async function load() {
     error.value = err instanceof Error ? err.message : '读取文件失败'
   } finally {
     loading.value = false
+    /*
+     * 加载完成 = 内存内容与磁盘一致，强制同步一次脏标记。
+     *
+     * 为什么不能只靠 watch(dirty)：workspace store 是持久化的，上一次会话留下的
+     * dirty=true 会在刷新后原样恢复；而「刚加载完 content 与 original 相等、dirty 从
+     * false 到仍是 false」不构成变化，watch 不会触发 —— 于是橙点 / 状态栏的「未保存」
+     * 永久残留，用户撤销修改后也一样。这里无条件以「未修改」开局。
+     */
+    emit('dirty', false)
   }
 }
 

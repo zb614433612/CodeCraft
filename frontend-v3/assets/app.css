@@ -92,6 +92,15 @@ a { color: var(--accent); text-decoration: none; }
   transition: background var(--tr), color var(--tr);
 }
 .cc-icon-btn:hover { background: var(--card-2); color: var(--text-1); }
+/* 禁用态（如文件树的「定位」按钮：没有打开文件时不可点）。
+ * 必须显式覆盖 :hover，否则鼠标扫过仍会亮起，看起来像可点。 */
+.cc-icon-btn:disabled,
+.cc-icon-btn:disabled:hover {
+  background: transparent;
+  color: var(--text-4);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .cc-icon-btn--sm { width: 26px; height: 26px; border-radius: var(--r-xs); }
 .cc-icon-btn.is-on { background: var(--accent-lt); color: var(--accent); }
 
@@ -2487,7 +2496,12 @@ body.cc-resizing { user-select: none; }
   cursor: pointer;
 }
 .cc-tree__row:hover { background: var(--card-2); color: var(--text-1); }
-.cc-tree__row.is-active { background: var(--accent-lt); color: var(--accent); }
+.cc-tree__row.is-active {
+  background: var(--accent-lt);
+  /* 文字保持正文色：accent 文字在淡紫底上对比度偏低；IDEA / VSCode 的「当前文件」
+   * 也是「底色区分、文字不变色」。左侧 accent 竖条由下方 .is-active::after 提供。 */
+  color: var(--text-1);
+}
 .cc-tree__indent { width: 14px; flex: none; }
 
 /* ---------------------------------------------------------------------------
@@ -2595,6 +2609,29 @@ body.cc-resizing { user-select: none; }
 .cc-tree__row.is-selected::after {
   content: '';
   flex: 1;
+}
+
+/* 未保存小点：行尾橙色圆点（与标签栏 .cc-wtab__dot 同一视觉语言）。
+ * 用绝对定位而不是 flex 项：.is-selected::after 也是 flex:1，
+ * 两者若都用 margin-left:auto 会互相争抢剩余空间，小点会飘到行中间。
+ * 行本身已是 position:relative，直接贴右侧最稳。 */
+.cc-tree__dot {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  pointer-events: none;
+}
+/* 搜索结果行：目录标签本身用 margin-left:auto 靠右，绝对定位的小点会压在它上面。
+ * 这一行改回参与排布的普通元素，跟在目录后面。 */
+.cc-tree__row--search .cc-tree__dot {
+  position: static;
+  transform: none;
+  margin-left: 6px;
 }
 
 /* 树获得焦点时给一圈极淡的轮廓，提示「快捷键在这块生效」 */
@@ -9003,7 +9040,30 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
   cursor: pointer;
 }
 .cc-wtab:hover { background: var(--card); color: var(--text-2); }
-.cc-wtab.is-active { background: var(--card); border-color: var(--border); color: var(--text-1); }
+/*
+ * 选中标签：accent 淡底 + accent 细边 + 顶部 2px 标识条。
+ *
+ * 原来用 --card 做底，但深色主题下 --card(#1A1925) 比标签栏底 --card-2(#201F2C) 更暗，
+ * 选中标签看起来是「凹」进去的 —— 用户反馈「选中效果不明显」的根因。
+ * 配色语言对齐活动栏 .cc-ide-rail__btn.is-on（accent 淡底 + accent 标识条），
+ * 只不过活动栏的条在左边，标签栏的条在顶部。
+ */
+.cc-wtab.is-active {
+  background: var(--accent-lt);
+  border-color: var(--accent);
+  color: var(--text-1);
+  position: relative;
+}
+.cc-wtab.is-active::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
 .cc-wtab.is-drop-target { border-color: var(--accent); }
 .cc-wtab__icon { opacity: .8; }
 .cc-wtab__title { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }

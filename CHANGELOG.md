@@ -5,6 +5,108 @@
 
 ---
 
+## [4.1.1] - 2026-11-29
+
+> **一次前端体验打磨**：编辑器语法高亮换成 VSCode 配色并补齐十几种语言，
+> 文件树获得根目录节点 / 当前文件高亮 / 未保存小点 / 定位按钮。
+> **无后端接口、数据库与配置变更**，可直接覆盖安装。
+
+### ✨ 新增：文件树「定位到当前打开的文件」
+
+对应 IDEA 的 *Scroll from Source*，工具栏新增准星按钮：
+
+- 点击后**逐层展开**从根到目标文件的全部祖先目录（单链压缩层也能正确展开），
+  滚动到目标行居中，并把键盘操作目标切过去（定位完 `Ctrl+C` 就作用在这个文件上）；
+- 目标不在当前项目下 / 文件已被删除时给出明确提示，而不是「点了没反应」；
+- 没有打开的文件时按钮显示为禁用态（新增 `.cc-icon-btn:disabled` 通用样式，含 `:hover` 覆盖）。
+
+### 🎨 优化：编辑器语法高亮改为 VSCode 风格
+
+- 替换 CodeMirror 默认的 `defaultHighlightStyle`（那是**浅色背景**设计：关键字 `#708` 紫、
+  字符串 `#a11` 深红、类型 `#085` 墨绿，放到 `#1e1e1e` 深色底上呈高饱和荧光）；
+- 换成 VSCode 官方主题取值：深色 **Dark+**、浅色 **Light+** 各一套，
+  色相收敛到 7 个（关键字蓝 / 控制流紫红 / 类型青 / 字符串橙 / 数字浅绿 / 函数黄 / 变量浅蓝），
+  **标点与运算符不再上色**；
+- 高亮样式放进 `Compartment`：切深/浅主题只重配高亮项，不重建编辑器 ——
+  undo 历史、光标位置、滚动位置全部保留；
+- `auto` 模式监听 `prefers-color-scheme` 实时跟随系统，监听器在组件卸载时解绑。
+
+### ✨ 新增：多语言语法高亮（脚本 / 配置 / 前端）
+
+修复「只有 Java 有高亮」的问题，根因有两条：
+
+1. **语言映射串了**：`.vue` / `.html` 在映射表里被写成 `xml`，而 `languageExtension()`
+   的 `switch` 里是 `case 'vue'` / `case 'html'` —— 这两个分支**永远命中不了**，
+   前端文件全部落到 `default: return []`（纯文本）；
+2. **switch 只覆盖 8 种语言**，其余（`bash` / `powershell` / `yaml` / `ini` / `dockerfile` /
+   `diff` / `c` / `cpp` / `go` / `rust` …）没有分支。
+
+改动：
+
+- 新增依赖 `@codemirror/lang-xml`（真 XML / SVG）与 `@codemirror/legacy-modes`
+  （CodeMirror 6 没有独立包的脚本 / 配置类语言，用 `StreamLanguage` 包一层）；
+- `language-detect.ts`：`vue → 'vue'`、`html/htm → 'html'`，XML / SVG 保持 `'xml'`，
+  展示名补 `HTML` / `Vue` / `XML`；
+- 语言分支从 8 种扩到 20+：官方包覆盖 js/ts/json/vue/html/xml/css/scss/less/md/py/java/sql；
+  legacy-modes 覆盖 **bash / powershell / yaml / ini / dockerfile / diff / c / cpp / csharp /
+  kotlin / go / ruby / swift / groovy**；Rust 暂用 C-like 近似（两者都没有 Rust 语法包）；
+- 配色表补 `tagName` / `attributeValue` —— 否则 HTML / Vue / XML 的标签名与属性值仍然不上色，
+  「解析了但看起来像没高亮」；同时补 markdown 的标题 / 强调 / 链接 / 删除线 / 引用。
+
+> 体积代价：编辑器 chunk `662 KB → 740 KB`（gzip `238 → 264 KB`），换来十几种语言的高亮。
+
+### 🎨 优化：标签栏选中态与文件树「当前文件」高亮
+
+- **标签栏**：原选中态用 `--card` 作底色，而深色主题下它比标签栏底 `--card-2` 更暗 ——
+  选中标签看起来是「凹」进去的，这正是「选中效果不明显」的根因。改为 accent 淡底 +
+  accent 边框 + 顶部 2px 标识条（对齐活动栏 `is-on` 的视觉语言）；
+- **文件树当前文件**：`ProjectFileTree` 改为**直接读取 workspace store 的激活标签**，
+  抽屉 / 代码视角侧栏 / 工作区「文件树」标签三个使用点自动一致（此前只有抽屉内嵌编辑器有该状态，
+  代码视角下永远不会高亮）；整行淡紫底 + 左侧 accent 竖条，文字保持正文色；
+- **未保存小点**：文件树行尾新增橙色 6px 圆点（目录不显示），搜索结果行同样支持。
+
+### ✨ 新增：文件树根目录节点
+
+- 根目录本身作为 **level 0** 的一行（与 IDEA / VS Code 一致），可折叠；
+  子项从 level 1 起，缩进自然多一层；
+- 折叠时不加载子项（省一次目录请求）；换根目录 / 刷新时默认展开新根
+  （否则刷新后树只剩孤零零一行根目录）；
+- 右键根节点即可对项目根新建 / 粘贴（右键菜单的新建项本就只对目录行显示）。
+
+### 🗑️ 移除：文件树工具栏的「新建文件 / 新建文件夹」
+
+根目录成为真实一行后，右键它就能对项目根新建，工具栏再放一遍属于重复入口
+（右键菜单里的两个入口保留）。同时清理了只为工具栏服务的 `createTargetDir` /
+`askNewFileHere` / `askNewFolderHere` 三个无调用方的函数。
+
+### 🐛 修复
+
+- **撤销修改后未保存标记不复位**：`WorkspaceFileView` 监听 `computed(dirty)` 时，
+  `Ctrl+Z` 让 `content` / `original` 几乎同时变化，中间态被合并，`true → false` 的跳变会漏掉 →
+  改为直接监听源数组 `[content, original]`；
+- **刷新后脏标记残留**：workspace 持久化的 `tab.dirty=true` 在「加载完成、内容没变」时
+  watch 不触发，橙色小点与状态栏「未保存」永久残留 → 在 `load()` 的 `finally` 中无条件同步一次；
+- **根目录行可被重命名 / 删除**：根节点成为真实行后，右键菜单原本没有行级过滤 ——
+  对根重命名会把工作目录搬走、删除会把整个项目送进回收站。
+  菜单入口加 `v-if="!isRootRow(row)"`，`askRename` / `doDelete` 内再做一道防御；
+- **路径分隔符不一致导致高亮 / 小点 / 定位漏判**：workspace 标签的 `payload.path` 来自聊天文件链接时
+  是正斜杠（`E:/a/b`），而树里的 `row.path` 由后端拼成反斜杠（`E:\a\b`），
+  严格 `===` 会把同一个文件判成两个 → 新增模块级 `normPath()`（只用于比较），
+  行高亮 / 小点 / 定位后的选中全部走归一化比较；
+- **打开「文件树 / Git / 终端」标签后定位按钮变灰**：这些面板标签没有 `path`，
+  直接取激活标签会让 `highlightPath` 变空 → 激活标签不是文件时回退到同栏最后一个带路径的文件标签。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.1.1，产物 `code-craft-4.1.1.jar`）
+- `frontend-v3/package.json` / `frontend-v3/package-lock.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.1.jar` 路径）/
+  `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.1
+- `README` / `README_EN` 版本徽章
+
+---
+
 ## [4.1.0] - 2026-11-29
 
 > **一次形态升级**：新增「代码视角」四区工作台（活动栏 / 侧边面板 / 编辑器 / 聊天面板），
