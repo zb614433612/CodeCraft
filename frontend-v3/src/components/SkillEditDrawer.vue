@@ -31,7 +31,7 @@
 
         <div class="cc-field">
           <label class="cc-field__label">描述<em>*</em></label>
-          <input v-model="form.description" class="cc-input" placeholder="简要描述这个技能的功能和用途" maxlength="200" />
+          <input v-model="form.description" class="cc-input" placeholder="简要描述这个技能的功能和用途" maxlength="1024" />
         </div>
 
         <!-- 作用域 -->

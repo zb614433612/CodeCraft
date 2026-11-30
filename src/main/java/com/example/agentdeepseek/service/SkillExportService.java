@@ -4,6 +4,7 @@ import com.example.agentdeepseek.model.entity.Skill;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -82,8 +83,19 @@ public class SkillExportService {
     private final SkillService skillService;
     private final SkillAssetService skillAssetService;
     private final ObjectMapper jsonMapper = new ObjectMapper();
-    /** 专用于 frontmatter 的 YAML 序列化器 */
-    private final ObjectMapper yamlMapper = new ObjectMapper(new YAMLFactory());
+    /**
+     * 专用于 frontmatter 的 YAML 序列化器。
+     *
+     * <p><b>必须关掉 {@code WRITE_DOC_START_MARKER}</b>：Jackson YAML 默认会在输出最前面
+     * 自己写一行 {@code ---}（YAML 文档起始标记），而外层 {@link #buildSkillMarkdown} 还要补
+     * frontmatter 的开闭分隔线。两者叠在一起就是「文件第 1、2 行各一个 {@code ---}」——
+     * 标准解析器（第一个 {@code ---} 到下一个 {@code ---} 之间的内容才算 frontmatter）会读到
+     * <b>空 frontmatter</b>，随后判定缺少 name/description 直接拒绝，技能看起来「导出了」却打不开。</p>
+     */
+    private final ObjectMapper yamlMapper = new ObjectMapper(
+            YAMLFactory.builder()
+                    .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+                    .build());
 
     public SkillExportService(SkillService skillService, SkillAssetService skillAssetService) {
         this.skillService = skillService;
@@ -368,6 +380,11 @@ public class SkillExportService {
             List<Path> files = walk
                     .filter(Files::isRegularFile)
                     .filter(p -> !isHidden(sourceDir.relativize(p)))
+                    // 源目录里如果被用户放了一份 SKILL.md，绝不能复制过去 ——
+                    // copyAssets 用 REPLACE_EXISTING 写盘，会直接覆盖第 5 步刚生成的标准版本，
+                    // 导出的就成了用户那份来路不明的原文件（frontmatter 合规性完全没保证）。
+                    // 导入侧对 SKILL.md 也是跳过的，两边规则必须对称。
+                    .filter(p -> !isSkillMarkdown(sourceDir.relativize(p)))
                     .toList();
             for (Path file : files) {
                 Path relative = sourceDir.relativize(file);
@@ -408,6 +425,18 @@ public class SkillExportService {
             }
         }
         return false;
+    }
+
+    /**
+     * 是否是技能根目录下的 SKILL.md（大小写不敏感，与导入侧的兼容范围一致）。
+     *
+     * <p>只认根目录那一层：{@code references/SKILL.md} 是普通参考资料，
+     * 该跟着复制过去。</p>
+     */
+    private boolean isSkillMarkdown(Path relative) {
+        Path fileName = relative.getFileName();
+        return relative.getNameCount() == 1 && fileName != null
+                && SKILL_FILE.equalsIgnoreCase(fileName.toString());
     }
 
     private void cleanupQuietly(Path dir) {

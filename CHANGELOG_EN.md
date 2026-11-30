@@ -5,6 +5,76 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.2] - 2026-11-30
+
+> **A reliability release for skill import / export**: fixes the duplicated `---` on lines 1–2 of an
+> exported SKILL.md — which makes standard clients parse an empty frontmatter and refuse to load the
+> skill — plus attachment overwrite, over-long field truncation and an oversized-file guard, and two
+> data losses on the export → import round trip (confidence and description).
+> **Includes a database column widening (skill.description → VARCHAR(1024)); the migration runs on
+> backend restart, and installing over the previous version is safe.**
+
+### 🐛 Fixed: exported SKILL.md had an empty frontmatter
+
+The exported file started with two consecutive `---` lines. A standard parser takes everything between the first `---` and the next one — which is empty — so `name` and `description` were lost and the skill failed to load in clients such as Claude Code.
+
+- Root cause: Jackson YAML (SnakeYAML underneath) enables `WRITE_DOC_START_MARKER` by default and emits its own `---` document marker, while `buildSkillMarkdown()` also wrote the opening frontmatter delimiter manually;
+- Fix: disable that feature on the frontmatter-only `ObjectMapper`, so the delimiter is written exactly once;
+- Trade-off: we did not switch to “let the serializer write the opening `---`” — the closing delimiter still has to be appended by hand, and splitting the pair across two writers invites the same drift again;
+- Regression: six new B0 assertions parse the file the standard way (line-by-line until a closing `---`); the old test helper split loosely and happened to miss this bug.
+
+### 🐛 Fixed: export could overwrite the generated SKILL.md
+
+If the skill asset directory (`skills/<id>/`) contained a `SKILL.md` at its root, `copyAssets` copied it into the output directory with `REPLACE_EXISTING` — overwriting the standard file written moments earlier. The directory name looked right, but the content was an unknown file, and it was counted as an asset too.
+
+- Fix: skip `SKILL.md` at the root (case-insensitive); `references/SKILL.md` remains an ordinary reference document and is still copied;
+- Symmetry: import already skipped `SKILL.md`, so both directions now follow the same rule.
+
+### 🐛 Fixed: over-long license / compatibility aborted the whole import
+
+- The database columns are `VARCHAR(100)` / `VARCHAR(500)`, while a third-party SKILL.md is not bound by them — a 200-character license failed the insert with `Value too long`, surfacing to the user as a raw SQL error;
+- Fix: import now goes through `truncateOrNull()`, truncating and reporting via warnings;
+- Same edge class: the duplicate-name suffix now reserves room for `" (2)"` before truncating, so a name that is exactly 100 characters cannot become 104.
+
+### 🐛 Fixed: an oversized SKILL.md could OOM the backend
+
+- `Files.readString` had no size check, so picking a directory that contains a several-hundred-MB file of the same name could exhaust the heap;
+- Fix: check `Files.size` against a 5 MB limit before reading, and return a readable error instead of letting the process run out of memory.
+
+### ✨ Improved: confidence is restored when metadata provides it
+
+- Export has always written `metadata.codecraft.confidence`, but import hard-coded 0.5 — a skill trained up to 0.96 over dozens of runs would drop back to zero after one round trip;
+- Fix: restore the value as-is (validated to 0–1; invalid values fall back to 0.5 with a warning). Only a missing key starts at 0.5;
+- Trade-off: we do not infer it from `usage_count` and friends — those are usage statistics, not training results.
+
+### ✨ Improved: description uses 1024 characters everywhere
+
+- Export filled up to the Agent Skills limit of 1024, but the database column was 500 and import could only accept 500 — an 800-character description lost half of its content on a round trip;
+- Fix: `skill.description` widened to `VARCHAR(1024)` (old databases are migrated by the ALTER at the end of schema.sql), the import limit follows, and the skill edit drawer’s input limit moves from 200 to 1024;
+- Export → database → import → manual editing now all agree on 1024, so no stage truncates anymore.
+
+### ✅ Verification
+
+- `SkillExportServiceTest`: 60 assertions pass (new E4: a stale source SKILL.md is neither mixed in nor counted);
+- `SkillImportServiceTest`: 56 assertions pass (new C6/C7/C8/C9/C10: long-field truncation, name suffix within column width, oversized-file rejection, three confidence cases, 900-character description kept intact);
+- `mvn test-compile` passes; on H2 2.3.232, `ALTER COLUMN ... SET DATA TYPE VARCHAR(1024)` was verified to take effect and keep `NOT NULL`.
+
+### 🔢 Version sync
+
+- `pom.xml` (project version → 4.1.2, artifact `code-craft-4.1.2.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`
+- `electron/package.json` (`version` + the `code-craft-4.1.2.jar` path in `extraResources`)
+- `electron/package-lock.json` (project version in the header only; dependency versions untouched)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.2
+- README badges (ZH/EN) + nine documents’ version headers (version and updated date)
+
+### ⬆️ Upgrade notes
+
+- **Database change included**: `skill.description` widens from `VARCHAR(500)` to `VARCHAR(1024)` — a widen-only, backward-compatible change; existing data is untouched;
+- The migration runs from `schema.sql` at startup (`spring.sql.init.mode=always`), **so restarting the backend is enough; no manual SQL needed**;
+- SKILL.md files exported by older versions (with the duplicated `---`) can still be imported (the import parser is lenient); simply export again to get the standard format;
+- Installing over the previous version is safe; no uninstall required.
+
 ## [4.1.1] - 2026-11-29
 
 > **A frontend polish release**: the editor's syntax colors move to VSCode palettes and cover a dozen

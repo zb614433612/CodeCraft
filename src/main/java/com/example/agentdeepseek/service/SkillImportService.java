@@ -32,7 +32,9 @@ import java.util.stream.Stream;
  *   <li><b>触发词</b>：{@code metadata.codecraft.trigger_words} 优先，其次从 description 里
  *       反向解析 {@code Use when 用户提到：…}（导出时特意拼进去的那段）。只读 metadata 的话，
  *       别人给的技能触发词全空，等于导进来一个「哑」技能。</li>
- *   <li><b>初始置信度</b>：0.5（用户主动导入就是想用，给低了他还得手动启用）。</li>
+ *   <li><b>置信度</b>：{@code metadata.codecraft.confidence} 有值就原样还原——置信度是技能在
+ *       本机长期积累的训练结果，往返一次清零等于把历史丢了；没有这个键才用 0.5 起步
+ *       （用户主动导入就是想用，给低了他还得手动启用）。</li>
  * </ol>
  *
  * <h3>两个安全边界</h3>
@@ -53,11 +55,31 @@ public class SkillImportService {
     /** 导出时拼进 description 的触发词标记，导入时据此反向解析 */
     private static final String TRIGGER_MARKER = "Use when 用户提到：";
 
-    /** 数据库列是 VARCHAR(500) 且 NOT NULL —— 超长会插入失败，必须在写入前截断 */
-    private static final int MAX_DESCRIPTION_LEN = 500;
+    /**
+     * description 列宽，同时也是 Agent Skills 标准上限。
+     *
+     * <p>取 1024 而不是更小，是为了让「导出 → 导入」往返不丢内容：导出按标准写满 1024，
+     * 导入若只收 500 就会砍掉一半。数据库列已同步扩到 VARCHAR(1024)（见 schema.sql 末尾迁移）。</p>
+     */
+    private static final int MAX_DESCRIPTION_LEN = 1024;
 
     /** name 列 VARCHAR(100) */
     private static final int MAX_NAME_LEN = 100;
+
+    /** license 列 VARCHAR(100) —— 外部技能可能把它写成整段许可说明，超长会让插入直接失败 */
+    private static final int MAX_LICENSE_LEN = 100;
+
+    /** compatibility 列 VARCHAR(500)，与标准上限一致 */
+    private static final int MAX_COMPAT_LEN = 500;
+
+    /**
+     * SKILL.md 读取上限。
+     *
+     * <p>正常技能文件几 KB 到几十 KB；设一个「不可能是正常技能」的上限，是为了避免
+     * 用户误选目录、或文件被拼成几百 MB 时 {@code readString} 直接把内存读爆——
+     * 那会让整个后端进程 OOM，而不是「这一次导入失败」。</p>
+     */
+    private static final long MAX_SKILL_FILE_BYTES = 5L * 1024 * 1024;
 
     /** TEXT 列上限 64KB，留余量防溢出 */
     private static final int MAX_INSTRUCTIONS_LEN = 64000;
@@ -105,7 +127,8 @@ public class SkillImportService {
     /** 解析出来的中间结果 */
     private record ParsedSkill(String name, String description, String instructions,
                                String toolNames, String triggerWords,
-                               String license, String compatibility, String metadata) {
+                               String license, String compatibility, String metadata,
+                               double confidence) {
     }
 
     /** 复制统计（可变，跨递归传递） */
@@ -140,7 +163,9 @@ public class SkillImportService {
         skill.setLicense(parsed.license());
         skill.setCompatibility(parsed.compatibility());
         skill.setMetadata(parsed.metadata());
-        skill.setConfidence(0.5);
+        // 有 codecraft.confidence 就还原（导出时写进去的），没有才用 0.5 初始值。
+        // 置信度是这个技能在本机长期积累的训练结果，往返一次清零等于把历史丢了。
+        skill.setConfidence(parsed.confidence());
         skill.setUserId(userId);
         // 与「技能管理页手动创建」保持一致（SkillController.DEFAULT_AGENT_TYPE）。
         // 不能用 SkillServiceImpl 内部的 "custom" 兜底值：agent_type 是技能查询的筛选条件
@@ -200,6 +225,14 @@ public class SkillImportService {
 
     private String readText(Path file) {
         try {
+            // 先卡大小，再读内容：外部文件的体积不可控，读进内存前拦截最省事
+            long size = Files.size(file);
+            if (size > MAX_SKILL_FILE_BYTES) {
+                throw new IllegalArgumentException("SKILL.md 过大（"
+                        + SkillAssetService.humanSize(size) + "），上限 "
+                        + SkillAssetService.humanSize(MAX_SKILL_FILE_BYTES)
+                        + "。请确认选的是技能目录而不是别的文件");
+            }
             // 标准要求 UTF-8；这里显式指定，避免依赖平台默认编码（Windows 中文环境是 GBK）
             return Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -288,6 +321,9 @@ public class SkillImportService {
         // ---- metadata：剥离 codecraft.* 后剩下的自定义键 ----
         String customMetadataJson = buildCustomMetadata(meta);
 
+        // ---- 置信度：metadata 有就还原（导出时写进去的），没有才用初始值 ----
+        double confidence = parseConfidence(meta.get(CODECRAFT_PREFIX + "confidence"), warnings);
+
         if (body.isBlank()) {
             warnings.add("技能没有正文（执行步骤），导入后需要补上");
         }
@@ -298,9 +334,10 @@ public class SkillImportService {
                 body.isEmpty() ? null : body,
                 toolNamesJson,
                 triggerJson,
-                emptyToNull(str(fm.get("license"))),
-                emptyToNull(str(fm.get("compatibility"))),
-                customMetadataJson
+                truncateOrNull(str(fm.get("license")), MAX_LICENSE_LEN, warnings, "license"),
+                truncateOrNull(str(fm.get("compatibility")), MAX_COMPAT_LEN, warnings, "compatibility"),
+                customMetadataJson,
+                confidence
         );
     }
 
@@ -393,6 +430,30 @@ public class SkillImportService {
         }
     }
 
+    /**
+     * 从 metadata 还原置信度（导出时写入的 {@code codecraft.confidence}）。
+     *
+     * <p>没有这个键 → 0.5：用户主动导入就是想用，给低了他还得手动启用。
+     * 有键 → 原样还原：置信度是技能在本机长期累积的训练结果，往返一次清零等于把历史丢了。
+     * 非法值（非数字 / 超出 0~1 / NaN / Infinity）回落 0.5 并提示，不让一条脏数据卡住导入。</p>
+     */
+    private double parseConfidence(String raw, List<String> warnings) {
+        if (raw == null || raw.isBlank()) {
+            return 0.5;
+        }
+        try {
+            double value = Double.parseDouble(raw.strip());
+            if (!Double.isFinite(value) || value < 0 || value > 1) {
+                warnings.add("metadata.codecraft.confidence 不在 0~1 之间，已按 0.5 处理");
+                return 0.5;
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            warnings.add("metadata.codecraft.confidence 不是数字，已按 0.5 处理");
+            return 0.5;
+        }
+    }
+
     // ==================== 重名与兜底 ====================
 
     /**
@@ -416,13 +477,26 @@ public class SkillImportService {
             return name;
         }
         for (int i = 2; i <= 500; i++) {
-            String candidate = name + " (" + i + ")";
+            String candidate = withSuffix(name, " (" + i + ")");
             if (!names.contains(candidate)) {
                 return candidate;
             }
         }
         // 极端情况（同名 500 个）：退回时间戳，保证一定不冲突
-        return name + " (" + System.currentTimeMillis() + ")";
+        return withSuffix(name, " (" + System.currentTimeMillis() + ")");
+    }
+
+    /**
+     * 加后缀时把 base 截到「总长不超过 name 列宽度」。
+     *
+     * <p>调用方已经先把名字截到 100 字符，若此时正好重名、直接拼 {@code " (2)"}
+     * 就会变成 104 字符，插入时报 {@code Value too long for column}——
+     * 一个纯名字长度的边界，却会让整次导入失败。</p>
+     */
+    private String withSuffix(String base, String suffix) {
+        int maxBase = Math.max(1, MAX_NAME_LEN - suffix.length());
+        String trimmed = base.length() > maxBase ? base.substring(0, maxBase) : base;
+        return trimmed + suffix;
     }
 
     private String resolveDescription(ParsedSkill parsed, List<String> warnings) {
@@ -540,8 +614,23 @@ public class SkillImportService {
         return value == null ? "" : String.valueOf(value).strip();
     }
 
-    private String emptyToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value;
+    /**
+     * 超长截断并提示；空值返回 null（列可空）。
+     *
+     * <p>外部技能不保证遵守标准上限，而数据库列宽是硬约束：不截断的话，
+     * 一个 200 字符的 license 就会让整次导入以「Value too long for column」失败，
+     * 用户看到的还是一条看不懂的 SQL 报错。</p>
+     */
+    private String truncateOrNull(String value, int max, List<String> warnings, String label) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.strip();
+        if (text.length() <= max) {
+            return text;
+        }
+        warnings.add(label + " 超过 " + max + " 字符，已截断");
+        return text.substring(0, max);
     }
 
     private String truncate(String value, int max) {

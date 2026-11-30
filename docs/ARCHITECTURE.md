@@ -1,7 +1,7 @@
 > 🌐 English Version：[🇬🇧 ARCHITECTURE_EN](./ARCHITECTURE_EN.md)
 # CodeCraft 架构全景图
 
-> 版本：v4.1.1 | 更新：2026-11-29 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.1.2 | 更新：2026-11-30 | 受众：开发者 / AI 协作伙伴
 > 本文档旨在让新加入的开发者（包括 AI Agent）在 5 分钟内建立对项目的完整认知地图。
 
 ---

@@ -5,6 +5,74 @@
 
 ---
 
+## [4.1.2] - 2026-11-30
+
+> **一次技能导入导出的可靠性修复**：修掉了「导出的 SKILL.md 第 1、2 行出现两个 `---`」——
+> 这会让标准客户端读到空 frontmatter、技能直接加载失败；同时补齐附件覆盖、超长字段截断、
+> 超大文件拦截三个边界，以及置信度、描述在「导出 → 导入」往返中的两处数据丢失。
+> **含数据库列扩容（skill.description → VARCHAR(1024)），重启后端自动迁移，可直接覆盖安装。**
+
+### 🐛 修复：导出的 SKILL.md frontmatter 是空的
+
+导出文件第 1、2 行连续出现两个 `---`，而标准解析器取「第一个 `---` 到下一个 `---` 之间」的内容 —— 正好是空，`name` / `description` 全部丢失，技能在 Claude Code 等客户端里加载失败。
+
+- 真因：Jackson YAML（SnakeYAML 内核）默认开启 `WRITE_DOC_START_MARKER`，序列化时会自己先写一行 `---`；而 `buildSkillMarkdown()` 外层又手动补了一行 frontmatter 起始线，两层叠加；
+- 改法：给 frontmatter 专用的 `ObjectMapper` 关掉该 Feature，分隔线只由外层写一次；
+- 取舍：没有反过来「不手动写、直接用序列化器的 `---`」—— 收尾那行仍要自己补，两边各写一半更容易再次错位；
+- 回归：新增 B0 组 6 条断言，按标准「逐行找闭合线」的方式解析；旧测试用的宽松切法恰好会漏掉这个 bug。
+
+### 🐛 修复：导出附件会覆盖刚生成的 SKILL.md
+
+技能附件目录（`skills/<id>/`）根下如果被用户放过一份 `SKILL.md`，`copyAssets` 会带 `REPLACE_EXISTING` 把它复制到导出目录，正好顶掉第 5 步刚生成的标准文件 —— 目录名对了，内容却是来路不明的旧文件，还会被算进附件数。
+
+- 改法：复制时过滤「根目录下的 SKILL.md」（大小写不敏感）；`references/SKILL.md` 属于普通参考资料，仍然正常复制；
+- 与导入侧对齐：导入本来就会跳过 SKILL.md，现在两边规则对称。
+
+### 🐛 修复：超长 license / compatibility 会让整次导入失败
+
+- 数据库列是 `VARCHAR(100)` / `VARCHAR(500)`，别人写的 SKILL.md 却不受这个约束 —— 一个 200 字符的 license 插入时直接 `Value too long`，用户只看到一串 SQL 报错；
+- 改法：导入侧统一走 `truncateOrNull()`，超长截断并写进 warnings；
+- 同类边界：重名后缀先给 `" (2)"` 留位置再截 base，避免「名字正好 100 字符 + 重名」变成 104 字符。
+
+### 🐛 修复：超大 SKILL.md 可能把后端读 OOM
+
+- `Files.readString` 之前没有任何体积检查，误选目录里一个几百 MB 的同名文件会把内存打满；
+- 改法：先 `Files.size` 卡 5MB 上限再读，超限返回可读错误而不是让进程 OOM。
+
+### ✨ 改进：置信度「有值就还原」
+
+- 导出时一直有写 `metadata.codecraft.confidence`，但导入侧固定 0.5 —— 一个用了几十次练到 0.96 的技能，导出再导入直接归零；
+- 改法：有值原样还原（校验 0~1，非法值回落 0.5 并提示），没有这个键才用 0.5 起步；
+- 取舍：不从 `usage_count` 等统计字段反推 —— 那些是使用量，不该冒充训练结果。
+
+### ✨ 改进：description 导出 / 导入统一按 1024 字符
+
+- 导出按 Agent Skills 标准写满 1024，但数据库列只有 500、导入侧也只能收 500 —— 一个 800 字的描述往返一次少一半；
+- 改法：`skill.description` 扩到 `VARCHAR(1024)`（老库由 schema.sql 末尾 ALTER 自动迁移），导入上限同步 1024，前端技能编辑抽屉的输入上限也从 200 提到 1024；
+- 现在「导出 → 数据库 → 导入 → 手动编辑」四个环节都是 1024，任何一环都不再砍内容。
+
+### ✅ 验证
+
+- `SkillExportServiceTest`：60 项全过（新增 E4：源目录旧 SKILL.md 不混入、不计入附件数）；
+- `SkillImportServiceTest`：56 项全过（新增 C6/C7/C8/C9/C10：超长字段截断、重名不破列宽、超大文件拦截、置信度三态、900 字描述完整保留）；
+- `mvn test-compile` 通过；H2 2.3.232 实测 `ALTER COLUMN ... SET DATA TYPE VARCHAR(1024)` 生效且 `NOT NULL` 保留。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.1.2，产物 `code-craft-4.1.2.jar`）
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.2.jar` 路径）
+- `electron/package-lock.json`（仅头部项目版本，依赖版本未动）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.2
+- README 中英徽章 + 9 个文档头（版本号与更新日期）
+
+### ⬆️ 升级说明
+
+- **含数据库变更**：`skill.description` 由 `VARCHAR(500)` 扩到 `VARCHAR(1024)`，属于**只扩不缩**的兼容变更，历史数据不受影响；
+- 迁移由 `schema.sql` 在启动时执行（`spring.sql.init.mode=always`），**重启后端即生效，无需手工执行 SQL**；
+- 旧版本导出的 SKILL.md（带重复 `---`）仍可正常导入（导入侧解析是宽松的），重新导出即可得到标准格式；
+- 可直接覆盖安装，无需卸载旧版本。
+
 ## [4.1.1] - 2026-11-29
 
 > **一次前端体验打磨**：编辑器语法高亮换成 VSCode 配色并补齐十几种语言，

@@ -49,6 +49,7 @@ public class SkillExportServiceTest {
         System.out.println("=== SkillExportServiceTest 开始 ===");
 
         testSlugValidation();
+        testFrontmatterSingleDelimiter();
         testFrontmatterOnlyStandardKeys();
         testNameEqualsDirName();
         testMetadataAllStrings();
@@ -61,6 +62,7 @@ public class SkillExportServiceTest {
         testEmptyInstructionsNotFilled();
         testNoDoublePunctuation();
         testWarnWhenAssetsExceedImportLimit();
+        testSourceSkillMdNotOverwrite();
 
         System.out.println("=== 结束：passed=" + passed + ", failed=" + failed + " ===");
         if (failed > 0) {
@@ -94,6 +96,64 @@ public class SkillExportServiceTest {
     }
 
     // ==================== B 组：frontmatter 结构 ====================
+
+    /**
+     * B0：frontmatter 只能有一对分隔线——第 1 行 {@code ---}，第 2 行不能再是 {@code ---}。
+     *
+     * <p>这条守的是「Jackson YAML 默认输出文档起始标记」那个坑：序列化器自己写一行
+     * {@code ---}、外层又补一行，标准解析器就会把第 1~2 行当成一对<b>空</b> frontmatter，
+     * 读到空对象后判定缺少 name/description——技能看起来「导出了」，别人却加载不了。</p>
+     *
+     * <p>注意不能用 {@link #readFrontmatter} 来验：它按本项目导入器的宽松规则切
+     * （第一行之后第一个 {@code \n---}），坏文件里重复的那行 {@code ---} 恰好被当成了
+     * YAML 文档起始标记，解析照样「成功」，所以这个 bug 之前一直没被测试抓到。
+     * 这里必须逐行按标准切：第 1 行之后，第一个「整行等于 ---」的行才是闭合线。</p>
+     */
+    private static void testFrontmatterSingleDelimiter() throws IOException {
+        Path appData = newDir();
+        String original = System.getProperty("app.userdata");
+        try {
+            System.setProperty("app.userdata", appData.toString());
+            Path out = newDir();
+
+            SkillExportService.ExportResult result =
+                    service().export(sampleSkill(), 1L, "code-review", out.toString());
+            String content = Files.readString(
+                    Path.of(result.outputDir()).resolve("SKILL.md"), StandardCharsets.UTF_8);
+            String[] lines = content.split("\n", -1);
+
+            check("B0 第 1 行是 ---", "---".equals(lines[0].trim()), "实际=" + lines[0]);
+            check("B0 第 2 行不是 ---", !"---".equals(lines.length > 1 ? lines[1].trim() : ""),
+                    "第 2 行又出现了 ---");
+
+            // 标准切法：第一个整行等于 --- 的行就是闭合线
+            int closeLine = -1;
+            for (int i = 1; i < lines.length; i++) {
+                if ("---".equals(lines[i].trim())) {
+                    closeLine = i;
+                    break;
+                }
+            }
+            check("B0 存在闭合分隔线", closeLine > 0, "没有找到闭合的 ---");
+
+            String yaml = closeLine > 0 ? String.join("\n", List.of(lines).subList(1, closeLine)) : "";
+            check("B0 frontmatter 非空", !yaml.isBlank(), "标准解析器读到的 frontmatter 是空的");
+
+            Map<String, Object> parsed = null;
+            try {
+                parsed = YAML.readValue(yaml, Map.class);
+            } catch (IOException e) {
+                // 解析失败由下面两条断言统一暴露
+            }
+            check("B0 frontmatter 可被标准解析器解析", parsed != null, yaml);
+            check("B0 标准解析器能读到 name",
+                    parsed != null && "code-review".equals(parsed.get("name")),
+                    "name=" + (parsed == null ? null : parsed.get("name")));
+        } finally {
+            restoreProperty("app.userdata", original);
+            deleteDir(appData);
+        }
+    }
 
     /** B1：只能出现标准 6 键——出现任何未知键，严格校验器整份拒绝 */
     private static void testFrontmatterOnlyStandardKeys() throws IOException {
@@ -429,6 +489,41 @@ public class SkillExportServiceTest {
             check("E3 提示超过导入上限",
                     result.warnings().stream().anyMatch(w -> w.contains("超过导入上限")),
                     result.warnings().toString());
+        } finally {
+            restoreProperty("app.userdata", original);
+            deleteDir(appData);
+        }
+    }
+
+    /**
+     * E4：技能附件目录里若被用户放了一份 SKILL.md，不能覆盖导出的标准版本。
+     *
+     * <p>导出顺序是「先写生成的 SKILL.md → 再递归复制附件」，而复制用的是
+     * {@code REPLACE_EXISTING}。源目录里那份同名文件会把刚生成的标准文件顶掉，
+     * 用户拿到的是自己都不知道内容对不对的原始文件——目录名对了，内容却是旧的。</p>
+     */
+    private static void testSourceSkillMdNotOverwrite() throws IOException {
+        Path appData = newDir();
+        String original = System.getProperty("app.userdata");
+        try {
+            System.setProperty("app.userdata", appData.toString());
+            SkillAssetService assetService = new SkillAssetService();
+            Skill skill = sampleSkill();
+            // 模拟用户把一份来路不明的 SKILL.md 放进了技能附件目录根下
+            write(assetService.skillDir(skill.getId()).resolve("SKILL.md"),
+                    "---\nname: stale\n---\n旧的正文");
+            Path out = newDir();
+
+            SkillExportService.ExportResult result =
+                    new SkillExportService(null, assetService).export(skill, 1L, "fresh-skill", out.toString());
+
+            String content = Files.readString(Path.of(result.outputDir()).resolve("SKILL.md"),
+                    StandardCharsets.UTF_8);
+            check("E4 导出的是生成的 SKILL.md", content.contains("name: \"fresh-skill\""),
+                    content.substring(0, Math.min(120, content.length())));
+            check("E4 源目录的旧 SKILL.md 未混入", !content.contains("stale"), content);
+            check("E4 旧 SKILL.md 不计入附件数", result.assetCount() == 0,
+                    "assets=" + result.assetCount());
         } finally {
             restoreProperty("app.userdata", original);
             deleteDir(appData);

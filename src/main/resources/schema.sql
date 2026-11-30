@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
 CREATE TABLE IF NOT EXISTS skill (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(100) NOT NULL COMMENT '技能名称',
-  description VARCHAR(500) NOT NULL COMMENT '技能描述',
+  description VARCHAR(1024) NOT NULL COMMENT '技能描述（与 Agent Skills 标准上限 1024 一致）',
   tool_names TEXT NOT NULL COMMENT '工具名称列表，JSON数组格式',
   instructions TEXT COMMENT '技能指令/提示词',
   trigger_words TEXT COMMENT '触发词/同义词，JSON数组。如 ["查天气","气温","天气","温度","预报"]',
@@ -794,3 +794,15 @@ ALTER TABLE skill ADD COLUMN IF NOT EXISTS compatibility VARCHAR(500);
 ALTER TABLE skill ADD COLUMN compatibility VARCHAR(500);
 ALTER TABLE skill ADD COLUMN IF NOT EXISTS metadata TEXT;
 ALTER TABLE skill ADD COLUMN metadata TEXT;
+
+-- ============================================================
+-- 技能描述列扩容（VARCHAR(500) → VARCHAR(1024)）
+-- 背景：Agent Skills 标准对 description 的上限是 1024 字符，导出按标准写满；
+--      但导入侧此前受列宽限制只能截到 500 —— 一个 800 字的描述「导出再导入」
+--      回来就少一半内容。扩到 1024 后导入不再砍，导出 / 导入 / 标准三方一致。
+-- 说明：H2 语法可重复执行；MySQL 兜底句在 H2 下报语法错误，
+--      由 spring.sql.init.continue-on-error=true 容忍，不影响启动。
+-- ============================================================
+ALTER TABLE skill ALTER COLUMN description SET DATA TYPE VARCHAR(1024);
+-- MySQL/MariaDB 语法兜底（H2 下该句报语法错误但被 continue-on-error 容忍，不影响启动）
+ALTER TABLE skill MODIFY COLUMN description VARCHAR(1024) NOT NULL;

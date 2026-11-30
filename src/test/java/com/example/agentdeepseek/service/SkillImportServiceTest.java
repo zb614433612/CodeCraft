@@ -57,6 +57,11 @@ public class SkillImportServiceTest {
             testRejectBadYaml();
             testRejectWhenNoSkillFile();
             testIgnoreNonStandardDirs();
+            testTruncateLongOptionalFields();
+            testSuffixKeepsNameWithinColumn();
+            testRejectOversizedSkillFile();
+            testConfidenceFromMetadata();
+            testDescriptionKeepsStandardLimit();
         } finally {
             if (original == null) {
                 System.clearProperty("app.userdata");
@@ -386,6 +391,165 @@ public class SkillImportServiceTest {
         check("C5 提示里点名了被忽略的子目录",
                 result.warnings().stream().anyMatch(w -> w.contains("docs") && w.contains("examples")),
                 result.warnings().toString());
+    }
+
+    /**
+     * C6：外部技能的超长 license / compatibility 必须按列宽截断。
+     *
+     * <p>数据库列是 VARCHAR(100) / VARCHAR(500)，别人写的 SKILL.md 不受这个约束。
+     * 不截断的话，一个 200 字符的 license 就足以让整次导入以「Value too long」失败——
+     * 用户看到的是一条 SQL 报错，而不是「这个字段太长了」。</p>
+     */
+    private static void testTruncateLongOptionalFields() throws IOException {
+        Path src = newDir();
+        write(src.resolve("SKILL.md"), String.join("\n",
+                "---",
+                "name: long-fields",
+                "description: d",
+                "license: " + "L".repeat(200),
+                "compatibility: " + "C".repeat(700),
+                "---",
+                "正文"));
+
+        FakeSkillService fake = new FakeSkillService();
+        SkillImportService.ImportResult result =
+                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        Skill saved = fake.saved.get(0);
+
+        check("C6 license 截断到 100",
+                saved.getLicense() != null && saved.getLicense().length() == 100,
+                "长度=" + (saved.getLicense() == null ? "null" : saved.getLicense().length()));
+        check("C6 compatibility 截断到 500",
+                saved.getCompatibility() != null && saved.getCompatibility().length() == 500,
+                "长度=" + (saved.getCompatibility() == null ? "null" : saved.getCompatibility().length()));
+        check("C6 有截断提示",
+                result.warnings().stream().anyMatch(w -> w.contains("已截断")),
+                result.warnings().toString());
+    }
+
+    /**
+     * C7：名字顶到列宽上限时，重名后缀不能再把总长撑破。
+     *
+     * <p>流程是先按 100 截断、再查重加 {@code " (2)"}——正好 100 字符且重名时会变成
+     * 104 字符，插入直接失败。这种边界平时测不出来，真遇到时用户只看到一串 SQL 报错。</p>
+     */
+    private static void testSuffixKeepsNameWithinColumn() throws IOException {
+        String longName = "技".repeat(100);
+        FakeSkillService fake = new FakeSkillService();
+        Skill existing = new Skill();
+        existing.setId(1L);
+        existing.setName(longName);
+        fake.existing.add(existing);
+
+        Path src = newDir();
+        write(src.resolve("SKILL.md"), String.join("\n",
+                "---", "name: long-name", "description: d",
+                "metadata:", "  codecraft.original_name: " + longName, "---", "正文"));
+
+        SkillImportService.ImportResult result =
+                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+
+        check("C7 重名后缀后不超 100 字符", result.name().length() <= 100,
+                "长度=" + result.name().length());
+        check("C7 仍然加了重名后缀", result.name().endsWith("(2)"), result.name());
+    }
+
+    /** C8：超大 SKILL.md 必须在读进内存之前拦住（否则是后端 OOM，不是一次导入失败） */
+    private static void testRejectOversizedSkillFile() throws IOException {
+        Path src = newDir();
+        StringBuilder sb = new StringBuilder("---\nname: big\ndescription: d\n---\n");
+        while (sb.length() < 6 * 1024 * 1024) {
+            sb.append("x".repeat(4096));
+        }
+        write(src.resolve("SKILL.md"), sb.toString());
+
+        String message = expectFailure(src);
+        check("C8 超大文件被拒", message != null, "竟然导入成功了");
+        check("C8 提示指向文件过大", message != null && message.contains("过大"), String.valueOf(message));
+    }
+
+    /**
+     * C9：metadata 里的置信度必须还原（导出时写入的 codecraft.confidence）。
+     *
+     * <p>置信度是技能在本机长期积累的训练结果：没有这个键才用 0.5 起步；
+     * 有键就必须原样带回来，否则「导出 → 导入」一次，用了几十次练出来的 0.96 直接归零。
+     * 非法值不能卡住导入，回落 0.5 并提示即可。</p>
+     */
+    private static void testConfidenceFromMetadata() throws IOException {
+        // ① 有值 → 原样还原
+        Path src = newDir();
+        write(src.resolve("SKILL.md"), String.join("\n",
+                "---",
+                "name: conf-meta",
+                "description: d",
+                "metadata:",
+                "  codecraft.confidence: 0.87",
+                "---",
+                "正文"));
+        FakeSkillService fake = new FakeSkillService();
+        new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        check("C9 置信度被还原", Double.valueOf(0.87).equals(fake.saved.get(0).getConfidence()),
+                String.valueOf(fake.saved.get(0).getConfidence()));
+
+        // ② 没有键 → 0.5 起步
+        Path src2 = newDir();
+        write(src2.resolve("SKILL.md"), String.join("\n",
+                "---", "name: conf-none", "description: d", "---", "正文"));
+        FakeSkillService fake2 = new FakeSkillService();
+        new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+        check("C9 无置信度时用 0.5", Double.valueOf(0.5).equals(fake2.saved.get(0).getConfidence()),
+                String.valueOf(fake2.saved.get(0).getConfidence()));
+
+        // ③ 非法值 → 回落 0.5 + 提示，不能抛异常
+        Path src3 = newDir();
+        write(src3.resolve("SKILL.md"), String.join("\n",
+                "---", "name: conf-bad", "description: d",
+                "metadata:", "  codecraft.confidence: abc", "---", "正文"));
+        FakeSkillService fake3 = new FakeSkillService();
+        SkillImportService.ImportResult r3 =
+                new SkillImportService(fake3, new SkillAssetService()).importFromDir(src3.toString(), 1L);
+        check("C9 非法置信度回落 0.5", Double.valueOf(0.5).equals(fake3.saved.get(0).getConfidence()),
+                String.valueOf(fake3.saved.get(0).getConfidence()));
+        check("C9 非法置信度有提示",
+                r3.warnings().stream().anyMatch(w -> w.contains("confidence")),
+                r3.warnings().toString());
+    }
+
+    /**
+     * C10：description 上限必须与导出/标准一致（1024），不能再用 500 砍一半。
+     *
+     * <p>导出按标准写满 1024，导入若只收 500，往返一次描述就少一半内容——
+     * 而且用户看不出是「导入砍的」，只会觉得技能描述莫名其妙丢了。</p>
+     */
+    private static void testDescriptionKeepsStandardLimit() throws IOException {
+        // ① 900 字（旧 500 限制会砍掉近一半）→ 必须完整保留
+        String longDesc = "描".repeat(900);
+        Path src = newDir();
+        write(src.resolve("SKILL.md"), String.join("\n",
+                "---",
+                "name: long-desc",
+                "description: " + longDesc,
+                "---",
+                "正文"));
+
+        FakeSkillService fake = new FakeSkillService();
+        SkillImportService.ImportResult result =
+                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        check("C10 900 字描述完整保留", longDesc.equals(result.description()),
+                "长度=" + result.description().length());
+        check("C10 未触发截断提示",
+                result.warnings().stream().noneMatch(w -> w.contains("已截断")),
+                result.warnings().toString());
+
+        // ② 超过标准上限 1024 → 才截断
+        Path src2 = newDir();
+        write(src2.resolve("SKILL.md"), String.join("\n",
+                "---", "name: too-long-desc", "description: " + "描".repeat(1200), "---", "正文"));
+        FakeSkillService fake2 = new FakeSkillService();
+        SkillImportService.ImportResult r2 =
+                new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+        check("C10 超过 1024 才截断", r2.description().length() == 1024,
+                "长度=" + r2.description().length());
     }
 
     // ==================== 辅助 ====================
