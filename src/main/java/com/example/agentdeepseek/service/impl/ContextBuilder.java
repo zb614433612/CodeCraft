@@ -13,6 +13,7 @@ import com.example.agentdeepseek.service.files.FileVisionService;
 import com.example.agentdeepseek.service.llm.LLMClient;
 import com.example.agentdeepseek.service.llm.LLMClientManager;
 import com.example.agentdeepseek.service.llm.ToolCallSequenceSanitizer;
+import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.ReasoningPassback;
 import com.example.agentdeepseek.util.TokenEstimator;
 import com.example.agentdeepseek.util.ToolResultBudget;
@@ -325,19 +326,16 @@ public class ContextBuilder {
                 }
                 result.add(messageMap);
             } else if (role == MessageRole.ASSISTANT) {
-                messageMap.put("role", "assistant");
-
                 if (!pendingToolCallIdQueue.isEmpty()) {
                     log.warn("发现未消耗的tool call IDs，可能数据不一致: {}", pendingToolCallIdQueue);
                     pendingToolCallIdQueue.clear();
                 }
 
+                JsonNode toolCallsNode = null;
                 if (msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
                     try {
-                        JsonNode toolCallsNode = objectMapper.readTree(msg.getToolCalls());
-                        messageMap.put("tool_calls", toolCallsNode);
-
-                        if (toolCallsNode.isArray()) {
+                        toolCallsNode = objectMapper.readTree(msg.getToolCalls());
+                        if (toolCallsNode != null && toolCallsNode.isArray()) {
                             for (JsonNode toolCall : toolCallsNode) {
                                 JsonNode idNode = toolCall.path("id");
                                 if (!idNode.isMissingNode() && !idNode.isNull()) {
@@ -353,39 +351,28 @@ public class ContextBuilder {
                     }
                 }
 
-                String content = msg.getContent();
-                if (content != null && !content.isEmpty()) {
-                    messageMap.put("content", content);
-                }
-
-                // 【DeepSeek thinking + tools 强校验】assistant 消息必须「始终携带」reasoning_content 字段：
-                //   只要有一条 assistant 缺少该字段，DeepSeek 就返回 400
-                //   （The reasoning_content in the thinking mode must be passed back to the API）。
-                //   因此成本优化的着力点不是「删掉字段」，而是「把值置空」——
-                //   full      → 回传真实思考内容
-                //   balanced  → 空串占位（≈3~5 token，约为真实思考链的千分之一，且能通过校验）
-                //   compact   → 空串占位（同上，额外摘要化工具结果）
-                //   ⚠️ 数据库中 reasoning 仍完整保留（前端展示与溯源不受影响），此处只影响下发给模型的部分。
-                //   ⚠️ 注意把开关做成"恒定"判断：中途切换会让前缀失效一次，属预期代价。
-                ReasoningPassback.putHistory(messageMap, msg.getReasoning(), effectiveMode);
-
-                result.add(messageMap);
+                /*
+                 * ★ 与「当轮工具循环」共用同一构造入口（OutboundMessageNormalizer，2026-12-01）：
+                 *   字段顺序（role → content? → tool_calls → reasoning_content）、字段存在性、
+                 *   tool_calls 的 JSON 规范化、reasoning_content 的取值规则在两条链路上完全一致。
+                 *   历史实现两条链各自拼装，任何一个细节不同（如 reasoning 取值、tool_calls 格式）
+                 *   都会让跨轮首枪从差异点起整段重新 prefill（实测 miss 13~16 万 token）。
+                 */
+                result.add(OutboundMessageNormalizer.assistantWithToolCalls(
+                        msg.getContent(), msg.getReasoning(), toolCallsNode, effectiveMode));
             } else if (role == MessageRole.TOOL) {
                 if (!pendingToolCallIdQueue.isEmpty()) {
                     String toolCallId = pendingToolCallIdQueue.poll();
-                    messageMap.put("role", "tool");
-                    messageMap.put("tool_call_id", toolCallId);
-
                     String content = msg.getReasoning() != null ? msg.getReasoning() :
                             (msg.getContent() != null ? msg.getContent() : "");
                     // ★ 前缀缓存关键：还原「当轮发给模型的原始 content」。
                     //   reasoning 列存的是 formatToolResult 包装后的展示文本（content 列恒为 null），
                     //   当轮发给模型的却是未包装的原始内容。不剥离 → 同一条 TOOL 消息两种形态，
                     //   跨轮前缀从第一条 TOOL 起全部失效（实测 index=190 / 长度差 126 即此因）。
-                    content = stripToolResultWrapper(content);
-                    messageMap.put("content", content);
-
-                    result.add(messageMap);
+                    //   ★ 2026-12-01：剥离后统一走 OutboundMessageNormalizer.toolResult ——
+                    //   字段顺序（role→tool_call_id→content）与当轮内存态完全一致，且不带 tool_name。
+                    result.add(OutboundMessageNormalizer.toolResult(
+                            toolCallId, stripToolResultWrapper(content)));
                 } else {
                     log.warn("TOOL消息没有对应的tool call ID，跳过该消息: {}", msg.getId());
                 }

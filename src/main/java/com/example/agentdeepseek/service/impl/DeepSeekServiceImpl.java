@@ -58,6 +58,7 @@ import com.example.agentdeepseek.tool.permission.PathSecurityChecker;
 import com.example.agentdeepseek.tool.permission.ToolPermissionRegistry;
 import com.example.agentdeepseek.util.LlmContextDumper;
 import com.example.agentdeepseek.util.OperationDetailGenerator;
+import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.PromptUtil;
 import com.example.agentdeepseek.util.ReasoningPassback;
 import com.example.agentdeepseek.util.TaskContext;
@@ -3139,24 +3140,17 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         List<Map<String, Object>> cleanedMessages = new ArrayList<>(messageList.size());
         for (Object item : messageList) {
             if (item instanceof Map<?, ?> messageMap) {
-                boolean hasInternalField = false;
-                for (Object key : messageMap.keySet()) {
-                    if (key instanceof String k && k.startsWith("_")) {
-                        hasInternalField = true;
-                        break;
-                    }
-                }
-                if (!hasInternalField) {
-                    cleanedMessages.add((Map<String, Object>) messageMap);
-                    continue;
-                }
-                Map<String, Object> cleaned = new HashMap<>();
-                for (Map.Entry<?, ?> entry : messageMap.entrySet()) {
-                    if (entry.getKey() instanceof String key && !key.startsWith("_")) {
-                        cleaned.put(key, entry.getValue());
-                    }
-                }
-                cleanedMessages.add(cleaned);
+                /*
+                 * ★ 前缀缓存决定性收口（2026-12-01）：
+                 *   所有出站消息统一走 OutboundMessageNormalizer.reorder ——
+                 *   ① 按 role 固定字段顺序（assistant: role→content?→tool_calls→reasoning_content；
+                 *      tool: role→tool_call_id→content）；
+                 *   ② 丢弃非协议字段（tool_name、_messageType 等）；
+                 *   ③ tool.content 的 null 归一为空串。
+                 *   当轮内存态（工具循环追加）与跨轮重建态（DB 历史）都必经此出口，
+                 *   出站字节因此逐字节一致，跨轮首枪不再整段失效。
+                 */
+                cleanedMessages.add(OutboundMessageNormalizer.reorder(messageMap));
             }
         }
         requestBody.put("messages", cleanedMessages);

@@ -5,6 +5,38 @@
 
 ---
 
+## [4.1.4] - 2026-12-01
+
+> **一次「跨轮上下文前缀断裂」的根治**：把「当轮内存态」与「跨轮 DB 重建态」收敛到同一个消息构造入口，
+> 保证出站请求体逐字节一致。修复前实测跨轮第一枪命中率仅 18.29% / 49.44%（miss 132,624 / 164,815 token），
+> 且 miss 量恰好等于上一整轮工具循环产生的内容量；同一轮内 `iteration>=1` 始终 99.7%+（复用同一内存列表）。
+> 修复后两条链路统一经 `reorder` 收口，并配套 15 项自检断言。
+
+### 🔧 修复：跨轮上下文前缀断裂
+
+- **真因**：DeepSeek 上下文缓存按「请求前缀」命中。同一条消息在「当轮工具循环写入内存」与「下一轮从 DB 重建」两条链路上形态不一致 —— TOOL 消息多一个 `tool_name` 字段、字段顺序不同、`content` 存在性判定不同、`tool_calls` 序列化格式不同。前缀缓存按最长公共前缀命中，**第一条差异消息之后全部按未命中重新 prefill**。
+- **做法**：新增 `OutboundMessageNormalizer` 作为出站消息形态的唯一构造 / 规范化入口：
+  - `assistantWithToolCalls` / `toolResult`：当轮与重建两条链路共用同一构造，字段顺序固定为 `role → content? → tool_calls → reasoning_content` 与 `role → tool_call_id → content`；
+  - `reorder`：发送前对每条消息做最后收敛 —— 按角色固定字段顺序、丢弃 `tool_name` / `_xxx` 等非协议字段、null / NullNode 归一空串、`tool_calls` 做 JSON 规范化（消除当轮累积态与 DB 反序列化态的格式差异）；
+  - `stripInternalMessageFields`（无工具链路与工具循环共用的唯一出站口）改为对全部消息调用 `reorder`，任何来源的消息在发请求前都被收敛为同一形态。
+- **重建侧**：`ContextBuilder` 的 assistant / tool 重建改用同一构造入口，不再各自拼装；`tool_name` 不再进入请求体。
+- **自检**：新增 `OutboundMessageNormalizerTest`，覆盖 assistant / tool / user / system、NullNode、幂等共 15 项断言，全部通过。
+
+### 🔢 版本号同步
+- `pom.xml`（项目版本 → 4.1.4，产物 `code-craft-4.1.4.jar`）
+- `frontend-v3/package.json`（`version`）
+- `frontend-v3/package-lock.json`（头部 2 处）
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.4.jar` 路径）
+- `electron/package-lock.json`（头部 2 处）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.4
+
+### ⬆️ 升级说明
+- 无数据库变更、无配置变更，覆盖安装即可；
+- 需重启后端生效（修复的是请求出站形态）；
+- 历史会话无需迁移：旧的已落库消息经统一 `reorder` 收敛后仍可正常恢复。
+
+---
+
 ## [4.1.3] - 2026-12-01
 
 > **一次「注入块位置漂移」的前缀缓存修复**：把真实系统提示词的落库时机提前到注入块与用户消息之前，

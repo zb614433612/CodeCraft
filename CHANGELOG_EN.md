@@ -5,6 +5,40 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.4] - 2026-12-01
+
+> **A root-cause fix for cross-turn context prefix breakage**: converge the in-memory turn state and the
+> DB-rebuilt history state onto a single message construction entry, so the outbound request body is byte-identical.
+> Before the fix, the first request of a new turn hit only 18.29% / 49.44% cache (miss 132,624 / 164,815 tokens),
+> and the miss size exactly equaled the content produced by the previous turn's tool loop, while `iteration>=1`
+> within the same turn stayed at 99.7%+ (reusing the same in-memory list). After the fix both chains go through
+> the same `reorder` gate, backed by 15 self-check assertions.
+
+### 🔧 Fix: Cross-turn context prefix breakage
+
+- **Root cause**: DeepSeek context cache matches on the request prefix. The same message had different shapes on the two chains — written into memory during the tool loop vs. rebuilt from the DB on the next turn: TOOL messages carried an extra `tool_name` field, field order differed, the emptiness rule for `content` differed, and `tool_calls` serialization differed. Since the prefix cache matches the longest common prefix, **everything after the first differing message is re-prefilled as a miss**.
+- **Approach**: added `OutboundMessageNormalizer` as the single construction / normalization entry for outbound messages:
+  - `assistantWithToolCalls` / `toolResult`: both chains share one constructor, with fixed field order `role → content? → tool_calls → reasoning_content` and `role → tool_call_id → content`;
+  - `reorder`: final convergence before sending — fixed field order per role, drop non-protocol fields such as `tool_name` / `_xxx`, normalize null / NullNode to empty strings, and canonicalize `tool_calls` JSON (removing the difference between the SSE-accumulated form and the DB-deserialized form);
+  - `stripInternalMessageFields` (the single outbound gate shared by the no-tool path and the tool loop) now runs `reorder` on every message, so any message source is converged to the same shape before the request is sent.
+- **Rebuild side**: `ContextBuilder` now uses the same constructor for assistant / tool rebuilds instead of assembling them separately; `tool_name` no longer enters the request body.
+- **Self-check**: added `OutboundMessageNormalizerTest` with 15 assertions covering assistant / tool / user / system, NullNode and idempotency — all passing.
+
+### 🔢 Version sync
+- `pom.xml` (project version → 4.1.4, artifact `code-craft-4.1.4.jar`)
+- `frontend-v3/package.json` (`version`)
+- `frontend-v3/package-lock.json` (2 occurrences in the header)
+- `electron/package.json` (`version` + the `code-craft-4.1.4.jar` path in `extraResources`)
+- `electron/package-lock.json` (2 occurrences in the header)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.4
+
+### ⬆️ Upgrade notes
+- No database or configuration changes; a simple overwrite install is enough;
+- Restart the backend for the fix to take effect (it changes the outbound request shape);
+- Existing conversations need no migration: previously persisted messages are normalized by the unified `reorder` gate and can still be restored normally.
+
+---
+
 ## [4.1.3] - 2026-12-01
 
 > **A prompt-cache fix for injection-block position drift**: persist the real system prompt before
