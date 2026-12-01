@@ -5,6 +5,87 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.7] - 2026-12-01
+
+> **Desktop automation upgraded from "guess coordinates from a screenshot" to "read real control
+> information + coordinate-free actions"**: three new semantic actions (`click_element` /
+> `set_value` / `focus_element`) drive controls through UIA Control Patterns without touching the
+> mouse, so occlusion, minimized windows and DPI scaling no longer matter. When UIA cannot expose
+> any control, the OS built-in OCR provides text anchors as a fallback.
+> Controlled measurement (test window reporting its own PointToScreen truth + click-event receipts):
+> coordinates of all 12 controls matched with **0 px error**; dense 36x24 buttons with 4 px gaps,
+> duplicate-named buttons and a nested button were all hit precisely, with **0 mis-clicks**.
+
+### ✨ Added: coordinate-free semantic actions (`click_element` / `set_value` / `focus_element`)
+
+- **Capabilities**: driven by the control's own exposed patterns — `invoke` (buttons/menu items),
+  `value` (text inputs), `select` (list items), `toggle` (check boxes), `expand` (combo boxes/tree nodes).
+- **Element resolving**: prefers the `#N` index from the screenshot element list (backed by
+  AutomationId + name + type + physical rect); also supports `name` + `elementType`. The script first
+  tries an exact PropertyCondition lookup, then falls back to a full scan with scoring.
+  Chinese element names travel through a UTF-8 JSON file, never through the command-line code page.
+- **No silent fallback**: when a control has no matching pattern the script returns `no_pattern` and
+  explains "this is a self-drawn / legacy control, use mouse_click on its rect center", including the
+  rect — it never degrades into guessing.
+
+### 🔍 Added: OCR fallback (Windows built-in OCR)
+
+- When UIA exposes no control at all (self-drawn UI / games / elevated processes), `Windows.Media.Ocr`
+  (OS built-in, zero third-party dependency) turns on-screen text into tappable anchors. Measured
+  language pack `zh-Hans-CN`; a 1080p full screen yields ~80 lines in about 1 second.
+- Images travel as a temporary PNG and results as UTF-8 JSON; image-pixel coordinates are converted
+  back to physical screen pixels (scale-ratio branch kept for double-scaled images).
+- New switch `desktop.capture.ocr-fallback` (on by default; disabling saves ~1 s per capture).
+
+### 🚩 Fixed: element detection no longer degrades silently
+
+- **Root cause**: the old implementation returned an empty list on any failure, so the model could not
+  tell "this UI really has no controls" from "the detection pipeline is broken" — it kept eyeballing
+  grid ticks and clicking wrong spots without knowing it was in degraded mode.
+- **Fix**: detection results now carry a status (OK / EMPTY / UNSUPPORTED / FAILED) and the capture
+  receipt explains the cause plus the recommended next step; element list lines are annotated with
+  `[coordinate-free click]` / `[coordinate-free write]` / `[currently disabled]`.
+
+### ⚡ Performance: UIA enumeration now uses CacheRequest batching
+
+- **Root cause**: the old code read `Current` properties element by element — thousands of
+  cross-process COM calls for 469 elements (about 1 second).
+- **Fix**: `CacheRequest` batches all properties in one round trip; scanning 469 elements dropped to
+  **37 ms**, and the whole detection went from ~2 s to ~1.1 s.
+- Element cap raised 40 -> **80**; fixed a sorting defect where `Window` elements were squeezed out of
+  the list by a screenful of buttons (some applications ended up with no window entry at all).
+- Embedded `.ps1` files are now strictly ASCII: PowerShell 5.1 decodes BOM-less UTF-8 using the system
+  ANSI code page, and an odd byte count in Chinese comments swallows the trailing newline, producing
+  parse errors pointing at unrelated downstream lines.
+
+### 🐞 Fixed (found in self-review): element list was lost on the OCR fallback path
+
+- **Root cause**: the fallback list lived in a local variable, but the receipt was built from the old
+  UIA result (empty list) — so the image showed `#1`~`#N` badges while the text had no list, and
+  "no interactive element detected" was immediately followed by "N text lines recognized".
+- **Fix**: extracted a pure `buildDetectionSection` function that always renders the list actually
+  shown; OCR text blocks are rejected early on the Java side (they are not real controls, so a semantic
+  action can only fail — rejecting early also saves a ~1 s script round trip).
+
+### 🔢 Version sync
+
+- `pom.xml` (project version 4.1.7, artifact `code-craft-4.1.7.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json` (2 entries in the head)
+- `electron/package.json` (`version` + the `code-craft-4.1.7.jar` path in `extraResources`)
+  + `electron/package-lock.json` (2 entries in the head)
+- `CodeCraftMcpServer.SERVER_VERSION` -> 4.1.7
+- README badges (zh/en), 9 docs headers, 4 packaging command examples, FAQ version sample
+
+### ⬆️ Upgrade notes
+
+- **No backend API or database changes**; a plain overwrite install works.
+- New config `desktop.capture.ocr-fallback` (default `true`), used together with the existing
+  `desktop.capture.element-detection`.
+- Applicability (measured): WPF / Electron / Qt applications expose full capabilities; **legacy WinForms /
+  old Win32** controls only surface as `Pane` with no patterns, so they still require coordinate clicks
+  (but those coordinates now come from precise reads rather than eyeballing); programs running elevated
+  cannot be read at all — that is a system security boundary.
+
 ## [4.1.6] - 2026-12-01
 
 > **A systematic prefix-cache fix for messages that were only added to memory but never persisted**:

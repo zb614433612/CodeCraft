@@ -6,7 +6,11 @@ import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.ClickFeedbackSupport;
 import com.example.agentdeepseek.tool.desktop.DesktopActionSummary;
+import com.example.agentdeepseek.tool.desktop.DesktopElementOperator;
+import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopPlatformAdapter;
+import com.example.agentdeepseek.tool.desktop.DetectedElement;
+import com.example.agentdeepseek.tool.desktop.ElementOperationResult;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifySupport;
 import com.example.agentdeepseek.tool.desktop.VerifyPreviewRenderer;
@@ -72,9 +76,14 @@ import java.util.Set;
 )
 public class DesktopControlTool implements Tool, SideEffectFreePreflight {
 
-    /** 已知动作类型（★ hover=悬停探测：移入等待 tooltip 后自动出校验图） */
+    /** 已知动作类型（hover=悬停探测：移入等待 tooltip 后自动出校验图；后三个为免坐标语义动作） */
     private static final Set<String> KNOWN_ACTIONS = Set.of(
-            "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "key", "type", "screen_size", "hover");
+            "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "key", "type", "screen_size", "hover",
+            "click_element", "set_value", "focus_element");
+
+    /** 免坐标语义动作（走 UIA 控件能力直接触发，不需要坐标基准、不经过点击预检） */
+    private static final Set<String> SEMANTIC_ACTIONS = Set.of(
+            "click_element", "set_value", "focus_element");
 
     /** type 动作文本长度上限（防超大文本刷剪贴板） */
     private static final int TYPE_TEXT_MAX_LENGTH = 10000;
@@ -101,6 +110,10 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
     private final ObjectMapper objectMapper;
     private final DesktopVerifyRegistry verifyRegistry;
     private final VerifyPreviewRenderer verifyPreviewRenderer;
+    /** 会话级元素清单（screen_capture 写入；语义动作按 #N 编号取元素线索） */
+    private final DesktopElementRegistry elementRegistry;
+    /** 免坐标语义操作执行器（UIA Control Pattern；不可用时传 null，语义动作会给出明确提示） */
+    private final DesktopElementOperator elementOperator;
 
     public DesktopControlTool(DesktopConfig config,
                               CaptureContextRegistry captureContextRegistry,
@@ -108,7 +121,9 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
                               TaskContextRegistry taskContextRegistry,
                               ObjectMapper objectMapper,
                               DesktopVerifyRegistry verifyRegistry,
-                              VerifyPreviewRenderer verifyPreviewRenderer) {
+                              VerifyPreviewRenderer verifyPreviewRenderer,
+                              DesktopElementRegistry elementRegistry,
+                              DesktopElementOperator elementOperator) {
         this.config = config;
         this.captureContextRegistry = captureContextRegistry;
         this.platformAdapter = platformAdapter;
@@ -116,6 +131,8 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
         this.objectMapper = objectMapper;
         this.verifyRegistry = verifyRegistry;
         this.verifyPreviewRenderer = verifyPreviewRenderer;
+        this.elementRegistry = elementRegistry;
+        this.elementOperator = elementOperator;
     }
 
     @Override
@@ -150,7 +167,15 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
                 + "出现未检测到变化的回执时先停下重新校验坐标，不要盲目重试。"
                 + "\n【重要约束】① 能用 API 级工具（command/file_writer/git 等）完成的事，不要用 GUI 自动化；"
                 + "② 严禁用于输入密码、支付确认、验证码等敏感操作；③ 需要坐标基准（先截图），无基准时坐标类动作会被拒绝。"
-                + "\n【系统边界】UAC 提权窗口、锁屏界面不可操控；部分全屏 DirectX 场景受限；Wayland 下可能不可用。";
+                + "\n【系统边界】UAC 提权窗口、锁屏界面不可操控；部分全屏 DirectX 场景受限；Wayland 下可能不可用。"
+                + "\n【免坐标语义动作（优先使用）】截图返回的【元素清单】里有编号时，优先用这三个动作代替坐标点击——"
+                + "它们让控件自己响应，不移动鼠标，因此不怕窗口被挡住、被最小化，也不受分辨率/缩放影响："
+                + "click_element(element=\"3\") 触发按钮/菜单项/列表项；"
+                + "set_value(element=\"3\", value=\"文本\") 直接写入输入框；"
+                + "focus_element(element=\"3\") 聚焦控件。"
+                + "element 可换成 name（如 name=\"保存\"，可加 elementType=\"Button\" 缩小范围）。"
+                + "这三个动作不需要坐标基准、不经过点击预检；"
+                + "若控件本身不支持程序化触发，返回文案会说明原因并提示改用 mouse_click 坐标点击兜底。";
     }
 
     @Override
@@ -171,7 +196,8 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
         items.put("type", "object");
         ObjectNode itemProps = objectMapper.createObjectNode();
         itemProps.set("action", enumNode("动作类型",
-                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size"));
+                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover"
+                        + " / click_element / set_value / focus_element"));
         itemProps.set("x", intNode("X 归一化坐标（0~1000；读最近截图的网格刻度：0=最左、1000=最右）"));
         itemProps.set("y", intNode("Y 归一化坐标（0~1000；读最近截图的网格刻度：0=最上、1000=最下）"));
         itemProps.set("button", enumNode("鼠标按键（mouse_click/mouse_drag 用）", "left / right / middle"));
@@ -193,6 +219,12 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
         itemProps.set("text", strNode("要键入的文本（type 用；支持中文/任意字符，经剪贴板粘贴）"));
         itemProps.set("waitMs", intNode("悬停等待毫秒数（hover 用，可选；默认 800，0~3000——等待 tooltip 出现后再截图）"));
         itemProps.set("capture", boolNode("悬停后是否自动截图生成校验图（hover 用，可选；默认 true）"));
+        itemProps.set("element", strNode("元素编号（click_element / set_value / focus_element 用；"
+                + "取自最近一次 screen_capture 的【元素清单】，如 \"3\" 或 \"#3\"；优先于 name）"));
+        itemProps.set("name", strNode("元素名称（语义动作用；element 未提供时按名称查找，如 \"保存\"）"));
+        itemProps.set("elementType", strNode("控件类型过滤（语义动作用，可选；如 Button / MenuItem，"
+                + "用于缩小同名元素范围）"));
+        itemProps.set("value", strNode("要写入的文本（set_value 用；传空字符串表示清空输入框）"));
         items.set("properties", itemProps);
         items.set("required", objectMapper.createArrayNode().add("action"));
         actions.set("items", items);
@@ -200,7 +232,8 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
 
         // 单动作兼容：顶层字段
         properties.set("action", enumNode("单动作兼容模式：直接传一个动作类型 + 对应参数（等价于 actions 数组只含一个元素）",
-                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size"));
+                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size"
+                        + " / click_element / set_value / focus_element"));
         properties.set("x", intNode("单动作模式：X 归一化坐标（0~1000）"));
         properties.set("y", intNode("单动作模式：Y 归一化坐标（0~1000）"));
         properties.set("button", enumNode("单动作模式：鼠标按键", "left / right / middle"));
@@ -221,6 +254,10 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
         properties.set("text", strNode("单动作模式：要键入的文本"));
         properties.set("waitMs", intNode("单动作模式：hover 等待毫秒数（可选；默认 800，0~3000）"));
         properties.set("capture", boolNode("单动作模式：hover 是否自动截图生成校验图（可选；默认 true）"));
+        properties.set("element", strNode("单动作模式：元素编号（语义动作用；如 \"3\" 或 \"#3\"）"));
+        properties.set("name", strNode("单动作模式：元素名称（语义动作用；element 未提供时按名称查找）"));
+        properties.set("elementType", strNode("单动作模式：控件类型过滤（语义动作用，可选）"));
+        properties.set("value", strNode("单动作模式：要写入的文本（set_value 用）"));
 
         parameters.set("properties", properties);
         return parameters;
@@ -518,9 +555,190 @@ public class DesktopControlTool implements Tool, SideEffectFreePreflight {
             case "screen_size" -> {
                 // 无副作用：仅作为信息型动作（实际尺寸在结果文本中统一返回）
             }
+            // ★ 免坐标语义动作（batch4）：走 UIA 控件能力直接触发，不移动鼠标、不经过点击预检
+            case "click_element" -> note = executeSemanticAction(act, "click");
+            case "set_value" -> note = executeSemanticAction(act, "setvalue");
+            case "focus_element" -> note = executeSemanticAction(act, "focus");
             default -> throw new ActionFailedException("未知动作类型: " + type);
         }
         return note;
+    }
+
+    // ==================== 免坐标语义动作（batch4） ====================
+
+    /**
+     * 元素定位线索（元素本身 + 来源提示，用于失败文案）。
+     *
+     * @param element 目标元素（截图清单里的，或调用方按名称临时构造的）
+     * @param hint    来源附加说明（可空）
+     */
+    private record ElementRef(DetectedElement element, String hint) {
+    }
+
+    /**
+     * 执行免坐标语义动作：把动作交给控件自身的能力去完成（UIA Control Pattern），
+     * <b>不移动鼠标、不产生键鼠事件</b>——因此不受窗口遮挡、最小化、DPI 缩放影响。
+     *
+     * <p>元素定位优先级：{@code element}（截图元素清单编号，如 3 / "#3"）&gt; {@code name}（+ 可选
+     * {@code elementType}）。编号定位最快最准（背后带着 AutomationId + 矩形）；按名称定位由脚本
+     * 侧全量扫描兜底。</p>
+     *
+     * @return 动作附加说明（成功回执，含实际使用的控件能力）
+     * @throws ActionFailedException 定位失败 / 控件不支持该操作 / 执行异常（文案含明确的下一步指引）
+     */
+    private String executeSemanticAction(JsonNode act, String action) throws ActionFailedException {
+        if (elementOperator == null) {
+            throw new ActionFailedException("当前环境未装配免坐标操作执行器，请改用 mouse_click + 【元素清单】坐标点击。");
+        }
+        Long conversationId = ToolContext.getConversationId();
+        ElementRef ref = resolveElementRef(act, conversationId);
+
+        // OCR 兜底产生的"文字块"不是真实控件：提前拦截，省掉一次约 1 秒的脚本往返。
+        // （OCR 只给出像素位置，没有 AutomationId / 控件能力，语义操作必然失败）
+        if (ref.element() != null && "OcrText".equalsIgnoreCase(ref.element().type())) {
+            throw new ActionFailedException("「" + ref.element().name()
+                    + "」是 OCR 识别出的文字块，不是真实控件，无法语义操作。"
+                    + "请改用 mouse_click 点它在【元素清单】里给出的坐标。");
+        }
+
+        String value = null;
+        if (DesktopElementOperator.ACTION_SET_VALUE.equals(action)) {
+            if (!act.hasNonNull("value")) {
+                throw new ActionFailedException("set_value 需要 value 参数（要写入输入框的文本）。");
+            }
+            value = act.path("value").asText("");
+        }
+
+        ElementOperationResult result = elementOperator.perform(action, ref.element(), value);
+        if (result.ok()) {
+            DetectedElement actual = result.element() == null ? ref.element() : result.element();
+            StringBuilder sb = new StringBuilder();
+            sb.append("已通过控件能力【").append(patternLabel(result.usedPattern())).append("】直接操作 ")
+                    .append(describeElement(actual)).append("（全程未移动鼠标，不受窗口遮挡/最小化影响）");
+            if (DesktopElementOperator.ACTION_SET_VALUE.equals(action)) {
+                sb.append("；写入 ").append(value == null ? 0 : value.length()).append(" 个字符");
+            }
+            if (!ref.hint().isEmpty()) {
+                sb.append("；").append(ref.hint());
+            }
+            return sb.toString();
+        }
+        throw new ActionFailedException(buildSemanticFailureHint(ref, result));
+    }
+
+    /**
+     * 解析目标元素：优先用截图元素清单的 {@code #N} 编号，其次用 {@code name}（+ 可选 {@code elementType}）。
+     *
+     * @throws ActionFailedException 两个参数都缺失 / 编号非法 / 编号在清单里找不到
+     */
+    private ElementRef resolveElementRef(JsonNode act, Long conversationId) throws ActionFailedException {
+        String rawRef = act.path("element").asText("").trim();
+        if (!rawRef.isEmpty()) {
+            int number = parseElementNumber(rawRef);
+            if (number <= 0) {
+                throw new ActionFailedException("element 参数格式不正确：" + rawRef
+                        + "（应为最近一次截图的【元素清单】编号，如 3 或 \"#3\"）。");
+            }
+            DetectedElement element = elementRegistry == null ? null : elementRegistry.byNumber(conversationId, number);
+            if (element == null) {
+                throw new ActionFailedException("找不到元素 #" + number
+                        + "：最近一次截图的元素清单里没有这个编号（可能已过期，或编号超出范围）。"
+                        + "请先重新调用 screen_capture，再按新清单的编号调用；也可以改用坐标点击。");
+            }
+            return new ElementRef(element, "");
+        }
+
+        String name = act.path("name").asText("").trim();
+        if (name.isEmpty()) {
+            throw new ActionFailedException("语义动作需要 element（截图元素清单编号，如 3）或 name（控件名称）参数之一。");
+        }
+        String elementType = act.path("elementType").asText("").trim();
+        List<DetectedElement> candidates = elementRegistry == null
+                ? List.of()
+                : elementRegistry.byName(conversationId, name, elementType);
+        if (!candidates.isEmpty()) {
+            return new ElementRef(candidates.get(0), "");
+        }
+        // 清单里没有（或清单已过期）：交给脚本侧全量扫描按名称查找
+        return new ElementRef(new DetectedElement(name, elementType, 0, 0, 0, 0),
+                "名称由调用方指定，未经截图清单确认");
+    }
+
+    /**
+     * 解析元素编号（容忍 {@code 3}、{@code #3}、{@code "# 3"} 三种写法）。
+     *
+     * @return 1-based 编号；非法返回 0
+     */
+    private static int parseElementNumber(String raw) {
+        String cleaned = raw.trim();
+        if (cleaned.startsWith("#")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        try {
+            return Integer.parseInt(cleaned);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 构造语义动作失败文案（★ 明确说明"为什么不行 + 下一步怎么做"，而不是静默失败）。
+     *
+     * @param ref    目标元素线索（脚本未回填元素时用它兜底描述）
+     * @param result 执行结果（失败短码决定文案分支）
+     */
+    private String buildSemanticFailureHint(ElementRef ref, ElementOperationResult result) {
+        DetectedElement actual = result.element() == null ? ref.element() : result.element();
+        StringBuilder sb = new StringBuilder();
+        if (result.isNotFound()) {
+            sb.append("没找到要操作的控件").append(describeElement(actual))
+                    .append("（界面可能已变化，或该名称/编号已失效）。\n")
+                    .append("下一步：重新 screen_capture 取最新【元素清单】后按新编号调用；或改用 mouse_click 点击坐标。");
+            return sb.toString();
+        }
+        if (result.isNoPattern()) {
+            sb.append("控件").append(describeElement(actual)).append("不支持免坐标操作");
+            String caps = actual == null ? "" : actual.capabilities().trim();
+            sb.append("（它支持的能力：").append(caps.isEmpty() ? "无——属于自绘/传统控件，只能用坐标点击" : caps).append("）。\n")
+                    .append("这不是故障：该控件没有暴露程序化触发接口。下一步请改用 mouse_click 点它的中心");
+            if (actual != null && actual.width() > 0 && actual.height() > 0) {
+                sb.append("（该控件物理矩形 x=").append(actual.x()).append(", y=").append(actual.y())
+                        .append(", 宽=").append(actual.width()).append(", 高=").append(actual.height())
+                        .append("；换算成截图的 0~1000 归一化坐标后再点）");
+            }
+            sb.append("。");
+            return sb.toString();
+        }
+        sb.append("免坐标操作执行失败");
+        if (!result.message().isEmpty()) {
+            sb.append("：").append(result.message());
+        }
+        sb.append("。可改用 mouse_click 坐标点击兜底。");
+        return sb.toString();
+    }
+
+    /** 控件能力短名 → 人话（用于成功回执） */
+    private static String patternLabel(String pattern) {
+        return switch (pattern == null ? "" : pattern) {
+            case "invoke" -> "直接触发";
+            case "value" -> "直接写入";
+            case "focus" -> "聚焦";
+            case "select" -> "选中";
+            case "toggle" -> "切换";
+            case "expand" -> "展开";
+            case "collapse" -> "折叠";
+            default -> pattern == null || pattern.isBlank() ? "未知" : pattern;
+        };
+    }
+
+    /** 元素人话描述：「名称」(类型)，名称缺失时给占位 */
+    private static String describeElement(DetectedElement element) {
+        if (element == null) {
+            return "（未知控件）";
+        }
+        String name = element.name() == null || element.name().isBlank() ? "（无名）" : "「" + element.name() + "」";
+        String type = element.type() == null || element.type().isBlank() ? "Unknown" : element.type();
+        return name + "(" + type + ")";
     }
 
     /**

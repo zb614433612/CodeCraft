@@ -7,8 +7,11 @@ import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
+import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DetectedElement;
+import com.example.agentdeepseek.tool.desktop.ElementDetectionResult;
+import com.example.agentdeepseek.tool.desktop.OcrTextDetector;
 import com.example.agentdeepseek.tool.desktop.VerifyPreviewRenderer;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -106,19 +109,27 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
     private final ObjectMapper objectMapper;
     private final DesktopVerifyRegistry verifyRegistry;
     private final DesktopElementDetector elementDetector;
+    /** 会话级元素清单登记（供 desktop_control 语义动作按 #N 编号取元素线索；可空=不登记） */
+    private final DesktopElementRegistry elementRegistry;
+    /** 看图识字兜底（UIA 认不出控件时用系统 OCR 识别文字锚点；可空=不启用兜底） */
+    private final OcrTextDetector ocrDetector;
 
     public ScreenCaptureTool(DesktopConfig config,
                              FileAssetService fileAssetService,
                              CaptureContextRegistry captureContextRegistry,
                              ObjectMapper objectMapper,
                              DesktopVerifyRegistry verifyRegistry,
-                             DesktopElementDetector elementDetector) {
+                             DesktopElementDetector elementDetector,
+                             DesktopElementRegistry elementRegistry,
+                             OcrTextDetector ocrDetector) {
         this.config = config;
         this.fileAssetService = fileAssetService;
         this.captureContextRegistry = captureContextRegistry;
         this.objectMapper = objectMapper;
         this.verifyRegistry = verifyRegistry;
         this.elementDetector = elementDetector;
+        this.elementRegistry = elementRegistry;
+        this.ocrDetector = ocrDetector;
     }
 
     @Override
@@ -361,6 +372,9 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
         if (image == null) {
             return "【错误类型】【截图失败】截屏返回空图像，请重试。";
         }
+        // 看图识字兜底用的原始分辨率图（后续缩放/网格叠加都会生成新图，不影响此引用；
+        // OCR 用原始分辨率的识别率显著高于缩放后的图）
+        BufferedImage rawImage = image;
 
         // 7. 分辨率标准化：全屏/显示器截图只缩不放；region 局部截图在尺寸不足时自动放大（放大镜，
         //    上限 desktop.capture.max-zoom）——小区域放大后文字更大、读数更准
@@ -381,15 +395,36 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
         // 7.5 网格叠加（v2 协议：10×10 网格 + 四边三级刻度，模型"读数"获取归一化坐标）
         image = drawGrid(image);
 
-        // 7.6 ★ SoM 元素检测 + 编号徽标（Set-of-Mark：截屏+标准化后按物理区域检测；配置开启时生效；
-        //     检测失败静默降级为空清单、绝不阻断截图主链。徽标画在网格之上、准星之下——
+        // 7.6 SoM 元素检测 + 编号徽标（Set-of-Mark：截屏+标准化后按物理区域检测；配置开启时生效；
+        //     检测失败降级为空清单、绝不阻断截图主链。徽标画在网格之上、准星之下——
         //     准星/画中画/region 信息条保持最上层不被遮挡）
+        //     同时把清单登记到 elementRegistry：desktop_control 的语义动作（click_element / set_value /
+        //     focus_element）按 #N 编号取元素线索，直接走控件能力触发、不移动鼠标
         List<DetectedElement> elements = List.of();
+        ElementDetectionResult detection = null;
+        String ocrNote = "";
         if (config.getCapture().isElementDetection()) {
-            elements = elementDetector.detect(target);
+            detection = elementDetector.detect(target);
+            elements = detection.elements();
+            // 看图识字兜底：UIA 一个控件都认不出来时（自绘界面 / 游戏 / 提权程序），
+            // 用系统 OCR 把界面文字变成可点的锚点——比纯目测网格刻度准得多
+            if (elements.isEmpty() && ocrDetector != null && config.getCapture().isOcrFallback()) {
+                OcrTextDetector.OcrDetection ocr = ocrDetector.detect(rawImage, target);
+                if (ocr.hasElements()) {
+                    elements = ocr.elements();
+                    ocrNote = "\n· 【看图识字兜底】UIA 未识别到控件，已用系统 OCR（" + ocr.language()
+                            + "）识别出 " + elements.size() + " 行文字（类型标注 OcrText，坐标同样由机器计算）。"
+                            + "OCR 文字可能有误差：点击前建议先用 mark 校验准星；"
+                            + "带「可免坐标」标记的才是真实控件，OcrText 只能点坐标。";
+                }
+            }
             if (!elements.isEmpty()) {
                 image = appendElementBadges(image, elements, target);
             }
+        }
+        if (elementRegistry != null && conversationId != null) {
+            // 空清单也写入：表示"本次截图没识别到元素"，避免上一轮的旧编号被继续误用
+            elementRegistry.put(conversationId, elements);
         }
 
         // 7.7 准星标记叠加（画在网格之上，坐标校验闭环；★ 多候选点按序标 A/B/C/D/E、五色轮转 + 画中画）
@@ -469,7 +504,7 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
                 standardWidth, standardHeight, scaledDown, scaledUp,
                 markNorms.isEmpty() ? "-" : (multiMarkMode ? markNorms.size() + "个候选" : "单点"),
                 elements.size(), asset.getId(), asset.getFileId());
-        return buildSuccessText(asset, target, markNote, regionRange, elements);
+        return buildSuccessText(asset, target, markNote, regionRange, detection, elements, ocrNote);
     }
 
     // ==================== 预检图渲染（M6 预检闸门复用） ====================
@@ -1413,10 +1448,13 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
      * @param markNote    mark/marks 准星绘制结果提示/警告（可空；传了准星参数时由主流程生成）
      * @param regionRange region 局部放大图对应"基准截图"的归一化范围 [gx0,gx1,gy0,gy1]；
      *                    非 region 截图传 null（不输出"【坐标空间】"行）
-     * @param elements    ★ 本次检测到的元素列表（可空/空列表：不输出【元素清单】段）
+     * @param detection   本次元素检测结果（可空：未开启元素检测时传 null——不输出识别状态与清单）
+     * @param elements    本次实际展示的元素清单（UIA 结果，或 OCR 兜底结果；必须与图上徽标一致）
+     * @param ocrNote     看图识字兜底说明（可空字符串：走 OCR 兜底且识别到文字时由主流程生成）
      */
     private String buildSuccessText(FileAssetVO asset, Rectangle target, String markNote, int[] regionRange,
-                                    List<DetectedElement> elements) {
+                                    ElementDetectionResult detection, List<DetectedElement> elements,
+                                    String ocrNote) {
         StringBuilder sb = new StringBuilder();
         sb.append("桌面截图已成功上传并注入上下文（下一轮即可直接看到本图）。\n");
         sb.append("· 文件：file_asset_id=").append(asset.getId())
@@ -1433,11 +1471,9 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
                     .append("]、y∈[").append(regionRange[2]).append(",").append(regionRange[3])
                     .append("]；执行动作时直接使用本图刻度值（系统自动换算）。");
         }
-        // ★ 元素清单（SoM：非空时输出；#编号与图上徽标一一对应）
-        String elementListText = buildElementListText(elements, target);
-        if (!elementListText.isEmpty()) {
-            sb.append(elementListText);
-        }
+        // 元素识别状态 + 清单（识别不到时明说原因；OCR 兜底时用兜底说明代替状态段，
+        // 否则会出现"未识别到任何控件"紧跟"已识别出 N 行文字"的自相矛盾）
+        sb.append(buildDetectionSection(detection, elements, target, ocrNote));
         if (markNote != null && !markNote.isEmpty()) {
             sb.append("\n").append(markNote);
         }
@@ -1448,11 +1484,108 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
     }
 
     /**
-     * 构建【元素清单】段文本（★ 新增：SoM 编号 → 机器计算坐标；纯函数，供验证）。
+     * 构建"元素识别状态 + 元素清单"整段（纯函数，供验证）。
+     *
+     * <p><b>为什么清单必须用传入的 {@code elements} 而不是 {@code detection.elements()}</b>：
+     * OCR 兜底成功时，图上徽标与元素登记表用的都是 OCR 识别出的文字块，而 {@code detection} 仍是
+     * UIA 的「空清单 + EMPTY 状态」。若这里回读 {@code detection.elements()}，就会出现
+     * 「图上画了 #1~#N 徽标、文本里却没有清单」以及「未识别到任何控件」紧跟「已识别出 N 行文字」
+     * 的自相矛盾（batch4 自审发现的缺陷）。</p>
+     *
+     * @param detection 检测结果（null 表示未开启检测 → 返回空字符串）
+     * @param elements  本次实际展示的元素清单（UIA 或 OCR 结果，必须与图上徽标一致）
+     * @param target    本次截图物理区域（归一化换算基准）
+     * @param ocrNote   看图识字兜底说明（非空表示本次走了 OCR 兜底 → 用它代替状态段）
+     * @return 段落文本（以换行开头；无内容时返回空字符串）
+     */
+    static String buildDetectionSection(ElementDetectionResult detection, List<DetectedElement> elements,
+                                        Rectangle target, String ocrNote) {
+        if (detection == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean ocrUsed = ocrNote != null && !ocrNote.isEmpty();
+        if (ocrUsed) {
+            sb.append(ocrNote);
+        } else {
+            sb.append(buildDetectionStatusText(detection));
+        }
+        String elementListText = buildElementListText(elements, target);
+        if (!elementListText.isEmpty()) {
+            sb.append(elementListText);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 构建"元素识别状态"段（★ batch4：识别不到时<b>明说原因与对策</b>）。
+     *
+     * <p>设计动机：旧实现检测失败一律静默返回空清单，模型看到"没有元素清单"时无法区分
+     * "这个界面本来就没有控件"和"检测链路挂了"，于是继续按网格估读坐标、反复点歪却不知道
+     * 自己处在降级模式。本段把状态、原因与建议动作一次讲清。</p>
+     *
+     * @param detection 检测结果（不可为 null）
+     * @return 一行状态说明（以换行开头，可直接追加）
+     */
+    static String buildDetectionStatusText(ElementDetectionResult detection) {
+        if (detection == null) {
+            return "";
+        }
+        return switch (detection.status()) {
+            case OK -> {
+                StringBuilder sb = new StringBuilder();
+                sb.append("\n· 【元素识别】正常：共识别到 ").append(detection.elements().size())
+                        .append(" 个可交互元素（UIA 读取控件真实位置，坐标由机器计算，优先于目测刻度）。");
+                if (detection.capped()) {
+                    sb.append("界面元素较多，本次只列出最靠前的 ")
+                            .append(detection.elements().size()).append(" 个（共 ")
+                            .append(detection.matched()).append(" 个可选），");
+                }
+                yield sb.toString();
+            }
+            case EMPTY -> "\n· 【元素识别】未识别到任何可交互元素——本次坐标只能靠目测网格刻度估算。"
+                    + "常见原因：①自绘界面/画布/游戏类应用不暴露控件信息；"
+                    + "②目标程序以管理员权限运行，本程序权限较低读不到；③界面是纯图片或远程画面。"
+                    + "建议：先用 region 放大目标区域再读数（小目标尤其有效），或用 desktop_control 的 "
+                    + "click_element(name=\"控件名称\") 让系统按名称再找一次。";
+            case UNSUPPORTED -> "\n· 【元素识别】当前环境不可用（" + detection.detail()
+                    + "）——本次坐标只能靠目测网格刻度估算，小目标建议先用 region 放大。";
+            case FAILED -> "\n· 【元素识别】本次检测失败（" + detection.detail()
+                    + "）——这是检测链路问题、不代表界面没有控件；坐标暂时只能目测，"
+                    + "可稍后重新截图重试（偶发失败会自行恢复）。";
+        };
+    }
+
+    /**
+     * 元素能力标注（附在清单行尾）：告诉模型"这个控件能免坐标直接操作，不用去点坐标"。
+     *
+     * @param element 元素（可空）
+     * @return 形如 {@code  [可免坐标触发/可免坐标写入]} 的后缀；无标注时返回空字符串
+     */
+    private static String capabilitySuffix(DetectedElement element) {
+        if (element == null) {
+            return "";
+        }
+        StringBuilder flags = new StringBuilder();
+        if (element.supportsClickSemantics()) {
+            flags.append("可免坐标触发");
+        }
+        if (element.supports(DetectedElement.CAP_VALUE)) {
+            flags.append(flags.isEmpty() ? "可免坐标写入" : "/可免坐标写入");
+        }
+        if (!element.enabled()) {
+            flags.append(flags.isEmpty() ? "当前已禁用" : "/当前已禁用");
+        }
+        return flags.isEmpty() ? "" : " [" + flags + "]";
+    }
+
+    /**
+     * 构建【元素清单】段文本（SoM 编号 → 机器计算坐标；纯函数，供验证）。
      *
      * <p>格式：{@code #N「名称」(类型) → (x, y)}；x/y 为元素中心点在本图归一化坐标空间的 round 值
      * （与 {@link CaptureContext#normToScreenX(int)} 反变换对齐，clamp 到 0~1000）。
-     * 编号与图上"#N"徽标一一对应——模型按编号选点，消除目测刻度误差。</p>
+     * 编号与图上"#N"徽标一一对应——模型按编号选点，消除目测刻度误差；
+     * 行尾能力标注（如 {@code [可免坐标触发]}）表示该控件可用 click_element / set_value 直接操作。</p>
      *
      * @param elements 元素列表（空/未检测时返回空字符串——不输出本段）
      * @param target   本次截图物理区域（归一化换算基准）
@@ -1464,7 +1597,7 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
         }
         StringBuilder sb = new StringBuilder();
         sb.append("\n· 【元素清单】本次截图自动检测到 ").append(elements.size())
-                .append(" 个可交互元素（#编号与图上徽标一致；坐标为机器计算、比目测更准，点击优先使用）：");
+                .append(" 个可交互元素（#编号与图上徽标一致；坐标为机器计算、比目测更准）：");
         int index = 0;
         for (DetectedElement element : elements) {
             index++;
@@ -1472,9 +1605,13 @@ public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
             int ny = clampNorm((int) Math.round((element.centerY() - target.y) * 1000.0 / target.height));
             sb.append("\n  #").append(index).append("「").append(formatElementName(element.name())).append("」(")
                     .append(element.type() == null || element.type().isBlank() ? "Unknown" : element.type())
-                    .append(") → (").append(nx).append(", ").append(ny).append(")");
+                    .append(") → (").append(nx).append(", ").append(ny).append(")")
+                    .append(capabilitySuffix(element));
         }
-        sb.append("\n  提示：清单坐标为机器计算（比目测更准），点击优先使用；未在清单中的目标仍用网格刻度读数。");
+        sb.append("\n  用法：带「可免坐标触发」的优先用 desktop_control 的 click_element(element=\"编号\")，"
+                + "带「可免坐标写入」的用 set_value(element=\"编号\", value=\"文本\")——"
+                + "它们让控件自己响应，不移动鼠标、不怕窗口被遮挡；"
+                + "其余目标用 mouse_click 点上面给出的坐标，未在清单中的目标仍用网格刻度读数。");
         return sb.toString();
     }
 

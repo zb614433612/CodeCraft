@@ -89,8 +89,24 @@ public final class DesktopActionSummary {
             }
             case "type" -> "键入 " + act.path("text").asText("").length() + " 字符";
             case "screen_size" -> "查询屏幕尺寸";
+            case "click_element" -> "语义触发元素 " + describeElementTarget(act) + "（不移动鼠标）";
+            case "set_value" -> "写入元素 " + describeElementTarget(act) + " 文本 "
+                    + act.path("value").asText("").length() + " 字符（不移动鼠标）";
+            case "focus_element" -> "聚焦元素 " + describeElementTarget(act) + "（不移动鼠标）";
             default -> "未知动作(" + (type.isBlank() ? "缺少 action" : type) + ")";
         };
+    }
+
+    /**
+     * 语义动作的目标描述（弹窗预览用）：优先显示元素编号（如 #3），否则显示名称。
+     */
+    private static String describeElementTarget(JsonNode act) {
+        String ref = act.path("element").asText("").trim();
+        if (!ref.isEmpty()) {
+            return ref.startsWith("#") ? ref : "#" + ref;
+        }
+        String name = act.path("name").asText("").trim();
+        return name.isEmpty() ? "(未指定元素)" : "「" + name + "」";
     }
 
     /**

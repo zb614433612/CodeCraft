@@ -40,6 +40,10 @@ public class DesktopConfig {
         /** ★ 本次新增：截图时自动检测 UI 元素并编号（SoM / Set-of-Mark：图上#编号徽标 + 返回文本【元素清单】；
          *  Windows UIAutomation，检测失败静默降级为空清单，绝不影响截图主链；非 Windows 自动跳过） */
         private boolean elementDetection = true;
+
+        /** ★ 本次新增：看图识字兜底——UIA 一个控件都认不出时（自绘界面/游戏/提权程序），用系统 OCR
+         *  识别界面文字作为可点的锚点。默认开；关闭后该场景降级为纯网格坐标估算，可省约 1~1.5 秒/次 */
+        private boolean ocrFallback = true;
     }
 
     @Data
