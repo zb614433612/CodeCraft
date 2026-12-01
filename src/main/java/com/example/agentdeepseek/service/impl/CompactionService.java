@@ -439,13 +439,24 @@ public class CompactionService {
         if (!cfg.isEnabled() || !cfg.isAsyncPrecompress() || conversationId == null) {
             return;
         }
+        /*
+         * ★ 2026-12-01 修复「未达水位线也显示正在整理上下文」：
+         *   会话锁（precompressingConversations）保留在提交前 —— 防止同一会话并发提交多个异步任务；
+         *   但「压缩运行态」（compactingStartedAt，getRuntimeStatus 的数据源）必须延后到
+         *   「阈值判断通过、确定要真正压缩」之后再标记。
+         *
+         *   旧实现把 markCompacting 放在提交前，导致每次请求结束后的前端轮询都可能读到
+         *   compacting=true（判断只需几十~几百毫秒，随即被 clear），用户看到
+         *   「明明没到水位线却在整理上下文，几秒就结束」——那不是前端显示错误，
+         *   而是运行态标记先于「是否需要压缩」的判断。
+         */
         if (!precompressingConversations.add(conversationId)) {
-            // 该会话已在压缩中
+            // 该会话已有异步预压缩任务在跑
             return;
         }
-        markCompacting(conversationId, "async");
 
         CompletableFuture.runAsync(() -> {
+            boolean compactingMarked = false;
             try {
                 // 1. 增量读取：只取「SYSTEM + 水位线之后」的消息（与请求路径同一口径），
                 //    避免后台在每次请求结束后都全量加载几万条已被摘要覆盖的历史。
@@ -493,13 +504,20 @@ public class CompactionService {
                         TokenEstimator.estimateMessagesRaw(apiMessages), Math.max(0, toolsRawTokens),
                         maxTokens, String.format("%.4f", ratio));
 
+                // ★ 确认要真正压缩后才标记运行态：此前 getRuntimeStatus 一直返回 idle，
+                //   前端不会在「仅判断、未压缩」的窗口里显示整理中并锁定输入框。
+                markCompacting(conversationId, "async");
+                compactingMarked = true;
+
                 // 异步路径受冷却约束：它是「提前小步压」，不值得为它频繁改前缀
                 doCompact(conversationId, providerCode, false);
             } catch (Exception e) {
                 log.warn("异步预压缩失败: conversationId={}, error={}", conversationId, e.getMessage());
             } finally {
                 precompressingConversations.remove(conversationId);
-                clearCompacting(conversationId);
+                if (compactingMarked) {
+                    clearCompacting(conversationId);
+                }
             }
         }, precompressExecutor);
     }
@@ -1021,7 +1039,14 @@ public class CompactionService {
      * 避免用户在压缩中途继续发任务、与压缩并发改写同一段前缀。</p>
      */
     public CompactionRuntimeStatus getRuntimeStatus(Long conversationId) {
-        if (conversationId == null || !precompressingConversations.contains(conversationId)) {
+        /*
+         * ★ 2026-12-01：判断依据必须是「真正开始压缩」的标记（compactingStartedAt），
+         *   不能是会话锁（precompressingConversations）。
+         *   会话锁在异步任务提交时就已经加上，而「是否达到阈值」要等任务内读完 DB 估算才知道；
+         *   用会话锁当依据会让前端在「仅判断、未压缩」的窗口里误显示整理中并锁输入框，
+         *   表现为「没到水位线也提示正在整理上下文，几秒就结束」。
+         */
+        if (conversationId == null || !compactingStartedAt.containsKey(conversationId)) {
             return CompactionRuntimeStatus.idle();
         }
         Long startedAt = compactingStartedAt.get(conversationId);

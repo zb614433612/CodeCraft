@@ -5,6 +5,66 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.5] - 2026-12-01
+
+> **A prefix-cache fix for image-bearing user messages losing their multimodal blocks on cross-turn rebuild**:
+> when a normal user message carries an uploaded image, the send-time content is a "text + file" multimodal
+> array, but the next turn's DB rebuild only restored plain text, invalidating the whole suffix from that message.
+> Measured on conversation 933: 17 requests / 5.73M input tokens in one turn, the first request hit only 9.18%
+> (29,440 / 320,655) while the other 16 stayed at 98.5%–99.9%, dragging the turn hit rate down to **94.62%**.
+> Also fixes a false "compacting" runtime status when the compaction watermark has not been reached.
+
+### 🔧 Fix: Image-bearing user messages lose multimodal blocks on cross-turn rebuild
+
+- **Root cause**: `ContextBuilder.buildHistoryUserContent()` only rebuilt multimodal blocks for
+  `message_type=TYPE_DESKTOP_INJECT` (desktop screenshot injection). For normal user messages with images,
+  persistence only writes a `file_reference` row while `content` stores plain text. At send time
+  `FileVisionService.injectBlocksIntoLastUserMessage` turns it into a "text + file" array, but the cross-turn
+  rebuild returned plain text — the same message in two shapes, so the prefix cache broke from that point on.
+- **Evidence**: `ContextFingerprint` logged "conversation=933 iteration=0 first mismatch index=6, role: user → user,
+  length 405 → 317 (diff -88)"; index 6 is the first user message of the conversation, carrying
+  `file_asset_id=1187` (a PNG). The following 291,215 tokens were re-prefilled as a miss, leaving the first
+  request at only 9.18% hit rate.
+- **Approach**:
+  - `buildMessagesFromHistory` now loads `file_reference` once per conversation into a
+    `Map<messageId, assetIds>`, avoiding per-message queries on long conversations;
+  - `buildHistoryUserContent` no longer restricts itself to `TYPE_DESKTOP_INJECT`; **any user message with
+    asset references** rebuilds the same blocks via `buildFileBlocks` (which still accepts only supported image
+    MIME types and filters out documents automatically);
+  - the text block now uses `LinkedHashMap` so the `type → text` key order matches the send side byte-for-byte.
+- **Result**: image-bearing history messages are byte-identical after rebuild, so a new turn no longer breaks at
+  that message. If an asset is expired or its local copy is missing, the rebuild still falls back to plain text
+  without blocking the main flow.
+
+### 🔧 Fix: False "compacting context" status below the watermark
+
+- **Root cause**: `CompactionService` called `markCompacting` before submitting the async pre-compaction task,
+  and `getRuntimeStatus` used `precompressingConversations` (the conversation lock) as the runtime signal. The lock
+  is taken before the threshold is evaluated, so frontend polling could see `compacting=true` and show
+  "compacting context" (and lock the input box) even when no compaction was needed.
+- **Approach**: keep the conversation lock before submission (to prevent concurrent duplicate tasks), but move
+  `markCompacting` to after the DB read confirms the threshold is actually reached and compaction will run;
+  `getRuntimeStatus` now checks `compactingStartedAt`, staying idle during evaluate-only windows.
+- **Result**: no more false "compacting" indicator or locked input below the watermark; the status still shows
+  correctly once real compaction starts.
+
+### 🔢 Version sync
+- `pom.xml` (project version → 4.1.5, artifact `code-craft-4.1.5.jar`)
+- `frontend-v3/package.json` (`version`)
+- `frontend-v3/package-lock.json` (2 occurrences in the header)
+- `electron/package.json` (`version` + the `code-craft-4.1.5.jar` path in `extraResources`)
+- `electron/package-lock.json` (2 occurrences in the header)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.5
+- 9 doc headers, 4 packaging command examples and the FAQ version example synced
+
+### ⬆️ Upgrade notes
+- No database or configuration changes; a simple overwrite install is enough;
+- Restart the backend for the fix to take effect (it changes context rebuild and compaction runtime status);
+- Existing conversations need no migration: persisted image-bearing messages regain their image blocks on the
+  next rebuild automatically.
+
+---
+
 ## [4.1.4] - 2026-12-01
 
 > **A root-cause fix for cross-turn context prefix breakage**: converge the in-memory turn state and the

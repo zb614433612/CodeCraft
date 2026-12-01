@@ -5,6 +5,57 @@
 
 ---
 
+## [4.1.5] - 2026-12-01
+
+> **一次「带图消息跨轮重建丢块」的前缀缓存修复**：普通用户消息上传图片后，发送时 content 是
+> 「text + file」多模态数组，下一轮从 DB 重建却只还原纯文本，导致该条起整段历史按未命中重算。
+> 实测会话 933 某轮：17 次请求、输入 573 万 token，首条请求只命中 9.18%（29,440 / 320,655），
+> 后续 16 次均为 98.5%~99.9%，整轮命中率被拖到 **94.62%**；修复后首条应与后续一致。
+> 另修复「未到压缩水位线也提示正在整理上下文」的运行态误报。
+
+### 🔧 修复：带上传图片的用户消息，跨轮重建丢失多模态块
+
+- **真因**：`ContextBuilder.buildHistoryUserContent()` 只对 `message_type=TYPE_DESKTOP_INJECT`
+  （桌面截图注入）重建多模态块；普通用户消息带图片时，落库只在 `file_reference` 记录资产引用，
+  content 仅存纯文本。发送时 `FileVisionService.injectBlocksIntoLastUserMessage` 把它拼成
+  「text + file」数组，跨轮重建却直接返回纯文本 —— 同一条消息两种形态，前缀缓存从该条起全部失效。
+- **实测证据**：`ContextFingerprint` 报「会话=933 轮次=0 首条不一致 index=6，role: user → user，
+  长度 405 → 317（差 -88）」；index=6 即会话第一条用户消息（带 `file_asset_id=1187` 的 PNG）。
+  该条之后 291,215 token 全部按未命中重新 prefill，首条请求命中率仅 9.18%。
+- **做法**：
+  - `buildMessagesFromHistory` 新增会话级一次性加载 `file_reference` → `Map<messageId, assetIds>`，
+    避免长会话逐条查库；
+  - `buildHistoryUserContent` 不再限定 `TYPE_DESKTOP_INJECT`，**任何带资产引用的 user 消息**都按
+    `buildFileBlocks` 重建同样的块（内部仍只接受受支持的图片 MIME，文档资产自动过滤）；
+  - 文本块改用 `LinkedHashMap`，保证 `type → text` 的键顺序与发送侧完全一致，避免 JSON 字节差异。
+- **效果**：历史中的带图消息在重建后与发送态逐字节一致，跨轮首枪不再从该条断裂；图片资产失效 /
+  本地副本缺失时仍回退纯文本，不影响主流程。
+
+### 🔧 修复：未到压缩水位线也显示「正在整理上下文」
+
+- **真因**：`CompactionService` 在提交异步预压缩任务前就调用 `markCompacting`，而
+  `getRuntimeStatus` 又用 `precompressingConversations`（会话锁）判断运行态。会话锁在阈值判断前
+  就已加上，前端轮询会读到 `compacting=true`，表现为「没到水位线也在整理上下文，几秒就结束」。
+- **做法**：会话锁保留在提交前（防并发重复提交）；`markCompacting` 延后到「读完 DB、确认达到阈值、
+  真正要压缩」之后再执行；`getRuntimeStatus` 改为判断 `compactingStartedAt`，仅判断不压缩时保持 idle。
+- **效果**：未达水位线时前端不再误显示整理中、不锁输入框；真正开始压缩时状态仍正常展示。
+
+### 🔢 版本号同步
+- `pom.xml`（项目版本 → 4.1.5，产物 `code-craft-4.1.5.jar`）
+- `frontend-v3/package.json`（`version`）
+- `frontend-v3/package-lock.json`（头部 2 处）
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.5.jar` 路径）
+- `electron/package-lock.json`（头部 2 处）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.5
+- 9 个文档头、4 个打包命令示例、FAQ 版本示例同步
+
+### ⬆️ 升级说明
+- 无数据库变更、无配置变更，覆盖安装即可；
+- 需重启后端生效（修复的是上下文重建与压缩运行态）；
+- 历史会话无需迁移：已落库的带图消息会在下次重建时自动补回图片块。
+
+---
+
 ## [4.1.4] - 2026-12-01
 
 > **一次「跨轮上下文前缀断裂」的根治**：把「当轮内存态」与「跨轮 DB 重建态」收敛到同一个消息构造入口，

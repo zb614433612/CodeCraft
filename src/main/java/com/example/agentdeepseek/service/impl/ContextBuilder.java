@@ -7,6 +7,7 @@ import com.example.agentdeepseek.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.mapper.FileReferenceMapper;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.model.entity.FileReference;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.service.LatestReminderService;
 import com.example.agentdeepseek.service.files.FileVisionService;
@@ -284,6 +285,12 @@ public class ContextBuilder {
             dbMessages = conversationMessageMapper.selectByConversationId(conversationId);
         }
 
+        // 2.2 一次性加载「消息 → 资产引用」，供 user 消息重建多模态块（避免逐条查询）
+        //     普通上传图片消息落库只存文本 + file_reference 引用，发送时在内存里拼成
+        //     「text + image/file」数组；重建时不补回块，内存态与重建态长度不同（实测差 88），
+        //     跨轮首枪会从该条起整段按未命中重新 prefill。
+        Map<Long, List<Long>> messageAssetIds = loadMessageAssetIds(conversationId, conversationUserId);
+
         // 3. 将消息转换为 API 格式
         List<Map<String, Object>> result = new ArrayList<>();
         // 仅用于按顺序给 role=tool 消息分配 tool_call_id（配对合法性最终由末尾的净化器统一保证）
@@ -318,7 +325,7 @@ public class ContextBuilder {
                 }
                 messageMap.put("role", role.getValue());
                 Object content = role == MessageRole.USER
-                        ? buildHistoryUserContent(msg, conversationUserId, providerCode)
+                        ? buildHistoryUserContent(msg, conversationUserId, providerCode, messageAssetIds)
                         : (msg.getContent() != null ? msg.getContent() : "");
                 messageMap.put("content", content);
                 if (msg.getMessageType() != null) {
@@ -587,38 +594,79 @@ public class ContextBuilder {
     /**
      * 重建 user 消息 content。
      *
-     * <p>桌面截图注入消息落库时只保存纯文本通知，内存发送时却是「text + file」多模态数组。
-     * 不补回 file 块会让同一消息在内存态与重建态之间长度不同，跨轮前缀从该条起断裂
-     * （实测 index=390，759→671，差 -88）。这里按 file_reference 重新构建同样的块。</p>
+     * <p>两类 user 消息落库时只保存纯文本，内存发送时却是「text + file/image」多模态数组：</p>
+     * <ul>
+     *   <li>桌面截图注入消息（{@code TYPE_DESKTOP_INJECT}）；</li>
+     *   <li><b>普通用户消息携带上传图片</b>（{@code ChatRequest.fileAssetIds}，落库只在
+     *       {@code file_reference} 记录引用）。</li>
+     * </ul>
+     * <p>不补回块会让同一消息在内存态与重建态之间长度不同，跨轮前缀从该条起断裂
+     * （实测 index=6，405→317，差 -88，导致整轮 320K 上下文只有 29K 命中、轮级命中率 94.6%）。
+     * 这里按 {@code file_reference} 一次性预加载的映射重新构建同样的块。</p>
      */
-    private Object buildHistoryUserContent(ConversationMessage msg, Long userId, String providerCode) {
+    private Object buildHistoryUserContent(ConversationMessage msg, Long userId, String providerCode,
+                                           Map<Long, List<Long>> messageAssetIds) {
         String text = msg.getContent() != null ? msg.getContent() : "";
-        if (!MessagePersister.TYPE_DESKTOP_INJECT.equals(msg.getMessageType())
-                || text.isEmpty() || msg.getId() == null || userId == null
-                || fileReferenceMapper == null || fileVisionService == null) {
+        if (text.isEmpty() || msg.getId() == null || userId == null
+                || messageAssetIds == null || fileVisionService == null) {
+            return text;
+        }
+        List<Long> assetIds = messageAssetIds.get(msg.getId());
+        if (assetIds == null || assetIds.isEmpty()) {
             return text;
         }
         try {
-            List<Long> assetIds = fileReferenceMapper.selectAssetIdsByMessageId(msg.getId());
-            if (assetIds == null || assetIds.isEmpty()) {
-                return text;
-            }
+            // buildFileBlocks 内部只接受受支持的图片 MIME，文档类资产会被过滤（与发送侧一致）
             FileVisionService.FileBlocksResult blocksResult =
                     fileVisionService.buildFileBlocks(assetIds, userId, providerCode);
             if (blocksResult == null || blocksResult.blocks().isEmpty()) {
                 return text;
             }
             List<Object> parts = new ArrayList<>(1 + blocksResult.blocks().size());
-            Map<String, Object> textBlock = new HashMap<>();
+            // 必须用 LinkedHashMap：发送侧 injectBlocksIntoLastUserMessage 也是 LinkedHashMap，
+            // 保持键顺序（type → text）与 JSON 序列化字节一致，否则同样会破坏前缀缓存。
+            Map<String, Object> textBlock = new LinkedHashMap<>();
             textBlock.put("type", "text");
             textBlock.put("text", text);
             parts.add(textBlock);
             parts.addAll(blocksResult.blocks());
             return parts;
         } catch (Exception e) {
-            log.warn("重建桌面截图多模态消息失败（回退纯文本）: messageId={}, err={}",
+            log.warn("重建用户多模态消息失败（回退纯文本）: messageId={}, err={}",
                     msg.getId(), e.getMessage());
             return text;
+        }
+    }
+
+    /**
+     * 一次性加载会话内「消息 ID → 资产 ID 列表」映射。
+     *
+     * <p>重建历史时不能逐条消息查 {@code file_reference}（长会话几千条消息 = 几千次查询），
+     * 这里用会话维度的一次查询替代。加载失败时返回空映射，历史图片回退纯文本，
+     * 不影响主流程（最多损失一次前缀命中）。</p>
+     */
+    private Map<Long, List<Long>> loadMessageAssetIds(Long conversationId, Long userId) {
+        if (conversationId == null || userId == null || fileReferenceMapper == null) {
+            return Collections.emptyMap();
+        }
+        try {
+            List<FileReference> references = fileReferenceMapper.selectByConversationId(conversationId);
+            if (references == null || references.isEmpty()) {
+                return Collections.emptyMap();
+            }
+            Map<Long, List<Long>> result = new HashMap<>();
+            for (FileReference reference : references) {
+                if (reference.getMessageId() == null || reference.getFileAssetId() == null) {
+                    continue;
+                }
+                result.computeIfAbsent(reference.getMessageId(), key -> new ArrayList<>())
+                        .add(reference.getFileAssetId());
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("加载会话文件引用失败（历史图片将回退纯文本）: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+            return Collections.emptyMap();
         }
     }
 
