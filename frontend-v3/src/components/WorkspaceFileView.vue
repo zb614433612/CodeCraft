@@ -30,10 +30,47 @@
       :path="path"
       :original="original"
       :saving="saving"
+      :reveal-line="line"
+      :reveal-at="revealAt"
+      :known-symbols="jumpSymbols"
+      :format-tick="formatTick"
       @save="save"
+      @go-definition="onGoDefinition"
     >
       <!-- 桌面端专属：用系统关联程序打开 / 在资源管理器中定位（浏览器环境不渲染） -->
       <template #actions>
+        <!--
+          格式化：Java 走后端 palantir-java-format，其余语言走前端 Prettier。
+          只改写编辑器内容、不落盘 —— 用户可以 Ctrl+Z 撤销，满意了再保存。
+        -->
+        <button class="cc-icon-btn cc-icon-btn--sm" title="格式化文档（Shift+Alt+F）" @click="formatNow">
+          <svg
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M6 2.5c-1.1 0-1.8.7-1.8 1.8v1.4c0 .8-.5 1.3-1.4 1.3.9 0 1.4.5 1.4 1.3v1.4c0 1.1.7 1.8 1.8 1.8" />
+            <path d="M10 2.5c1.1 0 1.8.7 1.8 1.8v1.4c0 .8.5 1.3 1.4 1.3-.9 0-1.4.5-1.4 1.3v1.4c0 1.1-.7 1.8-1.8 1.8" />
+          </svg>
+        </button>
+        <!--
+          还原：丢弃内存里的修改，重新从磁盘读一次。
+          有未保存内容时才出现 —— 这是「黄点/未保存消不掉」时最直接的出口
+          （比如外部工具已经改过文件、或撤销没回到原始字节）。
+        -->
+        <button
+          v-if="dirty && !saving"
+          class="cc-icon-btn cc-icon-btn--sm"
+          title="还原（丢弃未保存的修改，重新从磁盘读取）"
+          @click="revert"
+        >
+          <svg class="cc-i cc-i--sm"><use href="#i-undo" /></svg>
+        </button>
         <button
           v-if="canSystem"
           class="cc-icon-btn cc-icon-btn--sm"
@@ -66,6 +103,7 @@ const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
 
 import { readProjectFile, writeProjectFile } from '../api/project'
 import { describeMissingFile, resolveFileTarget } from '../utils/file-path'
+import { loadJumpSymbols } from '../utils/jump-symbols'
 import { canOpenWithSystem, canRevealInFolder, openPathWithSystem, revealInFileManager } from '../utils/shell'
 import { toast } from '../utils/toast'
 
@@ -74,9 +112,57 @@ const props = defineProps<{
   path: string
   /** 当前 Agent 工作目录（解析相对路径的基准，与文件树 / 终端一致） */
   root?: string
+  /** 打开后滚动到的行号（Ctrl+左键跳转写进 payload，0 表示不滚动） */
+  line?: number
+  /** 跳转时间戳：与 line 成对，保证「同文件同行」的重复跳转也能重新滚动 */
+  revealAt?: number
 }>()
 
-const emit = defineEmits<{ (e: 'dirty', value: boolean): void }>()
+const emit = defineEmits<{
+  (e: 'dirty', value: boolean): void
+  /** Ctrl / ⌘ + 左键点了符号：向上要跳转（路径在这里补全成绝对路径） */
+  (e: 'go-definition', payload: { symbol: string; line: number; from: string }): void
+}>()
+
+/**
+ * 项目内可跳转符号（类型名 + 方法名），交给编辑器判断「按住 Ctrl 时给哪些词画下划线」。
+ *
+ * <p>只按项目过滤：{@code String}/{@code List} 这类 JDK 类型不在索引里，不该画线。
+ * 「声明处不画线」（Controller 自己的 {@code list}/{@code create}）由编辑器按语法位置判断 ——
+ * 那个判断必须精确到位置，否则会把别处的同名调用一起误伤。</p>
+ *
+ * <p>集合为空（拉取失败 / 还没回来）时编辑器会退回「不过滤」，
+ * 所以这里拿不到数据也不会让功能失效。</p>
+ */
+const jumpSymbols = ref<Set<string>>(new Set())
+watch(
+  () => props.root,
+  async root => {
+    jumpSymbols.value = root ? await loadJumpSymbols(root) : new Set<string>()
+  },
+  { immediate: true }
+)
+
+/**
+ * 格式化触发计数：点一次按钮 +1，编辑器监听这个值执行格式化。
+ *
+ * <p>用计数器而不是布尔开关 —— 「连续点两次」时布尔值第二次没有变化，watch 不会触发。</p>
+ */
+const formatTick = ref(0)
+function formatNow() {
+  formatTick.value++
+}
+
+/**
+ * 把编辑器上报的点击转成「跳转请求」。
+ *
+ * <p>为什么在这里补 from 路径：CodeEditor 只知道被点的符号，而「当前文件是谁」
+ * 是这个组件的知识（resolvedPath 可能是解析后的绝对路径，props.path 可能还是相对路径）。
+ * 后端打分需要绝对路径才能判断「同文件优先」。</p>
+ */
+function onGoDefinition(payload: { symbol: string; line: number }) {
+  emit('go-definition', { ...payload, from: targetPath.value })
+}
 
 const loading = ref(false)
 const error = ref('')
@@ -116,7 +202,8 @@ async function revealInFolder() {
   }
 }
 
-const dirty = computed(() => content.value !== original.value)
+/* 与下面的上报口径保持一致：比较前先统一换行，否则 CRLF 文件会被误判成「有修改」 */
+const dirty = computed(() => normalizeNewlines(content.value) !== normalizeNewlines(original.value))
 
 /*
  * 标签栏 / 文件树据此亮圆点。
@@ -126,7 +213,28 @@ const dirty = computed(() => content.value !== original.value)
  * true → false 这一跳实测会漏（表现为撤销后圆点不消失）。
  * 监听源数组则每次写入后都重算，不会丢状态。
  */
-watch([content, original], ([next, base]) => emit('dirty', next !== base), { immediate: true })
+/** 还原：丢弃内存中的修改，重新从磁盘读一遍（load 的 finally 会把 dirty 置回 false） */
+async function revert() {
+  if (saving.value || loading.value) return
+  await load()
+}
+
+/**
+ * 统一换行再比较。
+ *
+ * <p>CodeMirror 会把 CRLF 规范成 LF（见 CodeEditor 的 normalize），于是 CRLF 文件
+ * 只要动过一次再撤销回来，content（LF）≠ original（CRLF），黄点和状态栏的「未保存」
+ * 就永远消不掉 —— 这正是「改动都取消了、黄点还在」的根因。这里用同一口径比较。</p>
+ */
+function normalizeNewlines(text: string) {
+  return (text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+}
+
+watch(
+  [content, original],
+  ([next, base]) => emit('dirty', normalizeNewlines(next) !== normalizeNewlines(base)),
+  { immediate: true }
+)
 onBeforeUnmount(() => emit('dirty', false))
 
 async function load() {

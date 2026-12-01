@@ -10,7 +10,7 @@
     </parent>
     <groupId>com.example</groupId>
     <artifactId>code-craft</artifactId>
-    <version>4.1.7</version>
+    <version>4.2.0</version>
     <name>CodeCraft</name>
     <description>CodeCraft - AI Coding Assistant</description>
     <url/>
@@ -81,6 +81,24 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
+        </dependency>
+
+        <!--
+            代码格式化：Java 文件的一键格式化
+            ==================================================================
+            用 Eclipse JDT Core 的 CodeFormatter（Eclipse IDE 自己用的那套）。
+            为什么不用 google-java-format / palantir-java-format：
+              两者都直接调用 javac 的内部 API（com.sun.tools.javac.*），
+              JDK 16+ 默认不导出这些包，必须给 JVM 加一大串 add-exports 参数才能跑。
+              本项目的后端会被 Electron 打包成独立程序分发，用户机器上的启动脚本
+              不会跟着更新 —— 一旦漏掉这些参数，格式化就必然失败（已实测复现）。
+            Eclipse JDT 是纯 Java 实现，不依赖 javac 内部 API，无需任何启动参数；
+            默认 4 空格缩进，也和本项目代码风格一致。
+        -->
+        <dependency>
+            <groupId>org.eclipse.jdt</groupId>
+            <artifactId>org.eclipse.jdt.core</artifactId>
+            <version>3.39.0</version>
         </dependency>
 
         <!-- H2 Database (内嵌数据库，替代 MySQL) -->

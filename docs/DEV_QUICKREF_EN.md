@@ -20,10 +20,10 @@ After startup visit: **http://localhost:8084**
 
 ```bash
 # Windows
-scripts\build.bat v4.1.7
+scripts\build.bat v4.2.0
 
 # Mac / Linux
-./scripts/build.sh v4.1.7
+./scripts/build.sh v4.2.0
 ```
 
 ---

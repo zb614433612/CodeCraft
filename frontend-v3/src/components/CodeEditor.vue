@@ -23,7 +23,18 @@
   <div class="cc-code-ed" :class="{ 'is-readonly': effectiveReadonly }">
     <!-- 头部：路径 / 语言 / 未保存 / 只读原因 / 操作 -->
     <div class="cc-code-ed__head">
-      <span class="cc-code-ed__path" :title="path">{{ path }}</span>
+      <span class="cc-code-ed__path" :title="path">
+        <template v-for="(segment, index) in pathSegments" :key="index">
+          <span
+            class="cc-code-ed__path-seg"
+            :class="{ 'is-file': index === pathSegments.length - 1 }"
+          >{{ segment }}</span>
+          <svg
+            v-if="index < pathSegments.length - 1"
+            class="cc-i cc-code-ed__path-chev"
+          ><use href="#i-chev" /></svg>
+        </template>
+      </span>
       <span class="cc-code-ed__lang">{{ langLabel }}</span>
       <span v-if="dirty && !effectiveReadonly" class="cc-code-ed__dirty">未保存</span>
       <span v-if="sizeVerdict.tooLarge" class="cc-code-ed__limit" :title="sizeVerdict.reason">只读</span>
@@ -69,7 +80,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension, type Range } from '@codemirror/state'
 import {
   Decoration,
   type DecorationSet,
@@ -88,12 +99,15 @@ import {
   StreamLanguage,
   bracketMatching,
   indentOnInput,
-  syntaxHighlighting
+  syntaxHighlighting,
+  syntaxTree
 } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
+import type { SyntaxNode } from '@lezer/common'
 import { requestCompletion } from '../api/code'
 import { useSettingsStore } from '../store/settings'
 import { toast } from '../utils/toast'
+import { formatCode } from '../utils/format'
 
 /** 补全模式（auto / manual）就存在 settings store 里，随 persist 记住 */
 const settings = useSettingsStore()
@@ -143,14 +157,60 @@ const props = withDefaults(
     saving?: boolean
     /** 是否显示右上角关闭按钮（抽屉内嵌时用） */
     showClose?: boolean
+    /**
+     * 滚动并高亮到这一行（1 起，0 表示不需要）。
+     * Ctrl+左键跳转定义时由父级写进来；值变化就滚一次。
+     */
+    revealLine?: number
+    /**
+     * 跳转时间戳：与 revealLine 成对变化。
+     * 没有它的话「第二次跳到同一文件的同一行」值不变，watch 不触发，用户会觉得点了没反应。
+     */
+    revealAt?: number
+    /**
+     * 项目内可跳转的符号集合（类型名 + 方法名），由后端索引提供。
+     * 空集合表示「不知道」（拉取中/失败），此时不做过滤，保留启发式判断。
+     */
+    knownSymbols?: Set<string>
+    /**
+     * 格式化触发计数：父级每 +1 就执行一次格式化。
+     *
+     * <p>用计数器而不是布尔开关，是为了「连续点两次也能各自生效」——
+     * 布尔值第二次点没有变化，watch 不会触发。</p>
+     */
+    formatTick?: number
   }>(),
-  { path: '', modelValue: '', original: '', readonly: false, saving: false, showClose: false }
+  {
+    path: '',
+    modelValue: '',
+    original: '',
+    readonly: false,
+    saving: false,
+    showClose: false,
+    revealLine: 0,
+    revealAt: 0,
+    knownSymbols: () => new Set<string>(),
+    formatTick: 0
+  }
 )
+
+/**
+ * 路径分段：完整绝对路径太长——一行铺满整个头部，还会把语言标签和操作按钮挤到边缘。
+ * 这里只取末 4 段（与旧版顶部面包屑同口径），完整路径仍放在 title 上，悬停即可确认。
+ * 反斜杠统一成正斜杠再拆，Windows 路径也能正确分段。
+ */
+const pathSegments = computed(() => {
+  const raw = props.path || ''
+  if (!raw) return []
+  return raw.replace(/\\/g, '/').split('/').filter(Boolean).slice(-4)
+})
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'save'): void
   (e: 'close'): void
+  /** Ctrl / ⌘ + 左键点了某个标识符：交给父级去查定义并跳转 */
+  (e: 'go-definition', payload: { symbol: string; line: number }): void
 }>()
 
 /* ---------------- 派生状态 ---------------- */
@@ -476,21 +536,221 @@ const theme = EditorView.theme({
   },
   '.cm-activeLine': { backgroundColor: 'var(--card-2)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-2)' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
-    backgroundColor: 'var(--accent-lt)'
+  /*
+   * 选区颜色。
+   *
+   * <p><b>必须用这条超长选择器</b>：CodeMirror 的 drawSelection baseTheme 里写的是
+   * {@code &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground}
+   * —— 4 个类的子选择器，特异性远高于普通的 {@code .cm-selectionBackground}。
+   * 上一版就是因为特异性不够被 baseTheme 覆盖，颜色一直没变（用户反馈「还是没颜色」）。</p>
+   *
+   * <p>三组选择器分别覆盖：聚焦态（drawSelection 绘制的层）、非聚焦态、以及
+   * 浏览器原生选区（输入法预编辑等场景）。色值用 32% 的 accent：
+   * 浅色主题下是明显的淡紫，深色主题下是明显的紫灰。</p>
+   */
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'color-mix(in srgb, var(--accent) 32%, transparent)'
   },
   '.cm-cursor': { borderLeftColor: 'var(--text-1)' },
+  /* Ctrl 按住时的「可跳转」下划线（Decoration 由 jumpableField 提供） */
+  '.cm-jumpable': {
+    textDecoration: 'underline',
+    textDecorationStyle: 'dotted',
+    textUnderlineOffset: '2px',
+    cursor: 'pointer'
+  },
   '.cm-panels': { backgroundColor: 'var(--card)', color: 'var(--text-2)' },
   '.cm-searchMatch': { backgroundColor: 'var(--warn-lt, rgba(230, 170, 60, 0.3))' }
 })
 
-/** 保存快捷键：CM6 不会自动接管 Mod-s，必须显式拦截 */
+/**
+ * Ctrl / ⌘ + 左键：跳转到定义。
+ *
+ * <p>走 domEventHandlers 而不是 keymap —— keymap 管键盘，鼠标事件在 DOM 层更直接，
+ * 还能顺手 preventDefault 掉浏览器默认的「按住 Ctrl 拖选」行为，避免点一下就选中一片。</p>
+ *
+ * <p>取词用 {@code state.wordAt(pos)}：CodeMirror 按语言规则识别标识符边界，
+ * 比自己用正则从行里抠更准（能正确处理 $、_ 等字符）。</p>
+ */
+const goDefinition = EditorView.domEventHandlers({
+  mousedown(event, view) {
+    if (event.button !== 0 || (!event.ctrlKey && !event.metaKey)) return false
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+    if (pos == null) return false
+    const word = view.state.wordAt(pos)
+    if (!word) return false
+    const symbol = view.state.sliceDoc(word.from, word.to)
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return false
+    event.preventDefault()
+    emit('go-definition', { symbol, line: view.state.doc.lineAt(pos).number })
+    return true
+  }
+})
+
+/* ---------------- Ctrl 按住时的「可跳转」下划线 ---------------- */
+
+/** 这些词即使命中也不画下划线：跳过去没有意义，只会把整屏改成虚线海 */
+const NOT_JUMPABLE = new Set([
+  'public', 'private', 'protected', 'static', 'final', 'abstract', 'synchronized', 'native', 'transient',
+  'class', 'interface', 'enum', 'record', 'extends', 'implements', 'package', 'import', 'return',
+  'void', 'int', 'long', 'short', 'byte', 'char', 'float', 'double', 'boolean', 'var', 'let', 'const',
+  'if', 'else', 'for', 'while', 'switch', 'case', 'catch', 'try', 'throw', 'throws', 'finally',
+  'this', 'super', 'null', 'true', 'false', 'new', 'instanceof',
+  'function', 'export', 'default', 'async', 'await', 'type', 'interface'
+])
+
+const setJumpable = StateEffect.define<DecorationSet>()
+
+const jumpableField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setJumpable)) return effect.value
+    }
+    // 文档一改，旧位置全部错位：直接清空，下次按键重算
+    return tr.docChanged ? Decoration.none : value
+  },
+  provide: field => EditorView.decorations.from(field)
+})
+
+/**
+ * 这个词是不是「声明本身的名字」（而不是被使用的地方）。
+ *
+ * <p><b>为什么必须按语法位置判断，而不是按名字过滤</b>：
+ * {@code LogController} 自己声明了 {@code getAvailableDates()}，
+ * 同时第 29 行又调用 {@code logService.getAvailableDates()}。
+ * 如果按名字把 {@code getAvailableDates} 从符号表里删掉，声明处和调用处会一起消失 ——
+ * 而调用处恰恰是真正需要跳转的地方。</p>
+ *
+ * <p>Lezer 语法里声明名被包在 {@code definition} 节点里（方法名 / 类型名 / 变量名都是），
+ * 使用处则是普通的 {@code identifier} / {@code PropertyName}。</p>
+ */
+function isDeclarationName(state: EditorState, from: number, to: number): boolean {
+  const tree = syntaxTree(state)
+  if (!tree.length) return false
+  const node: SyntaxNode | null = tree.resolveInner(from, 1)
+  if (!node) return false
+  if (node.name === 'definition') return true
+  // 名字 token 通常是 identifier，外面再包一层 definition
+  return /^(identifier|Identifier)$/.test(node.name) && node.parent?.name === 'definition'
+}
+
+/**
+ * 这段文本是否落在「真正的代码」上（而不是注释 / 字符串里）。
+ *
+ * <p>用语法树判断而不是正则：注释里写 {@code // 返回 List}、字符串里写 {@code "update("}
+ * 都太常见，正则区分不出来，画上虚线却没有任何可跳的目标。</p>
+ *
+ * <p>只探测词的首尾两个位置：整段在注释里时首尾必然都在注释节点内，够用且省。</p>
+ */
+function isPlainCode(state: EditorState, from: number, to: number): boolean {
+  const tree = syntaxTree(state)
+  // 没有语法树（纯文本 / 未识别语言）就不做限制，保持原行为
+  if (!tree.length) return true
+  const probes = to - from > 1 ? [from, to - 1] : [from]
+  for (const pos of probes) {
+    for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+      if (/comment|string|regexp|char|textblock/i.test(node.name)) return false
+    }
+  }
+  return true
+}
+
+/**
+ * 重新计算「可视区内哪些符号可以跳」。
+ *
+ * <p>只看视口范围而不是全文：大文件全文扫描 + 上千个 Decoration 会把按键变成卡顿。</p>
+ *
+ * <p>三道过滤，从粗到细：</p>
+ * <ol>
+ *   <li><b>符号表</b>：不在项目索引里的词（{@code String}/{@code List}/{@code HttpServletRequest}
+ *       这类 JDK / 三方库类型）本来就跳不过去，画线等于骗人。符号表为空时跳过这道，
+ *       退回纯启发式，保证「拉取失败也不至于全都没线」。</li>
+ *   <li><b>语法</b>：注释、字符串里的词不画（靠 CodeMirror 语法树判断）。</li>
+ *   <li><b>形态</b>：只保留「后面紧跟 ( 的方法」和「首字母大写的类型」。</li>
+ * </ol>
+ */
+function refreshJumpable(view: EditorView, active: boolean) {
+  if (!active) {
+    view.dispatch({ effects: setJumpable.of(Decoration.none) })
+    return
+  }
+  const ranges: Array<Range<Decoration>> = []
+  const { from, to } = view.viewport
+  const text = view.state.doc.sliceString(from, to)
+  const re = /[A-Za-z_$][A-Za-z0-9_$]*/g
+  const known = props.knownSymbols
+  const filterBySymbols = !!known && known.size > 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(text)) !== null) {
+    const word = match[0]
+    if (word.length < 2 || NOT_JUMPABLE.has(word)) continue
+    // ① 项目里没有这个符号 → 跳不了，不画
+    if (filterBySymbols && !known.has(word)) continue
+    const start = from + match.index
+    const end = start + word.length
+    // ② 注释 / 字符串里 → 不画
+    if (!isPlainCode(view.state, start, end)) continue
+    // ③ 声明处本身（方法名/类名）→ 点了还是这一行，不画；
+    //    但同一个名字在别处的**调用**仍然会画（按位置判断，不是按名字）
+    if (isDeclarationName(view.state, start, end)) continue
+    const tail = text.slice(match.index + word.length, match.index + word.length + 2)
+    const looksLikeMethod = tail.startsWith('(') || tail.startsWith(' (')
+    const looksLikeType = /^[A-Z]/.test(word)
+    // ③ 形态不符 → 不画
+    if (!looksLikeMethod && !looksLikeType) continue
+    ranges.push(Decoration.mark({ class: 'cm-jumpable' }).range(start, end))
+  }
+  view.dispatch({ effects: setJumpable.of(Decoration.set(ranges, true)) })
+}
+
+/**
+ * 修饰键的按下 / 松开 / 失焦。
+ *
+ * <p>挂在编辑器自己的 DOM 事件上而不是 window：只有编辑器聚焦时按住 Ctrl 才有意义，
+ * 也省去了手动管理 window 监听的生命周期（组件销毁时会自动失效）。</p>
+ */
+const jumpableHint = EditorView.domEventHandlers({
+  keydown(event, view) {
+    if (event.key === 'Control' || event.key === 'Meta') refreshJumpable(view, true)
+    return false
+  },
+  keyup(event, view) {
+    if (event.key === 'Control' || event.key === 'Meta') refreshJumpable(view, false)
+    return false
+  },
+  blur(_event, view) {
+    // 切走窗口时 keyup 可能收不到，靠 blur 兜住，避免下划线残留
+    refreshJumpable(view, false)
+    return false
+  }
+})
+
+/** 保存 / 格式化快捷键：CM6 不会自动接管，必须显式拦截 */
 const saveKeymap = keymap.of([
   {
     key: 'Mod-s',
     preventDefault: true,
     run: () => {
       requestSave()
+      return true
+    }
+  },
+  {
+    // Shift+Alt+F：VS Code 的「格式化文档」
+    key: 'Shift-Alt-f',
+    preventDefault: true,
+    run: () => {
+      doFormat()
+      return true
+    }
+  },
+  {
+    // Ctrl+Alt+L：IDEA 的「重新格式化代码」，照顾从 IDEA 迁过来的手感
+    key: 'Mod-Alt-l',
+    preventDefault: true,
+    run: () => {
+      doFormat()
       return true
     }
   }
@@ -518,6 +778,11 @@ function buildState(doc: string) {
       ghostField,
       ghostDecoration,
       theme,
+      // Ctrl / ⌘ + 左键跳转定义
+      goDefinition,
+      // Ctrl 按住时的「可跳转」下划线（Field 存装饰，Handler 管按键）
+      jumpableField,
+      jumpableHint,
       // 内容变化 → 抛给父级（不直接改 props，避免单向数据流被打穿）
       EditorView.updateListener.of(update => {
         if (!update.docChanged) return
@@ -535,6 +800,15 @@ function buildState(doc: string) {
 onMounted(() => {
   if (!hostRef.value) return
   view = new EditorView({ state: buildState(normalize(props.modelValue)), parent: hostRef.value })
+  /*
+   * 新建标签往往带着「跳转目标行」一起挂载 —— 那时 props.revealLine 在 watch 建立前
+   * 就已经是终值，watch 不会再触发，所以这里主动补一次。
+   * 放到下一帧：CodeMirror 首次布局（测量行高、算视口）没完成时，
+   * scrollIntoView 会量错位置、滚不到位。
+   */
+  if (props.revealLine > 0) {
+    requestAnimationFrame(() => revealTo(props.revealLine))
+  }
 })
 
 /**
@@ -546,6 +820,84 @@ watch(isDark, dark => {
     effects: highlightSlot.reconfigure(syntaxHighlighting(dark ? darkHighlight : lightHighlight))
   })
 })
+
+/**
+ * 一键格式化当前文件。
+ *
+ * <p><b>只替换编辑器内容、不落盘</b>：这次替换会进 undo 历史，用户 Ctrl+Z 就能撤销，
+ * 满意后再保存。避免「一键把整个文件改乱，还撤不回来」。</p>
+ *
+ * <p>Java 走后端（palantir-java-format），其余语言走前端 Prettier —— 分工见 utils/format.ts。</p>
+ */
+async function doFormat() {
+  if (!view) {
+    return
+  }
+  if (props.readonly) {
+    toast.warning('只读文件不支持格式化')
+    return
+  }
+  const current = view.state.doc.toString()
+  if (!current.trim()) {
+    return
+  }
+  try {
+    const formatted = await formatCode(props.path, current)
+    if (formatted === current) {
+      toast.info('已经是最新格式')
+      return
+    }
+    // 整篇替换：CM6 会把它记为一次可撤销的变更
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: formatted }
+    })
+    toast.success('格式化完成（Ctrl+Z 可撤销）')
+  } catch (err) {
+    toast.error('格式化失败', {
+      description: err instanceof Error ? err.message : '请稍后重试'
+    })
+  }
+}
+
+/**
+ * 滚动到指定行并把光标放过去。
+ *
+ * @return false 表示 view 还没建好（onMounted 里会补一次）
+ */
+function revealTo(lineNo: number): boolean {
+  if (!view || !lineNo || lineNo < 1) return false
+  // 行号 clamp：目标文件可能刚被外部改短，旧行号会越界
+  const target = view.state.doc.line(Math.min(lineNo, view.state.doc.lines))
+  view.dispatch({
+    selection: { anchor: target.from },
+    effects: EditorView.scrollIntoView(target.from, { y: 'center' })
+  })
+  view.focus()
+  return true
+}
+
+/**
+ * 跳转定义：revealLine / revealAt 任一变化就滚一次。
+ *
+ * <p>带 revealAt 是为了「跳到同一文件的同一行」也能重新滚动 ——
+ * 只看 line 时值没变、watch 不触发，用户看到的就是「点了完全没反应」。</p>
+ */
+watch(
+  () => [props.revealLine, props.revealAt] as const,
+  ([lineNo]) => {
+    revealTo(lineNo)
+  }
+)
+
+/** 父级点「格式化」按钮：计数器变化即执行 */
+watch(
+  () => props.formatTick,
+  tick => {
+    if (tick) {
+      doFormat()
+    }
+  }
+)
 
 /** auto 模式下跟随系统深浅色：只在 systemDark 变化时影响 isDark（见其 computed） */
 function onSystemThemeChange(event: MediaQueryListEvent) {

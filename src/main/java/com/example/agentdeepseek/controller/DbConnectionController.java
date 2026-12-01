@@ -3,6 +3,8 @@ package com.example.agentdeepseek.controller;
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.model.dto.SqlExecuteRequest;
 import com.example.agentdeepseek.model.entity.DbConnection;
+import com.example.agentdeepseek.model.vo.DbSchemaVO;
+import com.example.agentdeepseek.model.vo.DbTableColumnsVO;
 import com.example.agentdeepseek.model.vo.SqlExecuteResult;
 import com.example.agentdeepseek.service.dbconnection.DbConnectionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -100,6 +102,49 @@ public class DbConnectionController {
                     : ApiResponse.error(400, error);
         } catch (IllegalArgumentException e) {
             return ApiResponse.error(400, e.getMessage());
+        }
+    }
+
+    /**
+     * 结构浏览第一级：库 → 表清单（不含字段）。
+     * <p>字段按表懒加载（{@link #columns}），避免大库一次性拉全量。</p>
+     */
+    @Operation(summary = "连接结构（库 / 表）")
+    @GetMapping("/{id}/schema")
+    public ApiResponse<List<DbSchemaVO>> schema(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        try {
+            return ApiResponse.success(dbConnectionService.listSchema(userId, id));
+        } catch (IllegalArgumentException e) {
+            return ApiResponse.error(400, e.getMessage());
+        } catch (Exception e) {
+            log.error("读取数据库结构失败: id={}, err={}", id, e.getMessage(), e);
+            return ApiResponse.error(400, "读取结构失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 结构浏览第二级：某张表的字段明细。
+     *
+     * @param catalog 库标识（可为空；由列表接口的 key 拆出）
+     * @param schema  模式（H2=PUBLIC / PostgreSQL=public，可为空）
+     * @param table   表名
+     */
+    @Operation(summary = "表字段明细")
+    @GetMapping("/{id}/schema/columns")
+    public ApiResponse<DbTableColumnsVO> columns(@PathVariable Long id,
+                                                 @RequestParam(required = false) String catalog,
+                                                 @RequestParam(required = false) String schema,
+                                                 @RequestParam String table,
+                                                 HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        try {
+            return ApiResponse.success(dbConnectionService.listColumns(userId, id, catalog, schema, table));
+        } catch (IllegalArgumentException e) {
+            return ApiResponse.error(400, e.getMessage());
+        } catch (Exception e) {
+            log.error("读取表字段失败: id={}, table={}, err={}", id, table, e.getMessage(), e);
+            return ApiResponse.error(400, "读取字段失败: " + e.getMessage());
         }
     }
 

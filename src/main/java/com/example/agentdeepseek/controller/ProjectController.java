@@ -1,10 +1,14 @@
 package com.example.agentdeepseek.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
+import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
 import com.example.agentdeepseek.service.ProjectService;
+import com.example.agentdeepseek.service.codeformat.CodeFormatService;
+import com.example.agentdeepseek.service.codeindex.CodeIndexService;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,9 +36,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final CodeIndexService codeIndexService;
+    private final CodeFormatService codeFormatService;
 
-    public ProjectController(ProjectService projectService) {
+    public ProjectController(ProjectService projectService, CodeIndexService codeIndexService,
+                             CodeFormatService codeFormatService) {
         this.projectService = projectService;
+        this.codeIndexService = codeIndexService;
+        this.codeFormatService = codeFormatService;
     }
 
     @GetMapping("/tree")
@@ -100,6 +109,62 @@ public class ProjectController {
             @Parameter(description = "返回条数上限，默认 100，最多 300")
             @RequestParam(defaultValue = "100") int limit) {
         return ApiResponse.success(projectService.searchFiles(root, keyword, limit));
+    }
+
+    @GetMapping("/definition")
+    @Operation(summary = "代码符号定位（Ctrl + 左键跳转）",
+            description = "基于项目级 javac 语法树索引返回定义位置：类型声明（class/interface/enum/record）、"
+                    + "方法声明、接口的实现类。JDK / 第三方库符号不在项目内，返回空列表；"
+                    + "结果按 score 降序（同文件 > 同目录 > 其他），前端取第一条直接跳转")
+    public ApiResponse<List<DefinitionVO>> searchDefinition(
+            @Parameter(description = "项目根目录路径，为空则使用当前项目目录")
+            @RequestParam(defaultValue = "") String root,
+            @Parameter(description = "当前文件绝对路径（用于 import 消歧与接收者类型推导，可为空）")
+            @RequestParam(required = false) String file,
+            @Parameter(description = "被点击的标识符（方法名 / 类名）")
+            @RequestParam String symbol,
+            @Parameter(description = "点击所在行号（1 起，0 表示未提供）")
+            @RequestParam(defaultValue = "0") int line,
+            @Parameter(description = "返回条数上限，默认 10，最多 50")
+            @RequestParam(defaultValue = "10") int limit) {
+        log.debug("符号定位: root={}, file={}, symbol={}, line={}",
+                root.isEmpty() ? "当前项目" : root, file, symbol, line);
+        return ApiResponse.success(projectService.searchDefinition(root, file, symbol, line, limit));
+    }
+
+    @GetMapping("/symbols")
+    @Operation(summary = "项目内可跳转符号清单",
+            description = "返回项目索引里的所有类型名与方法名，供编辑器按住 Ctrl 时决定给哪些词画下划线。"
+                    + "不在清单里的符号（JDK / 第三方库类型）本来就没有项目内定义，画线只会误导")
+    public ApiResponse<Map<String, List<String>>> projectSymbols(
+            @Parameter(description = "项目根目录路径，为空则使用当前项目目录")
+            @RequestParam(defaultValue = "") String root) {
+        return ApiResponse.success(codeIndexService.symbols(root));
+    }
+
+    @PostMapping("/format")
+    @Operation(summary = "格式化代码（当前只支持 Java）",
+            description = "接收文件路径与内容，返回格式化后的内容。只做文本转换，不落盘 —— "
+                    + "前端拿到结果替换编辑器内容，用户仍可撤销、对比后再保存。"
+                    + "非 Java 文件返回 supported=false，由前端用 Prettier 处理")
+    public ApiResponse<Map<String, Object>> formatCode(@RequestBody Map<String, String> body) {
+        String path = body.get("path");
+        String content = body.get("content");
+        Map<String, Object> data = new HashMap<>();
+        if (!codeFormatService.supports(path)) {
+            data.put("supported", false);
+            return ApiResponse.success(data);
+        }
+        data.put("supported", true);
+        try {
+            String formatted = codeFormatService.formatJava(content == null ? "" : content);
+            data.put("content", formatted);
+            data.put("changed", !formatted.equals(content));
+        } catch (IllegalArgumentException e) {
+            // 语法错误之类的「用户输入问题」，正常返回给前端提示，不算服务端错误
+            data.put("error", e.getMessage());
+        }
+        return ApiResponse.success(data);
     }
 
     @GetMapping("/raw")

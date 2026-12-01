@@ -1,5 +1,9 @@
 package com.example.agentdeepseek.service.impl;
 
+import com.example.agentdeepseek.service.codeindex.CodeIndexService;
+import com.example.agentdeepseek.service.codeindex.JavaSourceIndexer;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,7 +58,8 @@ public class ProjectSearchTest {
         write(root, ".git/config", "// excluded");
         write(root, "src/main/resources/static/app.js", "// excluded by prefix");
 
-        ProjectServiceImpl service = new ProjectServiceImpl();
+        ProjectServiceImpl service = new ProjectServiceImpl(
+                new CodeIndexService(new JavaSourceIndexer(), new ObjectMapper()));
         String base = root.toString();
 
         // 1) 文件名命中 + 三类排除目录

@@ -27,7 +27,10 @@
       v-else-if="tab.kind === 'file'"
       :path="tab.payload.path || ''"
       :root="root"
+      :line="tab.payload.line || 0"
+      :reveal-at="tab.payload.revealAt || 0"
       @dirty="$emit('dirty', { id: tab.id, dirty: $event })"
+      @go-definition="$emit('go-definition', $event)"
     />
 
     <WorkspaceDiffView
@@ -89,6 +92,8 @@ const emit = defineEmits<{
   (e: 'open-file', path: string): void
   /** 网页跳转：父级把新地址写回标签 payload（刷新后可恢复） */
   (e: 'navigate', payload: { id: string; url: string; kind: TabKind; data: WorkspacePayload }): void
+  /** Ctrl / ⌘ + 左键点了符号：父级（pane）负责查定义并跳转 */
+  (e: 'go-definition', payload: { symbol: string; line: number; from: string }): void
 }>()
 
 function onOpenFile(path: string) {

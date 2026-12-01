@@ -71,6 +71,9 @@
         <button class="cc-icon-btn cc-icon-btn--sm" title="测试连接" @click="$emit('test', db)">
           <svg class="cc-i cc-i--sm"><use href="#i-link" /></svg>
         </button>
+        <button class="cc-icon-btn cc-icon-btn--sm" title="查看结构（库 / 表 / 字段）" @click="$emit('schema', db)">
+          <svg class="cc-i cc-i--sm"><use href="#i-db" /></svg>
+        </button>
         <button class="cc-icon-btn cc-icon-btn--sm" title="执行 SQL" @click="$emit('execute', db)">
           <svg class="cc-i cc-i--sm"><use href="#i-term" /></svg>
         </button>
@@ -131,6 +134,7 @@ const props = withDefaults(
 
 defineEmits<{
   (e: 'test', db: DbConnectionItem): void
+  (e: 'schema', db: DbConnectionItem): void
   (e: 'execute', db: DbConnectionItem): void
   (e: 'edit', db: DbConnectionItem): void
   (e: 'delete', db: DbConnectionItem): void

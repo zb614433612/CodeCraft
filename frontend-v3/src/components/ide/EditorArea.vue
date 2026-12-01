@@ -14,60 +14,7 @@
       用户点工具条或 Ctrl+J 时才挂载。
 -->
 <template>
-  <main class="cc-ide-editor">
-    <div class="cc-ide-editor__bar">
-      <div class="cc-ide-editor__crumbs" :title="activePath || '未打开文件'">
-        <template v-if="crumbs.length">
-          <template v-for="(part, index) in crumbs" :key="index">
-            <span :class="{ 'is-last': index === crumbs.length - 1 }">{{ part }}</span>
-            <svg v-if="index < crumbs.length - 1" class="cc-i cc-i--xs"><use href="#i-chev" /></svg>
-          </template>
-        </template>
-        <span v-else class="cc-ide-editor__crumb-empty">未打开文件 · 从左侧选择或让 AI 打开</span>
-      </div>
-
-      <div class="cc-ide-editor__actions">
-        <button
-          v-for="item in LAYOUTS"
-          :key="item.value"
-          type="button"
-          class="cc-ide-bar-btn"
-          :class="{ 'is-on': ws.layout === item.value }"
-          :title="item.title"
-          @click="ws.setLayout(item.value)"
-        >{{ item.label }}</button>
-
-        <span class="cc-ide-bar-sep" />
-
-        <button
-          type="button"
-          class="cc-icon-btn cc-icon-btn--sm"
-          :class="{ 'is-on': !chatCollapsed }"
-          title="聊天面板（Ctrl+Alt+C）"
-          @click="emit('toggle-chat')"
-        >
-          <svg class="cc-i cc-i--sm"><use href="#i-chat" /></svg>
-        </button>
-        <button
-          type="button"
-          class="cc-icon-btn cc-icon-btn--sm"
-          :class="{ 'is-on': layout.termOpen }"
-          title="终端（Ctrl+J）"
-          @click="layout.toggleTerm()"
-        >
-          <svg class="cc-i cc-i--sm"><use href="#i-term" /></svg>
-        </button>
-        <button
-          type="button"
-          class="cc-icon-btn cc-icon-btn--sm"
-          title="编辑器全屏（Ctrl+Alt+F，Esc 退出）"
-          @click="emit('toggle-zen')"
-        >
-          <svg class="cc-i cc-i--sm"><use href="#i-fold" /></svg>
-        </button>
-      </div>
-    </div>
-
+  <main ref="rootRef" class="cc-ide-editor">
     <div class="cc-ide-editor__main">
       <SplitPane
         v-if="ws.split"
@@ -76,19 +23,45 @@
         @update:ratio="ws.setRatio"
       >
         <template #first>
-          <WorkspacePane pane="main" :root="root" />
+          <WorkspacePane pane="main" :root="root">
+            <template #actions>
+              <EditorActions
+                :chat-collapsed="chatCollapsed"
+                @toggle-chat="emit('toggle-chat')"
+                @toggle-zen="emit('toggle-zen')"
+              />
+            </template>
+          </WorkspacePane>
         </template>
         <template #second>
           <WorkspacePane pane="side" :root="root" />
         </template>
       </SplitPane>
-      <WorkspacePane v-else pane="main" :root="root" />
+      <WorkspacePane v-else pane="main" :root="root">
+        <template #actions>
+          <EditorActions
+            :chat-collapsed="chatCollapsed"
+            @toggle-chat="emit('toggle-chat')"
+            @toggle-zen="emit('toggle-zen')"
+          />
+        </template>
+      </WorkspacePane>
     </div>
 
+    <!--
+      终端：「挂载与否」和「显示与否」拆成两个开关。
+        v-if="termMounted"  —— 只要打开过一次就一直挂载；
+        v-show="termOpen"   —— 最小化只是 display:none，xterm 实例和 PTY 会话都还在。
+
+      ★ 2026-12-01 修「最小化后任务断了」：原来用 v-if="termOpen"，
+      收起即销毁组件 → xterm dispose + PTY 断开，再打开等于重开一个 shell，
+      正在跑的命令直接没了。首次打开仍走真实挂载（xterm 需要非零尺寸才能初始化）。
+    -->
     <div
-      v-if="layout.termOpen"
+      v-if="termMounted"
+      v-show="layout.termOpen"
       class="cc-ide-editor__term"
-      :style="{ height: layout.bottomHeight + 'px' }"
+      :style="{ height: layout.bottomHeight + 'px', maxHeight: termMaxHeight + 'px' }"
     >
       <div
         class="cc-ide-editor__term-resizer"
@@ -98,11 +71,38 @@
       />
       <div class="cc-ide-editor__term-head">
         <span class="cc-ide-editor__term-title">终端</span>
+        <!--
+          最小化：只是把面板收起来（v-show → display:none），
+          xterm 实例和 PTY 会话原样保留，正在跑的任务不受影响；
+          状态栏的「终端」按钮或 Ctrl+J 可再展开。
+        -->
         <button
           type="button"
           class="cc-icon-btn cc-icon-btn--sm"
-          title="收起终端（Ctrl+J）"
+          title="最小化终端（保留会话，Ctrl+J 再展开）"
           @click="layout.setTermOpen(false)"
+        >
+          <svg class="cc-i cc-i--sm" style="transform: rotate(90deg)"><use href="#i-chev" /></svg>
+        </button>
+        <!-- 最大化 / 还原：向上箭头=拉满，向下箭头=回原高度 -->
+        <button
+          type="button"
+          class="cc-icon-btn cc-icon-btn--sm"
+          :class="{ 'is-on': termMaxed }"
+          :title="termMaxed ? '还原终端高度' : '最大化终端'"
+          @click="toggleTermMax"
+        >
+          <svg
+            class="cc-i cc-i--sm"
+            :style="{ transform: termMaxed ? 'rotate(90deg)' : 'rotate(-90deg)' }"
+          ><use href="#i-chev" /></svg>
+        </button>
+        <!-- 关闭：销毁组件、结束会话（下次打开是全新的 shell） -->
+        <button
+          type="button"
+          class="cc-icon-btn cc-icon-btn--sm"
+          title="关闭终端（结束当前会话）"
+          @click="closeTerm"
         >
           <svg class="cc-i cc-i--sm" style="transform: rotate(45deg)"><use href="#i-plus" /></svg>
         </button>
@@ -117,12 +117,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount } from 'vue'
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SplitPane from '../SplitPane.vue'
 import WorkspacePane from '../WorkspacePane.vue'
+import EditorActions from './EditorActions.vue'
 import EditorStatusBar from './EditorStatusBar.vue'
-import { useLayoutStore } from '../../store/layout'
-import { useWorkspaceStore, type WorkspaceLayout } from '../../store/workspace'
+import { MAX_BOTTOM_H, useLayoutStore } from '../../store/layout'
+import { useWorkspaceStore } from '../../store/workspace'
 
 /* 终端引入 xterm（约 300KB）：与 WorkspaceTabView 同口径，异步加载 */
 const TerminalPanel = defineAsyncComponent(() => import('../TerminalPanel.vue'))
@@ -153,27 +154,87 @@ const emit = defineEmits<{
 const ws = useWorkspaceStore()
 const layout = useLayoutStore()
 
-const LAYOUTS: Array<{ value: WorkspaceLayout; label: string; title: string }> = [
-  { value: 'single', label: '单栏', title: '单栏编辑区' },
-  { value: 'split-h', label: '左右', title: '左右分屏' },
-  { value: 'split-v', label: '上下', title: '上下分屏' }
-]
-
-/** 当前激活标签（主栏优先） */
-const activeTab = computed(() => ws.activeTabOf('main') || ws.activeTabOf('side'))
-const activePath = computed(() => activeTab.value?.payload.path || '')
+/* ---------------- 终端高度上限（按实际可用空间算） ---------------- */
 
 /**
- * 面包屑：绝对路径太长，只保留最后 4 段。
- * 反斜杠统一成正斜杠再拆，Windows 路径也能正确分段。
+ * 终端最多能有多高 = 容器高度 − 180px（编辑区最小 120 + 状态栏 + 一点余量）。
+ *
+ * <p><b>为什么用 JS 量而不是 CSS 的 max-height: calc(100% - 180px)</b>：
+ * 百分比 max-height 要求父级有「确定高度」，而 .cc-ide-editor 的高度由外层 flex/grid
+ * 决定，某些布局下会被解析成 auto，规则直接失效 —— 表现为终端按内联 height 撑开、
+ * 把底部状态栏压掉半截（就是这次反馈的现象）。ResizeObserver 量出来的是像素值，
+ * 不依赖任何百分比语义，量到多少就是多少。</p>
+ *
+ * <p>下限 120px：窗口极小时也别让终端彻底没掉，标题栏得能点到。</p>
  */
-const crumbs = computed(() => {
-  const tab = activeTab.value
-  if (!tab) return []
-  const path = tab.payload.path || ''
-  if (!path) return [tab.title]
-  return path.replace(/\\/g, '/').split('/').filter(Boolean).slice(-4)
+const rootRef = ref<HTMLElement | null>(null)
+const termMaxHeight = ref(MAX_BOTTOM_H)
+let rootObserver: ResizeObserver | null = null
+
+onMounted(() => {
+  const el = rootRef.value
+  if (!el) return
+  const sync = () => {
+    termMaxHeight.value = Math.max(120, el.clientHeight - 180)
+  }
+  sync()
+  rootObserver = new ResizeObserver(sync)
+  rootObserver.observe(el)
 })
+
+/* ---------------- 终端最大化 / 还原 ---------------- */
+
+/**
+ * 终端是否「挂载过」。
+ *
+ * <p>一旦打开过就一直为 true，配合模板里的 v-show 实现「最小化保留会话」：
+ * 收起只是 display:none，xterm 实例和 PTY 进程都还在；再展开时 ResizeObserver
+ * 感知到尺寸恢复会重新 fit，接着用。</p>
+ *
+ * <p>首次打开才需要真实挂载 —— xterm 在 0 尺寸容器里 open() 会算错行列。</p>
+ */
+const termMounted = ref(false)
+watch(
+  () => layout.termOpen,
+  open => {
+    if (open) termMounted.value = true
+  },
+  { immediate: true }
+)
+
+/** 关闭终端：卸载组件 = 销毁 xterm 与 PTY 会话（下次打开是全新的 shell） */
+function closeTerm() {
+  termMounted.value = false
+  layout.setTermOpen(false)
+}
+
+/** 是否处于「最大化」状态（按钮选中态，再点一次还原） */
+const termMaxed = ref(false)
+/** 最大化之前的高度：还原时回到用户自己拖出来的值，而不是写死的 190 */
+let termHeightBeforeMax = 190
+
+/**
+ * 最大化 = 把高度拉到 store 允许的上限（480px）。
+ * 真正的「不超过窗口」交给 .cc-ide-editor__term 的 max-height 兜底，
+ * 所以窗口很小时也不会把编辑区和状态栏挤没。
+ */
+function toggleTermMax() {
+  if (termMaxed.value) {
+    layout.setBottomHeight(termHeightBeforeMax)
+    termMaxed.value = false
+    return
+  }
+  termHeightBeforeMax = layout.bottomHeight
+  layout.setBottomHeight(MAX_BOTTOM_H)
+  termMaxed.value = true
+}
+
+/*
+ * 布局切换 / 聊天 / 终端 / 全屏按钮 + 面包屑 Computed 已随「工具条合并」下线：
+ *   · 按钮搬进 EditorActions（挂到标签栏右侧的 actions slot）；
+ *   · 面包屑删掉——它显示的是路径末 4 段，而编辑器头部本来就显示完整路径，
+ *     两处重复。未打开文件时的提示由标签栏空状态承担。
+ */
 
 /* ---------------- 终端高度拖拽 ---------------- */
 
@@ -182,7 +243,12 @@ const MIN_EDITOR_H = 160
 
 /** 拖拽中切视角会卸载本组件：监听挂在 window 上，卸载时必须主动解绑 */
 let stopDrag: (() => void) | null = null
-onBeforeUnmount(() => stopDrag?.())
+onBeforeUnmount(() => {
+  stopDrag?.()
+  // 量高度的观察器同样要断，否则切视角后还盯着一个已卸载的 DOM
+  rootObserver?.disconnect()
+  rootObserver = null
+})
 
 function onTermResizeStart(event: PointerEvent) {
   if (event.button !== 0) return

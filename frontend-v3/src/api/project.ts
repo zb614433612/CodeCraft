@@ -57,6 +57,91 @@ export async function resolveProjectFilePath(root: string, path: string): Promis
   return request<string[]>(`/project/resolve?${params}`)
 }
 
+/* ============================ 代码符号定位（Ctrl + 左键跳转） ============================ */
+
+/** 一条定义位置候选 */
+export interface ProjectDefinition {
+  /** 绝对路径（/ 分隔，可直接传给 readProjectFile / openTab） */
+  path: string
+  /** 相对项目根的路径（展示用） */
+  relativePath: string
+  /** 行号（1 起） */
+  line: number
+  /** class / interface / enum / record / annotation / method */
+  kind: string
+  /** 命中的那一行（已 trim，供预览） */
+  signature: string
+  /** 所属类名 / XML 文件名 */
+  container: string
+  /** 匹配得分：越大越可能是用户想要的目标 */
+  score: number
+}
+
+/**
+ * 代码符号定位（编辑器里 Ctrl / ⌘ + 左键点符号时调用）。
+ *
+ * 后端按文本级匹配返回候选，已按 score 降序排好（同文件 > 同目录 > 类型定义 >
+ * 方法定义 > 接口实现 > Mapper XML），前端取第一条直接跳即可。
+ *
+ * @param line 点击所在行号（1 起，0 表示未知）。方法名跳转靠它从
+ *             `receiver.method(` 反推接收者类型 —— 不传也能跳，但要退化成扫全项目，明显更慢。
+ */
+export async function searchProjectDefinition(
+  root: string,
+  file: string,
+  symbol: string,
+  line = 0,
+  limit = 10
+): Promise<ApiResponse<ProjectDefinition[]>> {
+  const params = new URLSearchParams()
+  if (root) params.set('root', root)
+  if (file) params.set('file', file)
+  params.set('symbol', symbol)
+  if (line > 0) params.set('line', String(line))
+  params.set('limit', String(limit))
+  return request<ProjectDefinition[]>(`/project/definition?${params}`)
+}
+
+/**
+ * 项目内可跳转符号清单（类型名 + 方法名）。
+ *
+ * 编辑器按住 Ctrl 时用它过滤下划线：不在清单里的词（JDK / 第三方库类型）跳不过去，不该画线。
+ * 「声明处不画线」由前端按语法位置判断，不在这里按名字剔除 —— 否则会误伤别处的同名调用。
+ */
+export async function fetchProjectSymbols(
+  root: string
+): Promise<ApiResponse<{ types: string[]; methods: string[] }>> {
+  const params = new URLSearchParams()
+  if (root) params.set('root', root)
+  return request<{ types: string[]; methods: string[] }>(`/project/symbols?${params}`)
+}
+
+/* ============================ 代码格式化 ============================ */
+
+/** 后端格式化结果（目前只有 Java 走后端，其他语言由前端 Prettier 处理） */
+export interface CodeFormatResult {
+  /** 后端是否接管了这个文件类型 */
+  supported: boolean
+  /** 格式化后的全文（supported=true 且无 error 时存在） */
+  content?: string
+  /** 格式化前后是否有差异 */
+  changed?: boolean
+  /** 语法错误等「文件本身有问题」的说明 */
+  error?: string
+}
+
+/**
+ * 格式化 Java 源码（后端 palantir-java-format，4 空格 AOSP 风格）。
+ *
+ * 只做文本转换、不落盘 —— 前端拿到结果替换编辑器内容，用户可撤销、对比后再保存。
+ */
+export async function formatJavaCode(path: string, content: string): Promise<ApiResponse<CodeFormatResult>> {
+  return request<CodeFormatResult>('/project/format', {
+    method: 'POST',
+    body: JSON.stringify({ path, content })
+  })
+}
+
 /**
  * 按关键字搜索项目文件（文件树搜索框、聊天里路径解析失败时的兜底）。
  *

@@ -1,6 +1,9 @@
 package com.example.agentdeepseek;
 
+import com.example.agentdeepseek.service.codeindex.CodeIndexService;
+import com.example.agentdeepseek.service.codeindex.JavaSourceIndexer;
 import com.example.agentdeepseek.service.impl.ProjectServiceImpl;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -52,7 +55,8 @@ public class ProjectFilePathResolveTest {
             // 排除路径前缀中的同名文件（EXCLUDED_PREFIXES 剪枝）
             touch(root, "src/main/resources/static/api/appearance.ts");
 
-            ProjectServiceImpl svc = new ProjectServiceImpl();
+            ProjectServiceImpl svc = new ProjectServiceImpl(
+                    new CodeIndexService(new JavaSourceIndexer(), new ObjectMapper()));
             String rootStr = root.toString();
 
             test("后缀匹配：api/appearance.ts → 唯一命中 frontend/src/api/appearance.ts（黑名单目录全部排除）", () -> {

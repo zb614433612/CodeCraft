@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.service;
 
+import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
 
@@ -82,4 +83,21 @@ public interface ProjectService {
      * @return 匹配文件的相对路径列表（/ 分隔）
      */
     List<String> searchFiles(String rootPath, String keyword, int limit);
+
+    /**
+     * 代码符号定位（编辑器里 Ctrl / ⌘ + 左键点符号时调用）。
+     *
+     * <p>实现基于项目级语法树索引（{@code CodeIndexService}）：首次构建后，
+     * 每次跳转只是查内存倒排表，不遍历目录、不读源码。</p>
+     *
+     * @param rootPath    项目根目录（空则回退当前工作目录）
+     * @param currentFile 当前文件绝对路径（用于 import 消歧与接收者推导，可为空）
+     * @param symbol      被点击的标识符（仅字母/数字/下划线/美元符，最长 128）
+     * @param line        点击所在行号（1 起；0 表示未知）——
+     *                    用于从 {@code receiver.method(} 反推接收者类型
+     * @param limit       返回条数上限（1~50）
+     * @return 候选定义位置，按 score 降序；JDK / 三方库符号返回空列表
+     */
+    List<DefinitionVO> searchDefinition(String rootPath, String currentFile, String symbol,
+                                        int line, int limit);
 }

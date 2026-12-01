@@ -5,6 +5,125 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.2.0] - 2026-12-01
+
+> **The editor went from "displaying code" to "understanding code"**: a project-wide symbol index
+> (javac AST parsing + inverted tables) turns Ctrl+Click into a table lookup — indexing 858 Java files
+> takes 2.7s once, every jump afterwards is sub-millisecond. Also adds one-click formatting
+> (Eclipse JDT for Java, Prettier for web languages) and database "catalog → table → column" browsing.
+> Plus fixes for terminal mojibake and a batch of UI details.
+
+### ✨ Added: Code symbol index & Ctrl+Click navigation
+
+- **Modeled after IntelliJ's Stub Index**: stores only cross-file declarations (types / methods /
+  `implements` relations), never statements or local variables; persisted to
+  `<project>/.codecraft/code-index.json` (already gitignored).
+- **Parsing uses the JDK's built-in javac Tree API** (`JavacTask.parse()` with `-proc:none`),
+  no third-party dependency; parsed in batches of 200 files so the ASTs don't all sit in the heap.
+- **Incremental updates** keyed on file mtime + size; the index is warmed up asynchronously after
+  startup, so the first click doesn't wait.
+- **Resolution**: type names hit the type table (import-based disambiguation for same-named classes);
+  method names first resolve the receiver's declared type from `receiver.method(`, then look up that
+  type and its implementations. Results are scored same-file +200 / same-dir +40 to keep `list`-style
+  collisions from jumping to an unrelated module.
+- **JDK / third-party symbols return empty**: "not in the index" means "no source in this project" —
+  this replaces the old "guess from import prefix + scan the whole repo" approach, so `List` / `Long` /
+  `String` no longer jump to some coincidentally named file.
+- New endpoints: `GET /api/project/definition`, `GET /api/project/symbols`.
+
+### ✨ Added: One-click formatting
+
+- **Java via backend** (`POST /api/project/format`): Eclipse JDT Core `CodeFormatter`, 4-space indent /
+  120 columns, matching this project's style; tolerant of incomplete syntax (same behaviour as the Eclipse editor).
+- **Web languages via Prettier**: 17 extensions (TS/JS/Vue/CSS/SCSS/LESS/HTML/JSON/MD/YAML);
+  each parser is loaded through dynamic `import()`, so the main chunk stays the same size
+  (the 865KB `typescript` parser is only fetched when needed).
+- **Entry points**: toolbar button + `Shift+Alt+F` (VS Code) / `Ctrl+Alt+L` (IntelliJ).
+- **Editor content only, never written to disk**: the replacement goes into undo history,
+  so `Ctrl+Z` reverts it — save when satisfied.
+
+### ✨ Added: Database "catalog → table → column" browsing
+
+- Backend pulls catalog/schema/table/column metadata through JDBC `DatabaseMetaData`; a single
+  `getTables` call normalises MySQL (catalog only), PostgreSQL (catalog+schema) and H2 (catalog+PUBLIC).
+- New 880px drawer: two-level tree on the left, column details on the right
+  (name / type / nullable / default / key / comment).
+- Two-stage lazy loading (catalog+table on open, columns on table click); system schemas
+  (`INFORMATION_SCHEMA` / `pg_catalog` / `mysql`) are filtered out.
+
+### 🎨 UI: Three top bars collapsed into two
+
+- Removed the standalone breadcrumb bar (its path info 100% duplicated the editor header) and moved
+  "layout / chat / terminal / fullscreen" into the tab bar's right side.
+- 104px across three rows → 64px across two rows, **freeing 40px of vertical space**.
+
+### 🎨 UI: Tab bar restyled to the split-pane design
+
+- Matches the design spec: 38px height, square tabs, vertical separators, active tab blending into the
+  content area with a 2px accent bar on top.
+- Paths rendered as breadcrumb segments (`src › main › java › ...`) with the full path in a tooltip.
+- File-type icons are colour-coded (Vue / TS / Java / Python / JSON / CSS / HTML / SQL / YAML / Shell).
+
+### 🎨 UI: Terminal panel
+
+- Three title-bar buttons: minimise (hide only), maximise/restore (height only), close (destroy session).
+- Minimise uses `v-show` instead of `v-if`, so **the session survives**; the status bar gained a
+  persistent toggle so there's always an entry point.
+- Terminal height is capped using a `ResizeObserver`-measured pixel value, so the status bar can no
+  longer be pushed out of view.
+
+### 🐞 Fixed: Terminal mojibake
+
+- **Root cause**: Windows `cmd.exe` defaults to code page 936 (GBK), while node-pty always decodes
+  output as UTF-8.
+- **Fix**: inject encoding setup when spawning the shell — `/k chcp 65001 > nul` for cmd,
+  `-NoLogo -NoExit -Command [Console]::OutputEncoding=...` for PowerShell (setting only
+  `OutputEncoding` still leaves external programs like git/mvn garbled).
+- Also corrected `defaultShell()` whose comment claimed PowerShell preference while the code always
+  picked cmd (because `COMSPEC` is always set).
+
+### 🐞 Fixed: Editor details
+
+- **Unsaved dot never cleared**: CodeMirror normalises CRLF to LF while the comparison baseline was the
+  raw disk content (CRLF), so "undo back to original" still counted as modified. Newlines are now
+  normalised before comparison, and a "revert" button re-reads the file from disk.
+- **No selection background**: the theme selector was prefixed with runtime-hashed class names (`ͼ1`)
+  that break across `@codemirror/view` versions. Moved to a static stylesheet with `!important`,
+  colour `rgba(124, 92, 252, 0.32)`.
+- **Terminal inner box overflowing 12px**: `.cc-xterm`'s `inset` conflicted with `height: 100%`
+  (`height` wins and drops `bottom`); changed to `height: auto`.
+
+### 🐞 Fixed: Ctrl underline hints
+
+- Three filters, all required: ① the word must exist in the project symbol table (excludes
+  `String`/`List`/`HashMap`); ② it must not be inside a comment or string (decided by the CodeMirror
+  syntax tree, not regex); ③ it must not be the declaration itself (`definition` node) — while the same
+  name used as a **call** elsewhere still gets underlined.
+- An earlier implementation filtered by name, which also killed legitimate call sites; now the
+  decision is based on syntax position.
+
+### 🔢 Version sync
+
+- `pom.xml` (project version 4.2.0, artifact `code-craft-4.2.0.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json` (2 top-level entries)
+- `electron/package.json` (`version` + the `code-craft-4.2.0.jar` path in `extraResources`)
+  + `electron/package-lock.json` (2 top-level entries)
+- `CodeCraftMcpServer.SERVER_VERSION` -> 4.2.0
+- README badges (zh/en), 14 docs headers, packaging command examples, FAQ version sample
+
+### ⬆️ Upgrade notes
+
+- **New backend endpoints** (`/api/project/definition`, `/api/project/symbols`, `/api/project/format`,
+  `/api/db-connection/{id}/schema`, `/api/db-connection/{id}/schema/columns`) — restart required.
+- **No database changes**; in-place upgrade is fine.
+- New dependencies: `org.eclipse.jdt:org.eclipse.jdt.core:3.39.0` (backend) and `prettier@3.3.3`
+  (frontend), both required at runtime.
+- The first jump creates `<project>/.codecraft/code-index.json` (gitignored); deleting it triggers a rebuild.
+- Formatting shortcuts: `Shift+Alt+F` / `Ctrl+Alt+L`; the mojibake fix lives in the Electron main
+  process, so the desktop app must be restarted (or repackaged).
+
+---
+
 ## [4.1.7] - 2026-12-01
 
 > **Desktop automation upgraded from "guess coordinates from a screenshot" to "read real control

@@ -19,7 +19,12 @@
       @add="menuOpen = !menuOpen"
       @reorder="payload => ws.reorderTab(payload.id, payload.toIndex)"
       @move-pane="payload => ws.moveTab(payload.id, payload.pane)"
-    />
+    >
+      <!-- 只转发生效的那个：副栏没有这些按钮，标签栏右侧保持干净 -->
+      <template v-if="$slots.actions" #actions>
+        <slot name="actions" />
+      </template>
+    </WorkspaceTabs>
 
     <!-- 新建菜单：开在本栏（分屏时两个 pane 各管各的） -->
     <div v-if="menuOpen" class="cc-wsp__menu">
@@ -48,6 +53,7 @@
             @dirty="onDirty"
             @open-file="onOpenFile"
             @navigate="onNavigate"
+            @go-definition="onGoDefinition"
           />
         </div>
       </template>
@@ -66,6 +72,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import WorkspaceTabs from './WorkspaceTabs.vue'
 import WorkspaceTabView from './WorkspaceTabView.vue'
+import { searchProjectDefinition } from '../api/project'
 import { confirm } from '../utils/confirm'
 import { toast } from '../utils/toast'
 import { prompt } from '../utils/prompt'
@@ -164,6 +171,63 @@ function onOpenFile(path: string) {
 function onNavigate(payload: { id: string; url: string; kind: TabKind; data: WorkspacePayload }) {
   ws.updatePayload(payload.id, payload.data)
   ws.renameTab(payload.id, hostOf(payload.url) || '网页')
+}
+
+/**
+ * Ctrl / ⌘ + 左键跳转定义。
+ *
+ * <p>就地处理而不是继续往上抛：这一层同时握着 root（接口入参）和 ws（开标签），
+ * 再转一层只会让 ChatView 多一个与它无关的处理函数。</p>
+ *
+ * <p>「同一个文件只开一个标签」靠 ws.openTab 的去重键保证（键里不含 line）。
+ * 但 openTab 命中已有标签时不会覆盖 payload，所以行号必须单独 updatePayload 写回 ——
+ * 否则第二次跳到同一文件的另一行时，标签还停在上一次的行号上。</p>
+ */
+async function onGoDefinition(payload: { symbol: string; line: number; from: string }) {
+  if (!payload.symbol) return
+  try {
+    // 带上点击行号：后端据此从 `receiver.method(` 反推接收者类型，
+    // 不必为一个方法名扫全项目（那是上一版点一下要等好几秒的原因）
+    const res = await searchProjectDefinition(props.root, payload.from, payload.symbol, payload.line || 0, 10)
+    const list = res.data || []
+    if (!list.length) {
+      toast.warning(`没找到「${payload.symbol}」的定义`, {
+        description: '文本级匹配可能漏掉生成代码或跨模块引用，换个位置再点一次试试'
+      })
+      return
+    }
+    // 后端已按 score 降序：同文件 > 同目录 > 类型定义 > 方法定义 > 实现 > XML
+    /*
+     * 接口的「二次点击」：
+     * 后端对 interface 返回 [接口定义, 实现类1, 实现类2...]。
+     *   · 第一次点（在调用方文件里）→ 落在接口定义上；
+     *   · 已经在接口文件里再点同一个名字 → 自动切到实现类。
+     * 这样不需要额外快捷键（IDEA 用 Ctrl+Alt+B 跳实现），连点两下就到。
+     */
+    const samePath = (a: string, b: string) => a.replace(/\\/g, '/') === b.replace(/\\/g, '/')
+    let target = list[0]
+    /*
+     * 后端对 interface 返回 [接口定义, 实现类...]。
+     * 如果第一条正好是当前文件（说明你已经站在接口里点了），就换到第一个「路径不同」的候选，
+     * 也就是实现类 —— 否则这次跳转等于原地不动。
+     * 这里不按 kind 判断：语法树索引里实现类就是普通 class，用路径差异挑更稳。
+     */
+    if (list.length > 1 && samePath(target.path, payload.from)) {
+      const other = list.find(d => !samePath(d.path, payload.from))
+      if (other) target = other
+    }
+
+    const id = ws.openTab('file', { path: target.path }, { pane: props.pane })
+    if (!id) {
+      toast.warning(`标签最多 ${MAX_TABS} 个，请先关闭几个`)
+      return
+    }
+    // 带时间戳：即使跳到同一文件的同一行，revealAt 变了也会重新滚动
+    // （只写 line 时值没变，编辑器那边的 watch 不触发 → 表现为「点了没反应」）
+    ws.updatePayload(id, { path: target.path, line: target.line, revealAt: Date.now() })
+  } catch (err) {
+    toast.error('跳转失败', { description: err instanceof Error ? err.message : '请稍后重试' })
+  }
 }
 
 /** 点击面板外关闭菜单（菜单是浮层，点别处应该收起） */

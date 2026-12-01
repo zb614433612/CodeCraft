@@ -26,6 +26,7 @@
  */
 
 const fs = require('fs')
+const path = require('path')
 const { ipcMain } = require('electron')
 
 /** 延迟加载的 node-pty 模块（require 失败时保留错误，供前端展示明确原因） */
@@ -62,14 +63,53 @@ function loadPty() {
 
 /**
  * 选择默认 shell。
- * Windows 优先 PowerShell（pwsh 7 有更好的 UTF-8 与 ANSI 支持，回退 powershell.exe）；
- * macOS / Linux 用登录 shell，找不到就 bash。
+ *
+ * <p>Windows 用 COMSPEC（就是 cmd.exe）。不选 PowerShell 的原因：`powershell.exe`
+ * 冷启动要 1~2 秒，且不同版本对 ANSI 转义支持不一，xterm.js 里会出现颜色错乱。
+ * cmd 的问题只有「代码页默认 GBK」这一条，用 {@link buildSpawnSpec} 里的 chcp 解决即可。</p>
+ *
+ * <p>macOS / Linux 用登录 shell，找不到就 bash。</p>
  */
 function defaultShell() {
   if (process.platform === 'win32') {
-    return process.env.COMSPEC || 'powershell.exe'
+    return process.env.COMSPEC || 'cmd.exe'
   }
   return process.env.SHELL || '/bin/bash'
+}
+
+/**
+ * 计算「启动 shell 时该带哪些参数」。
+ *
+ * <p><b>为什么需要这一步（中文乱码的根因）</b>：
+ * Windows 控制台默认代码页是 936（GBK），cmd.exe 输出的中文是 GBK 字节；
+ * 而 node-pty 的 {@code onData} 固定按 UTF-8 解码 —— 字节流被当成 UTF-8 读，
+ * 中文就变成「锟斤拷」之类的乱码。把代码页切成 65001（UTF-8）后两边编码一致，乱码消失。</p>
+ *
+ * <p>cmd 用 {@code /k chcp 65001} 保持会话不退出；PowerShell 没有 chcp 效果，
+ * 要设 {@code Console.OutputEncoding}。</p>
+ */
+function buildSpawnSpec(shell) {
+  if (process.platform !== 'win32') {
+    return { file: shell, args: [] }
+  }
+  const name = path.basename(shell).toLowerCase()
+  if (name === 'cmd.exe') {
+    // > nul 是为了不把 "Active code page: 65001" 这行打进终端
+    return { file: shell, args: ['/k', 'chcp 65001 > nul'] }
+  }
+  if (name.includes('powershell') || name.includes('pwsh')) {
+    return {
+      file: shell,
+      args: [
+        '-NoLogo',
+        '-NoExit',
+        // 同时设输出编码和管道编码：只设 OutputEncoding 时，外部程序（git/mvn）的输出仍会乱
+        '-Command',
+        '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8'
+      ]
+    }
+  }
+  return { file: shell, args: [] }
 }
 
 /**
@@ -106,7 +146,10 @@ function createSession(event, payload) {
   const cwd = sanitizeCwd(opts.cwd)
   const shell = (opts.shell && String(opts.shell)) || defaultShell()
 
-  const proc = pty.spawn(shell, [], {
+  // Windows 上把代码页切成 UTF-8 再起 shell：cmd.exe 默认 GBK，
+  // 而 node-pty 固定按 UTF-8 解码输出，不切的话中文全是乱码（详见 buildSpawnSpec）
+  const spec = buildSpawnSpec(shell)
+  const proc = pty.spawn(spec.file, spec.args, {
     name: 'xterm-256color',
     cols,
     rows,

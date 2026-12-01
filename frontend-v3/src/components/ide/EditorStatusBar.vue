@@ -28,6 +28,23 @@
       ● 未保存
     </span>
 
+    <!--
+      终端开关：常驻入口。
+      ★ 2026-12-01 为什么放这儿：终端最小化后只剩标签栏右侧那枚低透明度图标，
+      用户找不到「从哪再打开」。状态栏是屏幕常驻区域，放这里永远点得到
+      （与 VS Code 把面板开关放状态栏同思路）；Ctrl+J 依然可用。
+    -->
+    <button
+      type="button"
+      class="cc-ide-status__item is-btn"
+      :class="{ 'is-on': layout.termOpen }"
+      :title="layout.termOpen ? '收起终端（Ctrl+J）' : '打开终端（Ctrl+J）'"
+      @click="layout.toggleTerm()"
+    >
+      <svg class="cc-i cc-i--xs"><use href="#i-term" /></svg>
+      终端
+    </button>
+
     <span class="cc-ide-status__spacer" />
 
     <span class="cc-ide-status__item is-path" :title="fileLabel">{{ fileLabel }}</span>
@@ -42,6 +59,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { getGitStatus } from '../../api/git'
+import { useLayoutStore } from '../../store/layout'
 import { useWorkspaceStore } from '../../store/workspace'
 import { detectLanguage, languageLabel } from '../../utils/language-detect'
 
@@ -59,6 +77,8 @@ const props = withDefaults(
 )
 
 const ws = useWorkspaceStore()
+/** 终端开关（状态栏常驻入口）：只读 termOpen + toggleTerm */
+const layout = useLayoutStore()
 
 /** 激活标签：主栏优先，分屏且主栏为空时看副栏 */
 const activeTab = computed(() => ws.activeTabOf('main') || ws.activeTabOf('side'))

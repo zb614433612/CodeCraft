@@ -346,9 +346,11 @@ import {
   deleteDbConnection,
   testDbConnection,
   testSavedDbConnection,
-  executeDbConnectionSql
+  executeDbConnectionSql,
+  listDbSchema,
+  listDbTableColumns
 } from './api/db-connection'
-import type { DbConnectionConfig, DbConnectionVO } from './api/db-connection'
+import type { DbConnectionConfig, DbConnectionVO, DbSchemaGroup, DbTableColumns } from './api/db-connection'
 /* ---- L4 逐页接线：文件资产（分页列表 + 上传 + 重命名 + 删除 + 云端清理） ---- */
 import {
   listFileAssetsPaged,
@@ -5553,6 +5555,19 @@ const dbLoading = ref(false)
 const dbError = ref('')
 
 /**
+ * 结构浏览（库 / 表 / 字段）状态
+ * ----------------------------------------------------------------------------
+ * 与列表状态分开放：结构是「打开抽屉才拉」的按需数据，不参与 PAGE_BINDINGS 的
+ * 列表闸门（那个闸门只看连接列表是否为空），也不会在切页时被当成缓存复用。
+ */
+const dbSchemaGroups = ref<DbSchemaGroup[]>([])
+const dbSchemaLoading = ref(false)
+const dbSchemaError = ref('')
+const dbSchemaColumns = ref<DbTableColumns | null>(null)
+const dbSchemaColumnsLoading = ref(false)
+const dbSchemaColumnsError = ref('')
+
+/**
  * 后端 DbConnectionVO → 列表行
  * ----------------------------------------------------------------------------
  * 字段基本同名，只需把时间压成本地可读格式（`LocalDateTime` 默认序列化为 ISO-8601），
@@ -5755,6 +5770,49 @@ async function onDbExecute(payload: { id: number | string; sql: string; maxRows:
 
 async function onDbRefresh() {
   await loadDbConnections()
+}
+
+/**
+ * 打开结构抽屉：拉「库 → 表」骨架
+ * ----------------------------------------------------------------------------
+ * 每次打开都重新拉，不做缓存：用户随时可能在别处改过表结构，旧骨架比没有更误导。
+ * 同时清空字段，避免上一个连接选中的表字段残留在新抽屉里。
+ */
+async function onDbLoadSchema(db: DbConnectionItem) {
+  dbSchemaGroups.value = []
+  dbSchemaError.value = ''
+  dbSchemaColumns.value = null
+  dbSchemaColumnsError.value = ''
+  dbSchemaLoading.value = true
+  try {
+    const res = await listDbSchema(Number(db.id))
+    dbSchemaGroups.value = res.data || []
+  } catch (err) {
+    dbSchemaGroups.value = []
+    dbSchemaError.value = readErrorMessage(err, '请确认连接可用后重试')
+  } finally {
+    dbSchemaLoading.value = false
+  }
+}
+
+/** 选中某张表：按需拉字段（catalog / schema 由抽屉原样回传） */
+async function onDbLoadColumns(payload: {
+  id: number | string
+  catalog?: string | null
+  schema?: string | null
+  table: string
+}) {
+  dbSchemaColumns.value = null
+  dbSchemaColumnsError.value = ''
+  dbSchemaColumnsLoading.value = true
+  try {
+    const res = await listDbTableColumns(Number(payload.id), payload.catalog, payload.schema, payload.table)
+    dbSchemaColumns.value = res.data || null
+  } catch (err) {
+    dbSchemaColumnsError.value = readErrorMessage(err, '请稍后重试')
+  } finally {
+    dbSchemaColumnsLoading.value = false
+  }
 }
 
 /* ============================ 文件管理页：真实接口 ============================ */
@@ -7481,6 +7539,12 @@ const pageView = computed((): PageBinding => {
           executeResult: dbExecuteResult,
           executeError: dbExecuteError,
           executingRequest: dbExecuting,
+          schemaGroups: dbSchemaGroups,
+          schemaLoading: dbSchemaLoading,
+          schemaError: dbSchemaError,
+          schemaColumns: dbSchemaColumns,
+          schemaColumnsLoading: dbSchemaColumnsLoading,
+          schemaColumnsError: dbSchemaColumnsError,
           load: () => {
             if (dbLoading.value) return
             if (!dbConnections.value.length && !dbError.value) void loadDbConnections()
@@ -7493,6 +7557,8 @@ const pageView = computed((): PageBinding => {
           test: onDbTest,
           'test-form': onDbTestForm,
           execute: onDbExecute,
+          'load-schema': onDbLoadSchema,
+          'load-columns': onDbLoadColumns,
           refresh: onDbRefresh
         }
       }

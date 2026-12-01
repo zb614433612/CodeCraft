@@ -109,6 +109,7 @@
           :db="db"
           :test-state="rowTestStates[String(db.id)] || null"
           @test="$emit('test', $event)"
+          @schema="openSchema"
           @execute="openExecute"
           @edit="openEdit"
           @delete="onDelete"
@@ -131,8 +132,8 @@
       </div>
     </div>
 
-    <!-- 遮罩 + 两个抽屉 -->
-    <div v-if="editOpen || execOpen" class="cc-mask is-open" @click="closeAll" />
+    <!-- 遮罩 + 三个抽屉 -->
+    <div v-if="editOpen || execOpen || schemaOpen" class="cc-mask is-open" @click="closeAll" />
 
     <DbConnectionEditDrawer
       v-model:open="editOpen"
@@ -150,6 +151,19 @@
       :running="executingRequest"
       @execute="$emit('execute', $event)"
     />
+
+    <DbSchemaDrawer
+      v-model:open="schemaOpen"
+      :connection="schemaTarget"
+      :groups="schemaGroups"
+      :loading="schemaLoading"
+      :error="schemaError"
+      :columns="schemaColumns"
+      :columns-loading="schemaColumnsLoading"
+      :columns-error="schemaColumnsError"
+      @load="schemaTarget && $emit('load-schema', schemaTarget)"
+      @load-columns="onLoadColumns"
+    />
   </div>
 </template>
 
@@ -158,6 +172,8 @@ import { computed, ref, onMounted } from 'vue'
 import DbConnectionRow, { type DbConnectionItem, type DbTestState } from '../components/DbConnectionRow.vue'
 import DbConnectionEditDrawer from '../components/DbConnectionEditDrawer.vue'
 import DbExecuteDrawer, { type SqlExecuteResult } from '../components/DbExecuteDrawer.vue'
+import DbSchemaDrawer from '../components/DbSchemaDrawer.vue'
+import type { DbSchemaGroup, DbTableColumns } from '../api/db-connection'
 
 type TypeFilter = 'all' | 'mysql' | 'postgresql' | 'h2'
 
@@ -176,6 +192,14 @@ const props = withDefaults(
     executeResult?: SqlExecuteResult | null
     executeError?: string
     executingRequest?: boolean
+    /** 结构抽屉：库 → 表骨架（GET /api/db-connections/{id}/schema） */
+    schemaGroups?: DbSchemaGroup[]
+    schemaLoading?: boolean
+    schemaError?: string
+    /** 结构抽屉：当前选中表的字段（GET /{id}/schema/columns） */
+    schemaColumns?: DbTableColumns | null
+    schemaColumnsLoading?: boolean
+    schemaColumnsError?: string
     /**
      * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
      * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
@@ -190,7 +214,13 @@ const props = withDefaults(
     editTestState: null,
     executeResult: null,
     executeError: '',
-    executingRequest: false
+    executingRequest: false,
+    schemaGroups: () => [],
+    schemaLoading: false,
+    schemaError: '',
+    schemaColumns: null,
+    schemaColumnsLoading: false,
+    schemaColumnsError: ''
   }
 )
 
@@ -203,6 +233,10 @@ const emit = defineEmits<{
   /** 编辑抽屉内「测试连接」：payload 为表单配置（新建时无 id） */
   (e: 'test-form', payload: Record<string, unknown>): void
   (e: 'execute', payload: { id: number | string; sql: string; maxRows: number }): void
+  /** 打开结构抽屉：需要拉「库 → 表」骨架 */
+  (e: 'load-schema', db: DbConnectionItem): void
+  /** 结构抽屉内选中某张表：按需拉字段 */
+  (e: 'load-columns', payload: { id: number | string; catalog?: string | null; schema?: string | null; table: string }): void
   (e: 'refresh'): void
 }>()
 
@@ -276,9 +310,27 @@ function openExecute(db: DbConnectionItem) {
   execOpen.value = true
 }
 
+/* ---------------- 结构浏览抽屉 ---------------- */
+const schemaOpen = ref(false)
+const schemaTarget = ref<DbConnectionItem | null>(null)
+
+/** 打开结构抽屉：记住目标连接，再让父组件拉「库 → 表」骨架 */
+function openSchema(db: DbConnectionItem) {
+  schemaTarget.value = db
+  schemaOpen.value = true
+  emit('load-schema', db)
+}
+
+/** 选中某张表 → 按需拉字段（id 取自当前目标连接，避免 payload 里重复传） */
+function onLoadColumns(payload: { catalog?: string | null; schema?: string | null; table: string }) {
+  if (!schemaTarget.value) return
+  emit('load-columns', { id: schemaTarget.value.id, ...payload })
+}
+
 function closeAll() {
   editOpen.value = false
   execOpen.value = false
+  schemaOpen.value = false
 }
 
 /**

@@ -2,15 +2,24 @@ package com.example.agentdeepseek.service.dbconnection;
 
 import com.example.agentdeepseek.mapper.DbConnectionMapper;
 import com.example.agentdeepseek.model.entity.DbConnection;
+import com.example.agentdeepseek.model.vo.DbSchemaVO;
+import com.example.agentdeepseek.model.vo.DbTableColumnsVO;
 import com.example.agentdeepseek.model.vo.SqlExecuteResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 外部数据库连接配置服务（Phase 20）
@@ -136,15 +145,7 @@ public class DbConnectionService {
         if (!check.ok()) {
             throw new IllegalArgumentException(uiCheckErrorMessage(check));
         }
-        DbConnection conn = dbConnectionMapper.selectById(id)
-                .orElseThrow(() -> new IllegalArgumentException("连接不存在: id=" + id));
-        if (conn.getUserId() != null && !conn.getUserId().equals(userId)) {
-            throw new IllegalArgumentException("无权访问该数据库连接");
-        }
-        if (conn.getEnabled() == null || conn.getEnabled() != 1) {
-            throw new IllegalArgumentException("连接已停用，请先启用后再执行 SQL");
-        }
-        conn.setPasswordPlain(credentialCipher.decrypt(conn.getPasswordEncrypted()));
+        DbConnection conn = requireUsable(userId, id, "执行 SQL");
         String dbLabel = buildDbLabel(conn);
         log.info("管理页执行 SQL: id={}, name={}, sqlLength={}", id, conn.getName(), sql.length());
         try (Connection physical = dbConnectionManager.open(conn)) {
@@ -154,6 +155,189 @@ public class DbConnectionService {
             log.warn("执行 SQL 关闭连接异常: id={}, err={}", id, e.getMessage());
             throw new RuntimeException("执行失败: " + e.getMessage(), e);
         }
+    }
+
+    // ==================== 结构浏览（库 / 表 / 字段） ====================
+
+    /**
+     * 结构浏览第一级：库 → 表清单（不含字段）。
+     *
+     * <p><b>为什么字段不一起返回</b>：一次 {@code getTables} 就能拿到所有表，而字段要按表逐张
+     * {@code getColumns}；业务库动辄上百张表，用户往往只看其中一两张，全量拉取纯属浪费。
+     * 所以这里只给骨架，字段由 {@link #listColumns} 按需加载。</p>
+     *
+     * <p><b>为什么只调一次 getTables(null, null, ...)</b>：三种目标的层级语义不同——MySQL 只有
+     * catalog，PostgreSQL 是 catalog + schema，H2 是 catalog + PUBLIC。统一按结果集里回填的
+     * {@code TABLE_CAT}/{@code TABLE_SCHEM} 分组，前端拿到的是同一种「库 → 表」结构。</p>
+     */
+    public List<DbSchemaVO> listSchema(Long userId, Long id) {
+        DbConnection cfg = requireUsable(userId, id, "查看结构");
+        Map<String, DbSchemaVO> groups = new LinkedHashMap<>();
+        try (Connection physical = dbConnectionManager.open(cfg)) {
+            DatabaseMetaData meta = physical.getMetaData();
+            try (ResultSet rs = meta.getTables(null, null, "%", new String[]{"TABLE", "VIEW"})) {
+                while (rs.next()) {
+                    String catalog = trimToNull(rs.getString("TABLE_CAT"));
+                    String schema = trimToNull(rs.getString("TABLE_SCHEM"));
+                    String tableName = trimToNull(rs.getString("TABLE_NAME"));
+                    if (tableName == null || isSystemScope(catalog) || isSystemScope(schema)) {
+                        continue;
+                    }
+                    String key = (catalog == null ? "" : catalog) + "|" + (schema == null ? "" : schema);
+                    DbSchemaVO group = groups.get(key);
+                    if (group == null) {
+                        group = new DbSchemaVO();
+                        group.setKey(key);
+                        group.setCatalog(catalog);
+                        group.setSchema(schema);
+                        group.setLabel(buildSchemaLabel(catalog, schema));
+                        group.setTables(new ArrayList<>());
+                        groups.put(key, group);
+                    }
+                    DbSchemaVO.TableBrief brief = new DbSchemaVO.TableBrief();
+                    brief.setName(tableName);
+                    brief.setType(rs.getString("TABLE_TYPE"));
+                    brief.setComment(trimToNull(rs.getString("REMARKS")));
+                    group.getTables().add(brief);
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("读取数据库结构失败: id={}, err={}", id, e.getMessage());
+            throw new RuntimeException("读取数据库结构失败: " + e.getMessage(), e);
+        }
+        List<DbSchemaVO> result = new ArrayList<>(groups.values());
+        for (DbSchemaVO group : result) {
+            group.getTables().sort(Comparator.comparing(DbSchemaVO.TableBrief::getName, String.CASE_INSENSITIVE_ORDER));
+        }
+        log.info("读取数据库结构: id={}, 库数={}, 表数={}", id, result.size(),
+                result.stream().mapToInt(g -> g.getTables() == null ? 0 : g.getTables().size()).sum());
+        return result;
+    }
+
+    /**
+     * 结构浏览第二级：某张表的字段明细。
+     *
+     * @param catalog 库标识（由 listSchema 的 key 拆出；MySQL 为库名，可为空）
+     * @param schema  模式（H2=PUBLIC / PostgreSQL=public；MySQL 为空）
+     * @param table   表名
+     */
+    public DbTableColumnsVO listColumns(Long userId, Long id, String catalog, String schema, String table) {
+        if (table == null || table.isBlank()) {
+            throw new IllegalArgumentException("缺少表名");
+        }
+        DbConnection cfg = requireUsable(userId, id, "查看结构");
+        String cat = trimToNull(catalog);
+        String sch = trimToNull(schema);
+        try (Connection physical = dbConnectionManager.open(cfg)) {
+            DatabaseMetaData meta = physical.getMetaData();
+            Set<String> primaryKeys = readPrimaryKeys(meta, cat, sch, table);
+            List<DbTableColumnsVO.ColumnInfo> columns = new ArrayList<>();
+            try (ResultSet rs = meta.getColumns(cat, sch, table, "%")) {
+                while (rs.next()) {
+                    DbTableColumnsVO.ColumnInfo info = new DbTableColumnsVO.ColumnInfo();
+                    info.setName(rs.getString("COLUMN_NAME"));
+                    info.setDataType(rs.getString("TYPE_NAME"));
+                    int size = rs.getInt("COLUMN_SIZE");
+                    info.setSize(rs.wasNull() ? null : size);
+                    int scale = rs.getInt("DECIMAL_DIGITS");
+                    info.setScale(rs.wasNull() ? null : scale);
+                    info.setNullable(rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls);
+                    info.setDefaultValue(trimToNull(rs.getString("COLUMN_DEF")));
+                    info.setComment(trimToNull(rs.getString("REMARKS")));
+                    info.setPrimaryKey(primaryKeys.contains(info.getName()));
+                    info.setAutoIncrement("YES".equalsIgnoreCase(safeGet(rs, "IS_AUTOINCREMENT")));
+                    columns.add(info);
+                }
+            }
+            if (columns.isEmpty()) {
+                throw new IllegalArgumentException("未找到表 " + table + " 的字段（表可能已删除，或当前账号无权限）");
+            }
+            DbTableColumnsVO vo = new DbTableColumnsVO();
+            vo.setTable(table);
+            vo.setColumns(columns);
+            log.info("读取表字段: id={}, table={}, 字段数={}", id, table, columns.size());
+            return vo;
+        } catch (SQLException e) {
+            log.warn("读取表字段失败: id={}, table={}, err={}", id, table, e.getMessage());
+            throw new RuntimeException("读取表字段失败: " + e.getMessage(), e);
+        }
+    }
+
+    /** 读取主键列名集合：视图 / 无主键表的驱动行为不一，取不到就当没有，不影响字段清单 */
+    private Set<String> readPrimaryKeys(DatabaseMetaData meta, String catalog, String schema, String table) {
+        Set<String> keys = new HashSet<>();
+        try (ResultSet rs = meta.getPrimaryKeys(catalog, schema, table)) {
+            while (rs.next()) {
+                keys.add(rs.getString("COLUMN_NAME"));
+            }
+        } catch (SQLException e) {
+            log.debug("读取主键失败（忽略）: table={}, err={}", table, e.getMessage());
+        }
+        return keys;
+    }
+
+    /** 取元数据里可能不存在的列（部分驱动无 IS_AUTOINCREMENT，取不到返回 null） */
+    private String safeGet(ResultSet rs, String column) {
+        try {
+            return rs.getString(column);
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    /** 库展示名：catalog + 非默认 schema；都为空时退回「默认库」 */
+    private String buildSchemaLabel(String catalog, String schema) {
+        String base = catalog == null ? "" : catalog;
+        if (schema != null && !isDefaultSchema(schema)) {
+            base = base.isEmpty() ? schema : base + "." + schema;
+        }
+        return base.isEmpty() ? "默认库" : base;
+    }
+
+    /** 默认 schema 不体现在展示名里（H2=PUBLIC / PostgreSQL=public），避免 codecraft.PUBLIC 这类噪音 */
+    private boolean isDefaultSchema(String schema) {
+        return "public".equalsIgnoreCase(schema) || "dbo".equalsIgnoreCase(schema);
+    }
+
+    /** 系统库 / 系统 schema 过滤：INFORMATION_SCHEMA、pg_catalog 这类内部对象不展示 */
+    private boolean isSystemScope(String name) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        String lower = name.trim().toLowerCase();
+        return lower.equals("information_schema")
+                || lower.equals("performance_schema")
+                || lower.equals("pg_catalog")
+                || lower.startsWith("pg_toast")
+                || lower.equals("mysql")
+                || lower.equals("sys")
+                || lower.equals("system_lobs");
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * 结构浏览 / 执行 SQL 的统一前置校验：连接存在、当前用户可见、已启用，并解密密码到内存。
+     *
+     * @param actionLabel 停用提示里的动作名（如「执行 SQL」「查看结构」）
+     */
+    private DbConnection requireUsable(Long userId, Long id, String actionLabel) {
+        DbConnection conn = dbConnectionMapper.selectById(id)
+                .orElseThrow(() -> new IllegalArgumentException("连接不存在: id=" + id));
+        if (conn.getUserId() != null && !conn.getUserId().equals(userId)) {
+            throw new IllegalArgumentException("无权访问该数据库连接");
+        }
+        if (conn.getEnabled() == null || conn.getEnabled() != 1) {
+            throw new IllegalArgumentException("连接已停用，请先启用后再" + actionLabel);
+        }
+        conn.setPasswordPlain(credentialCipher.decrypt(conn.getPasswordEncrypted()));
+        return conn;
     }
 
     /** 构建目标库描述（结果标注用，避免与系统库混淆） */

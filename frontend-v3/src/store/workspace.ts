@@ -34,6 +34,21 @@ export type WorkspaceLayout = 'single' | 'split-h' | 'split-v'
 export interface WorkspacePayload {
   /** file / image / diff：文件绝对路径 */
   path?: string
+  /**
+   * file：打开后滚动并高亮到这一行（1 起）。
+   *
+   * <p>Ctrl + 左键跳转定义写这里。<b>刻意不参与 {@link tabKeyOf} 去重</b> ——
+   * 同一个文件只应该有一个标签，跳转只是把已有标签滚到新位置，而不是再开一个。</p>
+   */
+  line?: number
+  /**
+   * 跳转触发时间戳（Date.now()），随每次 Ctrl+左键写入。
+   *
+   * <p>为什么需要它：只靠 line 的话，第二次跳到**同一文件的同一行**时值没变，
+   * 编辑器那边的 watch 不触发 → 用户看到的就是「点了完全没反应」。
+   * 时间戳保证每次跳转都产生一次新值，滚动动作必定执行。同样不参与去重。</p>
+   */
+  revealAt?: number
   /** diff：是否对比暂存区（git diff --cached） */
   staged?: boolean
   /** web：网址 */

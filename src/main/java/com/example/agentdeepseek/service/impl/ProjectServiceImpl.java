@@ -1,10 +1,13 @@
 package com.example.agentdeepseek.service.impl;
 
+import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
 import com.example.agentdeepseek.service.ProjectService;
+import com.example.agentdeepseek.service.codeindex.CodeIndexService;
 import com.example.agentdeepseek.util.FileEncodingDetector;
 import com.example.agentdeepseek.util.ProjectRootContext;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -29,7 +32,11 @@ import java.util.Set;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ProjectServiceImpl implements ProjectService {
+
+    /** 代码跳转索引（javac 语法树 + 倒排表），跳转逻辑全部委托给它 */
+    private final CodeIndexService codeIndexService;
 
     /** 需要跳过的目录/文件名（大小写不敏感） */
     private static final Set<String> EXCLUDED_NAMES = Set.of(
@@ -447,5 +454,18 @@ public class ProjectServiceImpl implements ProjectService {
             relPath = relPath.substring(1);
         }
         return relPath.isEmpty() ? "." : relPath;
+    }
+
+    /**
+     * 代码符号定位（Ctrl + 左键）。
+     *
+     * <p>本身不含匹配逻辑：真正的解析与查询在 {@link CodeIndexService} 里 ——
+     * 那边用 javac 语法树建项目符号索引，跳转变成了查表，
+     * 不再像早期实现那样每次点一下都要扫全项目、还容易撞上同名巧合。</p>
+     */
+    @Override
+    public List<DefinitionVO> searchDefinition(String rootPath, String currentFile, String symbol,
+                                               int line, int limit) {
+        return codeIndexService.search(rootPath, currentFile, symbol, line, limit);
     }
 }

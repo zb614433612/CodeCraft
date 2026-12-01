@@ -5,6 +5,105 @@
 
 ---
 
+## [4.2.0] - 2026-12-01
+
+> **编辑器从「能看代码」升级为「能读代码」**：新增项目级代码符号索引（javac 语法树解析 +
+> 倒排表），Ctrl+左键跳转从「每次扫全项目」变成查表，858 个 Java 文件建索引耗时 2.7 秒，
+> 之后每次跳转毫秒级；新增一键格式化（Java 走 Eclipse JDT、前端语言走 Prettier）；
+> 数据库连接支持「库→表→字段」结构浏览。同时修掉终端中文乱码与一批界面细节。
+
+### ✨ 新增：代码符号索引与 Ctrl+左键跳转
+
+- **索引结构对标 IDEA 的 Stub Index**：只存跨文件可见的声明（类型 / 方法 / implements 关系），
+  不存语句和局部变量；落盘到 `<项目根>/.codecraft/code-index.json`（该目录已在 .gitignore 中）。
+- **解析用 JDK 自带的 javac Tree API**（`JavacTask.parse()`，`-proc:none` 关掉注解处理器），
+  零第三方依赖；分批 200 个文件解析，避免 AST 同时驻留把堆顶高。
+- **增量更新**：按文件 mtime + size 判断，只重解析变化的文件；索引在应用启动后异步预热，
+  用户开始写代码时已经就绪，第一次点击不用等。
+- **跳转判定**：类型名查类型表（多个同名类时用 import 消歧）；方法名先按
+  `receiver.method(` 反推接收者声明类型，再查该类型与其实现类，推不出来才按名字兜底。
+  结果按「同文件 +200 / 同目录 +40」排序，避免 `list` 这类高频重名跳到别的模块。
+- **JDK / 三方库符号返回空**：索引里没有就是项目外类型 —— 这替代了此前「靠 import 前缀猜 + 全项目扫描」
+  的做法，`List` / `Long` / `String` 不会再跳到某个碰巧同名的文件。
+- 新增接口 `GET /api/project/definition`（符号定位）、`GET /api/project/symbols`（可跳转符号清单）。
+
+### ✨ 新增：一键格式化
+
+- **Java 走后端**（`POST /api/project/format`）：用 Eclipse JDT Core 的 `CodeFormatter`，
+  4 空格缩进 / 120 列，与本项目代码风格一致；对语法不完整的代码容错排版（和 Eclipse 编辑器一致）。
+- **前端语言走 Prettier**：TS/JS/Vue/CSS/SCSS/LESS/HTML/JSON/MD/YAML 共 17 种扩展名；
+  各语言 parser 用动态 `import()` 按需加载，主 chunk 体积不变（`typescript` parser 865KB 只在用到时下载）。
+- **入口**：编辑器头部按钮 + `Shift+Alt+F`（VS Code）/ `Ctrl+Alt+L`（IDEA）双快捷键。
+- **只改编辑器内容、不落盘**：这次替换会进 undo 历史，`Ctrl+Z` 能撤销，满意了再保存。
+
+### ✨ 新增：数据库连接「库 → 表 → 字段」浏览
+
+- 后端用 JDBC `DatabaseMetaData` 取 catalog / schema / table / column 元数据，
+  一次 `getTables` 归一 MySQL（仅 catalog）、PostgreSQL（catalog+schema）、H2（catalog+PUBLIC）三种库。
+- 前端新增 880px 抽屉：左栏两级树、右栏字段明细（字段 / 类型 / 可空 / 默认值 / 键 / 注释）。
+- 两级懒加载（进抽屉只拉库与表，点表才拉字段）；过滤 `INFORMATION_SCHEMA` / `pg_catalog` / `mysql` 等系统模式。
+
+### 🎨 界面：顶部三条区域压成两条
+
+- 删除独立的面包屑工具条（路径信息与编辑器头部 100% 重叠），
+  把「布局切换 / 聊天 / 终端 / 全屏」并入标签栏右侧。
+- 三行合计 104px → 两行 64px，**省出 40px 可视高度**。
+
+### 🎨 界面：标签栏改为分栏式
+
+- 对齐设计稿：38px 高度、标签去圆角、竖分隔线、激活项底色与内容区一致 + 顶部 2px accent 条。
+- 路径改为分段面包屑（`src › main › java › ...`），目录弱化、文件名加重，完整路径放 tooltip。
+- 文件类型图标按扩展名著色（Vue / TS / Java / Python / JSON / CSS / HTML / SQL / YAML / Shell）。
+
+### 🎨 界面：终端面板
+
+- 标题栏三按钮：最小化（仅隐藏）、最大化/还原、关闭（真正销毁会话）。
+- 最小化用 `v-show` 而非 `v-if`，**会话保留不断开**；状态栏新增常驻开关，最小化后仍有入口。
+- 终端高度用 `ResizeObserver` 实测像素兜底，不再把状态栏顶出可视区。
+
+### 🐞 修复：终端中文乱码
+
+- **真因**：Windows `cmd.exe` 默认代码页 936(GBK)，而 node-pty 固定按 UTF-8 解码输出。
+- **做法**：启动 shell 时按类型注入编码初始化参数 —— cmd 用 `/k chcp 65001 > nul`，
+  PowerShell 用 `-NoLogo -NoExit -Command [Console]::OutputEncoding=...`（只设 OutputEncoding 时外部程序输出仍会乱）。
+- 顺带修正 `defaultShell()` 的注释与实现不符（注释说优先 PowerShell，代码实际因 `COMSPEC` 总是存在而永远走 cmd）。
+
+### 🐞 修复：编辑器细节
+
+- **黄点消不掉**：CodeMirror 把 CRLF 规范化为 LF，而比对基准是磁盘原文（CRLF），导致「撤销到原始内容」仍判定为已修改。
+  改为比较前统一换行符，并新增「还原」按钮（丢弃内存修改、重新从磁盘读取）。
+- **选区没有背景色**：编辑器主题里的选择器前缀是运行时哈希类名（`ͼ1`），随 `@codemirror/view` 版本变化而失效。
+  改为静态样式表 + `!important`，颜色 `rgba(124, 92, 252, 0.32)`。
+- **终端内层盒子溢出 12px**：`.cc-xterm` 的 `inset` 与 `height: 100%` 冲突（`height` 优先级更高，`bottom` 被忽略），
+  改为 `height: auto` 让 `inset` 的 bottom 生效。
+
+### 🐞 修复：Ctrl 下划线提示
+
+- 三层过滤，缺一不可：① 词必须在项目符号表里（排除 `String`/`List`/`HashMap` 等外部类型）；
+  ② 不在注释 / 字符串里（用 CodeMirror 语法树判断，不是正则）；
+  ③ 不是声明本身（`definition` 节点）—— 但同一个名字在别处的**调用**仍然会画线。
+- 早年实现按「名字」删符号，会把别处的同名调用一起误伤；现在按**语法位置**判断。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 4.2.0，产物 `code-craft-4.2.0.jar`）
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`（头部 2 处）
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.2.0.jar` 路径）
+  + `electron/package-lock.json`（头部 2 处）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.2.0
+- README 中英徽章、14 个 docs 文档头、打包命令示例、FAQ 版本示例
+
+### ⬆️ 升级说明
+
+- **新增后端接口**（`/api/project/definition`、`/api/project/symbols`、`/api/project/format`、
+  `/api/db-connection/{id}/schema`、`/api/db-connection/{id}/schema/columns`），需重启后端。
+- **无数据库变更**，可直接覆盖安装。
+- 新增依赖：后端 `org.eclipse.jdt:org.eclipse.jdt.core:3.39.0`，前端 `prettier@3.3.3`（均为运行时必需）。
+- 首次跳转会在项目根生成 `.codecraft/code-index.json`（已加入 .gitignore），删掉会自动重建。
+- 格式化快捷键：`Shift+Alt+F` / `Ctrl+Alt+L`；终端乱码修复需重启桌面应用（属于 Electron 主进程改动）。
+
+---
+
 ## [4.1.7] - 2026-12-01
 
 > **桌面自动化从「截图猜坐标」升级为「读控件真实信息 + 免坐标操作」**：新增三个语义动作

@@ -1,7 +1,7 @@
 {
   "name": "codecraft-vue3",
   "private": true,
-  "version": "4.1.7",
+  "version": "4.2.0",
   "type": "module",
   "description": "CodeCraft 桌面端前端（v3 骨架，逐层迁移自 v2）",
   "scripts": {
@@ -36,6 +36,7 @@
     "markdown-it-container": "^4.0.0",
     "pinia": "^3.0.4",
     "pinia-plugin-persistedstate": "^4.7.1",
+    "prettier": "^3.3.3",
     "vue": "^3.5.43",
     "vue-router": "^5.4.0"
   },

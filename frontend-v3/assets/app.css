@@ -8486,24 +8486,82 @@ body.cc-lb-lock { overflow: hidden; }
 /* 文件树里外层容器已有描边，避免双框 */
 .cc-ftree__editor > .cc-code-ed { border: 0; border-radius: 0; }
 
+/*
+ * 代码编辑器：选区高亮
+ * ----------------------------------------------------------------------------
+ * ★ 2026-12-01 第三次修「拖动选中没有任何颜色」。
+ *
+ * 前两次都写在 CodeEditor 的 EditorView.theme() 里，始终没生效，原因不是颜色值，
+ * 而是**打不过 CodeMirror 的 drawSelection baseTheme**：
+ *   baseTheme 用的是 &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground
+ *   这类多层子选择器（.ͼ1 前缀 + 4 个类），任何「普通写法 + 同 specificity」都会被它压掉；
+ *   而 EditorView.theme() 生成的选择器前缀（.ͼ1 之类的哈希类）在不同 @codemirror/view
+ *   版本下还在变，靠它对齐 specificity 本身就不稳。
+ *
+ * 现在改成静态样式表 + !important：
+ *   1) !important 直接越过 specificity 比较，和版本无关；
+ *   2) 色值用 rgba 直写，不经过 color-mix()，排除变量解析失败导致整条值无效的可能。
+ * 三组选择器分别覆盖：聚焦态（drawSelection 自绘的层）、非聚焦态、浏览器原生选区。
+ */
+.cc-code-ed .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.cc-code-ed .cm-selectionBackground,
+.cc-code-ed .cm-content ::selection {
+  background-color: rgba(124, 92, 252, 0.32) !important;
+}
+/*
+ * 不要再改 .cm-selectionLayer 的 z-index！
+ * 它默认是 -1（画在文字下面、容器背景上面），改成 0 会盖住文字。
+ * 背景透明由 .cm-scroller / .cm-content 保持默认（均不设 background）即可。
+ */
+
+/*
+ * ★ 2026-12-01 对齐设计稿的 .breadcrumb：30px、底色取 --bg。
+ * 底色必须和「激活标签」的 --bg 相同，激活标签才会像是内容区往上延伸出的一页；
+ * 之前这里用 --card，标签和头部之间会凭空多出一道色差断层。
+ */
 .cc-code-ed__head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 6px;
   flex: none;
-  height: 36px;
-  padding: 0 var(--sp-2) 0 var(--sp-3);
-  background: var(--card-2);
+  height: 30px;
+  padding: 0 8px 0 14px;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
+/*
+ * 路径分段：目录弱化、文件名最重，形成「面包屑」层次——
+ * 完整绝对路径一长串平铺既占满头部，又把语言标签和操作按钮挤到边缘。
+ */
 .cc-code-ed__path {
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
   font-size: var(--fs-xs);
-  color: var(--text-2);
+  color: var(--text-3);
+}
+.cc-code-ed__path-seg {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 文件名不参与压缩：目录可以让位，文件名必须完整 */
+.cc-code-ed__path-seg.is-file {
+  flex: none;
+  color: var(--text-1);
+  font-weight: 600;
+}
+.cc-code-ed__path-chev {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  color: var(--text-4);
+  opacity: 0.7;
 }
 .cc-code-ed__lang,
 .cc-code-ed__dirty,
@@ -8952,7 +9010,8 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 
 .cc-wsp__menu {
   position: absolute;
-  top: 32px;
+  /* 与标签栏高度（38px）对齐：菜单从标签栏正下方展开，不压住标签 */
+  top: 38px;
   right: 6px;
   z-index: 6;
   min-width: 172px;
@@ -8991,28 +9050,60 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 .cc-wsp__empty-desc { max-width: 240px; font-size: var(--fs-sm); color: var(--text-4); line-height: 1.6; }
 
 /* ---- 标签栏 ---- */
+/*
+ * ★ 2026-12-01 标签栏对齐设计稿（codecraft-ide-preview/assets/app.css · .tabs）
+ * ----------------------------------------------------------------------------
+ * 设计稿是「分栏式」：标签之间用竖分隔线，标签高度撑满整条，激活标签的底色
+ * 直接取内容区底色（--bg），看起来像内容区往上延伸出的一页 —— VS Code 的做法。
+ * 之前我做的「圆角小卡片 + accent 紫底 + 紫边框」在深色下特别跳，一屏多个标签
+ * 时眼睛先看到一堆紫框而不是文件名，这就是图二显乱的主因。
+ */
 .cc-wtabs {
+  height: 38px;
   flex: none;
   display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 34px;
-  padding: 0 4px;
-  background: var(--card-2);
+  align-items: stretch;
+  background: var(--bg-sub);
   border-bottom: 1px solid var(--border);
+  overflow: hidden;
 }
 .cc-wtabs__list {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 .cc-wtabs__list::-webkit-scrollbar { display: none; }
-.cc-wtabs__empty { padding-left: 6px; font-size: var(--fs-sm); color: var(--text-4); }
-.cc-wtabs__ops { flex: none; display: flex; align-items: center; gap: 2px; }
+/* 空态：标签栏改成 stretch 布局后 span 会被拉满高度，这里自己居中 */
+.cc-wtabs__empty {
+  display: flex;
+  align-items: center;
+  padding-left: 11px;
+  font-size: var(--fs-sm);
+  color: var(--text-4);
+}
+/*
+ * 工具按钮默认「沉下去」（透明度 .45），鼠标进入标签栏才完全亮起。
+ * 旧版右侧一长条高对比按钮，视觉重量比标签本身还大，注意力被从
+ * 「现在在编辑哪个文件」上拽走了——这是图二显乱的主要原因。
+ */
+.cc-wtabs__ops {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+.cc-wtabs:hover .cc-wtabs__ops { opacity: 1; }
+/* 统一压到 22px：和 .cc-wtabs__op 同高，右侧不会高低错落 */
+.cc-wtabs__ops .cc-icon-btn { width: 22px; height: 22px; }
+/* 布局切换 / 聊天 / 终端 / 全屏（actions slot）与「新建 / 关闭全部」之间的分隔 */
+.cc-wtabs__sep { flex: none; width: 1px; height: 14px; background: var(--border); margin: 0 4px; }
 .cc-wtabs__op {
   display: inline-flex;
   align-items: center;
@@ -9026,61 +9117,78 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 .cc-wtabs__op:hover { background: var(--card); color: var(--text-1); }
 
 .cc-wtab {
+  position: relative;
   flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 4px 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--r-xs);
-  font-size: var(--fs-sm);
+  padding: 0 8px 0 11px;
+  border-right: 1px solid var(--border);
   color: var(--text-3);
+  font-size: var(--fs-sm);
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--tr), color var(--tr);
 }
-.cc-wtab:hover { background: var(--card); color: var(--text-2); }
+.cc-wtab:hover { background: var(--card-2); color: var(--text-1); }
 /*
- * 选中标签：accent 淡底 + accent 细边 + 顶部 2px 标识条。
+ * 激活标签：底色取内容区底（--bg），视觉上像「内容区往上延伸出的一页」，
+ * 顶部 2px accent 条贴满整个标签宽度，是唯一的高亮信号。
  *
- * 原来用 --card 做底，但深色主题下 --card(#1A1925) 比标签栏底 --card-2(#201F2C) 更暗，
- * 选中标签看起来是「凹」进去的 —— 用户反馈「选中效果不明显」的根因。
- * 配色语言对齐活动栏 .cc-ide-rail__btn.is-on（accent 淡底 + accent 标识条），
- * 只不过活动栏的条在左边，标签栏的条在顶部。
+ * 这里替换掉了上一版「accent 紫底 + 实心紫边 + 圆角卡片」：
+ * 那一版在深色主题下一屏多个标签时先看到一圈紫框，反而看不见文件名（图二的问题）。
+ * 现在的写法与设计稿 codecraft-ide-preview · .tab.is-active 完全一致。
  */
 .cc-wtab.is-active {
-  background: var(--accent-lt);
-  border-color: var(--accent);
+  background: var(--bg);
   color: var(--text-1);
-  position: relative;
+  font-weight: 600;
 }
 .cc-wtab.is-active::before {
   content: "";
   position: absolute;
-  left: 2px;
-  right: 2px;
+  left: 0;
+  right: 0;
   top: 0;
   height: 2px;
-  border-radius: 2px;
   background: var(--accent);
 }
-.cc-wtab.is-drop-target { border-color: var(--accent); }
-.cc-wtab__icon { opacity: .8; }
-.cc-wtab__title { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+/* 拖拽落点：标签没有边框了，改用内阴影描边标出目标位置 */
+.cc-wtab.is-drop-target { box-shadow: inset 0 0 0 1px var(--accent); }
+.cc-wtab__icon { color: var(--text-3); }
+.cc-wtab.is-active .cc-wtab__icon { color: var(--accent); }
+/*
+ * 文件类型着色：!important 用来压过上面「激活态转 accent」那条规则 ——
+ * 类型色本身就是识别信号，激活时不该被染成主题色（设计稿同样是 !important 写法）。
+ */
+.cc-wtab__icon.is-vue { color: #41b883 !important; }
+.cc-wtab__icon.is-ts { color: #3178c6 !important; }
+.cc-wtab__icon.is-js { color: #e5c07b !important; }
+.cc-wtab__icon.is-java { color: #e76f00 !important; }
+.cc-wtab__icon.is-py { color: #3776ab !important; }
+.cc-wtab__icon.is-json { color: #cbcb41 !important; }
+.cc-wtab__icon.is-md { color: #9ca3af !important; }
+.cc-wtab__icon.is-css { color: #3b82f6 !important; }
+.cc-wtab__icon.is-html { color: #e44d26 !important; }
+.cc-wtab__icon.is-sql { color: #da7a3b !important; }
+.cc-wtab__icon.is-yaml { color: #cb171e !important; }
+.cc-wtab__icon.is-shell { color: #4eaa25 !important; }
+/* 220px：右侧按钮组收窄 + 标签加宽后，长文件名（AgentDeepseekApplication.java）也能完整显示 */
+.cc-wtab__title { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .cc-wtab__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 .cc-wtab__close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--r-xs);
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
   color: var(--text-4);
   opacity: 0;
   cursor: pointer;
+  transition: opacity var(--tr), background-color var(--tr), color var(--tr);
 }
-.cc-wtab:hover .cc-wtab__close,
-.cc-wtab.is-active .cc-wtab__close { opacity: 1; }
+.cc-wtab:hover .cc-wtab__close { opacity: 1; }
+.cc-wtab.is-active .cc-wtab__close { opacity: 0.7; }
 .cc-wtab__close:hover { background: var(--card-2); color: var(--text-1); }
 
 /* ---- 标签内容与状态 ---- */
@@ -10808,40 +10916,12 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
   flex-direction: column;
   background: var(--bg);
 }
-.cc-ide-editor__bar {
-  height: 34px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-}
-.cc-ide-editor__crumbs {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-  overflow: hidden;
-  white-space: nowrap;
-}
-.cc-ide-editor__crumbs span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.cc-ide-editor__crumbs .is-last { color: var(--text-1); font-weight: 600; }
-.cc-ide-editor__crumbs .cc-i { width: 11px; height: 11px; color: var(--text-4); }
-.cc-ide-editor__crumb-empty { color: var(--text-4); }
-.cc-ide-editor__actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
+/*
+ * .cc-ide-editor__bar / __crumbs / __actions 已于 2026-12-01 下线：
+ * 顶部工具条整条删除，布局切换等按钮改挂标签栏右侧（.cc-wtabs__ops 的 actions slot），
+ * 面包屑因与编辑器头部路径重复一并移除。
+ * 仍在使用的是下面的 .cc-ide-bar-btn / .cc-ide-bar-sep（EditorActions 组件）。
+ */
 .cc-ide-bar-btn {
   height: 22px;
   padding: 0 7px;
@@ -10862,7 +10942,12 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 }
 .cc-ide-editor__main {
   flex: 1;
-  min-height: 0;
+  /*
+   * 120px 下限（2026-12-01）：
+   * 终端展开时 flex 会把这一栏压到 0，用户看到的是「终端把代码挤没了、状态栏也被顶走」。
+   * 给一个最小高度，终端就只能在自己的 max-height 内活动，吃不掉编辑区。
+   */
+  min-height: 120px;
   display: flex;
   flex-direction: column;
 }
@@ -10872,6 +10957,13 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 /* 底部终端 */
 .cc-ide-editor__term {
   flex: none;
+  /*
+   * 高度上限不再用 CSS 百分比（原 max-height: calc(100% - 180px) 在父级高度
+   * 解析为 auto 时会整体失效，终端直接撑开把状态栏压掉半截）。
+   * 现在由 EditorArea 用 ResizeObserver 量容器实际高度，算成像素值写在内联
+   * style 的 maxHeight 上 —— 与内联 height 同级，必然生效。
+   */
+  min-height: 60px;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--border);
@@ -10911,8 +11003,14 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
  * 必须给 body 定 position：TerminalPanel 的 .cc-xterm 是 position:absolute; inset: var(--sp-3)
  * （它按「抽屉内容区」设计，铺满最近定位祖先）。body 不定位时它会相对整个 .cc-ide-editor__term
  * 铺开，把上面的「终端 / 收起」标题栏盖死。
+ *
+ * ★ 2026-12-01 修「状态栏被终端盖掉一半」：
+ * 这里原来多写了一行 height: 100%。CSS 里 top / bottom / height 三者同时有值时，
+ * **height 生效、bottom 被忽略** —— 于是盒子从 top:12px 开始按「父级 100% 高」往下画，
+ * 底部正好溢出 12px，压住下面状态栏的上半截（用户看到的「灰色部分遮住下面」）。
+ * 改成 auto 让 inset 的 bottom 重新生效：四边各内缩 12px，不多占一个像素。
  */
-.cc-ide-editor__term-body .cc-xterm { height: 100%; }
+.cc-ide-editor__term-body .cc-xterm { height: auto; }
 
 /* ---- 56.5 状态栏 ---- */
 .cc-ide-status {
@@ -10940,6 +11038,16 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 }
 .cc-ide-status__item:hover { background: var(--card-2); color: var(--text-1); }
 .cc-ide-status__item .cc-i { width: 12px; height: 12px; }
+/* 状态栏里的按钮项（终端开关）：抹掉 button 默认样式，观感与 span 项一致 */
+.cc-ide-status__item.is-btn {
+  border: 0;
+  background: none;
+  font-size: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+/* 终端展开时高亮：一眼看出「点它是收起还是展开」 */
+.cc-ide-status__item.is-on { color: var(--accent); }
 .cc-ide-status__item.is-path {
   max-width: 320px;
   overflow: hidden;
@@ -11061,6 +11169,7 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 }
 @media (max-width: 900px) {
   .cc-chat-page.is-code .cc-chat { width: 320px; }
-  .cc-ide-editor__bar { padding-left: 8px; }
-  .cc-ide-editor__crumbs { font-size: 10.5px; }
+  /* 工具条已合并进标签栏（2026-12-01）：窄屏收紧右侧按钮组，把宽度让给标签 */
+  .cc-wtabs__ops { padding-right: 2px; gap: 0; }
+  .cc-wtabs__sep { margin: 0 2px; }
 }

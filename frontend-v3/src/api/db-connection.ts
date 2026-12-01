@@ -113,3 +113,83 @@ export function executeDbConnectionSql(id: number, sql: string, maxRows?: number
     60000
   )
 }
+
+/* ============================ 结构浏览（库 / 表 / 字段） ============================ */
+
+/**
+ * 结构浏览：一个「库」节点
+ * 三种库的层级语义不同，后端已归一：MySQL 只有 catalog（库名），
+ * PostgreSQL / H2 是 catalog + schema。前端只认 key，不关心差异。
+ */
+export interface DbSchemaGroup {
+  /** 库标识（catalog|schema），查字段时原样回传 */
+  key: string
+  /** 展示名（如 orders / codecraft / db.public） */
+  label: string
+  /** catalog（MySQL 为库名；H2 / PostgreSQL 为数据库名，可能为空） */
+  catalog?: string | null
+  /** schema（H2=PUBLIC / PostgreSQL=public；MySQL 为空） */
+  schema?: string | null
+  /** 表清单（按表名不区分大小写升序） */
+  tables?: DbSchemaTable[]
+}
+
+/** 结构浏览：表概要（不含字段） */
+export interface DbSchemaTable {
+  name: string
+  /** TABLE / VIEW */
+  type?: string
+  /** 表注释（部分驱动不支持时为空） */
+  comment?: string
+}
+
+/** 结构浏览：单个字段 */
+export interface DbColumnInfo {
+  name: string
+  /** 驱动原始类型名，如 VARCHAR / BIGINT */
+  dataType?: string
+  /** 长度 / 精度 */
+  size?: number | null
+  /** 小数位（仅数值类型有意义） */
+  scale?: number | null
+  nullable?: boolean
+  defaultValue?: string | null
+  primaryKey?: boolean
+  autoIncrement?: boolean
+  comment?: string | null
+}
+
+/** 结构浏览：某张表的字段清单 */
+export interface DbTableColumns {
+  table: string
+  columns: DbColumnInfo[]
+}
+
+/**
+ * 查询连接的结构（库 → 表）
+ * 只返回骨架，字段按表懒加载（见 listDbTableColumns）——大库全量拉字段又慢又没必要。
+ */
+export function listDbSchema(id: number) {
+  return request<DbSchemaGroup[]>(`/db-connections/${id}/schema`, {}, 30000)
+}
+
+/**
+ * 查询某张表的字段明细
+ * catalog / schema 由 listDbSchema 的 key 拆出后原样回传（MySQL 的 schema 为空）。
+ */
+export function listDbTableColumns(
+  id: number,
+  catalog: string | null | undefined,
+  schema: string | null | undefined,
+  table: string
+) {
+  const query = new URLSearchParams()
+  if (catalog) query.set('catalog', catalog)
+  if (schema) query.set('schema', schema)
+  query.set('table', table)
+  return request<DbTableColumns>(
+    `/db-connections/${id}/schema/columns?${query.toString()}`,
+    {},
+    30000
+  )
+}

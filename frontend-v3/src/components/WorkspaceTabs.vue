@@ -34,7 +34,7 @@
         @drop.stop.prevent="onDrop(index)"
         @dragend="onDragEnd"
       >
-        <svg class="cc-i cc-i--sm cc-wtab__icon"><use :href="'#' + KIND_ICON[tab.kind]" /></svg>
+        <svg class="cc-i cc-i--sm cc-wtab__icon" :class="iconMod(tab)"><use :href="'#' + KIND_ICON[tab.kind]" /></svg>
         <span class="cc-wtab__title">{{ tab.title }}</span>
         <span v-if="tab.dirty" class="cc-wtab__dot" />
         <button class="cc-wtab__close" title="关闭标签" @click.stop="$emit('close', tab.id)">
@@ -45,6 +45,14 @@
     </div>
 
     <div class="cc-wtabs__ops">
+      <!--
+        布局切换 / 聊天 / 终端 / 全屏（由 EditorArea 通过 WorkspacePane 透传进来）
+        放在标签栏右侧而不是单独占一行：这三个按钮原本占掉一整条 34px 的工具条，
+        而标签栏右边本来就有空白，合并后编辑器多出 34px 可视高度。
+        分屏时只有主栏会传这个 slot，副栏标签栏右侧保持干净。
+      -->
+      <slot name="actions" />
+      <span v-if="$slots.actions" class="cc-wtabs__sep" />
       <button class="cc-wtabs__op" title="新建标签" @click="$emit('add')">
         <svg class="cc-i cc-i--sm"><use href="#i-plus" /></svg>
       </button>
@@ -78,6 +86,43 @@ const emit = defineEmits<{
   /** 拖到另一栏 */
   (e: 'move-pane', payload: { id: string; pane: PaneId }): void
 }>()
+
+/**
+ * 按文件扩展名给图标着色（对齐设计稿 .tab__icon--vue / --ts 的取色口径）。
+ * 一屏开多个标签时，颜色比文字更快认出「这是哪个技术栈的文件」。
+ * 只对 file 类型生效：文件树 / Git / 终端 / 网页这类面板标签保持中性色。
+ */
+const EXT_MOD: Record<string, string> = {
+  vue: 'is-vue',
+  ts: 'is-ts',
+  tsx: 'is-ts',
+  js: 'is-js',
+  jsx: 'is-js',
+  mjs: 'is-js',
+  cjs: 'is-js',
+  java: 'is-java',
+  kt: 'is-java',
+  py: 'is-py',
+  json: 'is-json',
+  md: 'is-md',
+  css: 'is-css',
+  scss: 'is-css',
+  less: 'is-css',
+  html: 'is-html',
+  htm: 'is-html',
+  xml: 'is-html',
+  sql: 'is-sql',
+  yml: 'is-yaml',
+  yaml: 'is-yaml',
+  sh: 'is-shell'
+}
+
+function iconMod(tab: WorkspaceTab) {
+  if (tab.kind !== 'file') return ''
+  const path = tab.payload?.path || ''
+  const match = /\.([a-z0-9]+)$/i.exec(path)
+  return match ? EXT_MOD[match[1].toLowerCase()] || '' : ''
+}
 
 /** 拖动中的标签（dragover 时才拿得到 dataTransfer，故用本地变量记录来源栏） */
 let dragging: { id: string; pane: PaneId } | null = null
