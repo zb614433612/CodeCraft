@@ -1000,6 +1000,24 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 7) 按固定顺序落库：弯路预警 → 技能目录 → 执行模式 → 项目说明书 → 任务台账
         //    顺序决定这些段落落在历史里的相对位置；位置一乱，提示词缓存的稳定前缀就被打断，
         //    后续所有工具结果都要重新计费（本项目实测过一次，代价约 14 万字符）。非必要勿调整。
+        // ★ 2026-12-01：真实 system 提示词必须先于注入块和用户消息落库。
+        // 这样重建时按 DB id 顺序天然得到 system → inject_* → user，无需再重排；
+        // 注入块保持独立消息与原位，模型看到的顺序与 DB 完全一致。
+        if (!contextBuilder.hasRealSystemMessage(conversationId)) {
+            String systemPromptToPersist = promptContent;
+            if (characterProfile != null && !characterProfile.isEmpty() && !"{}".equals(characterProfile.trim())) {
+                String charSection = CharacterPromptUtil.buildCharacterSection(characterProfile);
+                if (charSection != null) {
+                    systemPromptToPersist = systemPromptToPersist == null
+                            ? charSection : systemPromptToPersist + charSection;
+                }
+            }
+            if (systemPromptToPersist != null && !systemPromptToPersist.trim().isEmpty()) {
+                messagePersister.saveConversationMessage(storageConversationId, MessageRole.SYSTEM,
+                        systemPromptToPersist, null, null);
+                log.debug("首次会话：真实系统提示词已先于注入块落库，长度={}", systemPromptToPersist.length());
+            }
+        }
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_DETOUR, detourHintForTurn, turnIdForInjections);
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_SKILL_CATALOG, skillCatalogForTurn, turnIdForInjections);
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_EXEC_MODE, execModeInjection, turnIdForInjections);
@@ -3334,7 +3352,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             if (!"system".equals(msg.get("role"))) {
                 continue;
             }
+            // 只允许追加到真实系统提示词：inject_* 注入块是独立历史消息，禁止把内容合并进去
+            Object type = msg.get("_messageType");
+            if (type != null && !"base_system".equals(type)) {
+                continue;
+            }
             Object contentObj = msg.get("content");
+            if (contentObj instanceof String contentText && contentText.contains("[动态运行时注入]")) {
+                continue;
+            }
             if (contentObj instanceof String existing) {
                 msg.put("content", existing + text);
                 log.info("{}注入(system 段): 长度={}", tag, text.length());

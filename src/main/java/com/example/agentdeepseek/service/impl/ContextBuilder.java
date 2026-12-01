@@ -473,6 +473,9 @@ public class ContextBuilder {
         //   按 id 升序重建时 system 落到第 2 位；而首轮内存里用的是 add(0) 把 system 放在第 1 位。
         //   两种结构开头就不同 → 跨轮前缀缓存无法命中。
         //   这里统一把全部 system 提到最前（保持相对顺序），使重建结果与首轮内存结构完全一致。
+        // 2026-12-01：新会话已保证真实 system 先于注入块/用户消息落库，此处 hoist 对其为 no-op；
+        // 仅用于兼容 2026-12-01 之前「首次会话先存 user、后补 system」的旧数据（system id > 首条 user）。
+        // inject_* 注入块不参与重排，始终保留 DB 原位，模型看到的顺序与 DB 一致。
         hoistSystemMessages(result);
 
         return result;

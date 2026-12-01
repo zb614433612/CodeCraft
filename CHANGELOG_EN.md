@@ -5,6 +5,60 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.3] - 2026-12-01
+
+> **A prompt-cache fix for injection-block position drift**: persist the real system prompt before
+> injection blocks and the user message, and never append compact instructions into `inject_*` blocks,
+> so that the persisted order is exactly the order the model sees.
+> Evidence: a pure Q&A turn hit only 25.39% of the prompt cache, while long tool turns hit 99%+.
+> The root cause was an injection/system block shifting near the front of the message list, which
+> invalidated roughly 87k tokens of cached prefix after it.
+
+### 🔧 Fix: first-turn system message was persisted after the user message
+
+- Root cause: `prepareConversationContext` saved the user message first and back-filled the system
+  message afterwards, producing `id(system) > id(first user)` in the database.
+- Rebuilding therefore had to hoist the system message to the front every turn, so the model order
+  could never match the database order.
+- Fix: `handleChat` now checks `hasRealSystemMessage` and persists the real system prompt before
+  injection blocks and the user message on the first turn.
+- Result: new conversations naturally store `SYSTEM → inject_* → USER`; hoisting is a no-op for them.
+
+### 🔧 Fix: compact instructions could be appended to an inject_* block
+
+- Root cause: `appendToFirstSystem` picked the first message with `role=system`, which could be an
+  injection block at the head of the list.
+- Fix: only a real system message (`message_type` empty or `base_system`) is eligible; `inject_*`
+  and legacy `[dynamic runtime injection]` blocks are skipped.
+
+### 🧭 Principle: injection blocks are history messages, not system prompts
+
+- `inject_detour` / `inject_skill_catalog` / `inject_exec_mode` / `inject_agents` / `inject_lesson`
+  are rebuilt strictly in their persisted id order and never participate in system hoisting or merging.
+- `hoistSystemMessages` is retained only for legacy conversations created before 2026-12-01 where
+  the system message was stored after the first user message.
+
+### ✅ Verification
+
+- `mvn -q -DskipTests compile` passed.
+- Version scan leftovers are limited to third-party dependencies (chalk / compress-commons) and
+  historical CHANGELOG entries.
+
+### 🔢 Version sync
+
+- `pom.xml` (project version → 4.1.3, artifact `code-craft-4.1.3.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`
+- `electron/package.json` (`version` + the `code-craft-4.1.3.jar` path in `extraResources`)
+- `electron/package-lock.json` (head project version only; dependency versions untouched)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.3
+- README badges (zh/en) + 9 document headers (version and updated date)
+
+### ⬆️ Upgrade notes
+
+- No database changes; a normal overwrite installation is enough.
+- Restart the backend for the Java changes to take effect.
+- Legacy conversations keep the compatibility hoisting path and remain usable.
+
 ## [4.1.2] - 2026-11-30
 
 > **A reliability release for skill import / export**: fixes the duplicated `---` on lines 1–2 of an

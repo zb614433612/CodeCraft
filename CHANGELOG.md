@@ -5,6 +5,51 @@
 
 ---
 
+## [4.1.3] - 2026-12-01
+
+> **一次「注入块位置漂移」的前缀缓存修复**：把真实系统提示词的落库时机提前到注入块与用户消息之前，
+> 并禁止 compact 说明写入 `inject_*` 注入块 —— 保证「落库顺序 = 模型看到的顺序」。
+> 排查依据：同一会话纯问答轮次首请求缓存命中仅 25.39%，而长轮次为 99%+；
+> 根因是注入块/系统提示在消息序列前部发生位移，导致其后约 8.7 万 token 全部重新 prefill。
+
+### 🔧 修复：首次会话 system 落库晚于 user，导致每轮重排
+
+- 真因：`prepareConversationContext` 先落 user、再补存 system，DB 中 `id(system) > id(首条 user)`；
+- 重建时只能靠 `hoistSystemMessages` 把 system 提到最前，模型顺序与 DB 顺序天然不一致；
+- 改法：`handleChat` 在注入块和 user 落库之前检查 `hasRealSystemMessage`，首次会话先写 system；
+- 效果：新会话天然是 `SYSTEM → inject_* → USER`，hoist 对新会话为 no-op。
+
+### 🔧 修复：compact 说明可能写进 inject_* 注入块
+
+- 真因：`appendToFirstSystem` 只按 `role=system` 找第一条，头部若为注入块会被追加内容；
+- 改法：仅允许 `message_type` 为空或 `base_system` 的真实 system，跳过 `inject_*` 与旧 `[动态运行时注入]` 块。
+
+### 🧭 原则：注入块是历史消息，不是 system
+
+- `inject_detour` / `inject_skill_catalog` / `inject_exec_mode` / `inject_agents` / `inject_lesson`
+  一律按落库 id 原位重构，不参与任何 system 重排或合并；
+- `hoistSystemMessages` 仅保留给 2026-12-01 之前「先 user 后 system」的旧会话兼容。
+
+### ✅ 验证
+
+- `mvn -q -DskipTests compile` 通过；
+- 复查版本号残留仅剩第三方依赖（chalk / compress-commons）与历史 CHANGELOG。
+
+### 🔢 版本号同步
+
+- `pom.xml`（项目版本 → 4.1.3，产物 `code-craft-4.1.3.jar`）
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.3.jar` 路径）
+- `electron/package-lock.json`（仅头部项目版本，依赖版本未动）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.3
+- README 中英徽章 + 9 个文档头（版本号与更新日期）
+
+### ⬆️ 升级说明
+
+- 无数据库变更；直接覆盖安装即可；
+- 需重启后端使 Java 改动生效；
+- 旧会话仍按兼容逻辑重排真实 system，不影响继续对话。
+
 ## [4.1.2] - 2026-11-30
 
 > **一次技能导入导出的可靠性修复**：修掉了「导出的 SKILL.md 第 1、2 行出现两个 `---`」——
