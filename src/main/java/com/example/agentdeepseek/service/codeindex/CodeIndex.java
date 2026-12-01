@@ -27,8 +27,13 @@ import java.util.Map;
 @Data
 public class CodeIndex {
 
-    /** 索引格式版本：结构变了就 +1，旧缓存自动失效重建 */
-    public static final int VERSION = 1;
+    /**
+     * 索引格式版本：结构变了就 +1，旧缓存自动失效重建。
+     *
+     * <p>4.2.1 从 1 升到 2：解析器从 javac Tree API 换成了 Eclipse JDT，
+     * 符号的签名格式（参数类型渲染）有细微差异，旧缓存不该继续用。</p>
+     */
+    public static final int VERSION = 2;
 
     private int version = VERSION;
     private String root;

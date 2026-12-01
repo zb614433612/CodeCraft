@@ -5,6 +5,53 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.2.1] - 2026-12-01
+
+> **Hotfix**: the 4.2.0 installer fails to start (the splash screen reports
+> "backend process exited unexpectedly"). Root cause: the desktop build ships a jlink-trimmed JRE
+> that has no `jdk.compiler` module, while 4.2.0's parser used the javac Tree API that only that
+> module provides. The parser has been rewritten on top of Eclipse JDT's ASTParser and verified
+> inside a trimmed JRE identical to the one we ship.
+
+### 🐞 Fixed: 4.2.0 startup crash (`NoClassDefFoundError: com/sun/source/tree/Tree`)
+
+- **Symptom**: the installed app exits the backend with code 1; the stack shows
+  `Failed to introspect Class [JavaSourceIndexer]` → `NoClassDefFoundError: com/sun/source/tree/Tree`.
+  Running from source (full JDK) works fine — only the packaged build reproduces it.
+- **Root cause**: `com.sun.source.tree.*` lives in the **jdk.compiler** JDK module, but the desktop
+  packaging step runs `jlink` with a trimmed module set (`java.base` / `java.sql` / `java.desktop` /
+  `java.compiler` …) that **does not include jdk.compiler** (`java.compiler` is the compiler *API*;
+  `jdk.compiler` is the javac *implementation*). Loading the `@Component` class during Spring's
+  classpath scan therefore threw immediately.
+- **Why testing missed it**: `mvn compile` and the smoke tests all run on a full JDK where
+  `com.sun.source` always exists; the gap only appears in the trimmed runtime.
+- **Fix**: replaced the javac Tree API with **Eclipse JDT's ASTParser** (the ECJ frontend) — pure
+  Java, shipped as a plain jar, no JDK-internal dependency. `org.eclipse.jdt.core` was already
+  pulled in for one-click formatting, so this costs zero extra size and avoids adding ~10+ MB of
+  `jdk.compiler` to every installer.
+- **Also**: bumped `CodeIndex.VERSION` from 1 to 2 so old javac-produced index caches are rebuilt.
+- **Verification**: built a trimmed JRE with the **exact same jlink module list used by CI** and ran
+  the index smoke tests inside it (interface resolution / JDK types returning empty / method jump
+  targets exist) — all passed; `jdeps --jdk-internals` also confirms `org.eclipse.jdt.core` has
+  zero JDK-internal API usage.
+
+### 🔢 Version sync
+
+- `pom.xml` (4.2.1, artifact `code-craft-4.2.1.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json` (2 top-level entries)
+- `electron/package.json` (`version` + the JAR path in `extraResources`) + `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` -> 4.2.1
+- README badges (zh/en), 14 docs headers
+
+### ⬆️ Upgrade notes
+
+- **Upgrading from 4.2.0 requires this build**: the 4.2.0 installer cannot start.
+- **No API or database changes**; in-place upgrade is fine.
+- The symbol index is rebuilt on first start (~2–4s, look for "代码索引预热完成" in the log);
+  old caches are no longer compatible.
+
+---
+
 ## [4.2.0] - 2026-12-01
 
 > **The editor went from "displaying code" to "understanding code"**: a project-wide symbol index

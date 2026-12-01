@@ -5,6 +5,49 @@
 
 ---
 
+## [4.2.1] - 2026-12-01
+
+> **紧急修复**：4.2.0 安装版双击启动会直接失败（启动画面显示「后端服务启动失败：后端进程意外退出」）。
+> 根因是桌面端用 jlink 裁剪过 JRE，里面没有 `jdk.compiler` 模块，而 4.2.0 的代码解析器
+> 用了该模块才提供的 javac Tree API。现已改用 Eclipse JDT 的 ASTParser 重写，
+> 并在与打包完全一致的精简 JRE 里跑通了全部索引测试。
+
+### 🐞 修复：4.2.0 启动崩溃（`NoClassDefFoundError: com/sun/source/tree/Tree`）
+
+- **现象**：安装版启动时后端进程退出码 1，控制台堆栈为
+  `Failed to introspect Class [JavaSourceIndexer]` → `NoClassDefFoundError: com/sun/source/tree/Tree`。
+  源码运行时（完整 JDK）一切正常，只有打包成安装版才复现。
+- **真因**：`com.sun.source.tree.*` 属于 JDK 的 **jdk.compiler 模块**，
+  而桌面端打包用 `jlink` 裁剪 JRE 时只保留了运行 Spring Boot 必需的模块
+  （`java.base` / `java.sql` / `java.desktop` / `java.compiler` 等），**没有 jdk.compiler**
+  （`java.compiler` 是编译器接口，`jdk.compiler` 才是 javac 实现）。
+  于是 Spring 扫描 `@Component` 时，加载 `JavaSourceIndexer` 就触发了类缺失。
+- **为什么没在自测里发现**：`mvn compile` / 冒烟测试都跑在完整 JDK 上，`com.sun.source` 一直存在，
+  这个差异只有在裁剪后的运行环境里才暴露。
+- **做法**：把符号解析器从 javac Tree API 换成 **Eclipse JDT 的 ASTParser**（ECJ 前端）——
+  纯 Java 实现、打成普通 jar、不依赖任何 JDK 内部模块；而且 `org.eclipse.jdt.core`
+  本来就已经为「一键格式化」引入，等于零新增体积、也不用给每个安装包多加十几 MB 的 `jdk.compiler`。
+- **顺带**：`CodeIndex.VERSION` 从 1 升到 2，旧索引缓存（javac 产出）自动失效重建，避免残留差异。
+- **验证方式**：用与 CI 打包**完全相同的 jlink 模块列表**裁了一个精简 JRE，
+  在里面直接跑索引冒烟测试（接口定位 / JDK 类型返回空 / 方法跳转路径存在）——全部通过；
+  `jdeps --jdk-internals` 也确认 `org.eclipse.jdt.core` 零 JDK 内部 API 依赖。
+
+### 🔢 版本号同步
+
+- `pom.xml`（4.2.1，产物 `code-craft-4.2.1.jar`）
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json`（头部 2 处）
+- `electron/package.json`（`version` + `extraResources` 的 JAR 路径）+ `electron/package-lock.json`
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.2.1
+- README 中英徽章、14 个 docs 文档头
+
+### ⬆️ 升级说明
+
+- **从 4.2.0 升级请务必换用本版本**：4.2.0 的安装版无法启动。
+- **无接口 / 数据库变更**，可直接覆盖安装。
+- 首次启动会重建符号索引（约 2~4 秒，日志里可见「代码索引预热完成」），旧缓存不再兼容。
+
+---
+
 ## [4.2.0] - 2026-12-01
 
 > **编辑器从「能看代码」升级为「能读代码」**：新增项目级代码符号索引（javac 语法树解析 +
