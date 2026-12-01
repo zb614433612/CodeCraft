@@ -5,6 +5,82 @@
 
 ---
 
+## [4.1.6] - 2026-12-01
+
+> **一次「消息只进内存不落库」的前缀缓存系统性修复**：工具循环的 8 条旁路分支各自构造消息后
+> 只做 `messages.add(...)`，忘了配对落库；下一轮 `buildMessagesFromHistory` 从 DB 重建时这些消息
+> 消失，其后所有消息整体前移一位，从该位置起全部按未命中重新 prefill。
+> 实测会话 964 首枪：输入 185,610 token，命中 70,912 / 未命中 114,698（命中率 38.2%），
+> 而同轮 iteration 1~3 均为 99.9%。本次把 8 处全部补落库，并抽出统一入口让「只 add 不落库」
+> 从 API 层面写不出来。
+
+### 🔧 修复：8 处主对话消息只进内存不落库
+
+- **真因**：`messages.add(...)` 与 `messagePersister.save*(...)` 是两套独立调用，全靠各分支自觉配对。
+  工具循环有 8 条旁路分支，每加一条就多一个漏点，且只有跨轮才会暴露（同轮内命中率仍 99.9%）。
+- **8 处遗漏点**：
+  - 踩坑经验提示（`inject_lesson`）：`persistTurnInjection` 按 `(type, turnId)` 幂等，
+    同一轮第二次工具失败被判为「本轮已存在」而跳过落库，内存却照常 add；
+  - 空回复 / `finish_reason=length` 截断后的自动续写指令（user）；
+  - `concatWith` 兜底路径的用户中途补充需求（user）；
+  - 子 Agent 全部完成后的汇总指令（user）；
+  - 模型空回复的 assistant（只有 reasoning、无正文无工具）；
+  - 输出被 `max_tokens` 截断时的半截回复（assistant）；
+  - 用户拒绝工具的 tool 结果（assistant 已由工具调用完成时落库，缺的只是 tool 结果）；
+  - 用户选择「自定义消息」的 tool 结果（同上）。
+- **做法**：逐处补落库，并与内存 content 保持逐字节一致（tool 结果不带展示包装，
+  重建时 `stripToolResultWrapper` 原样还原）。
+
+### 🧱 重构：统一入口 `appendAndPersist`，把 add 与落库绑定为原子操作
+
+- **为什么**：漏点反复出现的结构性原因是「add 与 save 两套调用」。只要 API 允许单独 add，
+  新增分支就会继续漏。
+- **做法**：
+  - `appendAndPersist(messages, msg, persistAction)`：唯一允许追加新消息的入口，
+    `persistAction` 不可为 null，传 null 直接抛 `IllegalArgumentException`；
+    落库失败仍入内存（保证当轮可用），但记 ERROR，便于第一时间发现跨轮断裂；
+  - `appendExisting(messages, msg)`：显式豁免入口，仅用于「消息已在 DB」的场景
+    （历史重建拷贝、已由工具调用完成时落库的 assistant 副本、`latest_reminder` 字段合成、
+    首轮系统提示词置顶）。刻意单独命名，让每一处豁免都能被 `appendExisting` 关键词检索审计。
+- **效果**：`messages.add(` 从 24 处降至 6 处，且全部为统一入口内部实现 / 历史注释 /
+  发送前 requestBody 清洗 / 首轮系统提示词置顶。
+
+### 🔧 修复：图片处理警告只改内存不更新 DB
+
+- **真因**：用户上传图片触发 warning（资产失效 / 格式不支持 / 超限）时，
+  `FileVisionService.appendVisionWarnings` 把警告文本拼到最后一条 user 的 content 尾部 ——
+  这是「改写已落库消息」，只改内存不更新 DB，下一轮 `buildHistoryUserContent` 用 DB 原 content
+  重建，该条起前缀整段断裂。
+- **做法**：新增 `ConversationMessageMapper.updateUserContent`（限定 `role='USER'`）与
+  `MessagePersister.updateUserMessageContent`；在警告追加后由 `syncLastUserContentToDb`
+  同步回写，content 已数组化时跳过并告警。
+
+### ✅ 审查：DB 重建与内存构建的顺序一致性
+
+- 逐环节核对两条链路：DB 按 id ASC → 摘要插位 → 净化器 → 模式裁剪 → hoist → Provider 清洗；
+  内存按重建 → 拷贝 → 静态块拼接 → 图片块注入 → 各分支末尾追加。
+- 确认：`hoistSystemMessages` 只提真实 system（`inject_*` 保留 DB 原位）；`appendToFirstSystem`
+  只拼真实 system；图片块 `file_id` 取 DB 持久化值、base64 由文件内容确定，跨轮稳定；
+  `OutboundMessageNormalizer.reorder` 只重排字段不改列表顺序；14 处工具循环递归全部传同一
+  `messages` 引用。未再发现顺序型破坏点。
+
+### 🔢 版本号同步
+- `pom.xml`（项目版本 → 4.1.6，产物 `code-craft-4.1.6.jar`）
+- `frontend-v3/package.json`（`version`）
+- `frontend-v3/package-lock.json`（头部 2 处）
+- `electron/package.json`（`version` + `extraResources` 的 `code-craft-4.1.6.jar` 路径）
+- `electron/package-lock.json`（头部 2 处）
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.6
+- 9 个文档头、4 个打包命令示例、FAQ 版本示例同步
+
+### ⬆️ 升级说明
+- 无数据库结构变更、无配置变更，覆盖安装即可；
+- 需重启后端生效（修复的是上下文落库与重建链路）；
+- 历史会话无需迁移：已落库的消息不受影响，缺失的注入类消息只影响其所在轮次，
+  新一轮对话起前缀恢复连续。
+
+---
+
 ## [4.1.5] - 2026-12-01
 
 > **一次「带图消息跨轮重建丢块」的前缀缓存修复**：普通用户消息上传图片后，发送时 content 是

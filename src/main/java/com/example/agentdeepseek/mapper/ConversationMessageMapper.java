@@ -29,6 +29,21 @@ public interface ConversationMessageMapper {
     int insert(ConversationMessage message);
 
     /**
+     * 覆盖更新用户消息的 content（「内存改写后同步落库」专用）。
+     *
+     * <p><b>为什么需要</b>：部分路径会在用户消息<b>落库之后</b>，把提示文本追加到内存消息的
+     * content 上（如图片处理警告 {@code FileVisionService#appendVisionWarnings}）。
+     * 只改内存不更新 DB，下一轮 {@code buildMessagesFromHistory} 重建出的 content 会短一段，
+     * 前缀缓存从该条起整段失效。限定 {@code role='USER'} 防止误改其它角色。</p>
+     *
+     * @param id      消息ID（{@code saveUserMessage} 的返回值）
+     * @param content 更新后的完整 content
+     * @return 受影响行数（0 表示 id 不存在或非 USER 消息）
+     */
+    @Update("UPDATE conversation_message SET content = #{content} WHERE id = #{id} AND role = 'USER'")
+    int updateUserContent(@Param("id") Long id, @Param("content") String content);
+
+    /**
      * 根据会话ID查询消息列表（按 id 正序，保证同秒多条消息顺序稳定）
      * @param conversationId 会话ID
      * @return 消息列表

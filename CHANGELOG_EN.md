@@ -5,6 +5,90 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.1.6] - 2026-12-01
+
+> **A systematic prefix-cache fix for messages that were only added to memory but never persisted**:
+> eight side branches in the tool loop built their own message and called `messages.add(...)` without
+> the matching persistence call. On the next turn `buildMessagesFromHistory` rebuilt from DB without them,
+> shifting every following message up by one slot and re-prefilling the whole suffix as cache misses.
+> Measured on conversation 964, first shot: 185,610 input tokens, 70,912 hit / 114,698 miss (38.2%),
+> while iterations 1–3 of the same turn stayed at 99.9%. This release persists all eight, and introduces
+> a unified entry point that makes "add without persist" impossible at the API level.
+
+### 🔧 Fix: Eight main-conversation messages were only added to memory, never persisted
+
+- **Root cause**: `messages.add(...)` and `messagePersister.save*(...)` are two independent calls that each
+  branch had to remember to pair. The tool loop has eight side branches; every new branch added another
+  leak point, and it only surfaces across turns (in-turn hit rate still looked healthy at 99.9%).
+- **The eight leak points**:
+  - Lesson hint (`inject_lesson`): `persistTurnInjection` is idempotent on `(type, turnId)`, so a second
+    tool failure within the same turn was treated as "already present" and skipped persistence while memory
+    still received the message;
+  - Auto-continue instruction after an empty reply / `finish_reason=length` truncation (user);
+  - Mid-task supplement on the `concatWith` fallback path (user);
+  - Sub-agent summary instruction once all sub-agents finish (user);
+  - Assistant message for an empty reply (reasoning only, no content, no tools);
+  - Half-truncated assistant reply when `max_tokens` cuts the output;
+  - Tool result after the user rejects a tool call (the assistant with `tool_calls` was already persisted
+    when the tool call completed; only the tool result was missing);
+  - Tool result for the user-selected "custom message" path (same situation).
+- **Approach**: persist each one, keeping the stored content byte-identical to the in-memory content
+  (tool results are stored without the display wrapper and restored verbatim by `stripToolResultWrapper`).
+
+### 🧱 Refactor: Unified entry `appendAndPersist` binds add and persist atomically
+
+- **Why**: the structural reason leaks kept reappearing is the "two separate calls" design. As long as the
+  API allows a bare add, new branches will keep leaking.
+- **Approach**:
+  - `appendAndPersist(messages, msg, persistAction)`: the only allowed entry for appending a new message.
+    `persistAction` cannot be null — passing null throws `IllegalArgumentException`. A failed persist still
+    adds the message to memory (so the current turn keeps working) but logs an ERROR so cross-turn breakage
+    is visible immediately;
+  - `appendExisting(messages, msg)`: the explicit exemption entry, only for messages already in DB
+    (history rebuild copies, assistant copies already persisted when the tool call completed,
+    `latest_reminder` synthesized from a user-message field, the first-turn system prompt placed at the head).
+    It has a distinct name on purpose so every exemption can be found and reviewed by grepping `appendExisting`.
+- **Result**: `messages.add(` dropped from 24 call sites to 6 — all of them the unified entry internals,
+  historical comments, the pre-send request-body cleanup, or the first-turn system prompt placement.
+
+### 🔧 Fix: Image-processing warnings modified memory without updating DB
+
+- **Root cause**: when an uploaded image triggers a warning (asset expired, unsupported format, over limit),
+  `FileVisionService.appendVisionWarnings` appends the warning text to the last user message's content. That
+  is a rewrite of an already-persisted message; keeping it memory-only means the next turn's
+  `buildHistoryUserContent` rebuilds from the original DB content and the prefix breaks from that message on.
+- **Approach**: added `ConversationMessageMapper.updateUserContent` (scoped to `role='USER'`) and
+  `MessagePersister.updateUserMessageContent`; after the warnings are appended, `syncLastUserContentToDb`
+  writes the new content back. If the content has already been array-ified, it skips with a warning.
+
+### ✅ Review: Order consistency between DB rebuild and in-memory construction
+
+- Verified both chains step by step: DB uses id ASC → summary insertion → sanitizer → mode trimming →
+  hoist → provider cleanup; memory uses rebuild → copy → static block append → image block injection →
+  per-branch appends at the tail.
+- Confirmed: `hoistSystemMessages` only hoists the real system prompt (`inject_*` blocks stay at their DB
+  positions); `appendToFirstSystem` only appends to the real system prompt; image blocks use the persisted
+  `file_id` and content-derived base64, stable across turns; `OutboundMessageNormalizer.reorder` only
+  reorders fields, never the message list; all 14 tool-loop recursive calls pass the same `messages`
+  reference. No further order-related breakage found.
+
+### 🔢 Version sync
+- `pom.xml` (project version → 4.1.6, artifact `code-craft-4.1.6.jar`)
+- `frontend-v3/package.json` (`version`)
+- `frontend-v3/package-lock.json` (2 occurrences in the header)
+- `electron/package.json` (`version` + the `code-craft-4.1.6.jar` path in `extraResources`)
+- `electron/package-lock.json` (2 occurrences in the header)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.1.6
+- 9 document headers, 4 packaging command examples, and the FAQ version example updated
+
+### ⬆️ Upgrade notes
+- No database schema changes, no configuration changes; overwrite installation is enough;
+- Backend restart required (this fixes the context persistence and rebuild chain);
+- No migration needed for existing conversations: already-persisted messages are unaffected, and the missing
+  injection messages only affect their own turn — prefix continuity resumes from the next new turn.
+
+---
+
 ## [4.1.5] - 2026-12-01
 
 > **A prefix-cache fix for image-bearing user messages losing their multimodal blocks on cross-turn rebuild**:

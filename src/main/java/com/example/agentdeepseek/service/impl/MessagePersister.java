@@ -111,6 +111,24 @@ public class MessagePersister {
     }
 
     /**
+     * 覆盖更新用户消息的 content（「内存改写后同步落库」专用）。
+     *
+     * <p><b>为什么需要</b>：部分路径会在用户消息<b>落库之后</b>把提示文本追加到内存消息上
+     * （如 {@code FileVisionService#appendVisionWarnings} 的图片处理警告）。
+     * 只改内存不更新 DB，下一轮 {@code buildMessagesFromHistory} 重建时该条 content 会短一段，
+     * 前缀缓存从该条起整段失效 —— 必须「改了哪条，就把哪条同步回 DB」。</p>
+     *
+     * @param messageId 消息ID（{@link #saveUserMessage} 的返回值）
+     * @param content   更新后的完整 content
+     */
+    public void updateUserMessageContent(Long messageId, String content) {
+        if (messageId == null || content == null) {
+            return;
+        }
+        conversationMessageMapper.updateUserContent(messageId, content);
+    }
+
+    /**
      * 保存桌面截图自动注入的 user 消息（M5 历史显示修复）。
      * <p>与 {@link #saveUserMessage} 同构，但打上 {@link #TYPE_DESKTOP_INJECT} 标记：
      * 后台 API 消息还原保持不变（role=user），仅前端历史渲染跳过该气泡。</p>

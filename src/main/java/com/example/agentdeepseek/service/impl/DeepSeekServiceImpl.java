@@ -793,6 +793,95 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     /**
+     * 统一入口：把消息追加到内存列表，并<b>同步落库</b>（原子操作）。
+     *
+     * <p><b>为什么必须有这个入口</b>：DeepSeek 前缀缓存要求「本次请求是上次请求的真前缀」。
+     * 只要有一条消息只进内存不落库，下一轮 {@code buildMessagesFromHistory} 从 DB 重建时
+     * 该条就会消失，其后所有消息整体前移一位，从该位置起全部按未命中重新 prefill
+     * （实测单次 miss 11.4 万 token，费用约为同轮正常请求的 29 倍）。</p>
+     *
+     * <p>把「add」与「persist」绑定为一次调用，从 API 层面杜绝「只 add 不落库」的中间态。
+     * 确实不需要落库的场景（如 DB 重建拷贝、已由工具调用完成时落库的 assistant 副本）
+     * 必须显式调用 {@link #appendExisting}，让每一处豁免都能在代码里被检索到。</p>
+     *
+     * @param messages      当前请求的消息列表
+     * @param msg           待追加消息
+     * @param persistAction 落库动作（<b>不可为 null</b>）
+     */
+    private void appendAndPersist(List<Map<String, Object>> messages,
+                                  Map<String, Object> msg,
+                                  Runnable persistAction) {
+        if (msg == null) {
+            return;
+        }
+        if (persistAction == null) {
+            throw new IllegalArgumentException(
+                    "appendAndPersist 必须提供落库动作；已在 DB 中的消息请改用 appendExisting");
+        }
+        try {
+            persistAction.run();
+        } catch (Exception e) {
+            /*
+             * 落库失败仍入内存：当轮请求必须可用（尤其 tool 结果缺失会直接导致 API 400），
+             * 但跨轮必然断裂，因此按 ERROR 记录，便于第一时间发现并修复。
+             */
+            log.error("消息落库失败（当轮仍入内存，跨轮前缀可能断裂）: role={}, err={}",
+                    msg.get("role"), e.getMessage());
+        }
+        messages.add(msg);
+    }
+
+    /**
+     * 豁免入口：仅用于「该消息已经存在于 DB」的场景（历史重建拷贝、已落库的 assistant 内存副本）。
+     *
+     * <p>刻意不做成 {@code appendAndPersist} 的重载，而是单独命名：每一处豁免都能被
+     * {@code appendExisting} 关键词检索出来，评审时逐条确认理由。</p>
+     */
+    private void appendExisting(List<Map<String, Object>> messages, Map<String, Object> msg) {
+        if (msg != null) {
+            messages.add(msg);
+        }
+    }
+
+    /**
+     * 把「最后一条 user 消息」的 content 同步回 DB（内存改写类操作的配套落库）。
+     *
+     * <p><b>为什么需要</b>：某些操作发生在用户消息<b>落库之后</b>却改写了它的内容——
+     * 典型如 {@code FileVisionService#appendVisionWarnings} 把图片处理警告拼到 content 尾部。
+     * 不回溯更新 DB，下一轮 {@code buildMessagesFromHistory} 重建出的 content 会短一段，
+     * 前缀缓存从该条起整段失效。</p>
+     *
+     * <p>只处理 {@code String} 形态：一旦 content 已数组化（含图片块），纯文本回写会丢失块信息，
+     * 因此直接跳过并告警。正常调用顺序（先 warning、后注入块）不会走到该分支。</p>
+     *
+     * @param messageId 被改写消息的 DB 主键；{@code null} 时跳过
+     * @param messages  当前消息列表
+     */
+    private void syncLastUserContentToDb(Long messageId, List<Map<String, Object>> messages) {
+        if (messageId == null || messages == null || messages.isEmpty()) {
+            return;
+        }
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Map<String, Object> msg = messages.get(i);
+            if (!"user".equals(msg.get("role"))) {
+                continue;
+            }
+            Object content = msg.get("content");
+            if (!(content instanceof String text)) {
+                log.warn("同步 user content 跳过：content 已数组化（含图片块），messageId={}", messageId);
+                return;
+            }
+            try {
+                messagePersister.updateUserMessageContent(messageId, text);
+            } catch (Exception e) {
+                log.error("user content 同步落库失败，将导致跨轮前缀断裂: messageId={}, err={}",
+                        messageId, e.getMessage());
+            }
+            return;
+        }
+    }
+
+    /**
      * 会话上下文，包含会话ID和API请求
      */
     private record ConversationContext(Long conversationId, Map<String, Object> apiRequest, List<String> toolNames, Long storageConversationId, String agentType, Long userId) {}
@@ -1130,6 +1219,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 Map<String, Object> systemMessage = new HashMap<>();
                 systemMessage.put("role", "system");
                 systemMessage.put("content", systemPrompt);
+                // 豁免：真实系统提示词已在上一行落库；这里是首轮内存列表的头部插入，
+                // 用 add(0) 而非 appendAndPersist（它必须出现在最前，不走末尾追加语义）
                 historyMessages.add(0, systemMessage);
                 log.debug("已添加系统提示词到会话，内容长度: {}", systemPrompt.length());
             } else {
@@ -1267,6 +1358,13 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         fileVisionService.buildFileBlocks(imageAssetIds, userId, visionProviderCode);
                 if (!visionResult.warnings().isEmpty()) {
                     FileVisionService.appendVisionWarnings(historyMessages, visionResult.warnings());
+                    /*
+                     * ★ 必须同步落库（2026-12-01）：appendVisionWarnings 是「改写已落库的 user 消息」——
+                     *   把警告文本拼到最后一条 user 的 content 尾部。只改内存不更新 DB，
+                     *   下一轮 buildMessagesFromHistory 重建出的 content 会短一段，
+                     *   前缀缓存从该条起整段失效。
+                     */
+                    syncLastUserContentToDb(userMessageId, historyMessages);
                 }
                 if (!visionResult.blocks().isEmpty()) {
                     FileVisionService.injectBlocksIntoLastUserMessage(historyMessages, visionResult.blocks());
@@ -2274,7 +2372,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
         for (Map<String, Object> msg : historyMessages) {
             Map<String, Object> mutableMsg = new HashMap<>(msg);
-            messages.add(mutableMsg);
+            // 豁免：来自 DB 重建（contextBuilder.buildMessagesFromHistory），本身已在库中
+            appendExisting(messages, mutableMsg);
         }
 
         // 附件提示已随用户消息落库，重建时直接从数据库读取，不再重复拼接。
@@ -2373,7 +2472,16 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         summaryUserMsg.put("role", "user");
                         summaryUserMsg.put("content", "所有子Agent任务已执行完毕。请综合以下各子Agent的结果输出最终汇总报告：\n\n" + summaryInput
                                 + "\n\n请输出最终汇总报告，包括：总体完成情况、各子任务结果、所有文件变更清单、编译验证结果、使用说明或注意事项。");
-                        messages.add(summaryUserMsg);
+                        /*
+                         * 统一入口：add + 落库原子完成。
+                         * 子 Agent 汇总指令属于主对话上下文，只进内存会导致下一轮重建时该条消失，
+                         * 其后消息整体前移一位、前缀全断。
+                         */
+                        String summaryContent = (String) summaryUserMsg.get("content");
+                        String summaryTurnId = (String) initialApiRequest.get("_turnId");
+                        appendAndPersist(messages, summaryUserMsg,
+                                () -> messagePersister.saveUserMessage(
+                                        storageConversationId, summaryContent, summaryTurnId));
 
                         // 限制最多3次额外迭代用于汇总
                         int summaryMaxIterations = Math.min(3, MAX_TOOL_CALL_ITERATIONS);
@@ -2478,15 +2586,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     String supplementReminder = buildLatestReminderSafely(
                             (String) initialApiRequest.get("_userTimeZone"),
                             (String) initialApiRequest.get("_userLocale"));
-                    try {
-                        messagePersister.saveSupplementUserMessage(storageConversationId, supplementContent,
-                                (String) initialApiRequest.get("_turnId"), supplementReminder);
-                    } catch (Exception e) {
-                        // 落库失败不阻断主链路（补充需求本轮仍要生效），
-                        // 但下一轮会再产生一次前缀断裂，必须留痕便于排查。
-                        log.warn("补充需求落库失败（本轮仍注入，下一轮可能出现前缀断裂）: conversationId={}, err={}",
-                                conversationId, e.getMessage());
-                    }
                     // 仅 DeepSeek 适配器下发 latest_reminder；其他 Provider 连历史里都不应出现该 role。
                     LLMClient supplementClient = (LLMClient) initialApiRequest.get("_llmClient");
                     if (supplementReminder != null && supplementClient != null
@@ -2494,9 +2593,23 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         Map<String, Object> reminderMsg = new HashMap<>();
                         reminderMsg.put("role", LLMClient.LATEST_REMINDER_ROLE);
                         reminderMsg.put("content", supplementReminder);
-                        messages.add(reminderMsg);
+                        /*
+                         * 豁免：latest_reminder 不是独立落库的消息——它随 supplement user 消息的
+                         * latest_reminder 字段一并入库；重建时由 ContextBuilder 在该 user 之前合成，
+                         * 位置与内容都能逐字节还原，因此无需单独持久化。
+                         */
+                        appendExisting(messages, reminderMsg);
                     }
-                    messages.add(supplementMsg);
+                    /*
+                     * 统一入口：add + 落库原子完成（落库用 storageConversationId，turnId 关联回滚快照）。
+                     * 落库失败不阻断主链路（补充需求本轮仍要生效），appendAndPersist 内部会记 ERROR。
+                     */
+                    String supplementTurnId = (String) initialApiRequest.get("_turnId");
+                    String supplementContentFinal = supplementContent;
+                    String supplementReminderFinal = supplementReminder;
+                    appendAndPersist(messages, supplementMsg,
+                            () -> messagePersister.saveSupplementUserMessage(
+                                    storageConversationId, supplementContentFinal, supplementTurnId, supplementReminderFinal));
                     log.info("补充需求已注入到ToolLoop并已落库: conversationId={}, supplement={}", conversationId,
                             sup.length() > 80 ? sup.substring(0, 80) + "..." : sup);
                 }
@@ -2648,7 +2761,18 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     : "【系统自动续写】上一次输出因长度上限被截断，请从中断处**继续**完成任务，"
                                     + "不要重复已输出的内容，也不要重新开始。"
                                     + "如果还需要调用工具，请直接发起工具调用。");
-                            messages.add(continueMsg);
+                            /*
+                             * 统一入口：add + 落库原子完成。
+                             * 只进内存不落库 → 下一轮 buildMessagesFromHistory 重建时该条消失，
+                             * 其后所有消息整体前移一位，从该位置起全部按未命中重新 prefill。
+                             * 打 supplement_inject 标记：后端重建照常按 role=user 还原，
+                             * 前端历史渲染跳过该条（不把系统续写指令显示成用户发言）。
+                             */
+                            String continueContent = (String) continueMsg.get("content");
+                            String continueTurnId = (String) apiRequest.get("_turnId");
+                            appendAndPersist(messages, continueMsg,
+                                    () -> messagePersister.saveSupplementUserMessage(
+                                            storageConversationId, continueContent, continueTurnId));
                             log.warn("检测到 {}，追加续写请求并重新进入工具循环: " +
                                             "conversationId={}, iteration={}, provider={}",
                                     emptyCase ? "_finishReason=empty（空回复）" : "finish_reason=length（输出被截断）",
@@ -2695,7 +2819,16 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                 supMsg.put("role", "user");
                                 supMsg.put("content", "【用户中途补充需求】\n" + sup
                                         + "\n\n请注意：以上是用户对当前任务的补充需求，请在现有进度的基础上增量调整，不要重新开始。");
-                                messages.add(supMsg);
+                                /*
+                                 * 统一入口：add + 落库原子完成。
+                                 * 同文件上方 supplement 主路径已落库，这里是 concatWith 兜底路径，
+                                 * 此前漏了落库：只进内存 → 下一轮重建消失 → 其后消息整体前移一位。
+                                 */
+                                String supContent = (String) supMsg.get("content");
+                                String supTurnId = (String) apiRequest.get("_turnId");
+                                appendAndPersist(messages, supMsg,
+                                        () -> messagePersister.saveSupplementUserMessage(
+                                                storageConversationId, supContent, supTurnId));
                                 log.info("补充需求已注入到ToolLoop(concatWith兜底): conversationId={}, supplement={}", conversationId,
                                         sup.length() > 80 ? sup.substring(0, 80) + "..." : sup);
                             }
@@ -2822,10 +2955,21 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     if (conversationId != null
                             && hintContent instanceof String hintText
                             && !hintText.isEmpty()) {
-                        // 工具失败经验提示同步落库，并直接追加到当前消息列表末尾；
-                        // 落库位置与内存位置一致，后续迭代不再重排。
-                        persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_LESSON, hintText, turnId);
-                        messages.add(hintMsg);
+                        /*
+                         * 统一入口：add + 落库原子完成。
+                         *
+                         * ⚠️ 绝不走 persistTurnInjection：它的幂等键是 (messageType, turnId)，
+                         *    同一轮内第二次工具失败（内容不同、类型相同）会被判为「本轮已存在」
+                         *    而跳过落库，但内存仍然 add —— 造成「内存有、DB 无」的中间态。
+                         *    下一轮 buildMessagesFromHistory 重建时该条消失，其后所有消息整体前移一位，
+                         *    从该位置起全部按未命中重新 prefill（实测 miss 114698 token）。
+                         *
+                         *    本方法入口已按 (会话, 经验, 类型) 去重（markLessonHintInjected），
+                         *    能走到这里的一定是新提示，直接落库即可。
+                         */
+                        appendAndPersist(messages, hintMsg,
+                                () -> messagePersister.saveSystemInjection(
+                                        conversationId, MessagePersister.TYPE_INJECT_LESSON, hintText, turnId));
                     }
                     injectedAny = true;
                     log.info("踩坑经验被动注入: conversationId={}, tool={}, lessonId={}, type={}, errorCode={}",
@@ -4529,7 +4673,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                                 //   使下一次请求的 prompt 不再是本次请求的前缀 → 跨轮全量重新 prefill。
                                                                 ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
                                                                         ReasoningPassback.modeOf(apiRequest));
-                                                                messages.add(tcMsg);
+                                                                appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
                                                                 // 为每个工具调用添加 tool 结果消息（内容均为用户自定义指示）
                                                                 if (completeToolCalls.isArray()) {
@@ -4539,9 +4683,17 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                                         toolMsg.put("content", customMsg);
                                                                         toolMsg.put("tool_call_id",
                                                                                 completeToolCalls.get(i).path("id").asText("call_custom_" + i));
-                                                                        messages.add(toolMsg);
-                                                                    }
-                                                                }
+                                                                         /*
+                                                                          * 统一入口：add + 落库原子完成。
+                                                                          * assistant(tool_calls) 已在工具调用完成时落库（saveAssistantReasoning），
+                                                                          * 这里补 tool 结果；否则下一轮重建时该 tool_call 无对应结果，
+                                                                          * 会被 ToolCallSequenceSanitizer 剔除，assistant 形态改变、前缀断裂。
+                                                                          * 落库内容与内存 content 逐字节一致（不带展示包装，重建时 strip 原样返回）。
+                                                                          */
+                                                                         appendAndPersist(messages, toolMsg,
+                                                                                 () -> messagePersister.saveToolMessage(storageConversationId, customMsg));
+                                                                     }
+                                                                 }
 
                                                                 String customEvent = createReasoningSSEEvent(
                                                                         "用户消息: " + userAnswer);
@@ -4603,7 +4755,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                             // 【缓存一致性】与下一轮历史重建取同一值（见 ReasoningPassback 长注释）
                                                             ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
                                                                     ReasoningPassback.modeOf(apiRequest));
-                                                            messages.add(tcMsg);
+                                                            appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
                                                             // 构建工具结果消息并保存（M5：统一封装，含截图等工具的 user 消息注入）
                                                             appendToolResultMessages(messages, completeToolCalls, innerResults,
@@ -4710,7 +4862,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                         //   （长上下文时表现为首 token 等十几到几十秒）。详见 ReasoningPassback。
                                         ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
                                                 ReasoningPassback.modeOf(apiRequest));
-                                        messages.add(toolCallMessage);
+                                        appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
                                         // 创建工具结果事件流
                                         List<String> toolResultEvents = new ArrayList<>();
@@ -4901,7 +5053,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                 emptyAssistant.put("role", "assistant");
                                 ReasoningPassback.putHistory(emptyAssistant, reasoning,
                                         ReasoningPassback.modeOf(apiRequest));
-                                messages.add(emptyAssistant);
+                                /*
+                                 * 统一入口：add + 落库原子完成。
+                                 * 空回合 assistant 是下一轮工具循环历史的一部分；只进内存不落库，
+                                 * 下一轮 buildMessagesFromHistory 重建时该条消失，
+                                 * 其后所有消息整体前移一位，从该位置起全部重新 prefill。
+                                 */
+                                appendAndPersist(messages, emptyAssistant,
+                                        () -> messagePersister.saveAssistantReasoning(storageConversationId, reasoning, null));
                                 return;
                             }
                             log.error("连续 {} 次空回复，放弃续写以免死循环：provider={}, iteration={}，"
@@ -4923,13 +5082,20 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             }
                             ReasoningPassback.putHistory(partialAssistant, reasoning,
                                     ReasoningPassback.modeOf(apiRequest));
-                            messages.add(partialAssistant);
+                            /*
+                             * 统一入口：add + 落库原子完成。
+                             * 截断续写的半截 assistant 会作为下一轮历史的一部分参与重建；
+                             * 只进内存 → 下一轮该条消失 → 其后所有消息整体前移一位、前缀全断。
+                             */
+                            String partialContent = content != null && !content.isEmpty() ? content : null;
+                            appendAndPersist(messages, partialAssistant,
+                                    () -> messagePersister.saveConversationMessage(storageConversationId,
+                                            MessageRole.ASSISTANT, partialContent, reasoning, null));
                             log.info("截断内容已作为中间 assistant 消息入上下文: content长度={}, provider={}",
                                     content != null ? content.length() : 0, resolveProviderCode(apiRequest));
                             return;
                         }
 
-                        saveAssistantMessage(storageConversationId, content, reasoning);
                         log.debug("流式调用完成，保存助手消息，content长度: {}, reasoning长度: {}",
                                 content != null ? content.length() : 0, reasoning != null ? reasoning.length() : 0);
                         // 将助手消息添加到消息列表，以便后续迭代使用（虽然此时应该没有后续迭代）
@@ -4945,7 +5111,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         //   全局配置默认值 —— 否则同一消息会出现第三种取值形态，跨轮前缀再次断裂。
                         ReasoningPassback.putHistory(assistantMessage, reasoning,
                                 ReasoningPassback.modeOf(apiRequest));
-                        messages.add(assistantMessage);
+                        // 统一入口：add + 落库原子完成（落库与内存使用同一份 content/reasoning）
+                        String finalContent = content;
+                        String finalReasoning = reasoning;
+                        appendAndPersist(messages, assistantMessage,
+                                () -> saveAssistantMessage(storageConversationId, finalContent, finalReasoning));
 
                         // 📝 成长体系 C3：弯路通道（最终回复已追加到 messages 后触发——
                         //    先解析【方案取舍】块直接入库短路，再信号扫描异步判定提炼）
@@ -5389,7 +5559,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             // 【缓存一致性】取值与下一轮历史重建保持一致（见 ReasoningPassback 长注释）
                             ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
                                     ReasoningPassback.modeOf(apiRequest));
-                            messages.add(toolCallMessage);
+                            appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
                             // 将包含回答的工具结果添加到消息列表并保存（M5：统一封装，含截图等工具的 user 消息注入）
                             appendToolResultMessages(messages, completeToolCalls, modifiedResults,
@@ -5422,14 +5592,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         List<ObjectNode> toolMessages = toolExecutor.buildToolMessages(results);
         Set<String> answeredIds = new HashSet<>();
         for (ObjectNode toolMessage : toolMessages) {
-            messages.add(objectMapper.convertValue(toolMessage, Map.class));
             String toolContent = toolMessage.path("content").asText("");
             String toolName = toolMessage.path("tool_name").asText("");
             String tcId = toolMessage.path("tool_call_id").asText("");
             if (tcId != null && !tcId.isEmpty()) {
                 answeredIds.add(tcId);
             }
-            saveToolMessage(storageConversationId, formatToolResult(toolContent, toolName));
+            Map<String, Object> toolMsgMap = objectMapper.convertValue(toolMessage, Map.class);
+            appendAndPersist(messages, toolMsgMap,
+                    () -> saveToolMessage(storageConversationId, formatToolResult(toolContent, toolName)));
         }
 
         // 1.1 ★ 结构性保证：为「本批次声明了、但没有拿到结果」的 tool_call 补一条占位 tool 消息。
@@ -5449,9 +5620,9 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 fallback.put("role", "tool");
                 fallback.put("tool_call_id", tcId);
                 fallback.put("content", placeholder);
-                messages.add(fallback);
                 answeredIds.add(tcId);
-                saveToolMessage(storageConversationId, formatToolResult(placeholder, toolName));
+                appendAndPersist(messages, fallback,
+                        () -> saveToolMessage(storageConversationId, formatToolResult(placeholder, toolName)));
                 log.warn("工具结果缺失，已补占位以保持 tool_call 配对: conversationId={}, tool={}, toolCallId={}",
                         storageConversationId, toolName, tcId);
             }
@@ -5524,11 +5695,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             Map<String, Object> injectMsg = new HashMap<>();
             injectMsg.put("role", "user");
             injectMsg.put("content", parts);
-            messages.add(injectMsg);
-
-            // 存库（纯文本；打 desktop_inject 标记——前端历史渲染跳过该气泡，不打断 AI 消息聚合）
-            // + 建立 file_reference（供历史回显：截图资产由前端归并到宿主 AI 消息显示）
-            Long injectMessageId = messagePersister.saveInjectedUserMessage(storageConversationId, noticeText);
+            /*
+             * 统一入口：add + 落库原子完成。
+             * 落库需要回填 messageId（供 file_reference 关联），因此用 AtomicReference 捕获。
+             */
+            java.util.concurrent.atomic.AtomicReference<Long> injectIdRef = new java.util.concurrent.atomic.AtomicReference<>();
+            appendAndPersist(messages, injectMsg,
+                    () -> injectIdRef.set(messagePersister.saveInjectedUserMessage(storageConversationId, noticeText)));
+            Long injectMessageId = injectIdRef.get();
             if (injectMessageId != null) {
                 fileAssetService.linkToMessage(assetIds, injectUserId, storageConversationId, injectMessageId);
             }
@@ -5614,7 +5788,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         rejectTcMsg.put("tool_calls", completeToolCalls);
         // 【缓存一致性】拒绝后续跑仍属工具循环，取值规则与历史重建一致（见 ReasoningPassback）
         ReasoningPassback.putCurrentTurn(rejectTcMsg, reasoning, ReasoningPassback.modeOf(apiRequest));
-        messages.add(rejectTcMsg);
+        appendExisting(messages, rejectTcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
         // 为每个工具调用添加 tool 结果消息（内容均为拒绝提示）
         if (completeToolCalls != null && completeToolCalls.isArray()) {
@@ -5624,7 +5798,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 toolMsg.put("content", rejectMsg);
                 toolMsg.put("tool_call_id",
                         completeToolCalls.get(i).path("id").asText("call_rejected_" + i));
-                messages.add(toolMsg);
+                /*
+                 * 统一入口：add + 落库原子完成。
+                 * assistant(tool_calls) 已在工具调用完成时落库（saveAssistantReasoning），
+                 * 这里补每个 tool 结果；否则下一轮重建时该 tool_call 无对应结果，
+                 * 会被 ToolCallSequenceSanitizer 剔除，assistant 消息形态随之改变、前缀断裂。
+                 * 落库内容与内存 content 逐字节一致（不带展示包装，重建时 strip 原样返回）。
+                 */
+                appendAndPersist(messages, toolMsg,
+                        () -> messagePersister.saveToolMessage(storageConversationId, rejectMsg));
             }
         }
 
