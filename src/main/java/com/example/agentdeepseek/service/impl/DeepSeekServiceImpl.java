@@ -2476,11 +2476,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                          * 统一入口：add + 落库原子完成。
                          * 子 Agent 汇总指令属于主对话上下文，只进内存会导致下一轮重建时该条消失，
                          * 其后消息整体前移一位、前缀全断。
+                         *
+                         * ⚠️ 必须用 saveInjectedUserInstruction（inject_summary），不能用 saveUserMessage：
+                         *    这条内容是系统拼装的「所有子Agent任务已执行完毕…请输出最终汇总报告」，
+                         *    不是用户真实发言。按普通 user 落库会被前端渲染成一条假用户气泡。
                          */
                         String summaryContent = (String) summaryUserMsg.get("content");
                         String summaryTurnId = (String) initialApiRequest.get("_turnId");
                         appendAndPersist(messages, summaryUserMsg,
-                                () -> messagePersister.saveUserMessage(
+                                () -> messagePersister.saveInjectedUserInstruction(
                                         storageConversationId, summaryContent, summaryTurnId));
 
                         // 限制最多3次额外迭代用于汇总

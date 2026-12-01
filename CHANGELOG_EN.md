@@ -61,6 +61,16 @@ This document records all important version changes of the CodeCraft project.
   `MessagePersister.updateUserMessageContent`; after the warnings are appended, `syncLastUserContentToDb`
   writes the new content back. If the content has already been array-ified, it skips with a warning.
 
+### 🔧 Fix: Sub-agent summary instruction rendered as a fake user bubble
+
+- **Root cause**: the summary instruction was persisted via `saveUserMessage`, leaving `message_type=null`,
+  so the frontend's `processMessageGroups` rendered it as a normal user message. Users saw a message they
+  never sent: "All sub-agent tasks have completed… please output the final summary report".
+- **Approach**: added `MessagePersister.TYPE_INJECT_SUMMARY = "inject_summary"` and
+  `saveInjectedUserInstruction`; the sub-agent summary branch now uses it. Backend rebuild still restores it
+  as `role=user`, so prefix continuity is unaffected; the frontend's existing `startsWith('inject_')` branch
+  skips it automatically — no frontend change needed.
+
 ### ✅ Review: Order consistency between DB rebuild and in-memory construction
 
 - Verified both chains step by step: DB uses id ASC → summary insertion → sanitizer → mode trimming →

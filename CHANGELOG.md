@@ -55,6 +55,15 @@
   `MessagePersister.updateUserMessageContent`；在警告追加后由 `syncLastUserContentToDb`
   同步回写，content 已数组化时跳过并告警。
 
+### 🔧 修复：子 Agent 汇总指令被显示成假用户气泡
+
+- **真因**：汇总指令用 `saveUserMessage` 落库，`message_type=null`，前端 `processMessageGroups`
+  按普通用户消息渲染成气泡，用户会看到一条自己从未发过的
+  「所有子Agent任务已执行完毕…请输出最终汇总报告」。
+- **做法**：新增 `MessagePersister.TYPE_INJECT_SUMMARY = "inject_summary"` 与
+  `saveInjectedUserInstruction`；子 Agent 汇总分支改用它。后端重建仍按 `role=user` 还原，
+  前缀连续性不受影响；前端 `startsWith('inject_')` 的既有分支会自动跳过，无需改前端。
+
 ### ✅ 审查：DB 重建与内存构建的顺序一致性
 
 - 逐环节核对两条链路：DB 按 id ASC → 摘要插位 → 净化器 → 模式裁剪 → hoist → Provider 清洗；

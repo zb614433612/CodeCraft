@@ -37,6 +37,17 @@ public class MessagePersister {
     public static final String TYPE_SUPPLEMENT_INJECT = "supplement_inject";
 
     /**
+     * 消息类型：子 Agent 全部完成后的汇总指令（role=USER，系统拼装）。
+     *
+     * <p><b>为什么需要独立类型</b>：这条消息的内容是「所有子Agent任务已执行完毕，请综合以下结果输出最终汇总报告」，
+     * 不是用户真实发言。若按普通 user 落库（message_type=null），前端历史渲染会把它显示成一条用户气泡，
+     * 用户会以为自己在会话里说过这句话。
+     * 打上 {@code inject_} 前缀后，前端 {@code processMessageGroups} 的「inject_ 一律跳过」分支
+     * 会自然处理它，无需前端为它单独加判断。</p>
+     */
+    public static final String TYPE_INJECT_SUMMARY = "inject_summary";
+
+    /**
      * 消息类型：真实系统提示词（项目固定文本 + 智能体定义的系统提示词 + 角色设定）。
      * <p>首次会话写入数据库，永不压缩。用于与「以 system 角色注入的上下文」区分。</p>
      */
@@ -170,6 +181,26 @@ public class MessagePersister {
         msg.setTurnId(turnId);
         msg.setMessageType(TYPE_SUPPLEMENT_INJECT);
         msg.setLatestReminder(latestReminder);
+        conversationMessageMapper.insert(msg);
+        return msg.getId();
+    }
+
+    /**
+     * 保存「系统拼装的 user 指令」（子 Agent 全部完成后的汇总指令）。
+     *
+     * <p>与 {@link #saveUserMessage} 同构，但打上 {@link #TYPE_INJECT_SUMMARY} 标记：
+     * 后端重建上下文时照常按 {@code role=user} 还原（保证前缀连续），
+     * 前端历史渲染按 {@code inject_} 前缀跳过该条，不生成用户气泡。</p>
+     *
+     * @param conversationId 会话ID
+     * @param content        汇总指令正文（已含「所有子Agent任务已执行完毕」前缀与输出要求）
+     * @param turnId         前端生成的 turnId（用于匹配回滚快照，可为 null）
+     * @return 消息ID
+     */
+    public Long saveInjectedUserInstruction(Long conversationId, String content, String turnId) {
+        ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.USER, content, null, null);
+        msg.setTurnId(turnId);
+        msg.setMessageType(TYPE_INJECT_SUMMARY);
         conversationMessageMapper.insert(msg);
         return msg.getId();
     }
