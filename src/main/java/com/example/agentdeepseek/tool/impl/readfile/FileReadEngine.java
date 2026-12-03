@@ -32,11 +32,28 @@ public final class FileReadEngine {
     public static final String LINE_TRUNCATION_SUFFIX =
             "... (line truncated to " + MAX_LINE_LENGTH + " chars)";
 
-    /** 输出大小硬上限（字节） */
-    public static final long MAX_OUTPUT_BYTES = 100 * 1024; // 100KB
+    /**
+     * 输出大小硬上限（字节）。
+     *
+     * <p><b>必须小于 {@code tool.result-budget.tools.file_explorer}（默认 16000 字符）。</b>
+     * 原先设 100KB，但工具结果在进入上下文前还会被 {@code ToolResultBudget} 裁到 16KB ——
+     * 也就是每次读取有约 84% 的内容被丢掉，而截断标记又提示模型「分段读取」。
+     * 模型据此反复回读同一文件，形成「永远读不完」的正反馈（实测单个 7000 行文件
+     * 要读近 20 次，一次任务累计上百次 read 调用）。</p>
+     *
+     * <p>现在在工具层就截到 14KB：读到的内容 == 进入上下文的内容，不再有二次裁剪造成的
+     * 残缺感。若未来调整上下文预算，本值必须同步跟着改。</p>
+     */
+    public static final long MAX_OUTPUT_BYTES = 14 * 1024; // 14KB（< 16KB 上下文预算）
 
-    /** 未指定范围时默认读取行数 */
-    public static final int DEFAULT_LIMIT = 2000;
+    /**
+     * 未指定范围时默认读取行数。
+     *
+     * <p>与 {@link #MAX_OUTPUT_BYTES} 配合：<b>字节上限才是有效闸门</b>，行数上限只作防御
+     * （防止超短行文件把行数撑爆）。5000 行在 14KB 预算下几乎不会先触发，
+     * 因此小文件可以一次读全，不需要模型自己翻页。</p>
+     */
+    public static final int DEFAULT_LIMIT = 5000;
 
     /** 默认分页大小 */
     public static final int DEFAULT_PAGE_SIZE = 50;

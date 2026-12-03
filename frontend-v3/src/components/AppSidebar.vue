@@ -29,8 +29,26 @@
       v-if="inChat"
       :agents="agents"
       :current-id="currentAgentId"
+      :activity="agentActivity"
       @switch="$emit('switch-agent', $event)"
     />
+
+    <!--
+      智能体协作入口（agent_invoke 全局维度）：只在展开态出现。
+      折叠态（64px）放不下文字，且 ChatAgentPicker 的头像状态点已经表达了「谁在协作」，
+      这里再塞一个图标入口只会挤占导航空间。
+    -->
+    <button
+      v-if="!collapsed && inChat && activitySummary && activitySummary.total > 0"
+      type="button"
+      class="cc-activity-entry"
+      :title="`${activitySummary.total} 个智能体正在协作（${activitySummary.delegated} 个被委托执行，${activitySummary.waiting} 个在等待结果）`"
+      @click="$emit('open-activity')"
+    >
+      <span class="cc-sa__pulse" />
+      {{ activitySummary.total }} 个智能体正在协作
+      <span class="cc-activity-entry__more">查看</span>
+    </button>
 
     <!-- 新建会话
          必须用 <button>：全局重置只给 button 加了 cursor:pointer，div 悬停没有手指光标，
@@ -204,6 +222,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { isImageAvatar } from '../utils/avatar'
 import ChatAgentPicker, { type AgentPickerItem } from './ChatAgentPicker.vue'
+import type { AgentActivitySummary } from '../utils/agent-activity'
 import { PRIMARY_NAV, type ConversationGroup, type MenuItem } from '../menu.config'
 
 const props = withDefaults(
@@ -231,6 +250,15 @@ const props = withDefaults(
     agents?: AgentPickerItem[]
     /** 当前选中的智能体 id */
     currentAgentId?: number | string
+    /**
+     * 智能体协作摘要（agent_invoke 全局维度）。
+     *
+     * <p>只做「有没有人在协作」的入口提示，明细在 AgentActivityPanel 里看。
+     * total 为 0 / 不传时不渲染这一行，避免空状态下多一个死入口。</p>
+     */
+    activitySummary?: { total: number; delegated: number; waiting: number }
+    /** 智能体活动摘要（key = String(agentId)），透传给 ChatAgentPicker 做状态点与徽章 */
+    agentActivity?: Record<string, AgentActivitySummary>
     /**
      * 侧栏是否已折叠。
      *
@@ -264,6 +292,8 @@ const emit = defineEmits<{
   (e: 'toggle-theme'): void
   /** 切换智能体（聊天页侧栏顶部） */
   (e: 'switch-agent', id: number | string): void
+  /** 打开智能体协作面板（agent_invoke 全局委托明细） */
+  (e: 'open-activity'): void
   /** 账号菜单：打开个人信息页 */
   (e: 'open-profile'): void
   /** 账号菜单：退出登录（确认框与后端注销由父级负责） */

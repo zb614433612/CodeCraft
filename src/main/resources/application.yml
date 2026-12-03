@@ -143,6 +143,9 @@ tool:
     include-guide: true      # 是否附带「如何取回被省略部分」的指引（关掉会明显增加重复调用）
     tools:
       # 信息密度高、模型必须看全 → 给宽
+      # ⚠️ file_explorer 必须 ≥ FileReadEngine.MAX_OUTPUT_BYTES（当前 14KB）：
+      #    工具层先截到 14KB；若这里设得更小 → 二次截断（"读到的 ≠ 进上下文的"，
+      #    模型会以为没读完而反复回读）；设得更大 → 工具层早已截断，本配置不生效。
       file_explorer: 16000   # 读文件/搜索：截太狠会导致重复读同一文件，反而更贵
       web_fetch: 16000       # 网页正文
       browser: 16000         # 页面快照

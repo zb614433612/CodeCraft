@@ -173,9 +173,20 @@ public class ToolResultBudget {
     private static String buildGuide(String toolName) {
         String name = toolName == null ? "" : toolName.toLowerCase();
         return switch (name) {
+            /*
+              file_explorer 的指引（治本改造）。
+
+              原文案是「如确需被省略的部分，用 … start_line=N, end_line=M 分段读取」——
+              这句话等于给模型下了一道「继续读」的指令：它会据此把同一个大文件
+              一段段读到底（单文件十几次调用），而不是拿够信息就开始改。
+
+              新文案把默认动作改成「定位到就动手」，并给续读一个明确上限（300 行），
+              让「继续读」从默认路径降级为例外路径。
+             */
             case "file_explorer" ->
-                    "续读指引：如确需被省略的部分，用 file_explorer(action=\"read\", path=\"<同一文件>\", "
-                            + "start_line=N, end_line=M) 分段读取；或先用 action=\"grep\" 精确定位行号再只读该段。";
+                    "处理建议：若已能定位到要修改的位置，请直接开始修改，不要重复读取同一文件；"
+                            + "确需补充时，先用 action=\"grep\" 定位行号，"
+                            + "再用 start_line/end_line 只读该小段（单次不超过 300 行）。";
             case "command" ->
                     "续读指引：如确需完整输出，用 command(action=\"logs\", service_id=<任务ID>, tail=0) 回看；"
                             + "重跑命令时建议加过滤减少噪声（如 `| findstr 关键字` / `| Select-String`）。";

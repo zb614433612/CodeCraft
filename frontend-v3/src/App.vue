@@ -46,6 +46,8 @@
     :is-admin="isAdmin"
     :agents="agentPickerItems"
     :current-agent-id="currentAgentId"
+    :agent-activity="agentActivityMap"
+    :activity-summary="activitySummary"
     @select-menu="onSelectMenu"
     @select-conv="onSelectConversation"
     @rename-conv="onConversationRename"
@@ -53,6 +55,7 @@
     @delete-conv="onConversationDelete"
     @new-chat="onNewChat"
     @switch-agent="onSwitchAgent"
+    @open-activity="onOpenActivity"
     @open-profile="onOpenProfile"
     @logout="onLogout"
   >
@@ -151,7 +154,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, isRef, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, isRef, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from './layouts/AppShell.vue'
 import ToastHost from './components/ToastHost.vue'
@@ -304,6 +307,10 @@ import { getUsageSummary, getUsageTurns } from './api/token-usage'
 import type { TokenUsageSummary, TokenUsageTurn } from './api/token-usage'
 /* ---- F05 子Agent面板：fork 记录读库 + 委托调用心跳 ---- */
 import { listSubAgents } from './api/sub-agent'
+/* ---- 智能体互调（agent_invoke）全局活动：与 fork 子Agent 是两套东西 ---- */
+import { fetchAgentActivity } from './api/agent-activity'
+import type { AgentActivityItem, AgentActivitySnapshot } from './api/agent-activity'
+import { summarizeAgentActivity, type AgentActivitySummary } from './utils/agent-activity'
 import {
   DELEGATE_STALE_MS,
   isDelegateStale,
@@ -600,6 +607,8 @@ const chatViewRef = ref<{
   setDraft?: (value: string) => void
   /** 回填优化结果并记录撤销快照（快照由 ChatView 持有，草稿再变即失效） */
   applyOptimizedDraft?: (before: string, result: string) => void
+  /** 打开「智能体协作」面板（侧栏协作入口用；ChatView 未挂载时可选链兜底） */
+  openActivityPanel?: () => void
 } | null>(null)
 const chatFileInput = ref<HTMLInputElement | null>(null)
 
@@ -1752,21 +1761,32 @@ async function onSwitchBackgroundTask(key: string) {
 }
 
 /**
- * 子Agent面板里点「前往会话」：切到被委托智能体的会话。
+ * 协作面板里点「前往会话」：切到被委托智能体的会话。
  *
- * <p>目标会话可能根本不在当前智能体的会话列表里（委托给另一个 Agent 时），
- * 所以先刷新列表再定位；仍然找不到就明确提示，而不是静默失败让用户以为是没反应。</p>
+ * <p><b>跨 Agent 归属</b>：目标会话可能属于另一个智能体（agent_invoke 的常态），
+ * 那种情况下侧栏列表里根本没有它，直接 onSelectConversation 会加载失败。</p>
+ *
+ * <p><b>⚠️ 优先用调用方传入的 agentId</b>：`conversationAgentMap` 只在
+ * `loadConversations()`（按 currentAgentId 过滤）时登记，而委托目标会话是后端新建的、
+ * 用户从未切到那个 Agent —— map 里没有它。只靠 map 判断会漏掉「切 Agent」这一步，
+ * 随后列表判空 → 误报「该会话暂时找不到」。所以面板把快照里的 agentId 一路带下来。</p>
  */
-async function onOpenSubagentSession(sessionId: number) {
+async function onOpenSubagentSession(sessionId: number, agentId?: number) {
   const key = String(sessionId)
   if (!key || key === activeConversationId.value) return
+  const ownerAgent = agentId ?? conversationAgentMap.value[key]
+  if (ownerAgent && ownerAgent !== currentAgentId.value) {
+    currentAgentId.value = ownerAgent
+    syncChatRuntime()
+    conversationList.value = []
+    // force=true：Agent 已切换，飞行中的旧请求拉的是「上一个 Agent」的列表，绝不能复用
+    await loadConversations(true)
+  }
   if (!conversationList.value.some(item => item.id === key)) {
     // force=true：会话可能刚由另一处创建/迁移，需穿透去重拿到最新列表再判断
     await loadConversations(true)
     if (!conversationList.value.some(item => item.id === key)) {
-      toast.warning('该会话不在当前智能体的会话列表里', {
-        description: '可在侧栏切换到发起委托的那个智能体后再查看'
-      })
+      toast.warning('该会话暂时找不到', { description: '可能已被删除，或所属智能体尚未加载' })
       return
     }
   }
@@ -3225,6 +3245,23 @@ function onNewChat() {
 }
 
 /**
+ * 切换 Agent 后自动选中该 Agent 最近活跃的会话。
+ *
+ * <p><b>为什么不在 loadConversations 里统一处理</b>：那里已有的自动选中条件是
+ * {@code !activeConversationId}，而切换 Agent 的调用方都会先 {@link onNewChat}()
+ * 把当前会话置成草稿 key（非空），条件永远不成立 —— 这正是「切完 Agent 右侧还是空白草稿」
+ * 的直接原因。</p>
+ *
+ * <p>列表由后端按 {@code updated_at DESC} 返回，所以 {@code [0]} 就是侧栏显示的第一个会话；
+ * 该 Agent 还没有任何会话时保持草稿，不强行选中。</p>
+ */
+async function selectFirstConversationIfAny() {
+  const first = conversationList.value[0]
+  if (!first || first.id === activeConversationId.value) return
+  await onSelectConversation(first.id)
+}
+
+/**
  * 消费 SSE 事件流并增量更新一条 assistant 消息。
  *
  * 事件语义（后端 DeepSeekServiceImpl）：
@@ -3681,6 +3718,8 @@ async function onSend(text: string) {
   setApproval(key, null)
   chatError.value = ''
   setStreaming(key, true)
+  // 新一轮开始：立刻拉一次全局活动快照，让「谁在协作」不必等下一个轮询周期
+  refreshAgentActivity()
 
   list.push({
     id: `a-${Date.now()}`,
@@ -4029,7 +4068,12 @@ function tryConsumePendingRefs() {
 
 // 引用消费时机：① 应用启动（可能带着引用直接落在聊天页）；② 每次切到聊天页。
 // 消费语义是取走即清空，重复触发不会重复加文件。
-onMounted(() => tryConsumePendingRefs())
+onMounted(() => {
+  tryConsumePendingRefs()
+  // 智能体互调活动：启动即拉一次，并跟随页面可见性暂停/恢复轮询
+  void loadAgentActivity()
+  document.addEventListener('visibilitychange', onAgentActivityVisibilityChange)
+})
 
 /*
   卸载时清掉所有长期定时器（2026-11-16 补齐）。
@@ -4046,11 +4090,16 @@ onBeforeUnmount(() => {
   stopBrowserPoll()
   // 压缩状态轮询（2s/会话）：HMR 会反复重建根组件，不清理会累积多个 interval 打后端
   for (const key of compactionPollTimers.keys()) stopCompactionPoll(key)
+  // 智能体活动轮询（3s/10s 自适应）：同上，且要解绑 visibilitychange
+  stopAgentActivityPoll()
+  document.removeEventListener('visibilitychange', onAgentActivityVisibilityChange)
 })
 watch(
   () => route.path,
   path => {
     if (path === '/chat') tryConsumePendingRefs()
+    // 路由变化时重试一次（连续失败 3 次会停轮询，这里给一个恢复点）
+    if (path === '/chat') refreshAgentActivity()
   }
 )
 
@@ -4798,6 +4847,138 @@ async function onAgentSelect(id: number | string) {
   activeKey.value = '/chat'
   // force=true：Agent 已切换 + 列表已清空，必须发一笔新请求（复用飞行中的旧请求会拿回上个 Agent 的列表）
   await loadConversations(true)
+  // 自动选中该 Agent 最近活跃的会话；没有任何会话时保持草稿
+  await selectFirstConversationIfAny()
+}
+
+/* ============================ 智能体互调活动（agent_invoke） ============================ */
+/*
+ * 与 fork 子Agent（agent 工具，读 sub_agent_log）严格分开：这里只消费
+ * GET /api/agent-activity 的全局快照，且只取 kind === 'DELEGATION' 的项。
+ *
+ * 为什么必须走全局接口：委托心跳（delegate_progress）只推给发起方会话，
+ * 前端 delegateMap 又按会话分片 —— 切走会话就看不见。全局快照是唯一能
+ * 「不管在哪个会话都能看到谁在协作」的数据源。
+ */
+const agentActivitySnapshot = ref<AgentActivitySnapshot | null>(null)
+let agentActivityTimer: number | undefined
+let agentActivityFailCount = 0
+const AGENT_ACTIVITY_ACTIVE_MS = 3000
+const AGENT_ACTIVITY_IDLE_MS = 10000
+
+/** 本机会话流式数（按 Agent 聚合），与现有 runningCount 口径一致 */
+const localRunningByAgent = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
+  for (const key of Object.keys(streamingMap.value)) {
+    if (!streamingMap.value[key]) continue
+    const agentId = conversationAgentMap.value[key] ?? currentAgentId.value
+    if (!agentId) continue
+    map[String(agentId)] = (map[String(agentId)] ?? 0) + 1
+  }
+  return map
+})
+
+/** 只取跨智能体委托（agent_invoke）；fork 子Agent 不在这里 */
+const globalActivities = computed<AgentActivityItem[]>(() =>
+  (agentActivitySnapshot.value?.activities ?? []).filter(item => item.kind === 'DELEGATION')
+)
+
+const agentActivityMap = computed<Record<string, AgentActivitySummary>>(() =>
+  summarizeAgentActivity(globalActivities.value, agentList.value, localRunningByAgent.value)
+)
+
+/** 侧栏一行摘要：正在协作的智能体数（delegated / waiting / running 三种活跃态） */
+const activitySummary = computed(() => {
+  const list = Object.values(agentActivityMap.value)
+  return {
+    total: list.filter(s => s.state === 'delegated' || s.state === 'waiting' || s.state === 'running').length,
+    delegated: list.filter(s => s.state === 'delegated').length,
+    waiting: list.filter(s => s.state === 'waiting').length
+  }
+})
+
+function stopAgentActivityPoll() {
+  if (agentActivityTimer !== undefined) {
+    window.clearTimeout(agentActivityTimer)
+    agentActivityTimer = undefined
+  }
+}
+
+/** 排下一次轮询：有活跃项 3s，否则 10s；页面隐藏 / 未登录时不排 */
+function scheduleAgentActivityPoll() {
+  stopAgentActivityPoll()
+  if (document.hidden || !currentUserId.value) return
+  const hasActive = globalActivities.value.some(
+    item => item.status === 'RUNNING' || item.status === 'PENDING' || item.status === 'STALE'
+  )
+  agentActivityTimer = window.setTimeout(() => {
+    void loadAgentActivity()
+  }, hasActive ? AGENT_ACTIVITY_ACTIVE_MS : AGENT_ACTIVITY_IDLE_MS)
+}
+
+/**
+ * 拉一次全局活动快照。
+ *
+ * <p>失败静默（保留上次数据，不弹 toast 打断对话）；连续失败 3 次停止轮询，
+ * 等下次路由变化 / 发送消息 / 切换 Agent 时由 {@link refreshAgentActivity} 重新拉起。</p>
+ *
+ * <p><b>⚠️ 必须自带超时</b>：`request` 内建 15s 超时，但一旦某次请求挂死（网络半开、
+ * 后端线程卡住），轮询链就停在那里 —— 后续 schedule 永远不会执行，界面永久停在旧数据。
+ * 这里用 Promise.race 兜 8s，超时按失败计数，保证轮询链能继续走。</p>
+ */
+const AGENT_ACTIVITY_TIMEOUT_MS = 8000
+
+async function loadAgentActivity() {
+  if (!currentUserId.value) return
+  try {
+    const res = await Promise.race([
+      fetchAgentActivity(),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error('agent-activity timeout')), AGENT_ACTIVITY_TIMEOUT_MS)
+      )
+    ])
+    agentActivitySnapshot.value = res.data ?? null
+    agentActivityFailCount = 0
+  } catch {
+    agentActivityFailCount += 1
+    if (agentActivityFailCount >= 3) {
+      stopAgentActivityPoll()
+      return
+    }
+  }
+  scheduleAgentActivityPoll()
+}
+
+/** 手动刷新（发送消息、切换 Agent 后调用）：重置失败计数并立即拉一次 */
+function refreshAgentActivity() {
+  agentActivityFailCount = 0
+  void loadAgentActivity()
+}
+
+/**
+ * 页面可见性变化。
+ *
+ * <p>恢复可见时<b>立即</b>拉一次，而不是只排下一次调度：用户切回窗口的第一眼
+ * 就该看到最新状态，等 3~10 秒才更新会显得「界面卡住了」。</p>
+ */
+function onAgentActivityVisibilityChange() {
+  if (document.hidden) {
+    stopAgentActivityPoll()
+    return
+  }
+  agentActivityFailCount = 0
+  void loadAgentActivity()
+}
+
+/** 侧栏「N 个智能体正在协作」入口：切到聊天页并打开协作面板 */
+async function onOpenActivity() {
+  activeKey.value = '/chat'
+  /*
+    路由切换是异步的：紧接着调用时 ChatView 可能还没挂载（chatViewRef 为 null），
+    可选链会静默吞掉这次调用，用户点了没反应。等一帧再调。
+  */
+  await nextTick()
+  chatViewRef.value?.openActivityPanel?.()
 }
 
 /**
@@ -4806,6 +4987,9 @@ async function onAgentSelect(id: number | string) {
  * <p>runningCount 统计「该 Agent 名下正在后台跑流的会话数」：多智能体并行时，
  * 用户切到另一个 Agent 前需要知道原来那个是不是还在干活（切走不会中断）。
  * 草稿会话（还没有 id）归属当前 Agent。</p>
+ *
+ * <p>delegatedCount / waitingCount / state / actionText 来自 agent_invoke 全局快照，
+ * 与 runningCount 口径互不覆盖（方向不同，徽章分开显示）。</p>
  */
 const agentPickerItems = computed<AgentPickerItem[]>(() => {
   const runningByAgent: Record<number, number> = {}
@@ -4815,14 +4999,22 @@ const agentPickerItems = computed<AgentPickerItem[]>(() => {
     if (!agentId) continue
     runningByAgent[agentId] = (runningByAgent[agentId] ?? 0) + 1
   }
-  return agentList.value.map(a => ({
-    id: a.id,
-    name: a.name,
-    avatar: a.avatar,
-    model: a.model,
-    isDefault: a.isDefault,
-    runningCount: runningByAgent[Number(a.id)] ?? 0
-  }))
+  return agentList.value.map(a => {
+    const activity = agentActivityMap.value[String(a.id)]
+    return {
+      id: a.id,
+      name: a.name,
+      avatar: a.avatar,
+      model: a.model,
+      isDefault: a.isDefault,
+      runningCount: runningByAgent[Number(a.id)] ?? 0,
+      delegatedCount: activity?.delegatedCount ?? 0,
+      waitingCount: activity?.waitingCount ?? 0,
+      state: activity?.state ?? 'idle',
+      actionText: activity?.actionText ?? '',
+      peerName: activity?.peerName ?? ''
+    }
+  })
 })
 
 /**
@@ -4843,6 +5035,10 @@ async function onSwitchAgent(id: number | string) {
   conversationList.value = []
   // force=true：Agent 已切换 + 列表已清空，必须发新请求拿到该 Agent 的会话
   await loadConversations(true)
+  // 自动选中该 Agent 最近活跃的会话；没有任何会话时保持草稿
+  await selectFirstConversationIfAny()
+  // 切 Agent 后活动归属可能变化（委托方/被委托方换人）：立即刷新一次全局快照
+  refreshAgentActivity()
   const name = currentAgent.value?.name || `#${agentId}`
   const running = backgroundCount.value
   toast.success(`已切换到「${name}」`, {
@@ -7327,6 +7523,8 @@ const pageView = computed((): PageBinding => {
           // 子Agent（F05）：fork 记录读库轮询 + 委托调用心跳，面板里分块展示
           subAgents: chatSubAgents,
           delegateCalls: chatDelegates,
+          // 智能体互调（agent_invoke）全局委托：与上面的 fork 子Agent 是两套数据源
+          activities: globalActivities,
           /*
            * 「未配置 Provider」引导页（F15）：
            * 三个状态一起传 —— 组件要区分「真的没有 Provider」「还在加载」「后端连不上」，

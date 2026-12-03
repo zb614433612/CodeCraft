@@ -5,6 +5,7 @@ import com.example.agentdeepseek.mapper.ConversationMapper;
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.model.dto.ChatRequest;
+import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.model.entity.AgentConfig;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.service.DeepSeekService;
@@ -163,9 +164,15 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         Long baselineTaskId = maxTaskId(sessionId);
 
         // 5. 注册调用记录（callId）
+        //    2026-12-03：补 callerAgentName / callerUserId（全局活动快照按用户归属过滤 + 展示调用方名称）
+        //    注：此处 callerAgent 是 Long（调用方 agent_config_id），名称取请求携带的 callerAgentName
         String callId = "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String callerAgentName = req.getCallerAgentName();
+        Long callerUserId = req.getCallerUserId() != null ? req.getCallerUserId()
+                : resolveConversationUserId(req.getCallerConversationId());
         InvokeRecord record = new InvokeRecord(callId, callerAgent, req.getCallerConversationId(), req.getCallerTaskId(),
-                target.getId(), target.getName(), sessionId, mode, new ArrayList<>(chain));
+                target.getId(), target.getName(), sessionId, mode, new ArrayList<>(chain),
+                callerAgentName, callerUserId);
         record.baselineMsgId = baselineMsgId;
         record.baselineTaskId = baselineTaskId;
         registerRecord(record);
@@ -183,6 +190,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         chat.setProviderCode(target.getProviderCode());
         chat.setUserId(req.getCallerUserId());
+        // 迭代预算（可选）：A 续跑时显式指定，为空沿用服务端默认（50）
+        chat.setMaxIterations(req.getMaxIterations());
         chat.setTurnId(UUID.randomUUID().toString());
         dispatch(chat, record);
 
@@ -261,6 +270,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     buildRunningProgress(record, row, baseline));
         }
         record.status = status.toUpperCase();
+        markFinishedIfTerminal(record);
         return packResult(record, target, baseline, num(row.get("id")), str(row.get("error_message")), start, effScope);
     }
 
@@ -328,6 +338,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             return false;
         }
         rec.status = "running".equals(status) ? "RUNNING" : status.toUpperCase();
+        markFinishedIfTerminal(rec);
         return !"RUNNING".equals(rec.status) && !"PENDING".equals(rec.status);
     }
 
@@ -364,6 +375,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 done++;
                 String up = status.toUpperCase();
                 rec.status = up;
+                markFinishedIfTerminal(rec);
                 String icon = "COMPLETED".equals(up) ? "✅" : ("FAILED".equals(up) ? "❌" : "ℹ️");
                 sb.append(icon).append(" 智能体 B「").append(rec.targetAgentName).append("」：").append(up);
                 if (taskId != null) {
@@ -414,6 +426,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             return fail("ERROR", record.callId, record.sessionId, "❌ 取消失败，请查看服务端日志后重试", start);
         }
         record.status = "CANCELLED";
+        markFinishedIfTerminal(record);
         AgentInvokeResult r = ok(record, null, null, null, start,
                 "✅ 已请求取消智能体 B「" + record.targetAgentName + "」的任务（callId=" + record.callId
                         + ", sessionId=" + record.sessionId + "），取消检查点将终止工具循环"
@@ -466,6 +479,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 // 走现有会话级取消链路（B 会话：置位取消标志 + 注销上下文，检查点自然终止）
                 deepSeekService.cancelTask(rec.sessionId);
                 rec.status = "CANCELLED";
+                markFinishedIfTerminal(rec);
                 count++;
                 log.info("[AgentInvoke] 级联取消委托任务（调用方会话已取消）: callId={}, callerConversationId={}, "
                                 + "targetSessionId={}, target={}",
@@ -599,6 +613,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 continue;
             }
             record.status = status.toUpperCase();
+            markFinishedIfTerminal(record);
             AgentInvokeResult packed = packResult(record, target, baselineMsgId, num(row.get("id")),
                     str(row.get("error_message")), start, scope);
             // 审计：委托任务终态（completed/failed/cancelled）
@@ -657,7 +672,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
 
         StringBuilder sb = new StringBuilder();
         String status = record.status != null ? record.status : "COMPLETED";
-        if ("COMPLETED".equals(status)) {
+        // B 达到工具循环迭代上限：由 DeepSeekServiceImpl.endDelegatedByIterationLimit 写入此前缀
+        boolean iterationLimit = errorMessage != null && errorMessage.startsWith("ITERATION_LIMIT");
+        if (iterationLimit) {
+            sb.append("⏹️ 智能体 B「").append(record.targetAgentName).append("」达到工具循环迭代上限，已停止\n");
+        } else if ("COMPLETED".equals(status)) {
             sb.append("✅ 智能体 B「").append(record.targetAgentName).append("」任务已完成\n");
         } else if ("FAILED".equals(status)) {
             sb.append("❌ 智能体 B「").append(record.targetAgentName).append("」任务失败\n");
@@ -672,7 +691,13 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         if (taskId != null) {
             sb.append("【任务 ID】").append(taskId).append("\n");
         }
-        if ("FAILED".equals(status) && errorMessage != null && !errorMessage.isBlank()) {
+        if (iterationLimit) {
+            String detail = errorMessage.length() > "ITERATION_LIMIT|".length()
+                    ? errorMessage.substring("ITERATION_LIMIT|".length()) : "";
+            if (!detail.isBlank()) {
+                sb.append("【停止原因】").append(detail).append("\n");
+            }
+        } else if ("FAILED".equals(status) && errorMessage != null && !errorMessage.isBlank()) {
             sb.append("【失败原因】").append(errorMessage.length() > 500 ? errorMessage.substring(0, 500) : errorMessage).append("\n");
         }
         if (!finalOnly) {
@@ -695,10 +720,17 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         if (record.degraded) {
             sb.append("【注意】内存调用记录缺失，按会话最新任务/最近委托消息近似查询——多任务历史时请核对\n");
         }
-        sb.append("【后续】继续让 B 干活：agent_invoke action=invoke mode=continue_session session_id=")
-                .append(record.sessionId).append(" instructions=\"...\"");
-        AgentInvokeResult r = ok(record, target, taskId, null, start, sb.toString());
-        if (!"COMPLETED".equals(status)) {
+        if (iterationLimit) {
+            sb.append("【下一步二选一】\n")
+                    .append("  1) 续跑（给 B 追加预算）：agent_invoke action=invoke mode=continue_session session_id=")
+                    .append(record.sessionId).append(" max_iterations=80 instructions=\"继续完成：...\"\n")
+                    .append("  2) 结束并重新委托：把未完成部分拆小后 create_session 重新派发\n");
+        } else {
+            sb.append("【后续】继续让 B 干活：agent_invoke action=invoke mode=continue_session session_id=")
+                    .append(record.sessionId).append(" instructions=\"...\"");
+        }
+        AgentInvokeResult r = ok(record, target, taskId, iterationLimit ? "ITERATION_LIMIT" : null, start, sb.toString());
+        if (!iterationLimit && !"COMPLETED".equals(status)) {
             r.setCode(status.equals("FAILED") ? "FAILED" : "CANCELLED");
         }
         return r;
@@ -970,7 +1002,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             String targetName = (target != null && target.getName() != null && !target.getName().isBlank())
                     ? target.getName() : ("Agent#" + conv.getAgentConfigId());
             InvokeRecord record = new InvokeRecord("degraded-" + sessionId, null, callerConversationId, null,
-                    conv.getAgentConfigId(), targetName, sessionId, "unknown", List.of());
+                    conv.getAgentConfigId(), targetName, sessionId, "unknown", List.of(),
+                    null, callerConv.getUserId());
             record.degraded = true;
             record.baselineMsgId = maxUserMessageId(sessionId); // 近似：最后一条 user 消息（委托指令）
             record.baselineTaskId = 0L;                         // 近似：会话最新任务行
@@ -981,6 +1014,87 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             log.warn("[AgentInvoke] 降级构建调用记录失败: sessionId={}, err={}", sessionId, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 解析会话归属用户 id（全局活动快照归属过滤用）。
+     * <p>失败返回 null（调用方按「不按用户过滤」处理，仅记 debug 日志，不影响委托主流程）。</p>
+     */
+    private Long resolveConversationUserId(Long conversationId) {
+        if (conversationId == null) {
+            return null;
+        }
+        try {
+            return jdbcTemplate.queryForObject(
+                    "SELECT user_id FROM conversation WHERE id = ?", Long.class, conversationId);
+        } catch (Exception e) {
+            log.debug("[AgentInvoke] 解析调用方会话归属用户失败（忽略）: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 终态打点：状态落到 COMPLETED/FAILED/CANCELLED 时记录完成时间。
+     * <p>全局活动快照的「最近终态窗口」按完成时间计算，避免跑了很久刚结束的委托被窗口过滤掉。
+     * 幂等：已打过点不覆盖（保留首次进入终态的时间）。</p>
+     */
+    private void markFinishedIfTerminal(InvokeRecord rec) {
+        if (rec == null || rec.finishedAt != null) {
+            return;
+        }
+        String s = rec.status;
+        if ("COMPLETED".equals(s) || "FAILED".equals(s) || "CANCELLED".equals(s)) {
+            rec.finishedAt = System.currentTimeMillis();
+        }
+    }
+
+    // ==================== 全局活动快照：活跃委托只读投影 ====================
+
+    @Override
+    public List<DelegationSnapshot> listActiveDelegations(Long userId, boolean includeRecentTerminal, long recentWindowMs) {
+        List<DelegationSnapshot> result = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (InvokeRecord rec : records.values()) {
+            if (rec == null) {
+                continue;
+            }
+            // 归属过滤（fail-closed）：userId 非空时必须严格匹配，callerUserId 未知的记录不返回
+            if (userId != null && !userId.equals(rec.callerUserId)) {
+                continue;
+            }
+            String status = rec.status;
+            boolean terminal = "COMPLETED".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status);
+            if (terminal) {
+                if (!includeRecentTerminal) {
+                    continue;
+                }
+                // 终态窗口按「完成时间」计算：跑了很久刚结束的委托也应可见（无 finishedAt 时退回 createdAt）
+                long finished = rec.finishedAt != null ? rec.finishedAt : rec.createdAt;
+                if (now - finished > recentWindowMs) {
+                    continue;
+                }
+            }
+            DelegationSnapshot d = new DelegationSnapshot();
+            d.setCallId(rec.callId);
+            d.setCallerAgentId(rec.callerAgentConfigId);
+            d.setCallerAgentName(rec.callerAgentName);
+            d.setCallerConversationId(rec.callerConversationId);
+            d.setTargetAgentId(rec.targetAgentConfigId);
+            d.setTargetAgentName(rec.targetAgentName);
+            d.setTargetSessionId(rec.sessionId);
+            d.setMode(rec.mode);
+            d.setChainDepth(rec.trustChain == null ? 0 : rec.trustChain.size());
+            d.setStatus(status);
+            d.setStartedAtMs(rec.createdAt);
+            d.setElapsedSec(Math.max(0L, (now - rec.createdAt) / 1000));
+            // 注册表不保存指令原文：留空，不为摘要反查消息表
+            d.setInstructionBrief(null);
+            // TIMEOUT 仅表示 A 侧等待超时，不代表任务失败
+            d.setWaitTimedOut("TIMEOUT".equals(status));
+            result.add(d);
+        }
+        return result;
     }
 
     /** 会话最后一条 USER 消息 id（降级模式的近似委托边界；UPPER 兼容枚举名大小写） */
@@ -1104,10 +1218,16 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         /** 降级记录标记（2026-09-21）：内存注册表缺失时按 session_id 直查 DB 构建，结果中附加提示 */
         boolean degraded = false;
         volatile String status = "INVOKED";
+        /** 调用方（A）智能体名称（全局活动快照展示用；降级路径可为 null） */
+        final String callerAgentName;
+        /** 调用方（A）归属用户 id（全局活动快照归属过滤用；null=归属未知，快照接口不返回该记录） */
+        final Long callerUserId;
+        /** 终态时间戳（COMPLETED/FAILED/CANCELLED 时写入；全局活动快照的终态窗口按此计算） */
+        volatile Long finishedAt;
 
         InvokeRecord(String callId, Long callerAgentConfigId, Long callerConversationId, Long callerTaskId,
                      Long targetAgentConfigId, String targetAgentName, Long sessionId,
-                     String mode, List<Long> trustChain) {
+                     String mode, List<Long> trustChain, String callerAgentName, Long callerUserId) {
             this.callId = callId;
             this.callerAgentConfigId = callerAgentConfigId;
             this.callerConversationId = callerConversationId;
@@ -1117,6 +1237,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             this.sessionId = sessionId;
             this.mode = mode;
             this.trustChain = trustChain;
+            this.callerAgentName = callerAgentName;
+            this.callerUserId = callerUserId;
             this.createdAt = System.currentTimeMillis();
         }
     }

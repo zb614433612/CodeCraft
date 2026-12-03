@@ -36,7 +36,7 @@ import java.util.List;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.ADMIN, affectsData = true,
-        description = "智能体互相调用（委托其他智能体执行任务；manual 模式批准即委托授权凭证）")
+        description = "跨智能体委托：调用另一个独立智能体（agent_config 实例），独立会话与工作目录；manual 模式批准即委托授权凭证")
 public class AgentInvokeTool implements Tool {
 
     /** 工具描述中可用智能体清单的条数上限（防止清单过长膨胀工具 schema） */
@@ -62,8 +62,15 @@ public class AgentInvokeTool implements Tool {
     @Override
     public String getDescription() {
         StringBuilder sb = new StringBuilder();
-        sb.append("【适用场景】智能体互相调用（Phase 19）：当前智能体 A 委托另一个智能体 B（agent_config 实例）执行任务。\n")
-                .append("B 以自身身份（角色/模型/工作目录/工具集）在独立会话中执行，执行期间免用户授权（委托即授权）。\n")
+        sb.append("【适用场景】跨智能体委托：调用另一个智能体（已保存的 agent_config 实例，有自己的角色/模型/工作目录/独立会话）执行任务。\n")
+                .append("【与 agent（fork 子Agent）的区别（选错会白跑一轮）】\n")
+                .append("  · agent_invoke（本工具）= 找【另一个同事】：B 是独立智能体，用自己的角色提示词与工具集，在【自己的会话】里执行；")
+                .append("产出通过 poll/wait 拿回，A 的会话里不会出现 B 的思考流。")
+                .append("适合：需要另一个角色的专业判断、独立工作目录，或需要 B 的会话可续跑（continue_session）。\n")
+                .append("  · agent = 主 Agent 的【分身】：继承主 Agent 角色与工具集，不建独立会话，产出直接汇总回主 Agent 回复。适合同一角色并行拆活。\n")
+                .append("  · 判断口诀：要「换个人 / 换个角色 / 独立目录 / 独立会话」→ 本工具；要「分身并行加速」→ agent。\n")
+                .append("  · 常见误判：❌ 把一个任务拆成多份并行跑却用本工具（应改用 agent fork，更轻且能继承上下文）；\n")
+                .append("             ❌ 想让「架构师」这类角色来判断却用 agent fork（fork 只有主 Agent 的人格）→ 应改用本工具。\n")
                 .append("【action 说明】\n")
                 .append("  invoke — 发起调用。mode=create_session（为 B 新建会话）| continue_session（按 session_id 继续 B 既有会话）\n")
                 .append("  poll   — 查询进度/结果（任意时刻可用；wait_sec 可短暂等待，完成立即返回），scope=summary|full|final\n")
@@ -74,10 +81,11 @@ public class AgentInvokeTool implements Tool {
                 .append("【注意事项】\n")
                 .append("  1. invoke/poll 返回的【最终答复】【工具轨迹摘要】是 B 的真实产出，禁止编造 B 的结果\n")
                 .append("  2. 返回的【B 会话 ID】用于后续继续让 B 干活：agent_invoke action=invoke mode=continue_session session_id=<B会话ID>\n")
-                .append("  3. 仅当任务需要其他智能体的专业能力/独立工作目录时才委托；能自己干的小活不要委托\n")
+                .append("  3. 仅当任务需要其他智能体的专业能力/独立工作目录时才委托；能自己干的小活、单纯并行拆活都不要委托\n")
                 .append("  4. manual 模式下本工具需用户批准一次（= 委托授权）；B 执行期间不再弹窗\n")
                 .append("  5. 禁止调用自己；信任链最深 3 层（A→B→C），环调用会被拒绝\n")
-                .append("  6. 超时（TIMEOUT）≠失败：任务仍在后台执行，用 poll/wait 继续查，不要因超时重新发起相同委托");
+                .append("  6. 超时（TIMEOUT）≠失败：任务仍在后台执行，用 poll/wait 继续查，不要因超时重新发起相同委托\n")
+                .append("  7. B 因工具循环达到上限会自行停止并把进度回报给你；此时二选一：continue_session + max_iterations 追加预算，或把未完成部分拆小后重新委托");
         // 动态注入可用智能体清单（构建工具 schema 时实时查询；新建/停用智能体后下一次请求即生效）
         String roster = buildAgentRoster();
         if (roster != null && !roster.isEmpty()) {
@@ -102,7 +110,7 @@ public class AgentInvokeTool implements Tool {
         // === invoke 参数 ===
         ObjectNode targetAgent = props.putObject("target_agent");
         targetAgent.put("type", "string");
-        targetAgent.put("description", "【invoke 必填】目标智能体 B：agent_config_id（数字）或名称；候选见工具描述【可用智能体清单】，推荐直接用 ID");
+        targetAgent.put("description", "【invoke 必填】目标智能体 B：agent_config_id（数字）或名称；候选见工具描述【可用智能体清单】，推荐直接用 ID。注意：若只是想把自己手上的任务拆成多份并行跑（同一角色、同一套工具），请用 agent 工具 fork 分身，不要用本工具。");
 
         ObjectNode mode = props.putObject("mode");
         mode.put("type", "string");
@@ -158,6 +166,12 @@ public class AgentInvokeTool implements Tool {
         ObjectNode timeoutSec = props.putObject("timeout_sec");
         timeoutSec.put("type", "integer");
         timeoutSec.put("description", "【wait 可选】批量等待最大秒数（默认 120，上限 300）；到点未达条件则返回各自最新状态");
+
+        ObjectNode maxIterationsParam = props.putObject("max_iterations");
+        maxIterationsParam.put("type", "integer");
+        maxIterationsParam.put("description", "【invoke 可选】目标智能体 B 的工具循环迭代上限（默认 50，上限 200）。"
+                + "B 因达到迭代上限停止后，用 continue_session + max_iterations 追加预算续跑；"
+                + "也可不传，改为把未完成部分拆小后重新委托。");
 
         ArrayNode required = root.putArray("required");
         required.add("action");
@@ -228,6 +242,13 @@ public class AgentInvokeTool implements Tool {
         }
         if (args.hasNonNull("scope") && !args.path("scope").asText().isEmpty()) {
             req.setScope(args.path("scope").asText());
+        }
+        // 迭代预算（可选）：A 判断「再给 N 次就能收尾」时显式指定，避免把任务拆了重派
+        if (args.hasNonNull("max_iterations")) {
+            int maxIter = args.get("max_iterations").asInt();
+            if (maxIter > 0) {
+                req.setMaxIterations(Math.min(maxIter, 200));
+            }
         }
         // ===== 调用方上下文（服务内部信任依据，非 LLM 可注入）=====
         req.setCallerAgentConfigId(callerAgentConfigId);

@@ -1,6 +1,7 @@
 import type { ComputedRef, InjectionKey } from 'vue'
 import type { ConversationGroup } from '../../menu.config'
 import type { AgentPickerItem } from '../ChatAgentPicker.vue'
+import type { AgentActivitySummary } from '../../utils/agent-activity'
 
 /**
  * 应用导航数据注入（代码视角侧栏用）
@@ -26,6 +27,8 @@ export interface AppNavContext {
   agents: ComputedRef<AgentPickerItem[]>
   /** 当前智能体 id */
   currentAgentId: ComputedRef<number | string>
+  /** 智能体活动摘要（agent_invoke）：key=String(agentId) → 摘要 */
+  agentActivity: ComputedRef<Record<string, AgentActivitySummary>>
   userName: ComputedRef<string>
   userAvatar: ComputedRef<string>
   isAdmin: ComputedRef<boolean>

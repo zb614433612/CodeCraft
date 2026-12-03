@@ -46,6 +46,8 @@
       :is-admin="isAdmin"
       :agents="agents"
       :current-agent-id="currentAgentId"
+      :agent-activity="agentActivity"
+      :activity-summary="activitySummary"
       :collapsed="collapsed"
       @select-menu="$emit('select-menu', $event)"
       @select-conv="$emit('select-conv', $event)"
@@ -54,6 +56,7 @@
       @delete-conv="$emit('delete-conv', $event)"
       @new-chat="$emit('new-chat')"
       @switch-agent="$emit('switch-agent', $event)"
+      @open-activity="$emit('open-activity')"
       @open-profile="$emit('open-profile')"
       @logout="$emit('logout')"
       @toggle-collapse="collapsed = !collapsed"
@@ -71,6 +74,7 @@ import AppIcons from '../components/AppIcons.vue'
 import AppSidebar from '../components/AppSidebar.vue'
 import { APP_NAV_KEY } from '../components/ide/nav-injection'
 import type { AgentPickerItem } from '../components/ChatAgentPicker.vue'
+import type { AgentActivitySummary } from '../utils/agent-activity'
 import { useSettingsStore } from '../store/settings'
 import type { ConversationGroup } from '../menu.config'
 
@@ -88,6 +92,10 @@ const props = withDefaults(
     agents?: AgentPickerItem[]
     /** 当前智能体 id */
     currentAgentId?: number | string
+    /** 智能体活动摘要（agent_invoke）：key=String(agentId) → 摘要，透传给侧栏与代码视角 */
+    agentActivity?: Record<string, AgentActivitySummary>
+    /** 侧栏一行摘要：正在协作的智能体数 */
+    activitySummary?: { total: number; delegated: number; waiting: number }
   }>(),
   {
     activeKey: '/chat',
@@ -97,7 +105,9 @@ const props = withDefaults(
     userAvatar: '',
     isAdmin: false,
     agents: () => [],
-    currentAgentId: ''
+    currentAgentId: '',
+    agentActivity: () => ({}),
+    activitySummary: () => ({ total: 0, delegated: 0, waiting: 0 })
   }
 )
 
@@ -114,6 +124,8 @@ const emit = defineEmits<{
   (e: 'open-profile'): void
   /** 侧栏账号菜单：退出登录 */
   (e: 'logout'): void
+  /** 侧栏「N 个智能体正在协作」入口：打开智能体协作面板 */
+  (e: 'open-activity'): void
 }>()
 
 const settings = useSettingsStore()
@@ -138,6 +150,7 @@ provide(APP_NAV_KEY, {
   activeConvId: computed(() => props.activeConvId ?? ''),
   agents: computed(() => props.agents ?? []),
   currentAgentId: computed(() => props.currentAgentId ?? ''),
+  agentActivity: computed(() => props.agentActivity ?? {}),
   userName: computed(() => props.userName ?? ''),
   userAvatar: computed(() => props.userAvatar ?? ''),
   isAdmin: computed(() => props.isAdmin),

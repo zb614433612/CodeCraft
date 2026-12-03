@@ -2,6 +2,7 @@ package com.example.agentdeepseek.service.agentinvoke;
 
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
+import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 
 import java.util.List;
 import java.util.Set;
@@ -47,6 +48,17 @@ public interface AgentInvokeService {
 
     /** poll wait_sec 上限（短暂等待，防再现长阻塞体感） */
     int MAX_POLL_WAIT_SEC = 120;
+
+    /**
+     * 只读：列出活跃委托（供全局活动快照聚合）。
+     * <p>归属过滤由调用方保证；本方法不改动注册表，也不触发任何 DB 写入。</p>
+     *
+     * @param userId                归属用户（非空时只返回该用户会话发起的委托）
+     * @param includeRecentTerminal 是否包含最近 windowMs 内已终态的委托
+     * @param recentWindowMs        终态保留窗口（毫秒）
+     * @return 委托快照列表（无匹配返回空列表，不返回 null）
+     */
+    List<DelegationSnapshot> listActiveDelegations(Long userId, boolean includeRecentTerminal, long recentWindowMs);
 
     /**
      * 批量等待（多个委托统一等待）：配合 await=false 派发实现真并行——总耗时 ≈ max(各任务)

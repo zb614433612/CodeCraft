@@ -5,6 +5,128 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.2.2] - 2026-12-03
+
+> **Observability and stability**: agent-to-agent invocation (`agent_invoke`) used to expose delegation
+> progress only to the caller's conversation — what the delegated agent was doing, and for how long,
+> was completely invisible. The tool loop also had a "never finished reading → keep reading" feedback
+> loop, and a delegated agent hitting its iteration cap popped a confirmation dialog that the user could
+> never see, stalling the whole chain for five minutes. This release projects "who is running and how far
+> along" as a global snapshot into the top-left agent list and a collaboration panel, and removes the
+> supply-side cause of repeated reads.
+
+### 🤝 New: global activity visibility for agent_invoke
+
+- **Previous problem**: delegation heartbeats were sent only to caller A's conversation and stored
+  per-conversation on the frontend; switching to another agent made them invisible. The top-left agent
+  list only counted local streaming conversations and had no slot for delegation data.
+- **New backend endpoint `GET /api/agent-activity`**: merges `agent_task` runtime state (the source of
+  truth) with the `agent_invoke` in-memory registry (delegation edges A→B) keyed by `conversationId`.
+  Four merge rules are enforced: (1) conversation is the unique key, the registry only fills caller
+  fields and never adds rows; (2) registry entries without a task row (`await=false` not yet created)
+  become standalone rows; (3) **task status wins** — a registry `TIMEOUT` only downgrades to
+  `waitTimedOut` and never marks a running task as failed; (4) `running` with no heartbeat for 15
+  minutes becomes `STALE` (`updated_at` only refreshes every 50 events, so the threshold must tolerate
+  long tool calls).
+- **Ownership is fail-closed**: `userId == null` returns an empty snapshot; `callerUserId` must match
+  exactly and records with unknown ownership are not returned; SQL filters on `conversation.user_id`.
+  The ownership checks in `poll` / `cancel` were not relaxed at all.
+- **Frontend**: the collapsed agent list shows a status dot (`↙` delegated / `↗` waiting / `!` failed)
+  plus a breathing ring; the expanded row's subtitle becomes the current action with `↙N` / `↗N` / `●N`
+  badges; the sidebar gains a persistent "N agents collaborating" line; the run bar entry becomes
+  "⇄ Collaborate" with two physically separate tabs — "Delegation (agent_invoke)" and
+  "Sub-agent (fork)", the latter labelled "in-process clone". The two data sources and their copy are
+  never mixed.
+- **Polling**: 3s while active / 10s when idle, paused when the page is hidden, stops after 3 consecutive
+  failures, never starts when logged out.
+
+### 🧠 Fix: the "never finished reading" feedback loop in the tool loop
+
+- **Root cause**: `file_explorer` could emit up to 100KB per call, but the result was trimmed to 16KB
+  before entering the context — roughly 84% discarded on every read — while the truncation marker said
+  "use `start_line`/`end_line` to read in chunks", and the file footer said "about N more lines are not
+  shown, use `page`/`page_size` to paginate". **Two imperative hints stacked** and the model read the
+  same large file chunk by chunk: a 7000-line file took nearly 20 reads, and a single task racked up
+  over a hundred `read` calls.
+- **What changed**: (1) the tool-level output cap drops from 100KB to **14KB** (below the 16KB context
+  budget) so "what is read == what enters the context", removing the double-trim mismatch; (2) the
+  default read limit rises from 2000 to 5000 lines, making the byte cap the only effective gate so small
+  files are read in one shot; (3) the "(not finished)" marker is gone; (4) both the pagination hint and
+  the truncation guide now say "**if you can already locate the code to change, start editing — do not
+  re-read this file**; when more is genuinely needed, use `grep` to find line numbers and read only that
+  range (at most 300 lines at a time)".
+
+### ⏹️ Fix: no more blocking dialog when a delegated agent hits its iteration cap
+
+- **Previous problem**: when agent B hit its tool-loop cap it popped a confirmation dialog at "the user
+  of the current conversation". That user usually is not looking at B's conversation, so
+  `pendingQuestionStore` and `agent_task.pending_question_*` sat there for five minutes; if A used
+  `await=true` it blocked as well, freezing the whole delegation chain. The user would later see a stale
+  confirmation dialog when opening B's conversation.
+- **Now**: in delegated mode (`apiRequest._internalTrust`) the agent **stops immediately** at the cap —
+  no judge-driven extension, no dialog, no `pending_question` write. The reason is stored in
+  `agent_task.error_message` with an `ITERATION_LIMIT` prefix; result packaging recognises it and returns
+  `code=ITERATION_LIMIT` with two options: (1) `continue_session` + `max_iterations` to extend the budget,
+  or (2) split the remaining work and delegate again.
+- **New `max_iterations` parameter** on `agent_invoke`'s invoke action: A can set B's iteration budget
+  explicitly on the first call or on a continuation (default 50, hard cap 200). The dialog / judge /
+  extension logic for direct user chat is untouched.
+
+### 🔄 Fix: auto-select the first conversation after switching agents
+
+- **Root cause**: `loadConversations` already auto-opened the newest conversation when none was selected,
+  but only under `!activeConversationId`; switching agents calls `onNewChat()` first, which sets a draft
+  key (non-empty), so the condition never held.
+- **What changed**: a new `selectFirstConversationIfAny()` is called after the list loads in both entry
+  points — the sidebar switcher and the agent-management card. The list comes back ordered by
+  `updated_at DESC`, so the first item is what the sidebar shows first; if the agent has no conversations
+  the draft is kept.
+
+### 🧭 Improvement: tool-selection guidance for agent vs agent_invoke
+
+- `agent` (fork clone) and `agent_invoke` (cross-instance delegation) are different abstraction layers,
+  but each description only explained itself, so the model often chose by "how much work" instead of
+  "whose identity". Both descriptions now open with **"Difference from the other tool (a wrong pick
+  wastes a round)"**: clone vs colleague, capability inheritance boundaries, a decision rule (parallel
+  fan-out → `agent`; another person/role/working directory/session → `agent_invoke`), and two common
+  mis-selection examples.
+- Parameter-level hints were added too: `tools` must be a subset of the main agent's tool set,
+  `context_mode` inherits the main agent's context, `agent_id` is a clone rather than an `agent_config`
+  agent, and `target_agent` says to use `agent` for pure parallel splitting.
+- The system prompt's agent-invocation section gained the same decision rule and mis-selection examples,
+  forming a three-layer constraint: tool description + parameter descriptions + system prompt.
+
+### 🐞 Fix: two data bugs in the activity snapshot
+
+- **`conversation.title` does not exist** (the column is `name`): the SQL error was swallowed by a
+  `catch`, making the running-task query always return empty — the activity list then contained only
+  registry orphan rows and `runningCount` stayed 0. Changed to `c.name`, and that query's `catch`
+  was raised from `warn` to `error` with a stack trace so future schema drift cannot fail silently.
+- **`agent_task.status` lowercase `running` was not upper-cased**: statistics and the frontend both
+  compare uppercase values, so `runningCount` was always 0 and `SESSION` items were never treated as
+  active. `toSessionVO` now applies `toUpperCase()`.
+
+### 🔢 Version sync
+
+- `pom.xml` (4.2.2, artifact `code-craft-4.2.2.jar`)
+- `frontend-v3/package.json` + `frontend-v3/package-lock.json` (2 entries in the header)
+- `electron/package.json` (`version` + the JAR path in `extraResources`) + `electron/package-lock.json`
+  (2 entries in the header)
+- `CodeCraftMcpServer.SERVER_VERSION` → 4.2.2
+- README badges (zh/en), 9 docs headers (version + updated date)
+- 4 packaging command examples + the FAQ version example
+
+### ⬆️ Upgrade notes
+
+- **No database or API schema changes**: the activity snapshot only reads the existing `agent_task` /
+  `conversation` tables plus the in-memory registry.
+- **Java code changed, so restart the backend after upgrading**; frontend assets are rebuilt with the
+  package, and an over-the-top install is enough.
+- The new `GET /api/agent-activity` requires authentication (same token filter) and returns an empty
+  snapshot when logged out.
+- Delegated runs no longer pop the iteration-confirmation dialog: any leftover `pending_question_uuid`
+  will not resurface after this release.
+
 ## [4.2.1] - 2026-12-01
 
 > **Hotfix**: the 4.2.0 installer fails to start (the splash screen reports

@@ -41,6 +41,9 @@ public class ChatRequest {
     @Schema(description = "思考模式（可选）：non-thinking（关闭）/ thinking（思考_high）/ thinking_max（思考_max），为空则使用服务端默认配置", example = "non-thinking")
     private String thinkingMode;
 
+    @Schema(description = "工具循环迭代上限（可选）：为空用服务端默认（50）；agent_invoke 续跑时由调用方 A 指定，硬上限 200", example = "80")
+    private Integer maxIterations;
+
     @Schema(description = "采样温度（可选）：0-2之间，控制输出随机性，为空则使用Agent配置或默认值0.3", example = "0.3")
     private Double temperature;
 

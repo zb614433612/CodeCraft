@@ -67,16 +67,9 @@ public final class FileOutputFormatter {
         sb.append("编码: ").append(result.getCharset().name()).append("\n");
         sb.append("类型: 文件\n");
 
-        // 行数信息
-        if (hasMore) {
-            sb.append("行数: 超过 ").append(totalLines).append(" 行");
-        } else {
-            sb.append("行数: ").append(totalLines).append(" 行");
-        }
-        sb.append(" | 显示: ").append(startLine).append(" - ").append(endLine);
-        if (hasMore) {
-            sb.append(" (未完)");
-        }
+        // 行数信息（去掉「(未完)」：是否够用应由模型按任务判断，而不是被系统暗示「必须读完」）
+        sb.append("行数: ").append(totalLines).append(" 行");
+        sb.append(" | 本次显示: ").append(startLine).append(" - ").append(endLine);
         sb.append("\n");
 
         // 截断标记
@@ -84,8 +77,9 @@ public final class FileOutputFormatter {
             sb.append("注意: 部分行因超长已被截断（上限 ").append(FileReadEngine.MAX_LINE_LENGTH).append(" 字符）\n");
         }
         if (outputTruncated) {
-            sb.append("注意: 输出已达大小上限（")
-                    .append(FileReadEngine.MAX_OUTPUT_BYTES / 1024).append(" KB），内容已截断\n");
+            sb.append("注意: 单次输出已达上限（")
+                    .append(FileReadEngine.MAX_OUTPUT_BYTES / 1024)
+                    .append(" KB），后续内容未包含在本次结果中；如需补充，请用 start_line/end_line 精确读取指定行段。\n");
         }
 
         sb.append(separator()).append("\n");
@@ -103,15 +97,22 @@ public final class FileOutputFormatter {
 
         sb.append(separator()).append("\n");
 
-        // --- 翻页提示 ---
+        /*
+          翻页提示（治本改造：从「催你继续读」改为「够用就动手」）。
+
+          原文案是「还有约 N 行未显示，使用 page/page_size 参数分页查看」——
+          模型会把它当成系统指令，一路翻页直到把整个文件读完，单个大文件因此
+          要调用十几次 read，轮次成本远超省下的那点 token。
+
+          现在明确给出「定位到就动手」的默认动作，并给续读加上具体上限
+          （单次不超过 300 行），把开放式翻页收敛成按需取段。
+         */
         if (hasMore) {
-            long remaining = totalLines - endLine;
-            if (remaining > 0) {
-                sb.append("还有约 ").append(remaining).append(" 行未显示");
-            } else {
-                sb.append("还有更多行未显示");
-            }
-            sb.append("，使用 page/page_size 参数分页查看。\n");
+            long remaining = Math.max(0, totalLines - endLine);
+            sb.append("本次未显示的约 ").append(remaining).append(" 行未读入上下文。")
+                    .append("若已能定位到要修改的位置，请直接开始修改，不要重复读取本文件；")
+                    .append("确需补充时，先用 action=\"grep\" 定位行号，")
+                    .append("再用 start_line/end_line 只读该小段（单次不超过 300 行）。\n");
         }
 
         return sb.toString();

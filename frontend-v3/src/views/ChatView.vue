@@ -493,18 +493,23 @@
             class="cc-runbar__btn"
             :class="{ 'is-active': subAgentPopOpen }"
             :title="
-              subAgentStat.running
-                ? `${subAgentStat.running} 个子Agent正在并行执行，点击查看`
-                : `本会话共 ${subAgentStat.total} 个子Agent，点击查看执行明细`
+              delegatedActive
+                ? `${delegatedActive} 个智能体正在协作，点击查看`
+                : subAgentStat.running
+                  ? `${subAgentStat.running} 个子Agent正在并行执行，点击查看`
+                  : `本会话共 ${subAgentStat.total} 个子Agent，点击查看执行明细`
             "
             @click="toggleSubAgentPop"
           >
-            <span class="cc-runbar__agent-emoji">🤖</span>
-            子Agent
+            <span class="cc-runbar__agent-emoji">⇄</span>
+            协作
             <span v-if="subAgentStat.running" class="cc-runbar__badge is-run">
               <span class="cc-sa__pulse" />{{ subAgentStat.running }}
             </span>
             <span v-else-if="subAgentStat.total" class="cc-runbar__badge">{{ subAgentStat.total }}</span>
+            <!-- ↙ 被其他智能体委托执行中（全局 agent_invoke） -->
+            <span v-if="delegatedActive" class="cc-runbar__badge is-bg" title="有智能体正在被委托执行">↙{{ delegatedActive }}</span>
+            <!-- ↗ 本会话作为调用方在等结果（delegate_progress 心跳） -->
             <span v-if="delegateActive" class="cc-runbar__badge is-bg" title="有委托调用在进行">↗{{ delegateActive }}</span>
           </button>
           <button
@@ -612,11 +617,15 @@
       </div>
 
       <!--
-        子Agent浮层（F05）：与任务浮层同一位置向上弹出，二者互斥（见 toggleSubAgentPop / toggleTaskPop）。
-        数据全部来自父级：fork 子Agent 来自 GET /api/sub-agents，委托调用来自 delegate_progress 心跳。
+        智能体协作面板：与任务浮层同一位置向上弹出，二者互斥（见 toggleSubAgentPop / toggleTaskPop）。
+        两个 Tab 物理隔离：
+          · 委托（agent_invoke）—— 全局跨智能体委托，来自 GET /api/agent-activity；
+          · 子Agent（fork）—— 进程内分身，来自 GET /api/sub-agents（sub_agent_log）。
+        两套数据源、文案、空态各自独立，绝不混排。
       -->
-      <SubAgentPanel
+      <AgentActivityPanel
         v-if="subAgentPopOpen"
+        :activities="activities"
         :runs="subAgents"
         :delegates="delegateCalls"
         @close="subAgentPopOpen = false"
@@ -777,6 +786,9 @@ import type { TaskItem } from '../utils/task-list'
 import { blockedBy, isBlocked, taskStats } from '../utils/task-list'
 /* F05：子Agent面板（fork 子Agent 读库 + 委托调用心跳） */
 import SubAgentPanel from '../components/SubAgentPanel.vue'
+/* 智能体协作面板：双 Tab（agent_invoke 全局委托 / fork 子Agent），两套数据源物理隔离 */
+import AgentActivityPanel from '../components/AgentActivityPanel.vue'
+import type { AgentActivityItem } from '../api/agent-activity'
 import type { DelegateCall, SubAgentRun } from '../utils/agent-event'
 import { formatDuration, isDelegateStale, subAgentStats } from '../utils/agent-event'
 /* F08：消息列表窗口化（尾部窗口 + 顶部占位块） */
@@ -935,6 +947,13 @@ const props = withDefaults(
     /** 浏览器通道是否可用（非桌面客户端 / 客户端刚启动为 false，此时隐藏入口） */
     browserAvailable?: boolean
     /**
+     * 全局跨智能体委托活动（agent_invoke）；fork 子Agent 仍走 subAgents。
+     *
+     * <p>数据来自 GET /api/agent-activity（全局维度），与 subAgents（sub_agent_log）
+     * 是两套东西：这里只描述「一个智能体委托另一个智能体干活」。</p>
+     */
+    activities?: AgentActivityItem[]
+    /**
      * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
      * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
      */
@@ -966,7 +985,8 @@ const props = withDefaults(
     loadError: '',
     optimizingPrompt: false,
     browserTabs: () => [],
-    browserAvailable: false
+    browserAvailable: false,
+    activities: () => []
   }
 )
 
@@ -1010,8 +1030,8 @@ const emit = defineEmits<{
   (e: 'configure-provider'): void
   /** 引导页「刷新」：重新拉一次 Provider 列表 */
   (e: 'refresh-providers'): void
-  /** 子Agent面板里点「前往会话」：切到被委托智能体的会话看明细 */
-  (e: 'open-subagent-session', sessionId: number): void
+  /** 协作面板里点「前往会话」：切到被委托智能体的会话看明细（agentId 为目标会话所属智能体） */
+  (e: 'open-subagent-session', sessionId: number, agentId?: number): void
   /** AI 浏览器：显示 / 隐藏某个标签窗口 */
   (e: 'browser-show', payload: { tabId: string; visible: boolean }): void
   /** AI 浏览器：关闭某个标签窗口；tabId 为空表示关闭全部 */
@@ -1026,10 +1046,10 @@ function onPickBackgroundTask(key: string) {
   emit('switch-background-task', key)
 }
 
-/** 点子Agent面板里的「前往会话」：收起浮层并切会话 */
-function onOpenDelegateSession(sessionId: number) {
+/** 点协作面板里的「前往会话」：收起浮层并切会话（带上目标会话所属智能体） */
+function onOpenDelegateSession(sessionId: number, agentId?: number) {
   subAgentPopOpen.value = false
-  emit('open-subagent-session', sessionId)
+  emit('open-subagent-session', sessionId, agentId)
 }
 
 /** 空状态判定：无消息且不在生成中 */
@@ -1844,8 +1864,19 @@ const subAgentStat = computed(() => subAgentStats(props.subAgents))
 const delegateActive = computed(
   () => props.delegateCalls.filter(call => !isDelegateStale(call)).length
 )
-/** 子Agent按钮是否该显示：有任何一个子Agent或委托项才显示，避免空状态下塞一个死按钮 */
-const showSubAgentEntry = computed(() => subAgentStat.value.total > 0 || delegateActive.value > 0)
+/**
+ * 全局「被委托执行中」的数量（agent_invoke，来自 GET /api/agent-activity）。
+ *
+ * <p>与 delegateActive 方向相反：delegateActive 是「本会话作为调用方在等结果」（↗），
+ * 这里是「有智能体正在被别人委托干活」（↙）。两者口径不同，徽章分开显示。</p>
+ */
+const delegatedActive = computed(
+  () => props.activities.filter(a => a.status === 'RUNNING' || a.status === 'PENDING' || a.status === 'STALE').length
+)
+/** 协作入口是否该显示：fork 子Agent / 本会话委托 / 全局委托，任一有数据就显示 */
+const showSubAgentEntry = computed(
+  () => subAgentStat.value.total > 0 || delegateActive.value > 0 || delegatedActive.value > 0
+)
 
 /** 打开子Agent浮层（与任务浮层互斥） */
 function toggleSubAgentPop() {
@@ -2071,7 +2102,17 @@ defineExpose({
     draft.value = text
   },
   /** 回填 AI 优化结果，并记录一份可撤销快照（草稿再被编辑即失效） */
-  applyOptimizedDraft
+  applyOptimizedDraft,
+  /**
+   * 打开「智能体协作」面板。
+   *
+   * <p>侧栏的「N 个智能体正在协作」入口在 AppShell 里，拿不到本组件的内部状态，
+   * 由 App.vue 通过 ref 调用这里。与任务浮层互斥（同一块弹出区域）。</p>
+   */
+  openActivityPanel: () => {
+    subAgentPopOpen.value = true
+    taskPopOpen.value = false
+  }
 })
 
 /**

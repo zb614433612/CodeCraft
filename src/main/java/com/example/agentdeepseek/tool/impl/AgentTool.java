@@ -26,7 +26,7 @@ import java.util.List;
  */
 @Slf4j
 @Component
-@ToolPermission(category = OperationCategory.ADMIN, affectsData = false, description = "多Agent协作（创建/收集/查看）")
+@ToolPermission(category = OperationCategory.ADMIN, affectsData = false, description = "多Agent协作：进程内并行分身（fork），继承主Agent角色与工具集")
 public class AgentTool implements Tool {
 
     private final ObjectMapper objectMapper;
@@ -47,7 +47,15 @@ public class AgentTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "【适用场景】多Agent协作一站式工具，通过 action 参数选择操作模式。\n"
+        return "【适用场景】进程内并行分身：把「同一个任务」拆成多个可并行的子任务，由主 Agent 的分身并行执行。\n"
+                + "【与 agent_invoke 的区别（选错会白跑一轮）】\n"
+                + "  · agent（本工具）= 主 Agent 的【分身】：继承主 Agent 的角色提示词与工具集，不创建独立会话，"
+                + "产出汇总回主 Agent 的回复。适合同一角色并行干活（同时扫多个模块 / 同时写多个文件 / fan-out-fan-in 批处理）。\n"
+                + "  · agent_invoke = 调用【另一个智能体（agent_config 实例，独立同事）】：有自己的角色提示词/模型/工作目录/独立会话，"
+                + "产出通过 poll/wait 拿回。适合需要另一个角色的专业判断、独立工作目录或可续跑的独立会话。\n"
+                + "  · 判断口诀：要「分身并行」→ agent；要「换个人 / 换个角色」→ agent_invoke。\n"
+                + "  · 常见误判：❌ 只是想并行加速却用 agent_invoke（更重且拿不到主 Agent 上下文）→ 应改用本工具；\n"
+                + "             ❌ 想要「前端专家」这类不同角色却用本工具 fork（fork 继承的仍是主 Agent 提示词）→ 应改用 agent_invoke。\n"
                 + "【action 说明】\n"
                 + "  fork    — 创建子Agent在后台独立执行任务\n"
                 + "  collect — 阻塞等待并收集单个子Agent的执行结果\n"
@@ -81,7 +89,7 @@ public class AgentTool implements Tool {
         // === fork 参数 ===
         ObjectNode agentId = props.putObject("agent_id");
         agentId.put("type", "string");
-        agentId.put("description", "【fork/collect 时必填，inspect 可选】子Agent唯一标识，如 sub-dal-1。后续通过此ID收集和查看。");
+        agentId.put("description", "【fork/collect 时必填，inspect 可选】子Agent唯一标识（fork 出的分身，不是 agent_config 智能体），如 sub-dal-1。后续通过此ID收集和查看。");
 
         // === batch_collect 参数 ===
         ObjectNode agentIds = props.putObject("agent_ids");
@@ -101,7 +109,7 @@ public class AgentTool implements Tool {
 
         ObjectNode tools = props.putObject("tools");
         tools.put("type", "array");
-        tools.put("description", "【fork 时必填】子Agent可用的工具列表。示例：[\"file_explorer\", \"file_writer\", \"command\"]");
+        tools.put("description", "【fork 时必填】子Agent可用的工具列表，必须是主 Agent 工具集的子集（fork 继承主 Agent 能力，拿不到主 Agent 没有的工具）。示例：[\"file_explorer\", \"file_writer\", \"command\"]。若需要另一套工具集或另一个角色，请改用 agent_invoke。");
         ObjectNode toolItem = objectMapper.createObjectNode();
         toolItem.put("type", "string");
         tools.set("items", toolItem);
@@ -115,7 +123,7 @@ public class AgentTool implements Tool {
 
         ObjectNode contextMode = props.putObject("context_mode");
         contextMode.put("type", "string");
-        contextMode.put("description", "【fork 可选，默认 inherit_summary】上下文继承模式。inherit_summary=继承父Agent上下文摘要；inherit_full=继承完整上下文（token消耗大）；none=不继承。");
+        contextMode.put("description", "【fork 可选，默认 inherit_summary】上下文继承模式（继承的是【主 Agent】的上下文，fork 没有独立会话）。inherit_summary=继承父Agent上下文摘要；inherit_full=继承完整上下文（token消耗大）；none=不继承。");
         ArrayNode contextModeEnum = contextMode.putArray("enum");
         contextModeEnum.add("inherit_summary");
         contextModeEnum.add("inherit_full");

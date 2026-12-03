@@ -50,6 +50,13 @@ public class AgentInvokeRequest {
     /** 调用方 A 的会话 ID（溯源/审计） */
     private Long callerConversationId;
 
+    /**
+     * 目标智能体 B 的工具循环迭代上限（可选）。
+     * <p>为空沿用服务端默认（50）；A 判断「再给 N 次就能收尾」时通过
+     * {@code continue_session} 显式指定，避免把任务拆了重派。服务端硬上限 200。</p>
+     */
+    private Integer maxIterations;
+
     /** 委托发起自哪个任务（agent_task.id；2026-09-21：供任务级精确级联取消——仅取消被取消任务发起的委托，防误杀独立后台委托。由工具层从 ToolContext 填充） */
     private Long callerTaskId;
 

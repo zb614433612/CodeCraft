@@ -242,6 +242,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private static final int MAX_TOOL_CALL_ITERATIONS = 50;
 
     /**
+     * 迭代预算硬上限。
+     *
+     * <p>agent_invoke 续跑时调用方 A 可通过 {@code max_iterations} 指定 B 的预算，
+     * 但不能超过此值 —— 防止 A 误传超大值把 B 变成 token 黑洞。</p>
+     */
+    private static final int MAX_ITERATIONS_UPPER_BOUND = 200;
+
+    /**
      * 上下文整理（压缩）期间的心跳间隔：每 15 秒推一条轻量事件。
      *
      * <p><b>为什么需要（2026-11-23）</b>：分批压缩可能耗时几十秒，期间只在开始时发过
@@ -1701,6 +1709,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         Long storageConversationId = context.storageConversationId();
         Map<String, Object> apiRequest = context.apiRequest();
 
+        // 本次任务的迭代预算（可选）：agent_invoke 续跑时由调用方 A 显式指定；为空沿用服务端默认
+        if (request.getMaxIterations() != null && request.getMaxIterations() > 0) {
+            apiRequest.put("_maxIterations", request.getMaxIterations());
+        }
+
         // Phase 19：内部委托信任上下文（仅本私有方法经 streamChatInternal 注入，streamChat 恒为 null）
         if (callerAgentConfigId != null) {
             apiRequest.put("_internalTrust", Boolean.TRUE);
@@ -2445,7 +2458,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         // 使用递归函数处理工具调用循环
         // 工具循环结束后自动检查并收集待完成的子Agent结果，确保主Agent对子Agent负责到底
-        return handleToolCallIteration(conversationId, storageConversationId, initialApiRequest, messages, 0, MAX_TOOL_CALL_ITERATIONS)
+        int effectiveMaxIterations = resolveMaxIterations(initialApiRequest);
+        return handleToolCallIteration(conversationId, storageConversationId, initialApiRequest, messages, 0, effectiveMaxIterations)
                 .concatWith(Flux.defer(() -> {
                     // 工具循环正常结束，清除评委扩展计数器，避免影响下次对话
                     judgeGrantedIterations.remove(conversationId);
@@ -2501,6 +2515,24 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
                     return Flux.empty();
                 }));
+    }
+
+    /**
+     * 解析本次任务的工具循环迭代上限。
+     *
+     * <p>默认 {@link #MAX_TOOL_CALL_ITERATIONS}；被委托方（agent_invoke 的 B）可由调用方 A
+     * 通过 {@code max_iterations} 显式提高预算 —— A 判断「再给 N 次就能收尾」时，
+     * 不必把任务拆了重派。上限由 {@link #MAX_ITERATIONS_UPPER_BOUND} 兜底。</p>
+     */
+    private int resolveMaxIterations(Map<String, Object> apiRequest) {
+        Object raw = apiRequest != null ? apiRequest.get("_maxIterations") : null;
+        if (raw instanceof Number n) {
+            int value = n.intValue();
+            if (value > 0) {
+                return Math.min(value, MAX_ITERATIONS_UPPER_BOUND);
+            }
+        }
+        return MAX_TOOL_CALL_ITERATIONS;
     }
 
     /**
@@ -2634,6 +2666,19 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             }
 
             if (iteration >= maxIterations) {
+                /*
+                  委托场景（agent_invoke 的 B）：到上限立即停止并交回 A。
+
+                  不做评委扩容、不弹用户确认 —— 预算给多少应由 A 在委托时用 max_iterations 决定；
+                  没给够就让 B 停下，由 A 选择「续跑追加预算」还是「拆解后重新委托」。
+                  这才是「B 全程自动、A 做决策」的语义。用户直聊仍走原有评委 + 扩容 + 询问逻辑。
+                 */
+                if (Boolean.TRUE.equals(initialApiRequest.get("_internalTrust"))) {
+                    log.info("委托任务达到迭代上限，直接停止并回报调用方（不做评委扩容）: conversationId={}, iteration={}/{}",
+                            conversationId, iteration, maxIterations);
+                    return endDelegatedByIterationLimit(conversationId,
+                            "达到工具循环迭代上限", null, null, iteration, maxIterations);
+                }
                 int totalGranted = judgeGrantedIterations.getOrDefault(conversationId, 0);
                 if (totalGranted >= MAX_JUDGE_GRANTED_ITERATIONS) {
                     // ★ 需求变更（2026-10-17）：累计扩容已达上限时不再强制终止，
@@ -3807,6 +3852,23 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                       List<Map<String, Object>> messages,
                                                       int iteration, int maxIterations,
                                                       String title, String judgeReason, String judgeSummary) {
+        /*
+          委托场景（agent_invoke）不向终端用户弹框。
+
+          B 是被 A 委托执行的，它的上级是 A 而不是用户：
+            · 弹框挂在 B 的会话里，用户通常看不到 → 只能干等 AUTH_WAIT_TIMEOUT_MINUTES 分钟超时；
+            · A 若 await=true 也在同步阻塞，整条委托链路一起卡住；
+            · pending_question_uuid 落库后，用户下次打开 B 会话还会看到一个过期确认框。
+
+          正确语义：B 全程自动，到上限就停，把「到哪里了 / 为什么停」打包回 A，
+          由 A 决定「续跑（continue_session + max_iterations）」还是「结束并重新拆解委托」。
+         */
+        if (Boolean.TRUE.equals(initialApiRequest.get("_internalTrust"))) {
+            log.info("委托任务达到迭代上限，跳过用户确认直接结束并回报调用方: conversationId={}, title={}, iteration={}/{}",
+                    conversationId, title, iteration, maxIterations);
+            return endDelegatedByIterationLimit(conversationId, title, judgeReason, judgeSummary,
+                    iteration, maxIterations);
+        }
         int totalGranted = judgeGrantedIterations.getOrDefault(conversationId, 0);
         StringBuilder sb = new StringBuilder();
         // 前缀标记供「页面刷新/切回重连」时识别面板类型（agent_task 只持久化 uuid+文本，不存 askType）
@@ -3885,6 +3947,46 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     .concatWith(handleToolCallIteration(conversationId, storageConversationId,
                                             initialApiRequest, messages, iteration, newMaxIterations));
                         }));
+    }
+
+    /**
+     * 委托任务（agent_invoke 的 B）达到迭代上限时的收尾。
+     *
+     * <p><b>为什么不能弹用户确认</b>：B 的会话用户通常不在看，弹框只会让 A 和 B 一起空等
+     * {@link #AUTH_WAIT_TIMEOUT_MINUTES} 分钟直到超时；且 pending_question 落库后会在用户下次
+     * 打开 B 会话时冒出一个过期确认框。</p>
+     *
+     * <p><b>这里的处理</b>：不写 pendingQuestionStore、不写 agent_task.pending_question_*，
+     * 只把「到上限」的原因写进 agent_task.error_message（前缀 {@code ITERATION_LIMIT}），
+     * 由 {@code AgentInvokeServiceImpl.packResult} 识别并打包成结构化结果交回 A；
+     * A 据此决定续跑（continue_session + max_iterations）还是重新拆解委托。</p>
+     */
+    private Flux<String> endDelegatedByIterationLimit(Long conversationId, String title,
+                                                      String judgeReason, String judgeSummary,
+                                                      int iteration, int maxIterations) {
+        StringBuilder reason = new StringBuilder("ITERATION_LIMIT|");
+        reason.append("迭代 ").append(iteration).append("/").append(maxIterations);
+        if (title != null && !title.isBlank()) {
+            reason.append("｜").append(title);
+        }
+        if (judgeReason != null && !judgeReason.isBlank()) {
+            reason.append("｜评委意见：").append(judgeReason.replaceAll("\\s+", " ").trim());
+        }
+        String msg = reason.length() > 500 ? reason.substring(0, 500) : reason.toString();
+        try {
+            // 只写原因、不改 status：流正常结束后由完成回调统一置 completed，error_message 会保留
+            jdbcTemplate.update(
+                    "UPDATE agent_task SET error_message = ?, updated_at = NOW() WHERE conversation_id = ? AND status = 'running'",
+                    msg, conversationId);
+        } catch (Exception e) {
+            log.debug("记录委托迭代上限原因失败（忽略）: conversationId={}, err={}", conversationId, e.getMessage());
+        }
+        return Flux.just(createReasoningSSEEvent(
+                "**⏹️ 委托任务达到迭代上限（" + iteration + "/" + maxIterations + "），已停止并把进度回报给调用方**\n\n"
+                        + (judgeSummary != null && !judgeSummary.isBlank()
+                            ? "**当前进度：** " + judgeSummary + "\n\n" : "")
+                        + "调用方（A）可用 `agent_invoke action=invoke mode=continue_session` 追加 `max_iterations` 续跑，"
+                        + "或把未完成部分拆小后重新委托。"));
     }
 
     /**

@@ -10,8 +10,8 @@
   ------------------------------------------------------------------------------------
 -->
 <template>
-  <div class="cc-subagentpop">
-    <div class="cc-subagentpop__head">
+  <div class="cc-subagentpop" :class="{ 'is-embedded': embedded }">
+    <div v-if="!embedded" class="cc-subagentpop__head">
       <span class="cc-subagentpop__title">
         <span class="cc-subagentpop__emoji">🤖</span>
         子Agent
@@ -172,10 +172,16 @@ const props = withDefaults(
   defineProps<{
     runs?: SubAgentRun[]
     delegates?: DelegateCall[]
+    /**
+     * 嵌入模式：由外层容器（AgentActivityPanel 的 Tab）提供标题与关闭按钮，
+     * 本组件隐藏自身 header，内容区照常渲染。默认 false = 独立浮层（原行为）。
+     */
+    embedded?: boolean
   }>(),
   {
     runs: () => [],
-    delegates: () => []
+    delegates: () => [],
+    embedded: false
   }
 )
 

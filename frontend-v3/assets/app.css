@@ -436,19 +436,6 @@ html.cc-electron .cc-login { padding-top: 32px; }
   line-height: 14px;
   color: var(--accent);
 }
-/* 该 Agent 名下仍在跑的会话数 */
-.cc-agentpick__running {
-  flex: none;
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: var(--r-full);
-  background: var(--warn-lt);
-  font-family: var(--mono);
-  font-size: 10px;
-  line-height: 15px;
-  text-align: center;
-  color: var(--warn);
-}
 .cc-agentpick__empty { padding: 10px 8px; font-size: var(--fs-xs); color: var(--text-4); }
 
 /* 一级导航 */
@@ -10638,6 +10625,316 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 .cc-chat__resizer:hover::after { background: var(--accent); }
 /* 折叠聊天：整列隐藏（恢复入口在编辑区工具条 / Ctrl+Alt+C） */
 .cc-chat.is-panel.is-collapsed { display: none; }
+
+/* ============================ 57. 智能体协作可见性（agent_invoke） ============================ */
+/*
+ * 与「子Agent（fork）」严格分开：本节的类只服务跨智能体委托（agent_invoke）的展示，
+ * fork 子Agent 的样式仍在第 51 节（.cc-subagentpop / .cc-sa），两套互不复用语义。
+ */
+
+/* ---- 57.1 智能体切换器：头像状态点 / 呼吸环 / 活动文案 / 方向徽章 ---- */
+/* 头像容器需要相对定位承载状态点；用更具体的选择器覆盖，避免影响其他 .cc-agentpick__avatar 用法 */
+.cc-agentpick__trigger .cc-agentpick__avatar,
+.cc-agentpick__item .cc-agentpick__avatar { position: relative; overflow: visible; }
+/* 头像内的图片仍要裁圆（overflow 放开后单独裁） */
+.cc-agentpick__avatar img { border-radius: inherit; }
+.cc-agentpick__dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-full);
+  border: 2px solid var(--bg-sub);
+  background: var(--text-4);
+  font-size: 7px;
+  line-height: 1;
+  color: var(--card);
+  box-sizing: content-box;
+}
+.cc-agentpick__dot.is-delegated { background: var(--accent); }
+.cc-agentpick__dot.is-running { background: var(--accent); }
+.cc-agentpick__dot.is-waiting { background: var(--info); }
+.cc-agentpick__dot.is-done { background: var(--ok); }
+.cc-agentpick__dot.is-failed { background: var(--danger); }
+.cc-agentpick__dot.is-stale { background: var(--text-4); }
+/* 呼吸环：复用 motion.css 的 cc-pulse（不新造动画） */
+.cc-agentpick__ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: var(--r-full);
+  box-shadow: 0 0 0 2px var(--accent-lt);
+  animation: cc-pulse 1.4s ease-in-out infinite;
+  pointer-events: none;
+}
+.cc-agentpick__action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-agentpick__badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: var(--r-full);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.cc-agentpick__badge.is-in { background: var(--accent-lt); color: var(--accent); }
+.cc-agentpick__badge.is-out { background: var(--info-lt); color: var(--info); }
+.cc-agentpick__badge.is-run { color: var(--text-3); }
+
+/* ---- 57.2 侧栏协作入口 ---- */
+.cc-activity-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% - var(--sp-3) * 2);
+  margin: var(--sp-1) var(--sp-3) 0;
+  padding: 5px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-align: left;
+  transition: color var(--tr), border-color var(--tr), background var(--tr);
+}
+.cc-activity-entry:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-lt); }
+.cc-activity-entry__more { margin-left: auto; color: var(--accent); }
+
+/* ---- 57.3 智能体协作面板（双 Tab） ---- */
+.cc-activity {
+  position: absolute;
+  right: max(var(--sp-6), calc((100% - var(--content-max)) / 2));
+  bottom: calc(100% + 6px);
+  z-index: 84;
+  width: 420px;
+  max-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.cc-activity__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.cc-activity__title { display: inline-flex; align-items: center; gap: 6px; }
+.cc-activity__emoji { font-size: 13px; line-height: 1; color: var(--accent); }
+.cc-activity__head .cc-icon-btn { margin-left: auto; }
+.cc-activity__tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.cc-activity__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  transition: background var(--tr), color var(--tr);
+}
+.cc-activity__tab:hover { background: var(--card-2); color: var(--text-1); }
+.cc-activity__tab.is-active { background: var(--accent-lt); color: var(--accent); }
+.cc-activity__tab-hint { font-size: 10px; color: var(--text-4); }
+.cc-activity__tab.is-active .cc-activity__tab-hint { color: var(--accent); opacity: .75; }
+.cc-activity__tab-count {
+  padding: 0 4px;
+  border-radius: var(--r-full);
+  background: var(--card-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-3);
+}
+.cc-activity__warn {
+  flex: none;
+  padding: 5px var(--sp-3);
+  background: var(--warn-lt);
+  font-size: 10.5px;
+  color: var(--warn);
+}
+.cc-activity__body { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+.cc-activity__body.is-fork { padding: 0; }
+.cc-activity__empty {
+  padding: var(--sp-4);
+  font-size: var(--fs-xs);
+  line-height: 1.85;
+  color: var(--text-4);
+}
+.cc-activity__empty code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--card-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.cc-activity__group {
+  margin: 4px 0 2px;
+  padding: 4px var(--sp-2) 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-4);
+}
+.cc-activity__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--sp-2);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  transition: background var(--tr);
+}
+.cc-activity__item:hover { background: var(--card-2); }
+.cc-activity__item.is-stale { opacity: .7; }
+.cc-activity__dir {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border-strong);
+  background: var(--card-2);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--accent);
+}
+.cc-activity__dir.is-ok { color: var(--ok); }
+.cc-activity__dir.is-danger { color: var(--danger); }
+.cc-activity__dir.is-warn { color: var(--warn); }
+.cc-activity__dir.is-stale { color: var(--text-4); }
+.cc-activity__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cc-activity__chain {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cc-activity__agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-activity__agent.is-target { font-weight: 600; color: var(--text-1); }
+.cc-activity__arrow { flex: none; color: var(--text-4); }
+.cc-activity__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-4);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cc-activity__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  font-family: var(--font);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-4);
+}
+.cc-activity__status.is-running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, transparent); background: var(--accent-lt); }
+.cc-activity__status.is-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 32%, transparent); background: var(--ok-lt); }
+.cc-activity__status.is-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 32%, transparent); background: var(--danger-lt); }
+.cc-activity__status.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 32%, transparent); background: var(--warn-lt); }
+.cc-activity__status.is-stale { color: var(--text-4); }
+.cc-activity__elapsed { flex: none; }
+.cc-activity__timeout { flex: none; color: var(--warn); }
+.cc-activity__conv {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.cc-activity__more {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xs);
+  background: var(--card);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--accent);
+  cursor: pointer;
+  transition: background var(--tr), border-color var(--tr);
+}
+.cc-activity__more:hover { background: var(--accent-lt); border-color: var(--accent); }
+/* 数据来源提示：部分项来自 SSE 实时心跳（后端快照不可用时的兜底） */
+.cc-activity__hint {
+  padding: 6px var(--sp-2) 2px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text-4);
+}
+
+/* ---- 57.4 嵌入模式：SubAgentPanel 在 Tab 里不再自带浮层外观 ---- */
+.cc-subagentpop.is-embedded {
+  position: static;
+  width: auto;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  animation: none;
+}
+
+/* ---- 57.5 折叠态：保留智能体头像 + 活动状态点（agent_invoke 可见性） ----
+ * 第 4 节的折叠规则把 .cc-agentpick 整块 display:none 了，那样「谁在协作」在 64px
+ * 侧栏里完全看不见。这里只把头像露出来（文字/箭头/弹层仍隐藏），
+ * 用更具体的选择器覆盖，不改动第 4 节的既有规则。
+ */
+.cc-shell.is-collapsed .cc-agentpick { display: block; margin: var(--sp-1) var(--sp-2) 0; }
+.cc-shell.is-collapsed .cc-agentpick__pop { display: none; }
+.cc-shell.is-collapsed .cc-agentpick__trigger { justify-content: center; padding: 6px 0; }
+.cc-shell.is-collapsed .cc-agentpick__text,
+.cc-shell.is-collapsed .cc-agentpick__chev { display: none; }
+
+
 /* 编辑器全屏：只留编辑区（聊天 DOM 保留，退出全屏立即恢复） */
 .cc-chat-page.is-zen .cc-chat { display: none; }
 /* 全屏退出浮层：全屏时活动栏 / 聊天都隐藏，只剩这一个显式入口（Esc 亦可）
