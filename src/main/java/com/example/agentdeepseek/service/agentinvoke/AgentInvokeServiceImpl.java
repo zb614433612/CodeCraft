@@ -683,7 +683,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         } else {
             sb.append("ℹ️ 智能体 B「").append(record.targetAgentName).append("」任务状态：").append(status).append("\n");
         }
-        sb.append("【状态】").append(status)
+        sb.append("【状态】").append(iterationLimit ? "ITERATION_LIMIT（未完成，已达工具循环上限）" : status)
                 .append("（耗时 ").append((System.currentTimeMillis() - start) / 1000).append(" 秒）\n");
         sb.append("【模式】").append("create_session".equals(record.mode) ? "create_session（新建会话）" : "continue_session（续跑会话）").append("\n");
         sb.append("【B 会话 ID】").append(record.sessionId).append("\n");

@@ -14,9 +14,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 智能体全局活动快照实现（只读聚合）。
@@ -83,12 +85,14 @@ public class AgentActivityServiceImpl implements AgentActivityService {
                 if (vo == null || vo.getConversationId() == null) {
                     continue; // conversation_id 为空无法归属用户，直接丢弃
                 }
-                byConversation.put(vo.getConversationId(), vo);
+                // 同一会话若残留多条 running 行，SQL 已按 created_at DESC 排序，putIfAbsent 保留最新一条
+                byConversation.putIfAbsent(vo.getConversationId(), vo);
             }
 
             // 2. 委托快照：命中「执行任务行」只补 caller 字段；其余（无任务行 / 命中的是另一条委托行）单独出行
-            //    targetSessionId 为 null 的委托不能以 null 作 map key（会互相覆盖），单独收集后追加
-            List<AgentActivityVO> orphans = new ArrayList<>();
+            //    委托行按 callId 独立追加，不以 conversationId 作 map key，避免同会话多委托互相覆盖
+            List<AgentActivityVO> delegationRows = new ArrayList<>();
+            Set<String> seenCallIds = new HashSet<>();
             List<DelegationSnapshot> delegations =
                     agentInvokeService.listActiveDelegations(userId, includeRecent, RECENT_TERMINAL_WINDOW_MS);
             // 调用方会话名称：先收集全部 callerConversationId，一次批量查回（纵深防御：限定 user_id）
@@ -103,24 +107,21 @@ public class AgentActivityServiceImpl implements AgentActivityService {
                         fillCallerFields(hit, d, convNameCache);
                     } else {
                         AgentActivityVO vo = toDelegationVO(d, now, convNameCache);
-                        if (vo != null) {
-                            if (vo.getConversationId() != null) {
-                                byConversation.put(vo.getConversationId(), vo);
-                            } else {
-                                orphans.add(vo);
-                            }
+                        if (vo != null && (vo.getCallId() == null || seenCallIds.add(vo.getCallId()))) {
+                            delegationRows.add(vo);
                         }
                     }
                 }
             }
 
-            // 3. 组装列表（上限 200）：先放会话任务/已合并项，再追加无会话的孤儿委托
+            // 3. 组装列表（上限 200）：先放会话任务/已合并项，再追加委托行
+            //    委托行按 callId 独立追加，不以 conversationId 作 map key，避免同会话多委托互相覆盖
             List<AgentActivityVO> activities = new ArrayList<>();
             for (AgentActivityVO vo : byConversation.values()) {
                 if (activities.size() >= MAX_ACTIVITIES) break;
                 activities.add(vo);
             }
-            for (AgentActivityVO vo : orphans) {
+            for (AgentActivityVO vo : delegationRows) {
                 if (activities.size() >= MAX_ACTIVITIES) break;
                 activities.add(vo);
             }
@@ -214,8 +215,8 @@ public class AgentActivityServiceImpl implements AgentActivityService {
         AgentActivityVO vo = new AgentActivityVO();
         vo.setKey("delegation:" + d.getCallId());
         vo.setKind("DELEGATION");
-        // 无任务行：尚未建任务（await=false）或任务已结束 → 统一 PENDING，状态真相仍以 agent_task 为准
-        vo.setStatus("PENDING");
+        // 无任务行：尚未建任务（await=false）或任务已结束 → 状态由注册表状态映射（INVOKED/null → PENDING）
+        vo.setStatus(mapDelegationStatus(d.getStatus()));
         vo.setTaskId(null);
         vo.setConversationId(d.getTargetSessionId());
         vo.setAgentId(d.getTargetAgentId());
@@ -227,6 +228,14 @@ public class AgentActivityServiceImpl implements AgentActivityService {
         }
         fillCallerFields(vo, d, convNameCache);
         return vo;
+    }
+
+    /** 注册表状态 → 活动条目状态：INVOKED/null 视为 PENDING，其余原样返回（RUNNING/TIMEOUT/COMPLETED/FAILED/CANCELLED） */
+    private String mapDelegationStatus(String registryStatus) {
+        if (registryStatus == null || registryStatus.isBlank() || "INVOKED".equals(registryStatus)) {
+            return "PENDING";
+        }
+        return registryStatus;
     }
 
     /** 补 caller 字段（命中任务行时也走这里，只补字段不新增行） */

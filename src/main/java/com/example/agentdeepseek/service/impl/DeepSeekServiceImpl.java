@@ -2272,12 +2272,21 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     public Flux<String> subscribeToTask(Long conversationId, long cursor) {
         Sinks.Many<TaskEventEnvelope> sink = agentEventBus.getSink(conversationId);
         if (sink != null) {
+            /*
+             * 订阅瞬间先补一条 task_status 首包。
+             *
+             * 原因：B 在长工具调用（如 mvn compile 几十秒）或等待 LLM 首字节期间不产生任何事件，
+             * 而重连用 cursor=最新 seq 会跳过所有历史事件 —— 前端订阅后可能十几秒收不到一条数据，
+             * 用户看到的就是「切过去没有流式输出，像会话已经结束了」。
+             * 首包只用于让连接立即有响应/更新状态，前端对未知 event 类型会忽略，不影响渲染。
+             */
+            String head = "{\"event\":\"task_status\",\"status\":\"running\"}";
             // 游标续传：历史事件（seq <= cursor）一律跳过，只推增量事件；
             // 历史内容由前端 fetchMessages(force=true) 从数据库兜底，根治重放导致的重复弹窗/重复追加
-            return sink.asFlux()
+            return Flux.concat(Flux.just(head), sink.asFlux()
                     .skipWhile(env -> env.getSeq() <= cursor)
                     .map(TaskEventEnvelope::getPayload)
-                    .doOnCancel(() -> log.info("重连客户端断开: conversationId={}, cursor={}", conversationId, cursor));
+                    .doOnCancel(() -> log.info("重连客户端断开: conversationId={}, cursor={}", conversationId, cursor)));
         }
         // 任务在运行但 Sink 已不存在（如服务重启），返回状态事件
         AgentTask task = getActiveTask(conversationId);

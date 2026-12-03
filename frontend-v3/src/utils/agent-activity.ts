@@ -85,6 +85,8 @@ export function summarizeAgentActivity(
     let delegatedSample: AgentActivityItem | undefined
     let waitingSample: AgentActivityItem | undefined
     let staleSample: AgentActivityItem | undefined
+    /** TIMEOUT 样本：A 侧等待超时，B 可能仍在执行——既不显示「失败」，也不计入活跃 */
+    let timeoutSample: AgentActivityItem | undefined
 
     for (const item of list) {
       if (!item) continue
@@ -106,10 +108,15 @@ export function summarizeAgentActivity(
         if (!waitingSample) waitingSample = item
         continue
       }
+      // TIMEOUT 是「A 侧等待超时」，B 可能仍在执行：不能算失败，也不能算活跃
+      if (item.status === 'TIMEOUT' && (isTarget || isCaller)) {
+        if (!timeoutSample) timeoutSample = item
+        continue
+      }
       // 终态统计只针对「本 Agent 自己」的项，避免把别人的完成算到自己头上
       if (!isTarget) continue
       if (item.status === 'COMPLETED') doneCount += 1
-      else if (item.status === 'FAILED' || item.status === 'TIMEOUT') failedCount += 1
+      else if (item.status === 'FAILED') failedCount += 1
       else if (item.status === 'STALE') staleCount += 1
     }
 
@@ -138,6 +145,16 @@ export function summarizeAgentActivity(
       state = 'waiting'
       peerName = waitingSample?.agentName || undefined
       actionText = `等待「${peerName || '目标智能体'}」· ${durationText(waitingSample?.elapsedSec)}`
+    } else if (timeoutSample) {
+      /*
+        A 侧等待已超时（status=TIMEOUT），但 B 可能仍在执行：
+        既不能显示「执行失败」误导用户，也不能当作活跃继续转圈。
+        复用 waiting 的视觉（↗），文案明确写「可能仍在执行」，由用户决定是否去看明细。
+      */
+      state = 'waiting'
+      const isTargetSide = String(timeoutSample.agentId ?? '') === key
+      peerName = isTargetSide ? timeoutSample.callerAgentName || undefined : timeoutSample.agentName || undefined
+      actionText = `等待超时（对方可能仍在执行）· ${durationText(timeoutSample.elapsedSec)}`
     } else if (doneCount > 0) {
       state = 'done'
       actionText = '已完成'

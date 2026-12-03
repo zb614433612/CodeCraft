@@ -2908,8 +2908,14 @@ async function onSelectConversation(id: string) {
   */
   const hasCachedMessages = (messagesMap.value[id]?.length ?? 0) > 0
   if (hasCachedMessages && (streamingMap.value[id] || streamAborts.has(id))) return
-  await loadConversationMessages(id)
-  void checkChatActiveTask(Number(id))
+  /*
+    消息加载与活跃任务检查并行：checkChatActiveTask 内部复用同一个 messagesReady，
+    避免原先「先 await load → 再发起 check → check 里又 load 一次」的三段串行。
+    后台委托场景下这段串行会叠加成数秒空白，用户切过去会以为会话已经结束了。
+  */
+  const messagesReady = loadConversationMessages(id).catch(() => {})
+  void checkChatActiveTask(Number(id), messagesReady)
+  await messagesReady
   // 改动统计与消息分开拉：快照接口慢且不影响首屏渲染
   void loadChatChanges(Number(id))
 }
@@ -4589,7 +4595,7 @@ async function onChatReload() {
  *   而不是无脑 push 一条新消息 —— 否则同一轮对话会被切成两条 AI 回复，看起来像断开重开。
  *   只有「最后一条是用户提问」（本轮 AI 还没落库任何内容）时才新建占位消息。
  */
-async function checkChatActiveTask(conversationId: number) {
+async function checkChatActiveTask(conversationId: number, waitForMessages?: Promise<void>) {
   if (!conversationId || Number.isNaN(conversationId)) return
   const key = String(conversationId)
   // 本页已经在消费这个会话的流：不要重复订阅，否则同一段增量会被写两遍
@@ -4644,34 +4650,24 @@ async function checkChatActiveTask(conversationId: number) {
      */
     const firstSeq = task.seq ?? -1
     const firstEvents = task.eventCount ?? -1
-    await new Promise(resolve => setTimeout(resolve, 2500))
-    const probe = await checkActiveTask(conversationId).catch(() => null)
-    const stagnant =
-      !!probe &&
-      probe.active === true &&
-      probe.status === 'running' &&
-      (probe.seq ?? -2) === firstSeq &&
-      (probe.eventCount ?? -2) === firstEvents
-    if (stagnant) {
-      staleTaskKeys.value = { ...staleTaskKeys.value, [key]: true }
-      if (activeConversationId.value === key) {
-        toast.warning('该会话有后端遗留的运行标记', {
-          description: '2.5 秒内没有任何事件增长，已解除输入锁定；点状态栏「清理标记」可彻底清除'
-        })
-      }
-      return
-    }
-    // 事件恢复增长：说明是真在跑，撤掉之前可能误判的遗留标记
-    if (staleTaskKeys.value[key]) {
-      const next = { ...staleTaskKeys.value }
-      delete next[key]
-      staleTaskKeys.value = next
-    }
+    /*
+      僵尸任务探测已改为「后台并行」，不再阻塞首屏流恢复。
+
+      原实现固定 sleep 2.5 秒后才续流：用户切到后台执行的会话时，要等
+      2.5 秒 + 两次 checkActiveTask + 两次 loadConversationMessages 才看到增量，
+      观感上像「这个会话已经结束了」。现在先恢复流，探测放后台跑；
+      只有确认 2.5 秒内 seq/eventCount 完全静止，才中断流并提示清理。
+    */
 
     // 期间用户可能已切到别的会话：切走就放弃恢复，避免把当前会话的消息覆盖掉
     if (activeConversationId.value !== key) return
-    // 先刷新 DB 基线（进入之前已产出的内容都在库里），再决定续接到哪条消息
-    await loadConversationMessages(key)
+    // 先刷新 DB 基线（进入之前已产出的内容都在库里），再决定续接到哪条消息。
+    // 调用方已在并行加载时直接复用那次请求，避免重复拉一遍消息拖慢首屏。
+    if (waitForMessages) {
+      await waitForMessages.catch(() => {})
+    } else {
+      await loadConversationMessages(key)
+    }
     if (activeConversationId.value !== key) return
     // 刷新期间用户可能又切回来并触发了别的订阅：再判一次，避免双流把增量写两遍
     if (streamingMap.value[key]) return
@@ -4705,6 +4701,8 @@ async function checkChatActiveTask(conversationId: number) {
     const abort = new AbortController()
     streamAborts.set(key, abort)
     setStreaming(key, true)
+    // 僵尸探测放后台（不阻塞流恢复，也不中断流）：只提示，避免误杀长工具调用
+    probeStaleTask(key, conversationId, firstSeq, firstEvents)
     let finalKey = key
     try {
       finalKey = await consumeChatStream(taskStream(conversationId, abort, task.seq ?? 0), key, assistant)
@@ -4721,6 +4719,55 @@ async function checkChatActiveTask(conversationId: number) {
   } catch {
     // 后端不可达 / 任务已结束：静默忽略，不打扰用户
   }
+}
+
+/**
+ * 后台僵尸任务探测（不阻塞流恢复、也不中断流）。
+ *
+ * <p>2.5 秒内 seq / eventCount 都不变 → 标记为「可能卡住 / 后端遗留标记」并提示；
+ * 否则静默撤掉可能误判的遗留标记。</p>
+ *
+ * <p>⚠️ 这里**只提示、不 abort 流**：B 执行长工具（mvn compile 等）时几十秒没有事件
+ * 是正常现象，按静止判定去中断会把真实输出掐掉。宁可多提示一次，也不误杀。</p>
+ *
+ * <p>为什么放后台：原实现把这 2.5 秒放在续流之前，用户切到后台执行的会话时
+ * 会先干等 2.5 秒才看到增量，观感像「会话已经结束」。现在先恢复流，再探测。</p>
+ */
+function probeStaleTask(
+  key: string,
+  conversationId: number,
+  firstSeq: number,
+  firstEvents: number
+) {
+  void (async () => {
+    try {
+      await new Promise(resolve => setTimeout(resolve, 2500))
+      const probe = await checkActiveTask(conversationId).catch(() => null)
+      const stagnant =
+        !!probe &&
+        probe.active === true &&
+        probe.status === 'running' &&
+        (probe.seq ?? -2) === firstSeq &&
+        (probe.eventCount ?? -2) === firstEvents
+      if (!stagnant) {
+        // 事件恢复增长：说明是真在跑，撤掉之前可能误判的遗留标记
+        if (staleTaskKeys.value[key]) {
+          const next = { ...staleTaskKeys.value }
+          delete next[key]
+          staleTaskKeys.value = next
+        }
+        return
+      }
+      staleTaskKeys.value = { ...staleTaskKeys.value, [key]: true }
+      if (activeConversationId.value === key) {
+        toast.warning('该会话可能卡住或有后端遗留的运行标记', {
+          description: '2.5 秒内没有事件增长；若长时间没有输出，可点状态栏「清理标记」'
+        })
+      }
+    } catch {
+      // 探测失败不影响正常流
+    }
+  })()
 }
 
 /* ============================ 智能体管理页事件 ============================ */
@@ -4887,11 +4934,17 @@ const agentActivityMap = computed<Record<string, AgentActivitySummary>>(() =>
   summarizeAgentActivity(globalActivities.value, agentList.value, localRunningByAgent.value)
 )
 
-/** 侧栏一行摘要：正在协作的智能体数（delegated / waiting / running 三种活跃态） */
+/**
+ * 侧栏一行摘要：正在协作的智能体数。
+ *
+ * <p>只统计跨智能体委托（delegated / waiting）。`running` 表示「本机自己正在流式输出」，
+ * 属于用户自己的对话而不是协作——把它算进来会导致「只有自己执行」时也显示
+ * 「1 个智能体正在协作」，与事实不符。</p>
+ */
 const activitySummary = computed(() => {
   const list = Object.values(agentActivityMap.value)
   return {
-    total: list.filter(s => s.state === 'delegated' || s.state === 'waiting' || s.state === 'running').length,
+    total: list.filter(s => s.state === 'delegated' || s.state === 'waiting').length,
     delegated: list.filter(s => s.state === 'delegated').length,
     waiting: list.filter(s => s.state === 'waiting').length
   }

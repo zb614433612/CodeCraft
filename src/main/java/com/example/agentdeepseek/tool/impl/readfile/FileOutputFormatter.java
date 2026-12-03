@@ -68,7 +68,8 @@ public final class FileOutputFormatter {
         sb.append("类型: 文件\n");
 
         // 行数信息（去掉「(未完)」：是否够用应由模型按任务判断，而不是被系统暗示「必须读完」）
-        sb.append("行数: ").append(totalLines).append(" 行");
+        // totalLines 实为 totalSeen：文件被截断时它只是下界，故加「至少」
+        sb.append(hasMore ? "行数: 至少 " : "行数: ").append(totalLines).append(" 行");
         sb.append(" | 本次显示: ").append(startLine).append(" - ").append(endLine);
         sb.append("\n");
 
@@ -108,8 +109,7 @@ public final class FileOutputFormatter {
           （单次不超过 300 行），把开放式翻页收敛成按需取段。
          */
         if (hasMore) {
-            long remaining = Math.max(0, totalLines - endLine);
-            sb.append("本次未显示的约 ").append(remaining).append(" 行未读入上下文。")
+            sb.append("本次输出已截断，文件后续内容未读入上下文。")
                     .append("若已能定位到要修改的位置，请直接开始修改，不要重复读取本文件；")
                     .append("确需补充时，先用 action=\"grep\" 定位行号，")
                     .append("再用 start_line/end_line 只读该小段（单次不超过 300 行）。\n");

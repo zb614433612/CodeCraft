@@ -5,6 +5,83 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.2.3] - 2026-12-03
+
+> **Review fixes and collaboration UX**: a functional audit of 4.2.2 uncovered four real defects in the
+> activity panel and file reader, and the "switch to a background-delegated session and see no stream"
+> path turned out to be three serialized delays (2.5s probe + duplicate loads + no first packet on resume).
+> This release fixes them and bakes delegation budget rules into the tool descriptions, so they apply to
+> every installation regardless of custom system prompts.
+
+### 🤝 Fixed: multiple delegations to the same session overwrote each other
+
+- **Root cause**: 4.2.2 keyed delegation rows by `conversationId`; when two active delegations shared a
+  session (typically an `await` TIMEOUT followed by a `continue_session` retry to the same agent B), the
+  later row overwrote the earlier one, undercounting `delegationCount`. Which row survived depended on
+  hash iteration order — sometimes the stale TIMEOUT row survived and the panel showed
+  "wait timed out (B still running)" for a delegation that no longer existed.
+- **Fix**: delegation rows are collected in a separate list, deduplicated by `callId`, and appended
+  independently; running tasks use `putIfAbsent` so the newest row wins instead of the oldest.
+
+### 📄 Fixed: truncated file reads reported wrong total and remaining line counts
+
+- **Root cause**: `FileOutputFormatter` printed `totalSeen` (a lower bound when truncated) as the total.
+  With the 14KB byte gate, almost every file over 14KB is truncated — a 7,000-line file reported
+  "Lines: ~350"; `remaining = totalLines - endLine` was always 0, printing "about 0 lines not shown",
+  contradicting the truncation notice above. Models could conclude the file had been fully read.
+- **Fix**: print "Lines: **at least** N" when truncated; drop the remaining-line calculation and state
+  "output truncated, the rest of the file was not loaded into context", keeping the "start editing once
+  you can locate the target" guidance.
+
+### ⏹️ Fixed: status still showed COMPLETED on iteration limit
+
+- The packed delegation result took `record.status` directly, while the `ITERATION_LIMIT` path intentionally
+  leaves `status` untouched (the stream still ends normally and is marked completed). The body said
+  "stopped" while the status field said COMPLETED, so the caller model could misread it as success.
+- The status line now shows `ITERATION_LIMIT (incomplete, tool loop cap reached)`; the DB status is unchanged.
+
+### 🧭 Fixed: "1 agent collaborating" shown even when only the local agent runs
+
+- **Root cause**: the sidebar summary counted `running` (local streaming) as collaboration, so it always
+  showed 1 while chatting with a single agent.
+- **Fix**: `total` counts only `delegated` / `waiting` (real cross-agent delegations); `running` stays in
+  the agent list's status dot as a local "running" indicator.
+
+### ⚡ Fixed: switching to a background-delegated session took a long time to resume streaming
+
+- **Three serialized causes**: ① `checkChatActiveTask` ran a fixed `sleep 2500ms` zombie probe before
+  resuming the stream; ② `onSelectConversation` awaited message loading, then started the active-task
+  check, which loaded messages again — 3–4 serialized requests; ③ resuming with `cursor=latest seq` makes
+  the backend `skipWhile(seq <= cursor)` skip every buffered event, so if B was inside a long tool call
+  (e.g. `mvn compile`) the client received no first packet at all and looked like the session had ended.
+- **Fix**: ① the probe moved to the background and now only warns — it never aborts the stream, because a
+  long tool call legitimately produces no events for a while; ② message loading and the active-task check
+  run in parallel and share one promise, removing the duplicate request; ③ `subscribeToTask` now emits an
+  immediate `task_status` first packet when a client subscribes.
+
+### 🧰 Added: delegation / fork budget rules in tool descriptions
+
+- The hard limits for multi-agent orchestration are now part of `agent_invoke` and `agent`
+  `getDescription()` (sent on every request, independent of the project knowledge base or a custom system
+  prompt, effective on a fresh install): ① when to do it yourself (single file / ≤30 lines / ≤2-file
+  change / ≤3-file review); ② per-delegation caps (≤5 files, ≤3 check categories, 15–20 tool calls,
+  `max_iterations` 20–30); ③ the five required instruction elements; ④ after two agents burn their
+  budget, stop delegating and take over.
+
+### 🔢 Version sync
+
+- `pom.xml` → 4.2.3; `frontend-v3/package.json` + lockfile; `electron/package.json`
+  (including the `code-craft-4.2.3.jar` path) + lockfile; `CodeCraftMcpServer.SERVER_VERSION`;
+  README badges (zh/en); 9 docs headers; `DEV_QUICKREF` / `RELEASE_CHECKLIST` packaging examples;
+  `FAQ` version sample.
+
+### ⬆️ Upgrade notes
+
+- Backend changed (`AgentActivityServiceImpl` / `AgentInvokeServiceImpl` / `DeepSeekServiceImpl` /
+  `FileOutputFormatter` / two tool descriptions): rebuild or restart the backend. Frontend changed:
+  rebuild the v3 bundle.
+- No database schema changes; overwrite installation is fine.
+
 ## [4.2.2] - 2026-12-03
 
 > **Observability and stability**: agent-to-agent invocation (`agent_invoke`) used to expose delegation
