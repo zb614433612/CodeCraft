@@ -44,9 +44,14 @@ public class TaskLedgerServiceTest {
             testEnsureDomainWithoutTodo(root);
             testExactMatchBeatsPartial(root);
             testAddCompletedItemFallback(root);
+            testInProgressMarkCompat(root);
             testAppendProgress(root);
             testCompletePlanItem(root);
-            testSnippetOnlyActive(root);
+            testSnippetCoversAllModules(root);
+            testDecisionRequiresReason(root);
+            testDecisionSectionFormat(root);
+            testDomainOverview(root);
+            testSnippetBudgetWithManyModules(root);
             testNoWriteWithoutDomain(root);
             testDomainResolution(root);
             testRejectUnsafeDomain(root);
@@ -130,33 +135,123 @@ public class TaskLedgerServiceTest {
 
     // ==================== C 组：读取 ====================
 
-    /** C1：摘要只列「有未完成项」的域，全完成的域不出现 */
-    private static void testSnippetOnlyActive(Path root) throws IOException {
+    /** C1：摘要列「全部模块」（不按完成状态 / 时间淘汰），并带每个模块的最新决策 */
+    private static void testSnippetCoversAllModules(Path root) throws IOException {
         TaskLedgerService service = new TaskLedgerService();
 
-        // demo-a1 还有一项没完成（补充前端按钮）→ 应出现
+        // demo-a1 还有一项没完成（补充前端按钮）；再给它补一条决策
         service.ensureDomain(root, "demo-c1-done", "已完成的任务", 2002L);
         service.completePlanItem(root, "demo-c1-done", "已完成的任务");   // 全部完成
 
-        String snippet = service.buildSnippet(root, 500);
+        boolean ok = service.appendDecision(root, "demo-a1", "decision",
+                "注入内容必须与落库一致", "只注入不落库会让重建序列分叉", "DeepSeekServiceImpl:1084");
+        check("C1 决策写入成功", ok, "appendDecision 返回 false");
+
+        String snippet = service.buildSnippet(root, 1200);
         check("C1 摘要有内容", snippet != null && !snippet.isBlank(), String.valueOf(snippet));
         if (snippet == null) {
             return;
         }
-        check("C1 进行中的域出现", snippet.contains("demo-a1"), snippet);
-        check("C1 已完成的域不出现", !snippet.contains("demo-c1-done"), snippet);
-        check("C1 带下一步提示", snippet.contains("下一步"), snippet);
-        check("C1 在预算内", snippet.length() <= 500, "长度=" + snippet.length());
+        check("C1 进行中的模块出现", snippet.contains("demo-a1"), snippet);
+        check("C1 已完成的模块也出现（全量保留）", snippet.contains("demo-c1-done"), snippet);
+        check("C1 决策摘要出现", snippet.contains("注入内容必须与落库一致"), snippet);
+        check("C1 带导航提示", snippet.contains("ledger"), snippet);
+        check("C1 在预算内", snippet.length() <= 1200, "长度=" + snippet.length());
 
-        // 全部完成时摘要应为 null（不注入）。
-        // 这里用独立目录：共享 root 下还有别的用例留下的进行中域，会把断言搅乱
+        // 只有已完成模块时也应有摘要（旧实现返回 null，等于把历史决策全部藏起来）
         Path isolated = Files.createTempDirectory("task-ledger-c1");
         try {
             TaskLedgerService s2 = new TaskLedgerService();
             s2.ensureDomain(isolated, "only-one", "唯一任务", 7007L);
             s2.completePlanItem(isolated, "only-one", "唯一任务");
-            String empty = s2.buildSnippet(isolated, 500);
-            check("C1 全完成后返回 null", empty == null, String.valueOf(empty));
+            String stillThere = s2.buildSnippet(isolated, 500);
+            check("C1 全完成时仍有摘要", stillThere != null && stillThere.contains("only-one"),
+                    String.valueOf(stillThere));
+        } finally {
+            deleteDir(isolated);
+        }
+    }
+
+    /** C1b：决策缺 reason 必须拒写——「记录必须完整」的硬约束 */
+    private static void testDecisionRequiresReason(Path root) throws IOException {
+        TaskLedgerService service = new TaskLedgerService();
+        service.ensureDomain(root, "demo-c1b", "随便一个任务", 2003L);
+
+        boolean noReason = service.appendDecision(root, "demo-c1b", "decision",
+                "注入顺序不能动", null, null);
+        check("C1b 缺 reason 拒绝写入", !noReason, "竟然写入成功");
+
+        boolean blankReason = service.appendDecision(root, "demo-c1b", "constraint",
+                "注入顺序不能动", "   ", null);
+        check("C1b 空白 reason 拒绝写入", !blankReason, "竟然写入成功");
+
+        boolean noText = service.appendDecision(root, "demo-c1b", "decision", "", "有原因但没结论", null);
+        check("C1b 缺结论拒绝写入", !noText, "竟然写入成功");
+
+        List<String> decisions = service.readDecisionLines(root, "demo-c1b");
+        check("C1b 决策区保持为空", decisions.isEmpty(), String.valueOf(decisions));
+    }
+
+    /** C1c：决策条目格式——出现在 plan 的「## 决策」段，且带日期与原因 */
+    private static void testDecisionSectionFormat(Path root) throws IOException {
+        TaskLedgerService service = new TaskLedgerService();
+        service.ensureDomain(root, "demo-c1c", "先做点事", 2004L);
+
+        boolean ok = service.appendDecision(root, "demo-c1c", "constraint",
+                "不要在注入内容里放时间戳", "每轮漂移会让前缀缓存全量失效", "ProjectContextProvider:121");
+        check("C1c 约束写入成功", ok, "appendDecision 返回 false");
+
+        String plan = read(service.domainDir(root, "demo-c1c").resolve(TaskLedgerService.PLAN_FILE));
+        check("C1c 有决策区", plan.contains(TaskLedgerService.DECISION_SECTION), plan);
+        check("C1c 条目带 kind", plan.contains("- [constraint]"), plan);
+        check("C1c 条目带原因", plan.contains("← 因为 每轮漂移会让前缀缓存全量失效"), plan);
+        check("C1c 条目带文件证据", plan.contains("文件：ProjectContextProvider:121"), plan);
+        check("C1c 占位行已移除", !plan.contains("（暂无）"), plan);
+
+        List<String> decisions = service.readDecisionLines(root, "demo-c1c");
+        check("C1c 能读回 1 条决策", decisions.size() == 1, String.valueOf(decisions));
+    }
+
+    /** C1d：模块总览——不传模块名时的入口，必须列出每个模块与决策条数 */
+    private static void testDomainOverview(Path root) {
+        TaskLedgerService service = new TaskLedgerService();
+        String overview = service.buildDomainOverview(root);
+        check("C1d 总览有内容", overview != null && !overview.isBlank(), String.valueOf(overview));
+        if (overview == null) {
+            return;
+        }
+        check("C1d 列出 demo-a1", overview.contains("demo-a1"), overview);
+        check("C1d 列出 demo-c1c", overview.contains("demo-c1c"), overview);
+        check("C1d 带最新决策", overview.contains("不要在注入内容里放时间戳"), overview);
+        check("C1d 带查看提示", overview.contains("domain=<模块名>"), overview);
+    }
+
+    /**
+     * C1e：模块很多时，索引也不能超预算。
+     *
+     * <p>这条是审查发现的一个真 bug 的回归测试：最早只有「决策行」做了预算保护，
+     * 「模块名列表」那一行没有——模块上百个时光名单就能把预算吃光。修复后必须
+     * 同时满足：总长不超预算 + 截断时明确说明。</p>
+     */
+    private static void testSnippetBudgetWithManyModules(Path root) throws IOException {
+        Path isolated = Files.createTempDirectory("task-ledger-c1e");
+        try {
+            TaskLedgerService service = new TaskLedgerService();
+            // 60 个模块，每个都带决策：名单行与决策行都会撞到预算
+            for (int i = 0; i < 60; i++) {
+                String domain = String.format("module-%02d-long-name-for-budget", i);
+                service.ensureDomain(isolated, domain, "任务 " + i, 9000L + i);
+                service.appendDecision(isolated, domain, "decision",
+                        "这是第 " + i + " 个模块的结论", "用来验证预算截断不会失控", "SomeFile.java:" + i);
+            }
+            String snippet = service.buildSnippet(isolated, 1200);
+            check("C1e 摘要有内容", snippet != null && !snippet.isBlank(), String.valueOf(snippet));
+            if (snippet == null) {
+                return;
+            }
+            check("C1e 不超过预算", snippet.length() <= 1200, "长度=" + snippet.length());
+            check("C1e 名单截断有明确说明", snippet.contains("名单较长"), snippet);
+            check("C1e 决策段收口有提示", snippet.contains("其余模块的决策见模块总览"), snippet);
         } finally {
             deleteDir(isolated);
         }
@@ -231,10 +326,10 @@ public class TaskLedgerServiceTest {
         check("A3 第二项在", plan.contains("- [ ] 第二项"), plan);
         check("A3 第三项在", plan.contains("- [ ] 第三项"), plan);
 
-        // 统计必须是 0/3 而不是 0/1——这是「只写了第一条」这个 bug 的直接指纹
-        String snippet = service.buildSnippet(root, 2000);
-        check("A3 统计为 0/3",
-                snippet != null && snippet.contains("（0/3）"), String.valueOf(snippet));
+        // 三条待办都必须进 plan（旧实现只写第一条，这是那个 bug 的直接指纹）。
+        // 不再断言摘要里的 x/y——新摘要按模块给决策，不再输出进度数字
+        long todoCount = plan.lines().filter(l -> l.strip().startsWith("- [ ]")).count();
+        check("A3 待办条数为 3", todoCount == 3, "实际=" + todoCount);
     }
 
     /** A4：没有待办建域时不能编一条假任务（note 场景） */
@@ -274,6 +369,51 @@ public class TaskLedgerServiceTest {
         service.addCompletedItem(root, "demo-b4", "真实描述");
         String plan = read(service.domainDir(root, "demo-b4").resolve(TaskLedgerService.PLAN_FILE));
         check("B4 兜底写入已完成项", plan.contains("- [x] 真实描述"), plan);
+    }
+
+    /**
+     * B5：「进行中」标记（- [-]）的三个兼容点。
+     *
+     * <p>搭车式更新会写出 `- [-]`，而台账的其他读写路径原本只认 `- [ ]` / `- [x]`。
+     * 漏一处就会出现同一任务两行（1/2 的假进度）或勾不掉（永远未完成）。</p>
+     */
+    private static void testInProgressMarkCompat(Path root) throws IOException {
+        TaskLedgerService service = new TaskLedgerService();
+
+        // ① 追加去重：已有「进行中」的同名任务，不能再追加一行
+        service.ensureDomain(root, "demo-b5", "任务甲", 5005L);
+        Path plan = service.domainDir(root, "demo-b5").resolve(TaskLedgerService.PLAN_FILE);
+        Files.writeString(plan, read(plan).replace("- [ ] 任务甲", "- [-] 任务甲"),
+                StandardCharsets.UTF_8);
+        service.addPlanItem(root, "demo-b5", "任务甲");
+        String afterAppend = read(plan);
+        check("B5 进行中行不被重复追加", countOccurrences(afterAppend, "任务甲") == 1, afterAppend);
+
+        // ② 兜底完成：应原地改成已完成，而不是再追加一行完成项
+        service.addCompletedItem(root, "demo-b5", "任务甲");
+        String afterComplete = read(plan);
+        check("B5 兜底完成是原地替换", afterComplete.contains("- [x] 任务甲"), afterComplete);
+        check("B5 完成后仍只有一行", countOccurrences(afterComplete, "任务甲") == 1, afterComplete);
+
+        // ③ 勾选：能直接勾掉「进行中」的行
+        service.ensureDomain(root, "demo-b6", "任务乙", 6006L);
+        Path plan6 = service.domainDir(root, "demo-b6").resolve(TaskLedgerService.PLAN_FILE);
+        Files.writeString(plan6, read(plan6).replace("- [ ] 任务乙", "- [-] 任务乙"),
+                StandardCharsets.UTF_8);
+        boolean marked = service.completePlanItem(root, "demo-b6", "任务乙");
+        String afterPick = read(plan6);
+        check("B5 进行中项能被勾选", marked, "没勾上");
+        check("B5 勾选后变为已完成", afterPick.contains("- [x] 任务乙"), afterPick);
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
     }
 
     // ==================== 辅助 ====================

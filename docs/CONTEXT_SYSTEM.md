@@ -1,6 +1,6 @@
 # 上下文系统深描：注入、落库与压缩
 
-> 版本：v4.2.3 | 更新：2026-12-03 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.3.0 | 更新：2026-12-03 | 受众：开发者 / AI 协作伙伴
 > 本文描述一次用户消息从「构建注入 → 落库 → 重建 → 发送 → 压缩」的完整链路，以及背后的取舍。
 > 实现依据：2026-11-29 上下文注入落库改造（全部阶段 A~E 已完成，端到端验证待重启后执行）。
 > 行号以 HEAD `de91bd1` 为准；优先按「类名 + 方法名」定位，行号仅作参考。
@@ -140,10 +140,13 @@ CREATE TABLE IF NOT EXISTS conversation_message (
 
 ```java
 TYPE_BASE_SYSTEM           = "base_system"
+TYPE_INJECT_SUMMARY        = "inject_summary"
 TYPE_INJECT_DETOUR         = "inject_detour"
 TYPE_INJECT_SKILL_CATALOG  = "inject_skill_catalog"
 TYPE_INJECT_EXEC_MODE      = "inject_exec_mode"
-TYPE_INJECT_KB             = "inject_kb"
+TYPE_INJECT_AGENTS         = "inject_agents"
+TYPE_INJECT_KB             = "inject_kb"          // v4 起不再产生新数据（历史会话兼容保留）
+TYPE_INJECT_TASK           = "inject_task"        // v4.3 起内容升级为「模块记录索引」
 TYPE_INJECT_LESSON         = "inject_lesson"
 TYPE_DESKTOP_INJECT        = "desktop_inject"
 TYPE_SUPPLEMENT_INJECT     = "supplement_inject"
@@ -151,22 +154,25 @@ TYPE_SUPPLEMENT_INJECT     = "supplement_inject"
 
 ### 4.3 落库顺序
 
-`DeepSeekServiceImpl` 的 `handleChat`「阶段 C」（约 949-1016 行）：
+`DeepSeekServiceImpl.prepareConversationContext`（约 1076-1135 行）：
 
 ```
 1) 构造执行模式文本
 2) 构造技能目录文本（同时合并技能自带工具到本轮工具集）
 3) 构造附件提示文本 + 收集图片资产 ID
-4) 取目录知识库快照（会话级）
-5) 构造弯路预警（会话级缓存）
-6) 按固定顺序落库四类注入块：
-     弯路预警 → 技能目录 → 执行模式 → 目录知识库
-7) 生成图片引用占位
-8) 保存用户消息（附件提示 + 原文 + 图片引用占位）
-9) 建立文件引用（attachment / file_asset 与 message 的关联）
+4) 项目说明书（AGENTS.md / CLAUDE.md）：内容未变且上一份仍可见 → 本轮不注入
+5) 任务台账 / 模块记录摘要：每轮现算（全量模块名 + 每模块最新决策）
+6) 构造弯路预警（会话级缓存）
+7) 按固定顺序落库注入块：
+      弯路预警 → 技能目录 → 执行模式 → 项目说明书 → 任务台账
+8) 生成图片引用占位
+9) 保存用户消息（附件提示 + 原文 + 图片引用占位）
+10) 建立文件引用（attachment / file_asset 与 message 的关联）
 ```
 
 **为什么先落注入块再落用户消息**：让数据库自增 id 的顺序与最终消息顺序一致，重建时只按 id 排序即可，不需要额外重排。
+
+> **v4.3 口径变化**：`inject_task` 从「进行中域 + 进度」升级为「全部模块名（字典序）+ 每模块最新决策 + 导航提示」，并新增模块总览入口（`task_manager action=ledger` 不带 `domain`）。全量保留意味着它比过去更长，预算相应从 500 提到 1200（`codecraft.project-context.budget-task-ledger`），详情仍按需读取。
 
 ### 4.4 排序
 
@@ -383,6 +389,7 @@ i >= cut 的注入块（本轮保护带）→ 保留
 2. **工具定义不入库**：留在请求体 `tools` 字段，由工具注册表与技能配置决定。
 3. **图片不存二进制**：只保留引用占位，图片走独立通道。
 4. **落库失败不阻断对话**：注入块写库异常只记 WARN，本轮仍可在内存中使用。
+5. **工具结果内可带结构化快照**：任务进度更新会在结果尾部附一份清单 JSON（前端面板与历史回放共用）。它属于工具结果的组成部分，**随结果一起落库**，重建时与当轮同源；只在实际更新成功时产生，内容确定性（无时间戳、无随机数、顺序稳定），同一清单重复应用产出相同字节。
 
 ### 9.2 旧数据兼容
 
@@ -451,6 +458,8 @@ i >= cut 的注入块（本轮保护带）→ 保留
 - [ ] 重启 / 重连后重建的消息序列与发送时逐条一致（顺序、内容、角色）。
 - [ ] 附件提示、图片引用占位重建后仍然存在，且前端气泡不显示提示文本。
 - [ ] 工具失败后 `inject_lesson` 只落一条；下一轮作为历史消息参与组装，位置不变。
+- [ ] 工具结果尾部新增的结构化内容（如任务清单快照）随结果落库，且同输入必产出同字节（无时间戳 / 随机数 / 顺序漂移）。
+- [ ] 台账阶段清单新增状态标记（如「进行中」）后，注入摘要的内容口径不变——标为进行中不改变总数与完成数，摘要逐字节一致。
 - [ ] 压缩后真实系统提示词完整保留，注入块随水位线被覆盖。
 - [ ] 请求中不再出现「语言强制」system 消息。
 - [ ] 请求体不含 `_messageType` 等内部字段。

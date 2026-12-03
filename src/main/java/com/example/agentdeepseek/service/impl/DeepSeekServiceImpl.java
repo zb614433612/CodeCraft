@@ -230,8 +230,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private DetourBlockParser detourBlockParser;
 
     /**
-     * 项目知识库注入：读 .codecraft/INDEX.md 摘要作为本轮系统消息。
-     * 只读不写——目录不存在时本组件不做任何事（建库只能由模型显式调用 project_map action=bootstrap）。
+     * 项目上下文注入：读项目说明书（AGENTS.md / CLAUDE.md）与任务台账摘要，作为本轮系统消息。
+     * 只读不写——文件不存在时本组件不做任何事。
      */
     @Autowired
     private ProjectContextProvider projectContextProvider;

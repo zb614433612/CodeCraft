@@ -10,7 +10,9 @@
  * <h3>数据来源</h3>
  * <p>全部来自代码扫描，不是凭记忆写的：</p>
  * <ul>
- *   <li>{@code CodeEditor.vue} 的 {@code ghostKeymap} / {@code saveKeymap} + CM6 内置 keymap</li>
+ *   <li>{@code CodeEditor.vue} 的 {@code ghostKeymap} / {@code saveKeymap}（保存 / 格式化）+ {@code goDefinition}（Ctrl+左键跳转定义）+ CM6 内置 keymap</li>
+ *   <li>{@code WorkspacePanel.vue} 的标签切换与关闭（Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Alt+W）</li>
+ *   <li>{@code ChatView.vue} 的 {@code onIdeShortcut}（Ctrl+B / Ctrl+J / Ctrl+Shift+L / Ctrl+Alt+C / Ctrl+Alt+F / 全屏 Esc）</li>
  *   <li>{@code ProjectFileTree.vue} 的 {@code onTreeKeydown}</li>
  *   <li>{@code ChatComposer.vue} 的 {@code @keydown.enter.exact}</li>
  *   <li>{@code ImageLightbox.vue} / {@code ConfirmHost.vue} / {@code PromptHost.vue} 等弹层的键盘处理</li>
@@ -65,7 +67,65 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Tab'], label: '接受灰字补全', note: '没有灰字时是普通的缩进' },
       { keys: ['Esc'], label: '取消灰字补全' },
       { keys: ['Ctrl', 'Z'], label: '撤销' },
-      { keys: ['Ctrl', 'Y'], label: '重做', note: 'macOS 上也可用 Cmd+Shift+Z' }
+      { keys: ['Ctrl', 'Y'], label: '重做', note: 'macOS 上也可用 Cmd+Shift+Z' },
+      {
+        keys: ['Shift', 'Alt', 'F'],
+        label: '格式化当前文件',
+        note: 'VS Code 同款键位。只改写编辑器内容、不落盘，Ctrl+Z 可撤销；Java 走后端 palantir-java-format，其余语言走前端 Prettier'
+      },
+      {
+        keys: ['Ctrl', 'Alt', 'L'],
+        label: '格式化当前文件（IDEA 键位）',
+        note: '与 Shift+Alt+F 等价，照顾从 IDEA 迁过来的手感'
+      },
+      {
+        keys: ['Ctrl', '左键'],
+        label: '跳转到定义',
+        note: '按住 Ctrl / ⌘ 时，可跳转的符号会显示虚线。基于项目代码符号索引，JDK 类型等外部符号不参与跳转'
+      }
+    ]
+  },
+  {
+    title: '工作区与标签页',
+    icon: 'i-task',
+    scope: '代码视图的编辑器标签区（输入框内不触发）',
+    items: [
+      { keys: ['Ctrl', 'Tab'], label: '切换到下一个标签' },
+      { keys: ['Ctrl', 'Shift', 'Tab'], label: '切换到上一个标签' },
+      {
+        keys: ['Ctrl', 'Alt', 'W'],
+        label: '关闭当前标签',
+        note: '标签有未保存修改时会先弹出确认，不会静默丢弃改动'
+      }
+    ]
+  },
+  {
+    title: '代码视图布局',
+    icon: 'i-fold',
+    scope: '代码视图（聊天页左侧 IDE 布局）内',
+    items: [
+      {
+        keys: ['Ctrl', 'Shift', 'L'],
+        label: '切换视角（聊天 / 代码）',
+        note: '在聊天输入框里也生效，切换不会打断正在输入的内容'
+      },
+      {
+        keys: ['Ctrl', 'B'],
+        label: '折叠 / 展开侧边面板',
+        note: '输入框与编辑器内不触发，避免打断打字'
+      },
+      {
+        keys: ['Ctrl', 'J'],
+        label: '折叠 / 展开底部终端',
+        note: '输入框与编辑器内不触发'
+      },
+      { keys: ['Ctrl', 'Alt', 'C'], label: '折叠 / 展开聊天面板' },
+      { keys: ['Ctrl', 'Alt', 'F'], label: '进入 / 退出全屏阅读' },
+      {
+        keys: ['Esc'],
+        label: '退出全屏',
+        note: '仅在全屏状态下生效；其余场景 Esc 仍用于关闭弹层 / 取消操作'
+      }
     ]
   },
   {

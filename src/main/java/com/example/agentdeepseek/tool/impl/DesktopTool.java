@@ -20,6 +20,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * <b>实现策略</b>：纯委托。{@code action=capture} 走 screen_capture，其余动作（mouse_click / key / type …）
  * 与批量 {@code actions} 数组走 desktop_control，参数原样透传，行为与合并前完全一致。
+ * 两者已改为实现 {@code InternalTool}（不再是 {@code Tool}），因此不会注册进 ToolRegistry，
+ * 只作为本工具的内部执行单元。
  * </p>
  */
 @Slf4j

@@ -23,7 +23,10 @@ import java.util.Map;
  * <p>
  * <b>实现策略</b>：纯委托（零逻辑复制）——按 action 路由到原工具实例执行，
  * 参数原样透传，因此行为与合并前<b>完全一致</b>，不存在"合并引入行为差异"的风险。
- * 旧工具仍注册在 ToolRegistry 中（可被历史消息引用），只是不再下发给模型。
+ * 旧工具（git_query / git_submit / git_branch / git_stash / git_tag / git_remote）已改为实现
+ * {@code InternalTool}（不再是 {@code Tool}）——因此不会被 ToolInitializer 收集进 ToolRegistry，
+ * 只作为本工具的内部执行单元存在。历史配置里残留的旧工具名由 DeepSeekServiceImpl 的
+ * {@code normalizeToolNames()} 映射为本工具名。
  * </p>
  */
 @Slf4j

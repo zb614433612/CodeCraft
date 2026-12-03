@@ -3,7 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.config.DesktopConfig;
 import com.example.agentdeepseek.model.vo.FileAssetVO;
 import com.example.agentdeepseek.service.files.FileAssetService;
-import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
@@ -95,7 +95,7 @@ import java.util.concurrent.ConcurrentHashMap;
         highRisk = true,
         description = "桌面截图（自动上传并注入上下文，供视觉分析）"
 )
-public class ScreenCaptureTool implements Tool, VerifyPreviewRenderer {
+public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
 
     private static final DateTimeFormatter FILE_TIME_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS");

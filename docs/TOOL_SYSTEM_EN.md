@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 TOOL_SYSTEM](./TOOL_SYSTEM.md)
 # Tool System Deep Dive: How to Add a New AI Tool
 
-> Version: v4.2.3 | Updated: 2026-12-03 | Audience: Developers / AI Collaborators
+> Version: v4.3.0 | Updated: 2026-12-03 | Audience: Developers / AI Collaborators
 > This document covers the complete architecture of the tool system, execution chain, and a step-by-step checklist for adding a new Tool.
 
 ---
@@ -310,12 +310,10 @@ Refer to `WriteFileTool`, call post-processing pipeline after `execute()`. Note:
 | `query_tool_history` | READ | ✗ | ✗ | ✗ |
 | `desktop` | DESKTOP | ✓ | ✗ | ✓ |
 | `browser` | BROWSER | ✓ | ✗ | ✓ |
-| `project_map` | READ | ✗ | ✓ | ✗ |
 
-> 📌 This table tracks the current **23 model-facing built-in tools**; MCP external tools (dynamically registered via `mcp_server_manager`) are not listed here.
-> Since v3.0.9 the six `git_*` tools are merged into `git`, and `screen_capture` + `desktop_control` into `desktop`; **the legacy tool classes remain registered in `ToolRegistry`** (for historical messages and `normalizeToolNames()` compatibility) but are no longer sent to the model.
+> 📌 This table tracks the current **22 model-facing built-in tools**; MCP external tools (dynamically registered via `mcp_server_manager`) are not listed here.
+> Since v3.0.9 the six `git_*` tools are merged into `git`, and `screen_capture` + `desktop_control` into `desktop`; **the legacy tool classes now implement `InternalTool` (not `Tool`), so they never enter `ToolRegistry`** — they exist only as internal executors of the unified tools, and `normalizeToolNames()` maps old names found in historical configs.
 > `browser` also implements `SideEffectFreePreflight`: the six read-only actions `snapshot` / `status` / `list` / `console` / `wait` / `screenshot` skip authorization; within `tab`, only `op=list` is exempt (`new` / `switch` / `close` change window state and still require authorization).
-> `project_map` writes to `.codecraft/` but is confined by `PathSecurityChecker` to the project root and never touches source code, hence `affectsData=false`; `isPathSensitive=true` drives path-escape validation.
 
 ---
 

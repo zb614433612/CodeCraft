@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DesktopConfig;
-import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.ClickFeedbackSupport;
@@ -74,7 +74,7 @@ import java.util.Set;
         highRisk = true,
         description = "桌面键鼠模拟（坐标基于最近截图，支持批量动作；点击前自动预检）"
 )
-public class DesktopControlTool implements Tool, SideEffectFreePreflight {
+public class DesktopControlTool implements InternalTool, SideEffectFreePreflight {
 
     /** 已知动作类型（hover=悬停探测：移入等待 tooltip 后自动出校验图；后三个为免坐标语义动作） */
     private static final Set<String> KNOWN_ACTIONS = Set.of(

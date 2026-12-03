@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 ARCHITECTURE](./ARCHITECTURE.md)
 # CodeCraft Architecture Panorama
 
-> Version: v4.2.3 | Updated: 2026-12-03 | Audience: Developers / AI Collaborators
+> Version: v4.3.0 | Updated: 2026-12-03 | Audience: Developers / AI Collaborators
 > This document aims to help new developers (including AI Agents) build a complete cognitive map of the project within 5 minutes.
 
 ---
@@ -280,7 +280,7 @@ src/main/java/com/example/agentdeepseek/
 │   ├── ToolRegistry           # Tool registry (singleton)
 │   ├── ToolExecutor           # Tool execution engine
 │   ├── ToolInitializer        # Auto-init all tools on startup
-│   ├── impl/                  # 29 tool implementations (new naming, one tool many actions)
+│   ├── impl/                  # 30 tool implementations (22 model-facing Tool + 8 internal executors)
 │   │   ├── File: file_explorer, file_writer
 │   │   ├── Command: command
 │   │   ├── Network: web_search, web_fetch, http_request, check_network
@@ -289,7 +289,7 @@ src/main/java/com/example/agentdeepseek/
 │   │   ├── Agent: agent, agent_invoke (Phase 19: invoke/poll/cancel)
 │   │   ├── Skill: skill
 │   │   ├── Lesson: lesson  ★Growth System (search/record/complete/feedback/list)
-│   │   ├── Project: project_info, project_map (status/bootstrap/read/annotate/rule)
+│   │   ├── Project: project_info
 │   │   ├── Task: task_manager
 │   │   ├── Interaction: ask_clarification, chat_attachment, query_tool_history
 │   │   ├── Schedule: schedule_task
@@ -512,7 +512,7 @@ src/main/java/com/example/agentdeepseek/
 14. **Three-tier context modes (v3.0.9)**: `deepseek.context-mode` = `full` / `balanced` (default) / `compact`. `balanced` **never writes reasoning in the first place** (rather than trimming afterwards), keeping the prefix naturally stable with zero extra invalidation per turn; only `compact` summarizes tool results (costing one cache rebuild). The legacy `stripHistoryReasoning` flag is mapped by `DeepSeekConfig.resolveContextMode()`, so no migration is needed. Read this before touching context building — **any change to `system` or `tools` invalidates the entire prefix cache**, and at a 98% hit rate the payback period is 100–150 turns.
 15. **Token cost collection (v3.0.9 / extended in v3.1.1)**: the SSE collection point must live in `doOnNext` (**never after `takeWhile`** — that drops the trailing usage frame); persistence happens in `doFinally` (so completion, errors and cancellations are all recorded). Pricing comes from `llm.pricing` config (including the cache-hit price); unit prices are never hard-coded. **Usage has three protocols**, declared by `LLMClient#getUsageProtocol()` and dispatched by `TokenUsageParser#parseFrame`: `openai` (single usage frame), `anthropic` (input side only in `message_start`, output side in `message_delta` — **must be merged across frames**), `ollama` (the NDJSON `done=true` trailer). `stream_options.include_usage` is enabled **per provider** via `requiresStreamUsageOption()` (needed by official GPT / Qwen / Ark / MiniMax / MiMo; DeepSeek returns usage by default; third-party compatible gateways deliberately skip it to avoid 400s). **Any model without a price in `llm.pricing.models` is never estimated** (`cost_estimate` is stored as NULL, aggregates carry `pricedRequestCount`, and the UI shows "—") — never fall back to a default price; a wrong cost is worse than no cost.
 16. **Prefix cache fingerprint (v3.0.9)**: `ContextFingerprint` hashes `system + tools` before every request and WARNs on any change. Cache invalidation raises no error, only the bill — this is the single lever that turns "silently more expensive" into "visible in logs". Watch that log line when adding or editing tool schemas.
-17. **Tool definition merging (v3.0.9)**: `git_*` (6) → `git`, `screen_capture` + `desktop_control` → `desktop`. Implemented as **pure delegation** (route by `action` to the atomic tool instances, parameters passed through); the legacy tool classes remain registered in `ToolRegistry` for historical messages, and `normalizeToolNames()` keeps old names working. The goal is shrinking the per-turn schema and the model's choice space, not reducing registration entries.
+17. **Tool definition merging (v3.0.9)**: `git_*` (6) → `git`, `screen_capture` + `desktop_control` → `desktop`. Implemented as **pure delegation** (route by `action` to the atomic tool instances, parameters passed through); the legacy tool classes now implement `InternalTool` (not `Tool`) so they never enter `ToolRegistry` — they remain only as internal executors of the unified tools, while `normalizeToolNames()` still maps old names from historical configs. The goal is shrinking the per-turn schema and the model's choice space, not reducing registration entries.
 18. **Electron terminal PTY (v3.0.9)**: inside Electron the terminal uses a real pseudo-terminal via `node-pty` (`electron/pty-manager.js`, IPC channel, no local port); the browser degrades to `/project/exec`. `node-pty` is a native module and **must be `asarUnpack`ed**; `before-quit` must call `disposeAllSessions()` (otherwise lingering shells block exit). It ships win32/darwin prebuilds but **no linux prebuild** — Linux build machines need a node-gyp toolchain.
 19. **Long-running command backgrounding (v3.0.9)**: `command(action=exec)` **no longer kills the process** on timeout — it moves it to a background task (returning a task ID) with `wait` / `logs` / `stop` to follow up. The `timeout` parameter now **only applies to `wait`**. Duplicate calls with the same cwd + command are intercepted; one-shot tasks (cap 10) and long-lived services (cap 5) use separate pools; output is retained for 30 minutes after completion. Emergency rollback: `command.exec.background-after-seconds: 0`.
 20. **Per-turn cost roll-up (v3.1.0)**: one user question becomes several API requests inside the tool loop, so cost only maps to "what this turn cost" when aggregated by `turn_id`. The id is generated on the frontend and sent as `ChatRequest.turnId` (the same id already used by code snapshots and regenerate), stored in `llm_token_usage.turn_id`, and queried per turn via `GET /api/token-usage/turns`. **Legacy rows carry no `turn_id` and only count toward conversation/time totals** — never backfill them into a turn, that would inflate it. If the insert with `turn_id` fails it must degrade to a write without that column: losing per-turn display is acceptable, silently losing the whole ledger is not. Deleting a conversation cascade-deletes its cost detail (called explicitly from `ConversationServiceImpl`, not via a foreign key).

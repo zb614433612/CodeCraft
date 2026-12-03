@@ -1,7 +1,7 @@
 > 🌐 English Version：[🇬🇧 TOOL_SYSTEM_EN](./TOOL_SYSTEM_EN.md)
 # 工具系统深描：如何新增一个 AI Tool
 
-> 版本：v4.2.3 | 更新：2026-12-03 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.3.0 | 更新：2026-12-03 | 受众：开发者 / AI 协作伙伴
 > 本文档覆盖工具系统的完整架构、执行链路，以及新增一个 Tool 的 step-by-step checklist。
 
 ---
@@ -349,12 +349,10 @@ Spring 自动发现 `@Component` → `ToolInitializer` 自动注册到 `ToolRegi
 | `query_tool_history` | READ | ✗ | ✗ | ✗ |
 | `desktop` | DESKTOP | ✓ | ✗ | ✓ |
 | `browser` | BROWSER | ✓ | ✗ | ✓ |
-| `project_map` | READ | ✗ | ✓ | ✗ |
 
-> 📌 速查表按当前 **23 个面向模型的内置工具**维护；MCP 外部工具（`mcp_server_manager` 动态注册）不在此表内。
-> v3.0.9 起 `git_*`（6 个）合并为 `git`、`screen_capture` + `desktop_control` 合并为 `desktop`；**旧工具类仍注册在 `ToolRegistry` 中**（供历史消息引用与 `normalizeToolNames()` 兼容），但不再下发给模型。
+> 📌 速查表按当前 **22 个面向模型的内置工具**维护；MCP 外部工具（`mcp_server_manager` 动态注册）不在此表内。
+> v3.0.9 起 `git_*`（6 个）合并为 `git`、`screen_capture` + `desktop_control` 合并为 `desktop`；**旧工具类已改为实现 `InternalTool`（不实现 `Tool`），因此不会进入 `ToolRegistry`**，只作为统一工具的内部执行单元；历史配置里的旧工具名由 `normalizeToolNames()` 映射到新工具名。
 > `browser` 同时实现 `SideEffectFreePreflight`：`snapshot` / `status` / `list` / `console` / `wait` / `screenshot` 六个只读动作免授权；此外 `tab` 动作只有 `op=list` 免授权（`new` / `switch` / `close` 会改窗口状态，仍需授权）。
-> `project_map` 虽会写 `.codecraft/`，但作用域被 `PathSecurityChecker` 限制在项目根内、且不触碰源码，因此 `affectsData=false`（不打扰用户）；`isPathSensitive=true` 用于路径越界校验。
 
 ---
 
@@ -505,24 +503,7 @@ Chromium CDP
 
 ---
 
-### 8.7 项目知识库工具（project_map）
-
-把「项目结构」写进文件让模型读，而不是靠每轮 grep/glob 摸索。产物落在项目根 `.codecraft/`（默认 gitignore）。
-
-| action | 作用 |
-|--------|------|
-| `status` | 报告库是否存在、模块数、stale 模块 |
-| `bootstrap` | 建库/增量重建（只重写有文件变化的模块，无变化时零写入） |
-| `read` | 读 INDEX 摘要或某模块详情 |
-| `annotate` | 给模块补「一句话职责」（模型产出，重建时保留） |
-| `rule` | 规则条目增删改查（`op=add/update/remove/list`） |
-
-- **双模式**：代码文件 ≥10% 走代码模式（模块表 + 代表符号）；否则走文档模式（文件名 + 标题 + 章节），适配「全是需求文档」的工作目录。
-- **注入**：每轮注入 `.state.json` 摘要（模块 → 一句话职责），预算代码模式 ≤1100 字符、文档模式 ≤1500 字符；写文件成功后追加模块提示；加载技能时追加该项目专属的 `skill.*` 规则（预算 800 字符）。
-- **建库双通道（v3.0.8）**：① 模型显式调用 `bootstrap`（增量幂等，无变化零写入）；② **任务结束自动维护**——本轮对话出现写类工具（`file_writer` / `execute_sql`）时，工具循环结束后异步执行一次增量 bootstrap：`.codecraft/` 不存在则自动创建，已存在则只更新变化模块并保留 annotate 手工区。由 `codecraft.project-context.auto-maintain` 开关控制（默认开），异步执行不阻塞响应，同 root 防重入，失败只记日志。
-- **规则 key 前缀白名单**：`build./style./arch./avoid./flow./domain./link./know./risk./test./deploy./ops./req./doc./skill.`，非白名单拒写。
-
-### 8.8 任务清单编号规范（task_manager，v3.0.8）
+### 8.7 任务清单编号规范（task_manager，v3.0.8）
 
 任务清单按会话（conversationId）隔离存储、`create` 为整体替换——「每轮对话一个新清单」在数据层天然成立；但任务 id 由模型在 create 时自行填写，此前工具端不校验，模型常参考上下文里的历史清单接着编号（T5、T9...），导致新一轮清单看似「续上」旧清单。
 
@@ -532,7 +513,46 @@ Chromium CDP
 
 ---
 
-### 8.9 长耗时命令后台化（command，v3.0.9）
+### 8.8 项目记录：决策区 + 模块索引（v4.3）
+
+把 `.codecraft/tasks/` 从「任务台账」升级为「模块记录」：结构不变（每模块一个目录、三个文件），但**记录内容与触发方式变了**。
+
+- **决策写进 `task_plan.md` 的「## 决策」段**（骨架里一直预留、此前无写入路径）：`- [decision] yyyy-MM-dd 结论 ← 因为 原因`，可选第二行 `文件：xxx:行号`。由 `task_manager action=note kind=decision|constraint` 写入，**缺 `reason` 直接拒写**——不允许落「改了 X」这类半截记录。
+- **不要求先 create**：`note` 在模块目录不存在时自动 `ensureDomain`（首个待办传 null，不伪造任务），简单任务 / 单点 bug 修复也能留痕。
+- **索引全量保留、不按时间淘汰**：`buildSnippet` 改为「全部模块名（字典序）+ 每模块一句最新决策 + 导航提示」，不再只列进行中域；同时**停止自动归档**（`maybeArchive` 不再由注入触发，`archiveCompleted` 保留供手动调用）。
+- **模块总览**：`task_manager action=ledger` 不传 `domain` 时返回全部模块（阶段进度、决策条数、最新决策、查看指引），补上「索引 → 详情」的导航入口。
+- **progress 支持原因**：`complete / batch_complete` 可带 `why`，写入 `完成：xxx ← 因为 yyy`。
+- **前缀缓存**：索引按模块名排序、不带时间戳；内容未变时不重复落注入块（沿用注入块既有按轮幂等机制）。
+
+### 8.9 搭车式任务进度（task_progress，v4.3）
+
+**解决的问题**：原来「标记任务完成」必须单独发起一次工具调用，等于每标一项多一轮往返；模型会算成本，于是攒到最后一次性标——进度面板长期停在 0/N。
+
+**机制（三段）**：
+
+1. **下发**：`ToolExecutor#buildToolDefinitions` 给每个工具的参数 schema 统一注入可选字段 `task_progress`（字符串，Markdown 清单），**只排除任务工具自身**。一处注入覆盖全部工具（含只读工具——读代码时顺手更新最自然），深拷贝后修改，不污染工具自身对象。
+2. **执行**：`ToolExecutor` 在参数校验之前调用 `TaskProgressSupport#consume`：提取字段 → 解析 → 更新共享状态 → **从参数里剥离**（具体工具不能收到陌生参数）。失败只回显，不阻断主工具。
+3. **回显 + 快照**：该次调用带了进度时，在工具结果末尾追加一行「【任务】已完成 x/y · 进行中「…」」，**并在其后附一份 `---TASK_JSON---` 结构化清单**（与任务工具同格式，统一由 `TaskListJson` 生成）。回显放在业务错误识别与 diff 统计之后；快照只在实际更新成功时附带。
+
+**前端为什么不用改**：前端对**所有工具输出**都会尝试解析 `---TASK_JSON---`（`App.vue` 流式分支 → `parseTaskManagerOutput` → `setSessionTasks`），历史回放则用 `chat-mapper` 解析出的 `taskSnapshot`。搭车更新只要在结果里带上同格式快照，面板就会实时刷新、刷新页面也能还原——不需要新增 SSE 事件类型。`status` 用 `in_progress` 小写，前端 `normalizeStatus` 原生支持（→ 进行中）。
+
+**注意**：这份快照会随工具结果进入模型上下文（与任务工具原有的快照一致），仅在状态真正变化时产生，量可控。
+
+**三态与合并规则**（`TaskProgressStore`）：
+
+- `- [ ]` 待办 / `- [-]` 进行中（同一时间最多一项）/ `- [x]` 完成；全量替换语义
+- 新清单里**消失且已完成**的任务：从内存移除（台账历史仍保留）
+- 新清单里**消失但仍未完成**的任务：**保留**并告警（模型少传几行不能把任务删掉）
+- 新增项允许追加，编号顺延（T 序号取现有最大值 +1）
+- 空清单拒绝（不允许清空）；上限 20 行 / 单行 120 字
+
+**共享状态**：`TaskProgressStore` 持有会话清单、会话锁、过期清理；任务工具与执行器共用同一份，避免「两边各改各的」。
+
+**台账同步**：`TaskProgressSupport` 把每项状态写到 `.codecraft/tasks/<模块>/task_plan.md`（`TaskLedgerService#updatePlanStatus`，三态通用）；匹配不到的新项追加一行。不删除任何行。
+
+**配置**：`codecraft.task-progress.enabled` / `max-lines` / `max-line-length`，与 `TaskProgressConfig` 字段一一对应。
+
+### 8.10 长耗时命令后台化（command，v3.0.9）
 
 > 解决的真实问题：`mvn package` 这类分钟级命令，旧模型是「同步阻塞 + 超时杀进程」——默认 120s 上限，跑到第 2 分钟被强制终止，**前面几分钟的依赖下载/编译全部白费**；期间整个 Agent 停摆（模型不能读文件、不能分析代码）；失败后只能从头再跑。
 

@@ -3,6 +3,8 @@ package com.example.agentdeepseek.tool;
 import com.example.agentdeepseek.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.service.SnapshotService;
 import com.example.agentdeepseek.service.lesson.LessonRecorder;
+import com.example.agentdeepseek.tool.task.TaskProgressConfig;
+import com.example.agentdeepseek.tool.task.TaskProgressSupport;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;
 import com.example.agentdeepseek.tool.permission.ToolPermissionRegistry;
 import com.example.agentdeepseek.util.OperationDetailGenerator;
@@ -51,6 +53,17 @@ public class ToolExecutor {
      */
     private final TaskLedgerService taskLedgerService;
 
+    /**
+     * 搭车式任务进度：从任意工具调用里提取进度清单，更新共享状态后把字段剥离。
+     *
+     * <p>为什么放在执行器这一层：这是所有工具调用的必经之路，一处接入即可覆盖全部工具，
+     * 不需要改 22 个工具的入参定义。</p>
+     */
+    private final TaskProgressSupport taskProgressSupport;
+
+    /** 搭车进度配置（是否开启、行数/行长上限） */
+    private final TaskProgressConfig taskProgressConfig;
+
     public ToolExecutor(ToolRegistry toolRegistry, ObjectMapper objectMapper,
                         SnapshotService snapshotService,
                         ToolExecutionPipeline executionPipeline,
@@ -58,7 +71,9 @@ public class ToolExecutor {
                         OperationDetailGenerator detailGenerator,
                         LessonRecorder lessonRecorder,
                         ToolResultBudget toolResultBudget,
-                        TaskLedgerService taskLedgerService) {
+                        TaskLedgerService taskLedgerService,
+                        TaskProgressSupport taskProgressSupport,
+                        TaskProgressConfig taskProgressConfig) {
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper;
         this.snapshotService = snapshotService;
@@ -68,6 +83,8 @@ public class ToolExecutor {
         this.lessonRecorder = lessonRecorder;
         this.toolResultBudget = toolResultBudget;
         this.taskLedgerService = taskLedgerService;
+        this.taskProgressSupport = taskProgressSupport;
+        this.taskProgressConfig = taskProgressConfig;
     }
 
     // ============================================================
@@ -309,6 +326,12 @@ public class ToolExecutor {
                 "错误：未知工具 \"" + toolName + "\"，请检查工具名称是否正确");
         }
 
+        // 搭车式任务进度：提取 → 更新共享状态 → 从参数里剥离（具体工具不该看到这个字段）。
+        // 放在白名单/动作补齐/必填校验之前：进度不是业务参数，不该参与这些判断，也不该进快照。
+        TaskProgressSupport.ConsumeResult progress =
+                taskProgressSupport.consume(toolName, arguments, ToolContext.getConversationId());
+        arguments = progress.arguments();
+
         // ★ 修复（P0 工具授权）：执行前做「授权白名单」校验——
         //   当前请求允许的工具集由 DeepSeekServiceImpl 写入 ToolContext（= Agent 授权列表，技能不再扩展授权）。
         //   未设置白名单（null）时保持旧行为，兼容尚未接入白名单的执行入口。
@@ -387,6 +410,12 @@ public class ToolExecutor {
             if (isFileModifyingTool(toolName) && filePathStr != null) {
                 String turnId = ToolContext.getTurnId();
                 snapshotService.computeDiffStats(turnId, filePathStr);
+            }
+
+            // 搭车进度回显：放在结果末尾（在业务错误识别与 diff 统计之后），
+            // 模型下一轮一定读得到——比提示词可靠，且能确认自己写对了格式
+            if (progress != null && progress.ack() != null && !progress.ack().isBlank()) {
+                result = result + "\n" + progress.ack();
             }
 
             return new ToolCallResult(toolCallId, toolName, result,
@@ -528,12 +557,47 @@ public class ToolExecutor {
             ObjectNode functionNode = objectMapper.createObjectNode();
             functionNode.put("name", tool.getName());
             functionNode.put("description", tool.getDescription());
-            functionNode.set("parameters", tool.getParameters());
+            // 统一在这里注入「搭车式任务进度」字段：一处生效，覆盖全部工具
+            functionNode.set("parameters", withTaskProgress(tool.getName(), tool.getParameters()));
 
             toolNode.set("function", functionNode);
             toolsArray.add(toolNode);
         }
         return toolsArray;
+    }
+
+    /**
+     * 给工具参数注入「搭车式任务进度」可选字段（{@code task_progress}）。
+     *
+     * <p><b>为什么不逐个改工具类</b>：22 个工具各写一遍既啰嗦又必然漏；
+     * 这里是所有工具定义下发的唯一出口，改一处即覆盖全部（含只读工具——
+     * 「读代码时顺手更新进度」是最自然的搭车时机）。</p>
+     *
+     * <p>深拷贝后再改：工具虽然每次新建 schema，但污染它会在未来加缓存时留下脏字段。</p>
+     */
+    JsonNode withTaskProgress(String toolName, JsonNode parameters) {
+        if (!taskProgressConfig.isEnabled()
+                || TaskProgressSupport.isExcluded(toolName)
+                || !(parameters instanceof ObjectNode params)) {
+            return parameters;
+        }
+        ObjectNode copy = params.deepCopy();
+        ObjectNode props;
+        JsonNode rawProps = copy.get("properties");
+        if (rawProps instanceof ObjectNode p) {
+            props = p;
+        } else {
+            props = objectMapper.createObjectNode();
+            copy.set("properties", props);
+        }
+        ObjectNode field = objectMapper.createObjectNode();
+        field.put("type", "string");
+        field.put("description", "【可选·搭车更新任务进度】本次调用后，当前任务清单的完整最新状态（Markdown）。"
+                + "格式：每行 `- [ ] 待办` / `- [-] 进行中（同一时间最多一项）` / `- [x] 已完成`，最多 "
+                + taskProgressConfig.getMaxLines() + " 行。"
+                + "完成一项或开始下一项时顺手带上，不要为了标记单独发起一次调用；清单没有变化就不要传。");
+        props.set(TaskProgressSupport.FIELD, field);
+        return copy;
     }
 
     // ============================================================

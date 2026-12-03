@@ -393,7 +393,7 @@ deepseek:
       - "http_request"
       # Git 统一工具（原 git_query / git_submit / git_branch / git_stash / git_tag / git_remote 六合一）
       # 合并动机：六个工具重复声明 projectRoot/action 与描述包装，且模型要在 6 个相似名字间选择，
-      #           选错就多一轮（多一轮的成本远高于省下的 schema）。旧工具名仍可被历史消息引用执行。
+      #           选错就多一轮（多一轮的成本远高于省下的 schema）。旧工具类已改为 InternalTool，不再注册进 ToolRegistry。
       - "git"
       - "agent"
       - "skill"
@@ -408,7 +408,6 @@ deepseek:
       #           原来这套说明在两份描述里各写了一遍；合并后只保留一份，并把「先看后动」的流程写进同一描述。
       - "desktop"
       - "browser"
-      - "project_map"
 
 # ==================== 成长体系（Lesson）配置 ====================
 lesson:
@@ -674,10 +673,23 @@ codecraft:
 
     # ---- 任务台账 ----
     inject-task-ledger: true
-    # 摘要预算（字符，约 300 token）：只列进行中的域，通常 1~3 个
-    budget-task-ledger: 500
+    # 索引预算（字符）：全量模块名 + 每模块一句最新决策，约覆盖 12~15 个模块
+    # 超出只收口摘要，模块名列表与磁盘数据一条不删（详情按需读）
+    budget-task-ledger: 1200
     # 已完成域的保留天数，超期整目录移到 tasks/_archive/
     task-archive-days: 30
+
+  # ==================== 搭车式任务进度（task_progress） ====================
+  # 任意工具调用都可以附带一份最新任务清单：模型改文件 / 执行命令 / 读代码时顺手更新进度，
+  # 不再为「标记完成」单独发起一轮调用（这正是「攒着一起标」的根因）。
+  # 字段格式：每行 - [ ] 待办 / - [-] 进行中 / - [x] 已完成
+  task-progress:
+    # 总开关：false 时工具定义不再下发该字段，执行时也不提取
+    enabled: true
+    # 单次清单最大行数（超出按顺序截断）
+    max-lines: 20
+    # 单行最大字符数（超出截断）
+    max-line-length: 120
 
   # ==================== 浏览器自动化（browser 工具）====================
   # 能力定位：DOM 级网页操作。与 web_fetch（只读正文）、screen_capture/desktop_control

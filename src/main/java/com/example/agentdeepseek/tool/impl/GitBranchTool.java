@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -17,7 +17,7 @@ import com.example.agentdeepseek.tool.permission.ToolPermission;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.GIT, affectsData = true, description = "管理Git分支")
-public class GitBranchTool implements Tool {
+public class GitBranchTool implements InternalTool {
 
     private final GitCommandExecutor gitExecutor;
     private final ObjectMapper objectMapper;

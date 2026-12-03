@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -20,7 +20,7 @@ import java.util.List;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.GIT, affectsData = false, description = "查询Git仓库状态与历史")
-public class GitQueryTool implements Tool {
+public class GitQueryTool implements InternalTool {
 
     private final GitCommandExecutor gitExecutor;
     private final ObjectMapper mapper = new ObjectMapper();

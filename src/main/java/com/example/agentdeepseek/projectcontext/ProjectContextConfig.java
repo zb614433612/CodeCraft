@@ -86,12 +86,13 @@ public class ProjectContextConfig {
     private boolean injectTaskLedger = true;
 
     /**
-     * 任务台账摘要预算（字符数，约 300 token）。
+     * 模块记录索引预算（字符数）。
      *
-     * <p>500 能覆盖 3~4 个任务域（每域两行：进度 + 最近一条进展），
-     * 再多就说明同时开的任务过多，该先收口而不是继续加预算。</p>
+     * <p>v4.3 起索引是两层：全部模块名（每个 5~8 字）+ 每模块一句最新决策（约 60~90 字）。
+     * 1200 大致覆盖 12~15 个模块；再多只会收口摘要，模块名列表与磁盘数据一条不删。
+     * 详情永远按需读取，这个预算只影响「每轮自动塞进上下文的部分」。</p>
      */
-    private int budgetTaskLedger = 500;
+    private int budgetTaskLedger = 1200;
 
     /**
      * 已完成任务域的保留天数；超过后整目录移到 {@code tasks/_archive/}。

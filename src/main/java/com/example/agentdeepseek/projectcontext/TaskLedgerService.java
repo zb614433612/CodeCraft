@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -84,6 +85,13 @@ public class TaskLedgerService {
     private static final String TODO_MARK = "- [ ]";
     /** 阶段清单里已完成项的标记 */
     private static final String DONE_MARK = "- [x]";
+    /**
+     * 阶段清单里「进行中」的标记（搭车式更新引入的三态）。
+     *
+     * <p>长度与 {@link #TODO_MARK} 完全相同（6 字符），因此凡是按前缀长度截取的逻辑
+     * 对两者都成立——这也是选这个标记的原因。</p>
+     */
+    public static final String IN_PROGRESS_MARK = "- [-]";
 
     /** progress 保留条数：超出部分不删，只是不再注入（避免无限膨胀进上下文） */
     private static final int PROGRESS_INJECT_LINES = 1;
@@ -92,6 +100,18 @@ public class TaskLedgerService {
     private static final int MAX_APPEND_LEN = 600;
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
+
+    /** 决策条目的日期：只精确到天——同一天多次决策不必区分到分钟，注入时也更省字 */
+    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+
+    /** 决策区标题：plan 骨架里预留的段落（见 {@code buildPlanSkeleton}），决策条目统一写在这一段末尾 */
+    public static final String DECISION_SECTION = "## 决策";
+
+    /** 决策条目前缀：{@code - [decision]} / {@code - [constraint]}，与待办 {@code - [ ]} 不冲突 */
+    private static final String DECISION_PREFIX = "- [";
+
+    /** 决策区为空时的占位行，首次写入决策时移除 */
+    private static final String DECISION_PLACEHOLDER = "（暂无）";
 
     /** 归档检查的最小间隔：注入摘要每轮都会构建，不能每次都扫一遍目录 */
     private static final long ARCHIVE_CHECK_INTERVAL_MS = 10 * 60 * 1000L;
@@ -322,8 +342,12 @@ public class TaskLedgerService {
                 // 于是真任务不落盘、后续勾选全部落空。
                 for (String line : content.split("\n")) {
                     String trimmed = line.strip();
-                    if (trimmed.equals(TODO_MARK + " " + text) || trimmed.equals(DONE_MARK + " " + text)) {
-                        return;     // 已在清单里（未完成或已完成），不重复追加
+                    // 三态都要认：漏掉「进行中」会把同一任务追加成两行，
+                    // 而 readPlanStats 是按行数算总数的——进度会从此失真（1/2 而不是 1/1）
+                    if (trimmed.equals(TODO_MARK + " " + text)
+                            || trimmed.equals(IN_PROGRESS_MARK + " " + text)
+                            || trimmed.equals(DONE_MARK + " " + text)) {
+                        return;     // 已在清单里（未完成 / 进行中 / 已完成），不重复追加
                     }
                 }
                 int idx = content.indexOf("## 决策");
@@ -379,7 +403,21 @@ public class TaskLedgerService {
             }
             synchronized (lockFor(dir)) {
                 String content = Files.readString(plan, StandardCharsets.UTF_8);
-                String item = DONE_MARK + " " + text.strip();
+                String needle = text.strip();
+                String item = DONE_MARK + " " + needle;
+                String[] lines = content.split("\n", -1);
+                // 已有同名「待办 / 进行中」行 → 原地改成已完成。
+                // 直接追加会让同一任务出现两行（一行进行中 + 一行完成），
+                // readPlanStats 会把总数算成 2、完成算成 1，进度从此失真。
+                for (int i = 0; i < lines.length; i++) {
+                    String trimmed = lines[i].strip();
+                    if (trimmed.equals(TODO_MARK + " " + needle)
+                            || trimmed.equals(IN_PROGRESS_MARK + " " + needle)) {
+                        lines[i] = item;
+                        writeText(plan, String.join("\n", lines));
+                        return true;
+                    }
+                }
                 if (content.contains(item)) {
                     return true;
                 }
@@ -443,7 +481,17 @@ public class TaskLedgerService {
      * @param text 这一轮做了什么（调用方负责组织成一句人话）
      */
     public void appendProgress(Path root, String domain, String text) {
-        appendTo(root, domain, PROGRESS_FILE, formatProgressLine(text));
+        appendProgress(root, domain, text, null);
+    }
+
+    /**
+     * 追加一条进度（可带原因）。
+     *
+     * <p><b>为什么必须支持 why</b>：只写「完成：改了注入逻辑」等于没写——下次会话只看到一句流水账，
+     * 不知道当时为什么这么改。涉及核心逻辑的步骤，调用方（工具层）应把原因一并传进来。</p>
+     */
+    public void appendProgress(Path root, String domain, String text, String why) {
+        appendTo(root, domain, PROGRESS_FILE, formatProgressLine(text, why));
     }
 
     /**
@@ -451,6 +499,118 @@ public class TaskLedgerService {
      */
     public void appendFinding(Path root, String domain, String text) {
         appendTo(root, domain, FINDINGS_FILE, "- " + clamp(text) + "\n");
+    }
+
+    /**
+     * 追加一条决策 / 约束（写入 {@code task_plan.md} 的「## 决策」段）。
+     *
+     * <p><b>两条硬约束（对应产品原则"自动记录必须完整"）</b>：</p>
+     * <ol>
+     *   <li>{@code text} 必须是<b>结论</b>而不是动作——「注入内容必须与落库一致」而不是「改了注入」；</li>
+     *   <li>{@code reason} <b>必填</b>——没有原因的决策等于流水账，宁可写不进去，
+     *       也不落一条半截记录（否则下次会话看到它，仍然不知道为什么）。</li>
+     * </ol>
+     *
+     * <p>不满足时返回 {@code false}，由调用方（工具层）把缺失项明确回给模型，让它补全后重试。</p>
+     *
+     * @param kind   {@code decision}（选型/改法）或 {@code constraint}（以后不能破坏什么）
+     * @param text   结论（一句话）
+     * @param reason 为什么（渲染成 {@code ← 因为 ...}）
+     * @param files  涉及文件（可选，写在第二行，便于事后核对证据）
+     * @return 是否写入（参数不完整、目录不存在或 IO 失败时返回 false）
+     */
+    public boolean appendDecision(Path root, String domain, String kind, String text, String reason, String files) {
+        if (root == null || domain == null
+                || text == null || text.isBlank()
+                || reason == null || reason.isBlank()) {
+            return false;
+        }
+        try {
+            Path dir = domainDir(root, domain);
+            if (dir == null || !Files.isDirectory(dir)) {
+                return false;
+            }
+            String normalizedKind = "constraint".equalsIgnoreCase(kind) ? "constraint" : "decision";
+            StringBuilder line = new StringBuilder();
+            line.append(DECISION_PREFIX).append(normalizedKind).append("] ")
+                    .append(LocalDate.now().format(DATE_FMT)).append(' ')
+                    .append(clamp(text, 300));
+            line.append(" ← 因为 ").append(clamp(reason, 300)).append('\n');
+            if (files != null && !files.isBlank()) {
+                line.append("  文件：").append(clamp(files, 200)).append('\n');
+            }
+            Path plan = dir.resolve(PLAN_FILE);
+            synchronized (lockFor(dir)) {
+                String content = Files.isRegularFile(plan)
+                        ? Files.readString(plan, StandardCharsets.UTF_8)
+                        : buildPlanSkeleton(domain, null);
+                if (!content.contains(DECISION_SECTION)) {
+                    // 旧文件没有决策区：补一段，保持与新骨架一致
+                    content = content.stripTrailing() + "\n\n" + DECISION_SECTION + "\n\n" + DECISION_PLACEHOLDER + "\n";
+                }
+                // 首次写入时移除空占位，避免「（暂无）」永久挂在决策区第一行。
+                // 同时兼容 CRLF 与 LF：Windows 下手改过的文件是 CRLF，只匹配 LF 会让占位永久残留。
+                content = content.replace(DECISION_SECTION + "\r\n\r\n" + DECISION_PLACEHOLDER + "\r\n",
+                        DECISION_SECTION + "\r\n\r\n");
+                content = content.replace(DECISION_SECTION + "\n\n" + DECISION_PLACEHOLDER + "\n",
+                        DECISION_SECTION + "\n\n");
+                // 决策区恒在文件末尾（appendTodo 会把新待办插到它前面），追加到文件尾即落在决策区
+                writeText(plan, content.stripTrailing() + "\n" + line);
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            log.debug("写入决策失败（不影响主流程）: {} - {}", domain, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 读某个模块的决策条目（plan 的「## 决策」段，按写入顺序）。
+     *
+     * <p>旧文件没有该段、或只有「（暂无）」占位时返回空列表——调用方按「没有决策」处理即可，
+     * 不需要区分"没写过"和"写得早"。</p>
+     */
+    public List<String> readDecisionLines(Path root, String domain) {
+        Path dir = domainDir(root, domain);
+        Path plan = dir == null ? null : dir.resolve(PLAN_FILE);
+        if (plan == null || !Files.isRegularFile(plan)) {
+            return List.of();
+        }
+        try {
+            String content = Files.readString(plan, StandardCharsets.UTF_8);
+            int idx = content.indexOf(DECISION_SECTION);
+            if (idx < 0) {
+                return List.of();
+            }
+            List<String> result = new ArrayList<>();
+            for (String line : content.substring(idx + DECISION_SECTION.length()).split("\n")) {
+                String trimmed = line.strip();
+                // 只收决策段内的条目：遇到下一个二级标题就停，
+                // 防止将来在 plan 末尾追加别的段落时，那里的列表被误读成决策
+                if (trimmed.startsWith("## ")) {
+                    break;
+                }
+                if (trimmed.startsWith(DECISION_PREFIX) && trimmed.contains("]")) {
+                    result.add(trimmed);
+                }
+            }
+            return result;
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    /** 把一条决策压成注入用的一行：去掉 {@code - [kind] 日期 } 前缀，截断到 max 字符 */
+    private String compactDecision(String line, int max) {
+        String s = line == null ? "" : line.strip();
+        if (s.startsWith(DECISION_PREFIX)) {
+            int close = s.indexOf(']');
+            if (close > 0) {
+                s = s.substring(close + 1).strip();
+            }
+        }
+        s = s.replaceAll("^\\d{4}-\\d{2}-\\d{2}\\s+", "");
+        return clamp(s, max);
     }
 
     /**
@@ -494,7 +654,8 @@ public class TaskLedgerService {
                 int partial = -1;
                 for (int i = 0; i < lines.length; i++) {
                     String line = lines[i];
-                    if (!line.startsWith(TODO_MARK)) {
+                    // 「进行中」也视为可勾选：搭车更新会先把某项标为进行中，完成时仍走这个方法
+                    if (!line.startsWith(TODO_MARK) && !line.startsWith(IN_PROGRESS_MARK)) {
                         continue;
                     }
                     String text = line.substring(TODO_MARK.length()).strip();
@@ -520,6 +681,76 @@ public class TaskLedgerService {
         }
     }
 
+    /**
+     * 把阶段清单里某一项改成指定状态（三态通用）。
+     *
+     * <p>用于「搭车式进度更新」：一次工具调用可能带来整张清单的状态变化，
+     * 逐项调到本方法做「文本匹配 → 改前缀」。匹配策略与勾选完成一致：
+     * 先一字不差，找不到再退回子串（模型重写清单时措辞常有细微差异）。</p>
+     *
+     * <p>不删除任何行——台账是历史资产，宁可多留。</p>
+     *
+     * @param taskText 任务描述
+     * @param mark     目标标记：{@code "[ ]"} / {@code "[-]"} / {@code "[x]"}
+     * @return 是否找到并改写；找不到返回 false（调用方可能追加新行）
+     */
+    public boolean updatePlanStatus(Path root, String domain, String taskText, String mark) {
+        if (root == null || domain == null || taskText == null || taskText.isBlank() || mark == null) {
+            return false;
+        }
+        String normalizedMark = switch (mark.strip()) {
+            case "[ ]", "[]" -> "[ ]";
+            case "[-]" -> "[-]";
+            case "[x]", "[X]" -> "[x]";
+            default -> null;
+        };
+        if (normalizedMark == null) {
+            return false;
+        }
+        Path dir = domainDir(root, domain);
+        Path plan = dir == null ? null : dir.resolve(PLAN_FILE);
+        if (plan == null || !Files.isRegularFile(plan)) {
+            return false;
+        }
+        try {
+            synchronized (lockFor(dir)) {
+                String content = Files.readString(plan, StandardCharsets.UTF_8);
+                String needle = taskText.strip();
+                String[] lines = content.split("\n", -1);
+                int exact = -1;
+                int partial = -1;
+                for (int i = 0; i < lines.length; i++) {
+                    String line = lines[i];
+                    boolean isItem = line.startsWith(TODO_MARK)
+                            || line.startsWith(IN_PROGRESS_MARK)
+                            || line.startsWith(DONE_MARK);
+                    if (!isItem) {
+                        continue;
+                    }
+                    String text = line.substring(TODO_MARK.length()).strip();
+                    if (text.equals(needle)) {
+                        exact = i;
+                        break;
+                    }
+                    if (partial < 0 && (text.contains(needle) || needle.contains(text))) {
+                        partial = i;
+                    }
+                }
+                int target = exact >= 0 ? exact : partial;
+                if (target < 0) {
+                    return false;
+                }
+                String text = lines[target].substring(TODO_MARK.length()).strip();
+                lines[target] = "- " + normalizedMark + " " + text;
+                writeText(plan, String.join("\n", lines));
+                return true;
+            }
+        } catch (IOException e) {
+            log.debug("更新任务状态失败: {}", e.getMessage());
+            return false;
+        }
+    }
+
     private void appendTo(Path root, String domain, String fileName, String content) {
         if (root == null || domain == null || content == null || content.isBlank()) {
             return;
@@ -540,8 +771,13 @@ public class TaskLedgerService {
         }
     }
 
-    private String formatProgressLine(String text) {
-        return "\n### " + LocalDateTime.now().format(TIME_FMT) + "\n- " + clamp(text) + "\n";
+    private String formatProgressLine(String text, String why) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n### ").append(LocalDateTime.now().format(TIME_FMT)).append("\n- ").append(clamp(text));
+        if (why != null && !why.isBlank()) {
+            sb.append(" ← 因为 ").append(clamp(why, 200));
+        }
+        return sb.append('\n').toString();
     }
 
     // ==================== 读取 ====================
@@ -576,53 +812,87 @@ public class TaskLedgerService {
     }
 
     /**
-     * 生成注入摘要（≤ budget 字符）。
+     * 生成注入摘要（≤ budget 字符）：<b>模块名全量 + 每个模块一句最新决策</b>。
      *
-     * <p><b>只列有进行中任务的域</b>：已完成的不出现——它们对「我接下来该干什么」毫无帮助，
-     * 只会占掉预算。</p>
+     * <p><b>为什么不再"只列进行中"</b>：项目记录都在当前工作目录里，本来就属于这个项目——
+     * 一个模块上周做完、上个月做完，对「这次要改它」来说同样是前提条件。按时间淘汰，
+     * 等于让模型反复重新推理已经定过的事；而这里淘汰的恰恰是最贵的那部分信息。</p>
      *
-     * @return 摘要文本；没有任何进行中的域时返回 null（不注入）
+     * <p><b>成本怎么控制</b>：第一层只列模块名（每个 5~8 字），第二层每模块一行结论摘要，
+     * 详情永远按需读取（{@code ledger}）。排序<b>按模块名字典序</b>，不按时间——
+     * 时间排序会让名单每轮漂移，注入内容一变，前缀缓存从该点起全废。</p>
+     *
+     * <p><b>不再自动归档</b>：归档会把"已完成"的模块移出索引，与「全量保留」的产品决策冲突。
+     * {@code maybeArchive} 与 {@code archiveCompleted} 保留但不再由本方法触发。</p>
+     *
+     * @return 摘要文本；目录下没有任何模块时返回 null（不注入）
      */
     public String buildSnippet(Path root, int budget) {
-        // 顺手按保留期归档已完成的域：这里是每轮都会经过的稳定调用点
-        maybeArchive(root);
         List<DomainInfo> domains = listDomains(root);
-        List<DomainInfo> active = new ArrayList<>();
-        for (DomainInfo d : domains) {
-            PlanStats s = d.stats();
-            if (s.total() > 0 && !s.allDone()) {
-                active.add(d);
-            }
-        }
-        if (active.isEmpty()) {
+        if (domains.isEmpty()) {
             return null;
         }
+        List<DomainInfo> sorted = new ArrayList<>(domains);
+        sorted.sort(Comparator.comparing(DomainInfo::domain, String.CASE_INSENSITIVE_ORDER));
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("进行中 ").append(active.size()).append(" 个任务域\n");
-        int shown = 0;
-        for (DomainInfo d : active) {
-            StringBuilder line = new StringBuilder();
-            PlanStats s = d.stats();
-            line.append("- ").append(d.domain())
-                    .append("（").append(s.done()).append("/").append(s.total()).append("）");
-            if (s.nextTodo() != null) {
-                line.append("：下一步「").append(clamp(s.nextTodo(), 30)).append("」");
-            }
-            line.append('\n');
-            if (d.lastProgress() != null) {
-                line.append("  最近：").append(clamp(d.lastProgress(), 60)).append('\n');
-            }
-            // 预留收尾提示的空间，超预算就说明还有几个没列
-            if (sb.length() + line.length() > budget - 60) {
-                sb.append("- …还有 ").append(active.size() - shown).append(" 个任务域\n");
+        // 第一层：全部模块名。这里也必须按预算截断——每个名字虽短，但模块上百个时
+        // 这一行本身就足以吃光预算（此前只有决策行做了预算保护，名单行没有，是个漏口子）
+        StringBuilder names = new StringBuilder();
+        int nameBudget = Math.max(80, budget / 2);
+        boolean namesTruncated = false;
+        for (DomainInfo d : sorted) {
+            String name = d.domain();
+            int extra = (names.length() > 0 ? 1 : 0) + name.length();
+            if (names.length() + extra > nameBudget) {
+                namesTruncated = true;
                 break;
             }
-            sb.append(line);
-            shown++;
+            if (names.length() > 0) {
+                names.append('、');
+            }
+            names.append(name);
         }
-        sb.append("\n查看详情：task_manager action=ledger domain=<域名>；"
-                + "补充发现：task_manager action=note domain=<域名> text=\"...\"\n");
+
+        // 第二层：每个有决策的模块给一句最新结论；没有决策的模块只出现在名字列表里
+        List<String> decisionLines = new ArrayList<>();
+        for (DomainInfo d : sorted) {
+            List<String> decisions = readDecisionLines(root, d.domain());
+            if (decisions.isEmpty()) {
+                continue;
+            }
+            String suffix = "";
+            PlanStats s = d.stats();
+            if (s.total() > 0 && !s.allDone()) {
+                suffix = "（进行中 " + s.done() + "/" + s.total() + "）";
+            }
+            decisionLines.add("- " + d.domain() + "："
+                    + compactDecision(decisions.get(decisions.size() - 1), 90) + suffix);
+        }
+
+        String nav = "\n不熟悉用户提到的模块时，先翻记录再动手：task_manager action=ledger（不传 domain = 模块总览），"
+                + "再用 domain=<模块名> 读完整来龙去脉（含当时的取舍、被否掉的方案与约束）。\n";
+        // 按导航行的实际长度预留，而不是写死一个数字——否则导航行略长时会超预算几字
+        int reserve = nav.length() + 20;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("【项目记录】本工作目录已沉淀 ").append(sorted.size()).append(" 个模块");
+        if (namesTruncated) {
+            // 名单被截断时明确说明，并给出去处——不能让模型以为模块就这几个
+            sb.append("（名单较长，仅列前若干，完整清单用 ledger 查看）：").append(names).append("…\n");
+        } else {
+            sb.append("：").append(names).append('\n');
+        }
+        if (!decisionLines.isEmpty()) {
+            sb.append("\n模块决策：\n");
+            for (String line : decisionLines) {
+                if (sb.length() + line.length() > budget - reserve) {
+                    sb.append("- …（其余模块的决策见模块总览）\n");
+                    break;
+                }
+                sb.append(line).append('\n');
+            }
+        }
+        sb.append(nav);
         return sb.toString();
     }
 
@@ -650,6 +920,41 @@ public class TaskLedgerService {
         return sb.isEmpty() ? null : sb.toString();
     }
 
+    /**
+     * 模块总览：列出所有模块的状态、决策条数与最新决策，供 {@code ledger} 不带模块名时使用。
+     *
+     * <p><b>为什么必须有这一层</b>：索引里只有模块名和每模块一句结论，模型光知道「有 sandbox-delivery
+     * 这个模块」还不够——它需要先看到"这个模块定过几件事、最新一件是什么"，再决定要不要读详情。
+     * 没有总览，模型只能"已知模块名才能查"，等于没有入口，用户提一句"改下沙箱模块"它还是得靠猜。</p>
+     *
+     * <p>按最近修改时间倒序（最近动过的在前），与注入摘要的字典序不同——这里是给人和模型
+     * "浏览"用的，一次调用即收敛，不必为缓存稳定性牺牲可读性。</p>
+     *
+     * @return 总览文本；没有任何模块时返回 null
+     */
+    public String buildDomainOverview(Path root) {
+        List<DomainInfo> domains = listDomains(root);
+        if (domains.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("📒 本工作目录共 ").append(domains.size()).append(" 个模块（.codecraft/tasks/）：\n");
+        for (DomainInfo d : domains) {
+            List<String> decisions = readDecisionLines(root, d.domain());
+            sb.append("- ").append(d.domain());
+            if (d.stats().total() > 0) {
+                sb.append("｜阶段 ").append(d.stats().done()).append('/').append(d.stats().total())
+                        .append(d.stats().allDone() ? "（已完成）" : "（进行中）");
+            }
+            sb.append("｜决策 ").append(decisions.size()).append(" 条\n");
+            if (!decisions.isEmpty()) {
+                sb.append("  最新：").append(compactDecision(decisions.get(decisions.size() - 1), 120)).append('\n');
+            }
+        }
+        sb.append("\n用 domain=<模块名> 读完整台账（阶段 / 进度 / 发现）。\n");
+        return sb.toString();
+    }
+
     private PlanStats readPlanStats(Path plan) {
         if (!Files.isRegularFile(plan)) {
             return new PlanStats(0, 0, null);
@@ -661,7 +966,10 @@ public class TaskLedgerService {
             String next = null;
             for (String line : content.split("\n")) {
                 String trimmed = line.strip();
-                if (trimmed.startsWith(TODO_MARK)) {
+                boolean isTodo = trimmed.startsWith(TODO_MARK);
+                // 「进行中」也算未完成：它同样占进度，且是最该出现在「下一步」里的那一项
+                boolean isDoing = trimmed.startsWith(IN_PROGRESS_MARK);
+                if (isTodo || isDoing) {
                     total++;
                     if (next == null) {
                         next = trimmed.substring(TODO_MARK.length()).strip();
@@ -703,8 +1011,10 @@ public class TaskLedgerService {
     /**
      * 按配置的保留天数归档已完成域（节流：10 分钟内最多检查一次）。
      *
-     * <p>由 {@link #buildSnippet} 触发——它每轮对话都会跑，是最稳定的调用点。
-     * 必须节流：不节流的话每轮都要扫一遍 {@code tasks/} 下所有域判断是否过期。</p>
+     * <p><b>当前已停止自动触发</b>：产品决策是「模块记录全量保留」——归档会把已完成模块移出索引，
+     * 与「几个月前的决策对今天的改动依然有效」直接冲突。方法保留，作为未来手动归档入口。</p>
+     *
+     * <p>若恢复自动调用，必须节流：不节流的话每轮都要扫一遍 {@code tasks/} 下所有域判断是否过期。</p>
      */
     private void maybeArchive(Path root) {
         if (config == null || config.getTaskArchiveDays() <= 0) {

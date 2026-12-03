@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.GIT, affectsData = true, description = "管理Git远程仓库配置")
-public class GitRemoteTool implements Tool {
+public class GitRemoteTool implements InternalTool {
 
     private final GitCommandExecutor gitExecutor;
     private final ObjectMapper objectMapper;

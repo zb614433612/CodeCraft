@@ -2,6 +2,11 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.task.TaskItem;
+import com.example.agentdeepseek.tool.task.TaskListJson;
+import com.example.agentdeepseek.tool.task.TaskPriority;
+import com.example.agentdeepseek.tool.task.TaskProgressStore;
+import com.example.agentdeepseek.tool.task.TaskStatus;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -42,30 +47,33 @@ public class TaskManagerTool implements Tool {
 
     private final ObjectMapper objectMapper;
 
-    /** 会话ID -> 任务列表 */
-    private final ConcurrentHashMap<Long, List<TaskItem>> taskMap = new ConcurrentHashMap<>();
+    /** 任务清单 → 结构化 JSON（与搭车更新共用同一份格式，前端才不会一半能解析一半不能） */
+    private final TaskListJson taskListJson;
 
-    /** 读写锁：保护单个会话内的任务列表操作（每个会话一把锁） */
-    private final ConcurrentHashMap<Long, ReadWriteLock> sessionLocks = new ConcurrentHashMap<>();
-
-    /** 最后访问时间，用于过期清理 */
-    private final ConcurrentHashMap<Long, Long> lastAccessTime = new ConcurrentHashMap<>();
-
-    /** 会话超时时间（毫秒）：30分钟 */
-    private static final long SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+    /**
+     * 会话级任务清单共享状态。
+     *
+     * <p>原来这里是本类私有的内存映射（任务清单 / 会话锁 / 最后访问时间）。
+     * 搭车式进度更新发生在统一执行管道里，必须与工具共用同一份状态——
+     * 否则两边各改各的，进度会「看起来更新了、下次查又变回去」。</p>
+     */
+    private final TaskProgressStore progressStore;
 
     /**
      * 任务台账：把任务状态额外落到 {@code .codecraft/tasks/}。
      *
-     * <p><b>为什么 DB 里有一份还要再落文件</b>：内存里的 {@code taskMap} 只活在当前会话，
+     * <p><b>为什么内存里有一份还要再落文件</b>：内存清单只活在当前会话，
      * 上下文一压缩或换会话，模型就再也想不起来「做到第几步」——而这恰恰是长任务最容易断的地方。
      * 文件是唯一能跨会话被读到的载体。</p>
      */
     private final TaskLedgerService taskLedgerService;
 
-    public TaskManagerTool(ObjectMapper objectMapper, TaskLedgerService taskLedgerService) {
+    public TaskManagerTool(ObjectMapper objectMapper, TaskLedgerService taskLedgerService,
+                           TaskProgressStore progressStore, TaskListJson taskListJson) {
         this.objectMapper = objectMapper;
         this.taskLedgerService = taskLedgerService;
+        this.progressStore = progressStore;
+        this.taskListJson = taskListJson;
     }
 
     @Override
@@ -75,14 +83,22 @@ public class TaskManagerTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "管理任务的生命周期，将拆解后的子任务登记、追踪、标记完成。每次 create 都是一个全新的任务清单，编号必须从 T1 开始连续递增，禁止延续历史清单的编号。\n"
-                + "【适用场景】任何需要多步骤完成的复杂任务，如「实现用户注册功能」需拆解为建表、写API、写前端等子任务\n"
-                + "【使用方式】① 先用 action=create 批量登记任务（task_id 格式 T1/T2/T3...），② 每完成一项调用 action=batch_complete 标记（推荐批量，减少调用次数），③ 执行失败需重试时用 action=batch_reopen 重新打开，④ 汇总输出前必须调用 action=list 确认全部完成\n"
-                + "【任务台账】create / complete 会把任务状态自动落到工作目录的 .codecraft/tasks/<域>/ 下"
-                + "（task_plan=阶段清单、progress=进度日志、findings=发现与错误），跨会话保留，无需你手工维护。"
-                + "换会话后想接着做，用 action=ledger 读台账；有值得记下的结论或坑，用 action=note 写进 findings\n"
-                + "【list 与 ledger 的区别】list 读本会话内存里的清单（换会话即空）；ledger 读磁盘台账（跨会话，含阶段/进度/发现）\n"
-                + "【字段说明】priority（HIGH/MEDIUM/LOW）控制任务优先级，depends_on 指定前置依赖任务，group 指定任务所属分组（同组可并行），domain 指定任务域（不传则按当前会话自动派生）";
+        return "管理任务与项目记录。两种用法按任务大小选：\n"
+                + "【大任务】create 登记清单后，进度用「搭车」方式更新（下一次工具调用带上 task_progress 字段），"
+                + "不要等全部做完再批量标记；batch_complete 只用于补记历史。每次 create 都是全新清单，编号从 T1 连续递增。\n"
+                + "【小改动 / bug 修复】不必 create，直接用 note 记一条决策——这是本项目「记住为什么」的唯一入口。\n"
+                + "【note 硬要求】kind=decision（默认）或 constraint 时，text 写【结论】、reason 写【为什么】，"
+                + "reason 缺失会被直接拒绝——不允许落「改了 X 文件」这类半截记录。kind=finding/error 用于过程发现与报错。\n"
+                + "【什么必须记】改缓存 / 上下文拼装 / 协议与序列化 / 并发与锁 / 事务边界 / 配置语义；"
+                + "修了排查超过两轮的 bug（记清为什么会坏）；做了方案取舍（另一个方案为什么不行）；"
+                + "加了「看着能删其实不能删」的约束。改文案、调样式、重命名不用记。\n"
+                + "【怎么记】domain 用【模块名】（英文短横线，如 sandbox-delivery、context-cache），不要用会话编号——"
+                + "索引按模块名组织，乱命名等于以后搜不到。同一模块继续用同一个 domain。\n"
+                + "【先查再写】改某个模块前，先 action=ledger（不传 domain = 模块总览）翻一翻以前的决策与约束；"
+                + "用户提到不熟悉的模块时，更要先翻记录再动手，不要从零猜。\n"
+                + "【三个文件】.codecraft/tasks/<模块>/：task_plan（阶段 + 决策）、progress（每轮做了什么 + 为什么）、findings（发现与错误），跨会话保留。\n"
+                + "【list 与 ledger】list 读本会话内存清单（换会话即空）；ledger 读磁盘记录（跨会话，含决策与历史）。\n"
+                + "【字段说明】priority（HIGH/MEDIUM/LOW）、depends_on（前置依赖）、group（同组可并行）、domain（模块名）";
     }
 
     @Override
@@ -95,7 +111,9 @@ public class TaskManagerTool implements Tool {
         // action
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
-        action.put("description", "【必填】操作类型。用法：create=首次登记任务列表，batch_complete=完成任务后批量标记（推荐），batch_reopen=执行失败需重试时回退任务，list=汇总前确认进度，ledger=读任务台账全文（跨会话恢复），note=往台账记一条发现或错误");
+        action.put("description", "【必填】操作类型。create=登记多步任务清单（小改动不需要）；batch_complete=批量打勾（仅用于补记历史；正常进度请在下一次工具调用里带 task_progress 搭车更新）；batch_reopen=回退任务；list=看本会话清单；"
+                + "ledger=读项目记录（不传 domain = 模块总览，传 domain = 该模块完整记录）；"
+                + "note=记一条决策/约束/发现（不要求先 create，这是「改动即记录」的入口）");
         ArrayNode enumValues = objectMapper.createArrayNode();
         enumValues.add("create");
         enumValues.add("complete");
@@ -110,25 +128,50 @@ public class TaskManagerTool implements Tool {
         // domain（可选）：任务域标识，不传按会话派生
         ObjectNode domainField = objectMapper.createObjectNode();
         domainField.put("type", "string");
-        domainField.put("description", "【可选】任务域标识——一个「抽屉」，装围绕同一件事的所有工作。不传则按当前会话自动派生。"
-                + "同一会话里做两件不相关的事时，传两个不同的 domain 分开记录。小写英文与连字符，如 skill-import-export");
+        domainField.put("description", "【可选】模块名——记录按模块分目录（.codecraft/tasks/<模块名>/），索引也按模块名组织。"
+                + "用语义化名字（小写英文 + 连字符），如 sandbox-delivery、context-cache、tool-registry；不要用会话编号。"
+                + "同一模块的后续记录必须用同一个 domain。不传时按会话派生（只适合临时事项，事后基本搜不到）");
         properties.set("domain", domainField);
 
         // text（note 时必填）
         ObjectNode textField = objectMapper.createObjectNode();
         textField.put("type", "string");
-        textField.put("description", "【note 时必填】要记入台账的内容（一条发现，或一条错误现象）");
+        textField.put("description", "【note 时必填】一句话结论——写「判断/结论」而不是「改了某文件」。"
+                + "好例子：注入内容必须与落库保持一致 / 旧工具不再注册进工具表。坏例子：修改了 DeepSeekServiceImpl");
         properties.set("text", textField);
 
-        // kind（note 时可选）
+        // kind（note 时可选）：默认 decision —— 大多数 note 记的都是「定成什么样、为什么」
         ObjectNode kindField = objectMapper.createObjectNode();
         kindField.put("type", "string");
-        kindField.put("description", "【note 时可选】记录类型：finding=发现（默认），error=错误");
+        kindField.put("description", "【note 时可选】decision=决策（默认，必须有 reason）、constraint=约束（以后不能破坏什么，必须有 reason）、"
+                + "finding=过程发现、error=报错。decision / constraint 缺 reason 会被直接拒绝写入");
         ArrayNode kindEnum = objectMapper.createArrayNode();
+        kindEnum.add("decision");
+        kindEnum.add("constraint");
         kindEnum.add("finding");
         kindEnum.add("error");
         kindField.set("enum", kindEnum);
         properties.set("kind", kindField);
+
+        // reason（decision / constraint 必填）
+        ObjectNode reasonField = objectMapper.createObjectNode();
+        reasonField.put("type", "string");
+        reasonField.put("description", "【kind=decision/constraint 必填】为什么这么定（渲染成「← 因为 ...」）。"
+                + "缺了会被直接拒绝——不允许落「改了 X」这类半截记录");
+        properties.set("reason", reasonField);
+
+        // files（note 时可选）
+        ObjectNode filesField = objectMapper.createObjectNode();
+        filesField.put("type", "string");
+        filesField.put("description", "【note 时可选】涉及文件（带行号更好），如 DeepSeekServiceImpl:1084、ContextBuilder:472，方便以后核对证据");
+        properties.set("files", filesField);
+
+        // why（complete / batch_complete 可选）
+        ObjectNode whyField = objectMapper.createObjectNode();
+        whyField.put("type", "string");
+        whyField.put("description", "【complete / batch_complete 可选】这一步为什么这么做。涉及核心逻辑时必须传——"
+                + "progress 会记成「完成：xxx ← 因为 yyy」");
+        properties.set("why", whyField);
 
         // attempt / solved（kind=error 时可选）
         ObjectNode attemptField = objectMapper.createObjectNode();
@@ -216,14 +259,14 @@ public class TaskManagerTool implements Tool {
         }
 
         // 清理过期会话
-        cleanExpiredSessions();
+        progressStore.cleanExpired();
 
         String action = arguments.path("action").asText();
         if (action.isEmpty()) {
             return buildError("【缺少参数】action 字段缺失或为空。请设置 action 为 create/batch_complete/batch_reopen/list 之一");
         }
 
-        ReadWriteLock lock = sessionLocks.computeIfAbsent(sessionId, k -> new ReentrantReadWriteLock());
+        ReadWriteLock lock = progressStore.lockFor(sessionId);
 
         switch (action) {
             case "create":
@@ -244,48 +287,63 @@ public class TaskManagerTool implements Tool {
             case "note":
                 return handleNote(sessionId, arguments);
             default:
-                return buildError("【不支持的操作】action 值 '" + action + "' 无效。支持的操作：create / batch_complete / batch_reopen / list / ledger / note。完整流程：先 create 登记任务，执行后用 batch_complete 标记完成，最后 list 确认");
+                return buildError("【不支持的操作】action 值 '" + action + "' 无效。支持：create / complete / batch_complete / batch_reopen / list / ledger / note。"
+                        + "大任务先 create 登记清单；小改动直接用 note 记决策（text=结论、reason=为什么）");
         }
     }
 
     // ==================== handleLedger / handleNote（任务台账） ====================
 
     /**
-     * 读任务台账全文（跨会话恢复用）。
+     * 读项目记录：不传 domain = 模块总览；传 domain = 该模块完整台账。
      *
      * <p>与 {@code list} 的区别：{@code list} 读内存里的当前清单，换个会话就没了；
-     * {@code ledger} 读磁盘文件，能拿到上个会话留下的阶段、进度、发现——
-     * 这正是「关了应用第二天接着干」时唯一能接上的东西。</p>
+     * {@code ledger} 读磁盘文件，能拿到上个会话（甚至几个月前）留下的阶段、进度、决策、发现——
+     * 这正是「新会话一上手就知道这块以前怎么定的」的唯一来源。</p>
      */
     private String handleLedger(Long sessionId, JsonNode arguments) {
         Path root = taskLedgerService.rootOf(ProjectRootContext.get());
         if (root == null) {
             return buildError("【无法读取】当前没有有效的工作目录");
         }
-        String domain = taskLedgerService.resolveDomain(
-                root, arguments.path("domain").asText(null), sessionId);
+        String explicit = arguments.path("domain").asText(null);
+        // 不传模块名 → 模块总览（「索引 → 详情」导航的第一步，解决"不知道有哪些模块"）
+        if (explicit == null || explicit.isBlank()) {
+            String overview = taskLedgerService.buildDomainOverview(root);
+            if (overview == null) {
+                return "本工作目录还没有任何项目记录（.codecraft/tasks/ 为空）。\n"
+                        + "涉及核心逻辑的改动完成后，用 action=note 记一条："
+                        + "text=结论、reason=为什么（不要求先 create 任务清单）。";
+            }
+            return overview;
+        }
+        String domain = taskLedgerService.resolveDomain(root, explicit, sessionId);
         String content = taskLedgerService.readDomain(root, domain);
         if (content == null) {
-            // 没有台账不算错误：说明这个会话还没建过清单，可能是个简单任务
-            return "任务域「" + domain + "」还没有台账记录。\n"
-                    + "复杂任务（预计 5+ 次工具调用）请先用 action=create 登记清单，"
-                    + "台账会自动建在 .codecraft/tasks/" + domain + "/ 下。\n"
-                    + "已有其他域时可用 action=list 查看当前清单，或直接指定 domain 读取。";
+            String overview = taskLedgerService.buildDomainOverview(root);
+            return "模块「" + domain + "」还没有记录。\n"
+                    + (overview == null ? "" : "\n当前已有模块：\n" + overview)
+                    + "\n要新建记录：action=note domain=" + domain
+                    + " kind=decision text=\"结论\" reason=\"为什么\"（会自动建目录）。";
         }
-        return "📒 任务台账「" + domain + "」：\n" + content;
+        return "📒 模块记录「" + domain + "」：\n" + content;
     }
 
     /**
-     * 往台账补一条发现或错误（模型主动调用）。
+     * 往模块记录里写一条：决策 / 约束 / 发现 / 错误（模型主动调用）。
      *
-     * <p>为什么自动捕获之外还要手动入口：自动只能覆盖「工具失败」，
-     * 而架构级的结论（「这两处共用同一份缓存，改一处必须同步另一处」）只有模型自己知道，
-     * 不写下来下次会话就重新踩一遍。</p>
+     * <p><b>这是「改动即记录」的入口，不要求先 create 任务清单</b>：简单任务、单点 bug 修复
+     * 也必须留痕，否则下次会话只知道「代码长这样」，不知道「为什么长这样」。</p>
+     *
+     * <p><b>决策必须带原因</b>：{@code kind=decision/constraint} 时 {@code reason} 必填，
+     * 缺了直接拒绝并回明确的补全指引——宁可这次没写进去，也不落一条「改了 X」的半截记录。</p>
      */
     private String handleNote(Long sessionId, JsonNode arguments) {
         String text = arguments.path("text").asText("");
         if (text.isBlank()) {
-            return buildError("【缺少参数】note 操作需要 text。示例：{\"action\": \"note\", \"text\": \"UserService 与 AuthService 共用同一份缓存\"}");
+            return buildError("【缺少参数】note 需要 text（一句话结论）。示例："
+                    + "{\"action\":\"note\",\"kind\":\"decision\",\"text\":\"注入内容必须与落库保持一致\","
+                    + "\"reason\":\"只注入不落库会让下一轮重建序列分叉，前缀缓存整段失效\"}");
         }
         Path root = taskLedgerService.rootOf(ProjectRootContext.get());
         if (root == null) {
@@ -294,22 +352,45 @@ public class TaskManagerTool implements Tool {
         String domain = taskLedgerService.resolveDomain(
                 root, arguments.path("domain").asText(null), sessionId);
 
-        // 域不存在时自动建一个：note 往往是「任务开始前先记下已知信息」，此时清单可能还没建
+        // 域不存在时自动建一个：note 经常发生在「任务开始前」或「单点修复后」，此时清单可能还没建
         if (!java.nio.file.Files.isDirectory(taskLedgerService.domainDir(root, domain))) {
-            // 首个待办传 null：note 只是想要个放发现的地方，不该顺手造一条
-            // `- [ ] conv-123` 的假任务（那会让该域永远「进行中」，每轮白占预算）
+            // 首个待办传 null：note 只是想要个记录的地方，不该顺手造一条假任务
+            // （那会让该域永远「进行中」，每轮白占预算）
             taskLedgerService.ensureDomain(root, domain, null, sessionId);
         }
 
-        String kind = arguments.path("kind").asText("finding");
+        String kind = arguments.path("kind").asText("decision");
+        String reason = arguments.path("reason").asText("");
+        String files = arguments.path("files").asText("");
+
         if ("error".equalsIgnoreCase(kind)) {
             String attempt = arguments.path("attempt").asText("（未记录）");
             boolean solved = arguments.path("solved").asBoolean(false);
             taskLedgerService.appendError(root, domain, text, attempt, solved);
-        } else {
-            taskLedgerService.appendFinding(root, domain, text);
+            return "✅ 已记入模块「" + domain + "」的错误记录：\n- " + text;
         }
-        return "✅ 已记入任务台账「" + domain + "」：\n- " + text;
+        if ("finding".equalsIgnoreCase(kind)) {
+            taskLedgerService.appendFinding(root, domain, text);
+            return "✅ 已记入模块「" + domain + "」的过程发现：\n- " + text;
+        }
+
+        // decision / constraint：必须完整（结论 + 原因），否则拒绝写入
+        if (reason.isBlank()) {
+            return buildError("【记录不完整，已拒绝写入】kind=" + kind
+                    + " 必须同时给出 reason（为什么这么定）。半截记录比不记录更糟——"
+                    + "下次会话看到「" + text + "」仍然不知道为什么。\n"
+                    + "请补全后重试：{\"action\":\"note\",\"domain\":\"" + domain + "\",\"kind\":\"" + kind
+                    + "\",\"text\":\"" + text + "\",\"reason\":\"<为什么>\",\"files\":\"<涉及文件:行号>\"}");
+        }
+        boolean ok = taskLedgerService.appendDecision(root, domain, kind, text, reason, files);
+        if (!ok) {
+            return buildError("【写入失败】模块「" + domain + "」的决策写入失败（目录不可写或参数异常），"
+                    + "请确认工作目录有效后重试");
+        }
+        String kindLabel = "constraint".equalsIgnoreCase(kind) ? "约束" : "决策";
+        return "✅ 已记入模块「" + domain + "」的" + kindLabel + "：\n- " + text + " ← 因为 " + reason
+                + (files.isBlank() ? "" : "\n  文件：" + files)
+                + "\n（下次会话会通过索引看到这条结论；完整来龙去脉用 action=ledger domain=" + domain + " 查看）";
     }
 
     // ==================== handleCreate ====================
@@ -323,7 +404,7 @@ public class TaskManagerTool implements Tool {
         // 检查冲突
         lock.readLock().lock();
         try {
-            List<TaskItem> existing = taskMap.get(sessionId);
+            List<TaskItem> existing = progressStore.getTasks(sessionId);
             if (existing != null && !existing.isEmpty()) {
                 long pending = existing.stream().filter(t -> t.status == TaskStatus.PENDING).count();
                 if (pending > 0) {
@@ -370,8 +451,8 @@ public class TaskManagerTool implements Tool {
 
         lock.writeLock().lock();
         try {
-            taskMap.put(sessionId, tasks);
-            lastAccessTime.put(sessionId, System.currentTimeMillis());
+            // 写回共享状态（内部会刷新访问时间）
+            progressStore.putTasks(sessionId, tasks);
         } finally {
             lock.writeLock().unlock();
         }
@@ -416,9 +497,11 @@ public class TaskManagerTool implements Tool {
         // 只在建清单时建域；后续 complete 只往里追加，域不存在时不凭空创建
         writeLedgerOnCreate(sessionId, arguments, tasks);
 
-        // 附加结构化 JSON
-        sb.append("\n\n---TASK_JSON---\n");
-        sb.append(toTaskListJson(tasks));
+        // 附加结构化 JSON（统一走 TaskListJson，与搭车更新格式一致）
+        String json = taskListJson.toJson(tasks);
+        if (json != null) {
+            sb.append("\n\n---TASK_JSON---\n").append(json);
+        }
         return sb.toString();
     }
 
@@ -460,7 +543,7 @@ public class TaskManagerTool implements Tool {
      *
      * <p>只对「完成」生效，reopen 不写——重新打开不是进展，写进去会把日志搞乱。</p>
      */
-    private void writeLedgerOnComplete(Long sessionId, TaskItem task) {
+    private void writeLedgerOnComplete(Long sessionId, TaskItem task, String why) {
         try {
             Path root = taskLedgerService.rootOf(ProjectRootContext.get());
             if (root == null) {
@@ -470,10 +553,11 @@ public class TaskManagerTool implements Tool {
             boolean marked = taskLedgerService.completePlanItem(root, domain, task.description);
             if (!marked) {
                 // 清单里找不到（描述被改过，或台账是后来补建的）→ 补一条已完成项，
-                // 保证 plan 反映真实进度；否则该任务永远挂在未完成，域也不会归档
+                // 保证 plan 反映真实进度；否则该任务永远挂在未完成
                 taskLedgerService.addCompletedItem(root, domain, task.description);
             }
-            taskLedgerService.appendProgress(root, domain, "完成：" + task.id + " " + task.description);
+            // why 由调用方传入：涉及核心逻辑的步骤必须带原因，否则 progress 会退化成流水账
+            taskLedgerService.appendProgress(root, domain, "完成：" + task.id + " " + task.description, why);
         } catch (RuntimeException e) {
             log.debug("同步任务台账失败（已忽略）: {}", e.getMessage());
         }
@@ -501,16 +585,24 @@ public class TaskManagerTool implements Tool {
                         return buildResult(taskId + (isReopen ? " 已经是待完成状态" : " 已经标记为完成"));
                     }
                     task.status = targetStatus;
-                    lastAccessTime.put(sessionId, System.currentTimeMillis());
+                    progressStore.touch(sessionId);
                     log.info("会话 {} 任务 {} {}", sessionId, taskId, isReopen ? "重新打开" : "标记完成");
 
                     // 台账：完成时勾选阶段 + 记一条进度（reopen 不算进展，不写）
                     if (!isReopen) {
-                        writeLedgerOnComplete(sessionId, task);
+                        writeLedgerOnComplete(sessionId, task, arguments.path("why").asText(null));
                     }
                     String icon = isReopen ? "🔄" : "✅";
                     String actionText = isReopen ? "已重新打开" : "已完成";
-                    return buildResult(icon + " 任务 " + taskId + " " + actionText + "！\n" + getProgressSummary(tasks), tasks);
+                    // 完成但没写原因 → 明确提示补全：progress 只有「完成：xxx」属于半截记录，
+                    // 与「自动记录必须完整」的约定不符。提示不阻断（完成事实本身有效），但必须可见。
+                    String reminder = "";
+                    if (!isReopen && arguments.path("why").asText("").isBlank()) {
+                        reminder = "\nⓘ 本次完成没有记录原因。若这一步涉及核心逻辑（缓存/上下文拼装/协议/并发/配置语义等），"
+                                + "请补一条：action=note kind=decision text=\"结论\" reason=\"为什么\"——不要留半截记录。\n";
+                    }
+                    return buildResult(icon + " 任务 " + taskId + " " + actionText + "！\n"
+                            + getProgressSummary(tasks) + reminder, tasks);
                 }
             }
             return buildError("【任务不存在】未找到任务 " + taskId + "。请用 action=list 查看当前任务列表，确认正确的 task_id 后重试");
@@ -562,14 +654,15 @@ public class TaskManagerTool implements Tool {
                 }
             }
 
-            lastAccessTime.put(sessionId, System.currentTimeMillis());
+            progressStore.touch(sessionId);
             log.info("会话 {} 批量完成任务: {}", sessionId, completed);
 
             // 台账：批量完成时逐条勾选 + 记进度（复用单条的逻辑，保证两条路径写出的内容一致）
+            String why = arguments.path("why").asText(null);
             for (String id : completed) {
                 for (TaskItem task : tasks) {
                     if (task.id.equals(id)) {
-                        writeLedgerOnComplete(sessionId, task);
+                        writeLedgerOnComplete(sessionId, task, why);
                         break;
                     }
                 }
@@ -586,6 +679,10 @@ public class TaskManagerTool implements Tool {
                 sb.append("❌ 未找到任务：").append(String.join(", ", notFound)).append("\n");
             }
             sb.append(getProgressSummary(tasks));
+            if (!completed.isEmpty() && (why == null || why.isBlank())) {
+                sb.append("\nⓘ 本次批量完成没有记录原因。若其中有涉及核心逻辑（缓存/上下文拼装/协议/并发/配置语义等）的步骤，")
+                        .append("请补一条：action=note kind=decision text=\"结论\" reason=\"为什么\"。\n");
+            }
             return buildResult(sb.toString(), tasks);
         } finally {
             lock.writeLock().unlock();
@@ -635,7 +732,7 @@ public class TaskManagerTool implements Tool {
                 }
             }
 
-            lastAccessTime.put(sessionId, System.currentTimeMillis());
+            progressStore.touch(sessionId);
             log.info("会话 {} 批量重开任务: {}", sessionId, reopened);
 
             StringBuilder sb = new StringBuilder();
@@ -669,7 +766,7 @@ public class TaskManagerTool implements Tool {
                         + "（.codecraft/tasks/ 下，跨会话保留）。");
             }
 
-            lastAccessTime.put(sessionId, System.currentTimeMillis());
+            progressStore.touch(sessionId);
 
             long completed = tasks.stream().filter(t -> t.status == TaskStatus.COMPLETED).count();
             long total = tasks.size();
@@ -711,7 +808,7 @@ public class TaskManagerTool implements Tool {
     // ==================== 辅助方法 ====================
 
     private List<TaskItem> getTasksOrNull(Long sessionId) {
-        List<TaskItem> tasks = taskMap.get(sessionId);
+        List<TaskItem> tasks = progressStore.getTasks(sessionId);
         if (tasks == null || tasks.isEmpty()) return null;
         return tasks;
     }
@@ -724,34 +821,6 @@ public class TaskManagerTool implements Tool {
     }
 
     /**
-     * 构建任务列表的结构化 JSON
-     */
-    private String toTaskListJson(List<TaskItem> tasks) {
-        try {
-            ArrayNode arr = objectMapper.createArrayNode();
-            for (TaskItem t : tasks) {
-                ObjectNode node = objectMapper.createObjectNode();
-                node.put("id", t.id);
-                node.put("description", t.description);
-                node.put("status", t.status.name().toLowerCase());
-                node.put("priority", t.priority.name());
-                if (!t.group.isEmpty()) {
-                    node.put("group", t.group);
-                }
-                if (!t.dependsOn.isEmpty()) {
-                    ArrayNode deps = objectMapper.createArrayNode();
-                    for (String dep : t.dependsOn) deps.add(dep);
-                    node.set("depends_on", deps);
-                }
-                arr.add(node);
-            }
-            return objectMapper.writeValueAsString(arr);
-        } catch (Exception e) {
-            return "[]";
-        }
-    }
-
-    /**
      * 构建返回结果（文本 + 结构化 JSON）
      */
     private String buildResult(String text) {
@@ -760,30 +829,14 @@ public class TaskManagerTool implements Tool {
 
     private String buildResult(String text, List<TaskItem> tasks) {
         if (tasks == null) return text;
-        return text + "\n\n---TASK_JSON---\n" + toTaskListJson(tasks);
+        // JSON 生成统一走 TaskListJson：搭车更新用的是同一个类，
+        // 两处格式永远一致，前端不需要区分「这份清单是谁写的」
+        String json = taskListJson.toJson(tasks);
+        return json == null ? text : text + "\n\n---TASK_JSON---\n" + json;
     }
 
     private String buildError(String message) {
         return message;
-    }
-
-    /**
-     * 清理过期会话数据
-     */
-    private void cleanExpiredSessions() {
-        long now = System.currentTimeMillis();
-        List<Long> expired = new ArrayList<>();
-        for (var entry : lastAccessTime.entrySet()) {
-            if (now - entry.getValue() > SESSION_TIMEOUT_MS) {
-                expired.add(entry.getKey());
-            }
-        }
-        for (Long id : expired) {
-            taskMap.remove(id);
-            sessionLocks.remove(id);
-            lastAccessTime.remove(id);
-            log.info("清理过期会话任务数据: {}", id);
-        }
     }
 
     /**
@@ -831,39 +884,21 @@ public class TaskManagerTool implements Tool {
         return null;
     }
 
-    // ==================== 内部类 ====================
+    // ==================== 内部工具 ====================
 
-    private enum TaskStatus {
-        PENDING, COMPLETED
-    }
-
-    private enum TaskPriority {
-        HIGH, MEDIUM, LOW
-    }
-
-    private static class TaskItem {
-        final String id;
-        final String description;
-        final TaskPriority priority;
-        final List<String> dependsOn;
-        final String group;
-        TaskStatus status;
-
-        TaskItem(String id, String description, TaskPriority priority, List<String> dependsOn, String group) {
-            this.id = id;
-            this.description = description;
-            this.priority = priority != null ? priority : TaskPriority.MEDIUM;
-            this.dependsOn = dependsOn != null ? dependsOn : new ArrayList<>();
-            this.group = group != null ? group : "";
-            this.status = TaskStatus.PENDING;
-        }
-    }
+    // 任务项 / 状态 / 优先级已抽到 com.example.agentdeepseek.tool.task 包：
+    // 搭车式进度更新在统一执行管道里读写同一份状态，类型必须共享
 
     /**
      * 添加任务项到 StringBuilder（含状态、优先级、依赖信息）
      */
     private void appendTaskItem(StringBuilder sb, TaskItem task) {
-        String statusIcon = task.status == TaskStatus.COMPLETED ? "✅" : "⏳";
+        // 三态各用各的图标：进行中不能被显示成「等着做」，否则用户看不出进展
+        String statusIcon = switch (task.status) {
+            case COMPLETED -> "✅";
+            case IN_PROGRESS -> "🔄";
+            case PENDING -> "⏳";
+        };
         sb.append("  ").append(statusIcon).append(" ").append(task.id).append(" - ").append(task.description);
         if (task.priority == TaskPriority.HIGH) {
             sb.append(" [HIGH]");
