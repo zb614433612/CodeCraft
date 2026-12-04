@@ -5,6 +5,70 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.5.1] - 2026-12-04
+
+> **Acceptance patch for 4.5.0**: fixes a consistency gap where batch editing was blocked by the pre-flight
+> required-parameter check. The tool description told the model to use `edits` for multiple changes, but the
+> validator still demanded the single-edit pair, so passing only batch parameters was rejected — the model had to
+> fall back to one call per change, exactly cancelling the core benefit of 4.5.0. The three-way sync rule for
+> tool behaviour changes is upgraded to four-way: the pre-flight required-parameter table is the second source of truth.
+
+### 🔧 Fix: batch editing was blocked by the pre-flight required-param check
+
+- **Root cause**: `ToolExecutor.REQUIRED_PARAMS` hard-coded the required fields of edit as
+  `file_path + old_text + new_text`, and was not updated when 4.5.0 introduced the `edits` batch mode.
+  `doEdit` routes to `doEditBatch` whenever `edits` is a non-empty array and never reads `old_text` / `new_text`.
+  Two sources of parameter truth disagree: the tool schema requires only `action`, while the pre-flight table demanded more.
+- **Impact**: calling strictly per the tool description with only `file_path + edits` was rejected with
+  missing required parameters old_text / new_text. After such a hint the model can only fill in the single-edit pair —
+  effectively falling back to one call per change and wiping out all gains from batch replace.
+- **Fix**: `validateRequiredParams` now short-circuits for batch mode — when `edits` is a non-empty array the required
+  list is overridden to `{file_path}`. The required table for edit drops `new_text` (it was always optional in single
+  mode; omission means delete, matching the schema description).
+- **Four-way sync**: code constants (table + short-circuit), tool description (`FileWriterTool.getDescription` now
+  documents both modes), system prompt (`code_agent_prompt.txt` adds do-not-pass-the-single-edit-pair-in-batch-mode),
+  and the pre-flight table (the newly added fourth sync point).
+- **Verification**: the fix itself was applied via batch replace (two locations in one atomic call), `mvn compile` passes;
+  a probe call confirms it takes effect after a backend restart.
+
+### ✅ 4.5.0 acceptance test notes
+
+- **File reading**: the largest 383KB / 5979-line source returns an outline of about 130 entries with signatures;
+  multi-symbol read returns three full method bodies in one call; multi-range read returns two disjoint ranges;
+  a 1.1MB minified JS single line is truncated at exactly 8000 chars with an explicit notice — all four pass.
+- **Batch replace**: two locations edited in one call with diagnostics passing; mixing in one non-matching old_text
+  leaves the whole batch unwritten and the file untouched, reporting the failing index — atomicity confirmed.
+- **Command tool**: endless ping is rejected cleanly with one-shot alternatives; a compile moved to background after
+  10 seconds and a single wait returned the final result (exit code 0, 74s) — that duration also validates raising the
+  stall threshold from 45s to 300s (the old value would have declared it stuck).
+- **Progress UI removal**: only two explanatory comments remain on the backend and zero hits on the frontend,
+  matching the design of keeping the ephemeral-event mechanism while deleting the feature.
+
+### 🔢 Version bumps
+
+- 9 places across 6 code files: `pom.xml` line 13, `frontend-v3/package.json` + `package-lock.json` (2 in header),
+  `electron/package.json` (version + `code-craft-4.5.1.jar`) + `package-lock.json` (2 in header),
+  `CodeCraftMcpServer.SERVER_VERSION`.
+- 16 documentation files: 9 doc headers, 4 packaging command examples (2 each), the FAQ version sample,
+  and the README badges (2 on the same line, both languages).
+- Excluded on purpose: dependency versions such as `entities@4.5.0` and `lodash.difference@4.5.0`
+  were left untouched (a residual scan confirms only these 8 dependency occurrences remain).
+
+### ⬆️ Upgrade notes
+
+- **Backend changes included — restart the backend to take effect** (tool description, system prompt and the
+  pre-flight table all live on the backend).
+- No database schema changes; overwrite installation is fine.
+- Behaviour change: batch mode now accepts just `file_path + edits`; `new_text` is optional in single mode (omitted = delete).
+- Backward compatible: passing both the single-edit pair and `edits` still executes the batch branch.
+
+### 📝 Project notes and prompt updates
+
+- `code_agent_prompt.txt` now documents the parameter set for batch mode (file path + edits only, without the single-edit pair).
+- Two new project constraints recorded: file-writer (batch mode must be allowed at the pre-flight layer) and
+  project-context (the three-way sync becomes four-way, adding `REQUIRED_PARAMS`).
+- Pitfall recorded (PARAM): passing only batch parameters used to be rejected as missing the single-edit pair.
+
 ## [4.5.0] - 2026-12-04
 
 > **Tooling rework: get everything in one round.** Three measured problems — the same file read four or five times,

@@ -90,7 +90,7 @@ public class FileWriterTool implements Tool {
                 + "  delete — 删除文件或目录\n"
                 + "【使用方式】\n"
                 + "  write: 提供 file_path + content，文件不存在则新建，已存在且 force=true 则覆盖\n"
-                + "  edit:  单处 file_path + old_text + new_text；**多处 file_path + edits=[{old_text,new_text}, ...]**\n"
+                + "  edit:  单处 file_path + old_text（new_text 可选，省略=删除）；**多处 file_path + edits=[{old_text,new_text}, ...]，此时无需 old_text/new_text**\n"
                 + "         ⚠️ 同一文件要改 2 处以上必须用 edits 一次改完，不要改一处调一次"
                 + "（实测一个文件被改 22 次，每次都要重发整个上下文）\n"
                 + "  delete: 传入 path，删除文件或目录（手动模式下需用户授权）\n"

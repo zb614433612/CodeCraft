@@ -711,7 +711,9 @@ public class ToolExecutor {
          */
         Map<String, String[]> fileWriter = new HashMap<>();
         fileWriter.put("write", new String[]{"file_path", "content"});
-        fileWriter.put("edit", new String[]{"file_path", "old_text", "new_text"});
+        // edit 单条模式只需 file_path + old_text（new_text 省略=删除，与 schema 描述一致）；
+        // 批量模式（edits 数组非空）只读 file_path —— 由 validateRequiredParams 短路放开。
+        fileWriter.put("edit", new String[]{"file_path", "old_text"});
         fileWriter.put("delete", new String[]{"path"});
         table.put("file_writer", fileWriter);
 
@@ -776,6 +778,13 @@ public class ToolExecutor {
             return null; // action 缺失交给 fixMissingAction 处理
         }
         String[] required = actionRules.get(action);
+        // file_writer 批量模式：edits 数组非空时走 doEditBatch，只读 file_path，
+        // old_text / new_text 完全不参与（2026-12-04 修复：4.5.0 新增 edits 时漏同步本表，
+        // 只传 edits 会被误拦为「缺少 old_text、new_text」，把模型逼回「改一处调一次」）
+        if ("file_writer".equals(toolName) && "edit".equals(action)
+                && arguments.path("edits").isArray() && !arguments.path("edits").isEmpty()) {
+            required = new String[]{"file_path"};
+        }
         if (required == null || required.length == 0) {
             return null;
         }

@@ -181,6 +181,8 @@
 - file_writer 写文件后系统会自动执行格式化与诊断（PostEditPipeline），**诊断结果会附加在工具返回中，请阅读并处理错误**。
 - file_writer 调用 action="edit" 时，old_text 建议从 file_explorer（action="read"）返回内容中直接复制（3~5 行），避免因空白差异导致匹配失败。
 - **同一文件要改 2 处以上，用 `edits` 批量替换一次改完**：`edits=[{old_text,new_text}, {...}]`。
+  批量模式只需 `file_path` + `edits`，**不要同时传 old_text / new_text**（那是单处模式的参数）；
+  单处模式下 new_text 可省略（省略即删除）。
   实测「改一处调一次」在单个文件上累计了 22 次调用——每次都要重发整个上下文（约 0.1 元），
   而一次批量替换的输入几乎相同。批量是原子的：任一处未匹配 / 匹配到多处，整批不写入。
 

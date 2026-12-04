@@ -20,10 +20,10 @@ mvn clean package -DskipTests && mvn spring-boot:run
 
 ```bash
 # Windows
-scripts\build.bat v4.5.0
+scripts\build.bat v4.5.1
 
 # Mac / Linux
-./scripts/build.sh v4.5.0
+./scripts/build.sh v4.5.1
 ```
 
 ---
