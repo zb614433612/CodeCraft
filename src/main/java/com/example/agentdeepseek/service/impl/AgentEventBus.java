@@ -120,6 +120,20 @@ public class AgentEventBus {
     }
 
     /**
+     * 发射「瞬时事件」：实时推给前端，重连时不重放。
+     *
+     * <p><b>用途</b>：命令执行进度（tool_progress）这类只服务「当下界面」的事件。
+     * 它们不落库、不参与上下文拼装，重连时由前端从别处补齐状态即可。</p>
+     *
+     * <p><b>为什么独立成方法而不是给 emit 加参数</b>：让「瞬时」这件事在调用点显式可见，
+     * 避免以后有人顺手把需要续传的事件也标成瞬时，导致重连丢内容。</p>
+     */
+    public synchronized Sinks.EmitResult emitEphemeral(Long conversationId, String payload) {
+        EventChannel channel = conversationId != null ? channels.get(conversationId) : null;
+        return emitToChannel(channel, payload, true);
+    }
+
+    /**
      * 条件发射（身份校验版）：仅当会话当前通道仍是给定 sink 时发射。
      * <p>
      * 任务 error 回调使用（用户友好错误反馈配套）：错误事件必须发到「本任务自己的事件通道」——
@@ -137,11 +151,21 @@ public class AgentEventBus {
 
     /** 发射实现（调用方需持有本对象锁）：分配 seq → tryEmitNext → 成功后推进游标 */
     private Sinks.EmitResult emitToChannel(EventChannel channel, String payload) {
+        return emitToChannel(channel, payload, false);
+    }
+
+    /**
+     * 发射实现（带瞬时标记）。
+     *
+     * <p>瞬时事件与普通事件<b>共用同一序号空间</b>——序号单调性是重连游标的前提，
+     * 不能因为「不重放」就绕开分配；重连侧按 {@link TaskEventEnvelope#isEphemeral()} 过滤即可。</p>
+     */
+    private Sinks.EmitResult emitToChannel(EventChannel channel, String payload, boolean ephemeral) {
         if (channel == null) {
             return Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER;
         }
         long seq = globalSeq.incrementAndGet();
-        Sinks.EmitResult result = channel.sink.tryEmitNext(new TaskEventEnvelope(seq, payload));
+        Sinks.EmitResult result = channel.sink.tryEmitNext(new TaskEventEnvelope(seq, payload, ephemeral));
         // M2：仅发射成功才推进游标（见类注释）
         if (result == Sinks.EmitResult.OK) {
             channel.lastSeq = seq;

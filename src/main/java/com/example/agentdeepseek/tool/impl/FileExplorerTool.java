@@ -1,8 +1,10 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.impl.readfile.CodeOutline;
 import com.example.agentdeepseek.tool.impl.readfile.FileNotFoundHandler;
 import com.example.agentdeepseek.tool.impl.readfile.FileReadEngine;
+import com.example.agentdeepseek.tool.impl.readfile.FileReadResult;
 import com.example.agentdeepseek.tool.impl.readfile.FileOutputFormatter;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -24,6 +26,8 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 文件探索工具 — 合并 read_file / glob_files / grep_search / read_project_tree
@@ -80,18 +84,28 @@ public class FileExplorerTool implements Tool {
     public String getDescription() {
         return "【适用场景】文件探索一站式工具，通过 action 参数选择操作模式。\n"
                 + "⚠️ 调用示例：{\"action\":\"read\",\"file_path\":\"src/main/App.java\"} | "
+                + "{\"action\":\"read\",\"file_path\":\"src/main/App.java\",\"symbol\":\"execute\"} | "
                 + "{\"action\":\"glob\",\"pattern\":\"**/*.java\"} | "
                 + "{\"action\":\"tree\"}\n"
                 + "【action 说明】\n"
-                + "  read — 读取文件内容或列出目录，支持行范围/分页\n"
+                + "  read — 读取文件内容或列出目录（支持 symbol 精确定位 / 行范围 / 分页）\n"
                 + "  glob — 按文件名模式搜索文件（如 **/*.java）\n"
                 + "  grep — 按文件内容搜索文本或正则表达式\n"
                 + "  tree — 查看项目目录树结构及文件类型统计\n"
+                + "【read 的三种读法，按需选最省的一种】\n"
+                + "  ① symbol=\"方法名\" —— 只看某个类/方法的完整定义【读代码首选，一次到位】\n"
+                + "  ② start_line/end_line —— 已知行号时精确取段（单次输出上限 32KB）\n"
+                + "  ③ 不带范围 —— 小文件一次读完；代码文件超过 32KB 时返回结构骨架"
+                + "（类/方法清单 + 各自行号），不返回全文。拿到骨架后用 ①或② 取需要的部分，\n"
+                + "     不要重复无参数读取同一文件（无参数读大文件每次都只会得到骨架）。\n"
                 + "【典型工作流】\n"
                 + "  1) 用 tree 了解项目结构\n"
                 + "  2) 用 glob/grep 找到目标文件\n"
-                + "  3) 用 read 读取具体内容\n"
-                + "【注意事项】read 必填 file_path；glob/grep 必填 pattern；action 必填不可省略。";
+                + "  3) 用 read 读取具体内容（优先 symbol，其次行范围）\n"
+                + "【注意事项】\n"
+                + "  · read 必填 file_path；glob/grep 必填 pattern；action 必填不可省略。\n"
+                + "  · 读到的内容够用就动手：输出里的「剩余 N 行」只是告知还有多少，不要求读完；\n"
+                + "    确需补充时按提示的 start_line 续读，不要从第 1 行重读。";
     }
 
     @Override
@@ -115,9 +129,17 @@ public class FileExplorerTool implements Tool {
         filePath.put("type", "string");
         filePath.put("description", "【read 时必填】文件或目录路径。支持相对路径如 'src/main/App.java'。传入目录时列出目录内容。");
 
+        ObjectNode symbolProp = props.putObject("symbol");
+        symbolProp.put("type", "string");
+        symbolProp.put("description", "【read 可选，强烈推荐】按符号名读取定义（类名或方法名），"
+                + "如 symbol='execute'、symbol='SearchTool'、symbol='SearchTool.execute'。"
+                + "只返回该定义的完整代码与行号，无需先读全文再定位——读代码文件最高效的方式。"
+                + "支持 Java/Kotlin/JS/TS/Go/Rust/C 系/Python；找不到时会把文件里的可用符号列出来。");
+
         ObjectNode startLine = props.putObject("start_line");
         startLine.put("type", "integer");
-        startLine.put("description", "【read 可选】起始行号（从1开始），与 end_line 配合。不指定则从第1行开始。");
+        startLine.put("description", "【read 可选】起始行号（从1开始），与 end_line 配合。"
+                + "单次输出上限 32KB；被截断时返回里会直接给出下一段的 start_line，按它续读即可，不要从头重读。");
 
         ObjectNode endLine = props.putObject("end_line");
         endLine.put("type", "integer");
@@ -125,11 +147,13 @@ public class FileExplorerTool implements Tool {
 
         ObjectNode page = props.putObject("page");
         page.put("type", "integer");
-        page.put("description", "【read 可选】页码（从1开始），与 page_size 配合分页读取。默认读取前2000行。");
+        page.put("description", "【read 可选】页码（从1开始），与 page_size 配合使用。"
+                + "⚠️ 分页模式每页只返回 page_size 行，逐页读大文件很费轮次；"
+                + "读大文件请优先用 symbol 或 start_line/end_line。");
 
         ObjectNode pageSize = props.putObject("page_size");
         pageSize.put("type", "integer");
-        pageSize.put("description", "【read 可选】每页行数，默认50。");
+        pageSize.put("description", "【read 可选】每页行数，默认 50，仅在使用了 page 时生效。");
 
         // === glob 参数 ===
         ObjectNode globPattern = props.putObject("pattern");
@@ -239,9 +263,28 @@ public class FileExplorerTool implements Tool {
 
             Charset charset = FileEncodingDetector.detectCharset(filePath);
 
+            // ① 按符号读取：优先级最高——模型通常只想看某个方法，不必先读全文再回头定位
+            String symbol = args.path("symbol").asText("").trim();
+            if (!symbol.isEmpty()) {
+                return doReadSymbol(filePath, charset, fileSize, symbol);
+            }
+
             boolean hasStartLine = args.has("start_line") && !args.path("start_line").isNull();
             boolean hasEndLine = args.has("end_line") && !args.path("end_line").isNull();
             boolean hasPage = args.has("page") && !args.path("page").isNull();
+
+            // ② 大文件且未指定范围：先返回结构骨架。
+            // 与其返回「前 32KB 代码」（模型往往用不到这一段，还得继续往后翻），
+            // 不如直接给出「有哪些类和方法、各在第几行」，让它一次定位到需要的部分。
+            //
+            // ⚠️ 仅对「能解析出结构」的代码文件启用：日志、JSON、Markdown 等类型
+            // 骨架必然为空，若也走这个分支，模型既拿不到内容也没有导航线索，
+            // 反而比直接读前 32KB 更差（凭空多一轮调用）。
+            if (!hasStartLine && !hasEndLine && !hasPage
+                    && fileSize > FileReadEngine.MAX_OUTPUT_BYTES
+                    && CodeOutline.supports(filePath.getFileName().toString())) {
+                return buildOutlineResponse(filePath, charset, fileSize);
+            }
 
             if ((hasStartLine || hasEndLine) && hasPage) {
                 log.warn("同时指定行范围和分页参数，优先使用行范围模式");
@@ -270,6 +313,122 @@ public class FileExplorerTool implements Tool {
             log.error("读取文件异常: {}", filePath, e);
             return "错误：读取文件异常 - " + e.getMessage();
         }
+    }
+
+    // ==================== 按符号读取 ====================
+
+    /** 骨架解析的体积上限：超过此大小不解析（避免把超大文件整个读进内存） */
+    private static final long OUTLINE_MAX_FILE_SIZE = 5 * 1024 * 1024;
+
+    /**
+     * 按符号（类名 / 方法名）读取定义。
+     *
+     * <p>这是减少重复读取最直接的手段：模型想看某个方法时，
+     * 不用「读全文 → 找到位置 → 再读一次」，一次调用即可拿到完整定义。</p>
+     */
+    private String doReadSymbol(Path filePath, Charset charset, long fileSize, String symbol) {
+        String fileName = filePath.getFileName().toString();
+        if (!CodeOutline.supports(fileName)) {
+            return "【不支持按符号读取】" + fileName + " 的文件类型暂不支持符号解析。\n"
+                    + "请改用 start_line/end_line 按行段读取：先用 action=\"grep\" 定位行号，再读该段。";
+        }
+        if (fileSize > OUTLINE_MAX_FILE_SIZE) {
+            return "【文件过大】" + fileName + " 超过 " + (OUTLINE_MAX_FILE_SIZE / 1024 / 1024)
+                    + "MB，不做符号解析。\n请改用 action=\"grep\" 定位行号后按行段读取。";
+        }
+
+        List<String> allLines;
+        try (Stream<String> stream = Files.lines(filePath, charset)) {
+            allLines = stream.collect(Collectors.toList());
+        } catch (IOException e) {
+            return "错误：读取文件失败 - " + e.getMessage();
+        }
+
+        CodeOutline.Outline outline = CodeOutline.build(allLines, fileName);
+        List<CodeOutline.Entry> matches = CodeOutline.find(outline, symbol);
+
+        if (matches.isEmpty()) {
+            return buildSymbolNotFoundMessage(fileName, symbol, outline);
+        }
+
+        CodeOutline.Entry target = matches.get(0);
+        int start = Math.max(0, target.startLine() - 1);
+        int end = Math.min(allLines.size() - 1, target.endLine() - 1);
+
+        // 单个定义也可能超预算（超长方法），按字节上限截断
+        List<String> slice = new ArrayList<>();
+        long bytes = 0;
+        boolean truncated = false;
+        for (int i = start; i <= end; i++) {
+            String line = allLines.get(i);
+            bytes += line.getBytes(charset).length + 1L;
+            if (bytes > FileReadEngine.MAX_OUTPUT_BYTES && slice.size() >= 10) {
+                truncated = true;
+                break;
+            }
+            slice.add(line);
+        }
+
+        int actualEndLine = start + slice.size();   // 1-based：最后一行行号
+        boolean hasMore = truncated || actualEndLine < target.endLine();
+
+        FileReadResult result = new FileReadResult(filePath, charset, slice,
+                target.startLine(), actualEndLine, allLines.size(), allLines.size(),
+                hasMore, false, truncated);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(FileOutputFormatter.format(result));
+        if (matches.size() > 1) {
+            sb.append("\n【同名定义】共找到 ").append(matches.size()).append(" 处，以上是第 1 处：\n");
+            for (int i = 1; i < matches.size() && i < 10; i++) {
+                CodeOutline.Entry other = matches.get(i);
+                sb.append("  - ").append(other.kind()).append(" ").append(other.name())
+                        .append("（第 ").append(other.startLine()).append(" - ")
+                        .append(other.endLine()).append(" 行）\n");
+            }
+            sb.append("如需其余定义，可用 start_line/end_line 按上面给出的行号读取。\n");
+        }
+        return sb.toString();
+    }
+
+    /** 符号未命中：列出文件里实际有哪些结构，帮模型改用正确的名字 */
+    private String buildSymbolNotFoundMessage(String fileName, String symbol, CodeOutline.Outline outline) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【未找到符号】在 ").append(fileName).append(" 中没有找到名为「")
+                .append(symbol).append("」的类或方法。\n");
+        if (outline == null || outline.isEmpty()) {
+            sb.append("该文件未识别出结构（可能是非代码文件或不支持的语法）。\n")
+                    .append("建议：用 action=\"grep\" 搜索关键字定位行号，再用 start_line/end_line 读取。\n");
+            return sb.toString();
+        }
+        sb.append("\n该文件包含以下结构（可直接用 symbol 读取）：\n");
+        int limit = Math.min(30, outline.entries().size());
+        for (int i = 0; i < limit; i++) {
+            CodeOutline.Entry entry = outline.entries().get(i);
+            sb.append("  - ").append(entry.kind()).append(" ").append(entry.name())
+                    .append("（第 ").append(entry.startLine()).append(" 行）\n");
+        }
+        if (outline.entries().size() > limit) {
+            sb.append("  ...（共 ").append(outline.entries().size()).append(" 个结构）\n");
+        }
+        return sb.toString();
+    }
+
+    /** 大文件骨架响应：只给结构与行号，不给大段代码 */
+    private String buildOutlineResponse(Path filePath, Charset charset, long fileSize) {
+        String fileName = filePath.getFileName().toString();
+        if (fileSize > OUTLINE_MAX_FILE_SIZE) {
+            return "【文件过大】" + fileName + " 超过 " + (OUTLINE_MAX_FILE_SIZE / 1024 / 1024)
+                    + "MB，无法生成结构骨架。\n请改用 action=\"grep\" 定位行号后按行段读取。";
+        }
+        List<String> allLines;
+        try (Stream<String> stream = Files.lines(filePath, charset)) {
+            allLines = stream.collect(Collectors.toList());
+        } catch (IOException e) {
+            return "错误：读取文件失败 - " + e.getMessage();
+        }
+        CodeOutline.Outline outline = CodeOutline.build(allLines, fileName);
+        return FileOutputFormatter.formatOutline(filePath, fileSize, outline, allLines.size());
     }
 
     // ==================== action=glob ====================

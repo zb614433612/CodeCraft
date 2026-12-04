@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -35,22 +37,28 @@ public final class FileReadEngine {
     /**
      * 输出大小硬上限（字节）。
      *
-     * <p><b>必须小于 {@code tool.result-budget.tools.file_explorer}（默认 16000 字符）。</b>
-     * 原先设 100KB，但工具结果在进入上下文前还会被 {@code ToolResultBudget} 裁到 16KB ——
+     * <p><b>必须小于 {@code tool.result-budget.tools.file_explorer}</b>（当前 40000 字符）。
+     * 早期设 100KB，但工具结果在进入上下文前还会被 {@code ToolResultBudget} 裁到 16KB ——
      * 也就是每次读取有约 84% 的内容被丢掉，而截断标记又提示模型「分段读取」。
      * 模型据此反复回读同一文件，形成「永远读不完」的正反馈（实测单个 7000 行文件
      * 要读近 20 次，一次任务累计上百次 read 调用）。</p>
      *
-     * <p>现在在工具层就截到 14KB：读到的内容 == 进入上下文的内容，不再有二次裁剪造成的
-     * 残缺感。若未来调整上下文预算，本值必须同步跟着改。</p>
+     * <p>此后先收到 14KB（与当时的 16KB 字符预算对齐），解决了「二次裁剪」问题。
+     * 但 14KB 装不下一个中等规模的 Java 文件（400~500 行、中文注释多时约 25~30KB），
+     * 模型仍要读 2~3 次。现在提到 32KB 并同步把上下文预算提到 40000 字符：
+     * 这类文件可以一次读完，总 token 反而更少（省掉重复的头部元信息与多轮对话开销）。</p>
+     *
+     * <p>⚠️ 两者必须同步调整：工具层给得比上下文预算大，会重新出现「读到的 ≠ 进上下文的」。
+     * 另外工具描述（FileExplorerTool#getDescription 与 start_line 参数说明）和
+     * prompts/code_agent_prompt.txt 里都写明了「32KB」，改动本常量时需一并更新。</p>
      */
-    public static final long MAX_OUTPUT_BYTES = 14 * 1024; // 14KB（< 16KB 上下文预算）
+    public static final long MAX_OUTPUT_BYTES = 32 * 1024; // 32KB（< 40000 字符上下文预算）
 
     /**
      * 未指定范围时默认读取行数。
      *
      * <p>与 {@link #MAX_OUTPUT_BYTES} 配合：<b>字节上限才是有效闸门</b>，行数上限只作防御
-     * （防止超短行文件把行数撑爆）。5000 行在 14KB 预算下几乎不会先触发，
+     * （防止超短行文件把行数撑爆）。32KB 预算下绝大多数代码文件先撞字节闸门，
      * 因此小文件可以一次读全，不需要模型自己翻页。</p>
      */
     public static final int DEFAULT_LIMIT = 5000;
@@ -168,9 +176,13 @@ public final class FileReadEngine {
         int actualStart = fromLine;
         int actualEnd = fromLine + lines.size() - 1;
 
+        // 真实总行数：截断时需要额外统计一次（带缓存，同一文件反复续读不会重复遍历）；
+        // 未截断说明已读到文件末尾，此时 totalSeen 就是真实行数，无需再统计
+        long fileTotalLines = hasMore ? countTotalLines(filePath, charset) : totalSeen;
+
         return new FileReadResult(
                 filePath, charset, lines,
-                actualStart, actualEnd, totalSeen,
+                actualStart, actualEnd, totalSeen, fileTotalLines,
                 hasMore, lineTruncated, outputTruncated
         );
     }
@@ -217,6 +229,58 @@ public final class FileReadEngine {
             }
             return (double) nullCount / bytesRead > BINARY_NULL_THRESHOLD;
         }
+    }
+
+    // =========================== 行数统计 ===========================
+
+    /** 行数统计缓存（key = 绝对路径|大小|修改时间），避免续读时反复遍历同一文件 */
+    private static final Map<String, Long> LINE_COUNT_CACHE = new ConcurrentHashMap<>();
+
+    /** 缓存条目上限，超过则整体清空（场景简单，无需精细淘汰） */
+    private static final int LINE_COUNT_CACHE_MAX = 64;
+
+    /**
+     * 统计文件真实总行数。
+     *
+     * <p>为什么需要：截断时 {@code totalSeen} 只是「已遍历的行数」，输出「至少 N 行」
+     * 让模型无法判断还要读几次，只能一段段试——这正是反复读取的根源之一。
+     * 给出真实行数后，输出层才能算出「还剩多少、续读从第几行开始」。</p>
+     *
+     * <p>成本：一次顺序遍历（10MB 文件约几十毫秒）。只在发生截断时调用，
+     * 且按「路径 + 大小 + 修改时间」缓存，同一文件多次续读不会重复统计；
+     * 文件被修改时缓存键自然失效。</p>
+     *
+     * @return 总行数；统计失败返回 -1（调用方应降级使用「已遍历行数」）
+     */
+    public static long countTotalLines(Path filePath, Charset charset) {
+        String key;
+        try {
+            key = filePath.toAbsolutePath() + "|" + Files.size(filePath)
+                    + "|" + Files.getLastModifiedTime(filePath).toMillis();
+        } catch (Exception e) {
+            return -1L;
+        }
+        Long cached = LINE_COUNT_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        long count;
+        try (Stream<String> stream = Files.lines(filePath, charset)) {
+            count = stream.count();
+        } catch (Exception e) {
+            log.debug("统计文件总行数失败: {} - {}", filePath, e.getMessage());
+            return -1L;
+        }
+        if (LINE_COUNT_CACHE.size() >= LINE_COUNT_CACHE_MAX) {
+            LINE_COUNT_CACHE.clear();
+        }
+        LINE_COUNT_CACHE.put(key, count);
+        return count;
+    }
+
+    /** 清空行数缓存（测试用） */
+    static void clearLineCountCache() {
+        LINE_COUNT_CACHE.clear();
     }
 
     // =========================== 工具方法 ===========================

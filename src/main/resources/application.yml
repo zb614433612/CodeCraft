@@ -143,10 +143,12 @@ tool:
     include-guide: true      # 是否附带「如何取回被省略部分」的指引（关掉会明显增加重复调用）
     tools:
       # 信息密度高、模型必须看全 → 给宽
-      # ⚠️ file_explorer 必须 ≥ FileReadEngine.MAX_OUTPUT_BYTES（当前 14KB）：
-      #    工具层先截到 14KB；若这里设得更小 → 二次截断（"读到的 ≠ 进上下文的"，
+      # ⚠️ file_explorer 的字符预算必须 ≥ FileReadEngine.MAX_OUTPUT_BYTES（当前 32KB = 32768 字节）：
+      #    工具层先截到 32KB；若这里设得更小 → 二次截断（"读到的 ≠ 进上下文的"，
       #    模型会以为没读完而反复回读）；设得更大 → 工具层早已截断，本配置不生效。
-      file_explorer: 16000   # 读文件/搜索：截太狠会导致重复读同一文件，反而更贵
+      #    注意单位差异：工具层按「字节」，这里是「字符」。纯英文文件 32KB ≈ 32768 字符，
+      #    因此预算必须明显大于 32768，否则英文文件仍会被二次裁剪。
+      file_explorer: 40000   # 读文件/搜索：截太狠会导致重复读同一文件，反而更贵
       web_fetch: 16000       # 网页正文
       browser: 16000         # 页面快照
       # 以噪声/列表为主 → 收紧
@@ -384,6 +386,11 @@ deepseek:
       - "web_fetch"
       - "file_explorer"
       - "file_writer"
+      # Office 文档编辑（.docx / .xlsx 是二进制格式，file_writer 改不了）
+      # 设计要点：读写锚点一致——read 返回的段落编号 / 单元格坐标，直接就是编辑操作的入参，
+      #           避免「读到的结构」与「实际位置」对不上导致改错段落。
+      - "word_edit"
+      - "excel_edit"
       - "project_info"
       - "command"
       - "ask_clarification"

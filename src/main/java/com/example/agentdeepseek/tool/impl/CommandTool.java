@@ -1,10 +1,13 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.service.impl.AgentEventBus;
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.impl.command.CommandProgressReporter;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;
+import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -65,9 +68,25 @@ public class CommandTool implements Tool {
     /** 已结束任务在池中的保留时长：结束后仍可用 logs/wait 回看结果，超时才真正移除 */
     private static final long TASK_RETAIN_MS = 30 * 60 * 1000L;
 
-    /** wait 动作默认 / 最大等待秒数 */
-    private static final int DEFAULT_WAIT_SECONDS = 300;
+    /**
+     * wait 的等待窗口（秒）：窗口到点时若任务仍在产出，会自动再延长一个窗口。
+     * <p>不设太长，是因为有自动延长兜底——窗口短一点，卡住时能更早发现并交还控制权。</p>
+     */
+    private static final int DEFAULT_WAIT_SECONDS = 120;
+
+    /** 模型通过 timeout 参数能要求的单次窗口上限 */
     private static final int MAX_WAIT_SECONDS = 600;
+
+    /** 智能延长的绝对上限（秒）：输出持续增长时最多等这么久，防止无限挂起（30 分钟） */
+    private static final int MAX_WAIT_ABSOLUTE_SECONDS = 1800;
+
+    /**
+     * 停滞判定阈值（秒）：超过这么久没有任何新输出，就判定「卡住了」并提前返回。
+     * <p>运维常见命令（拉镜像 / 装依赖 / 编译）通常输出密集，{@value} 秒静默基本可以确定
+     * 是卡住或在等待输入。误判的代价只是提前返回一次（模型再看眼 logs 即可），
+     * 远小于让用户陪着傻等满窗口。</p>
+     */
+    private static final int STALL_THRESHOLD_SECONDS = 45;
 
     /** 转后台提示里展示的输出行数 */
     private static final int BACKGROUND_TAIL_LINES = 15;
@@ -109,10 +128,55 @@ public class CommandTool implements Tool {
             "(?:https?://|bind\\s+|port\\s+)(?:localhost|0\\.0\\.0\\.0|127\\.0\\.0\\.1)[:/]?(\\d{2,5})", Pattern.CASE_INSENSITIVE);
     private static final Pattern SHELL_NEEDED_PATTERN = Pattern.compile("[|&;<>$`'\"()]|\\b(cd|export|set\\s+\\w+=|source)\\b");
 
+    /**
+     * 「不会自行结束」的命令识别。
+     *
+     * <p><b>为什么必须拦</b>：这类命令设计上就不会退出，exec 它们必然转后台，
+     * 之后 wait 永远等不到结束、logs 永远有新内容，模型很容易陷入
+     * 「等满窗口 → 还在跑 → 再等一轮」的死循环，把工具循环预算烧光。</p>
+     *
+     * <p>识别范围（够用即可，宁可漏判也别误伤正常命令）：</p>
+     * <ul>
+     *   <li>跟随类：{@code tail -f} / {@code --follow}、{@code -20f} 等带 f 的简写</li>
+     *   <li>日志跟随：journalctl / docker logs / docker compose logs / kubectl logs 带 {@code -f}</li>
+     *   <li>周期执行：{@code watch ...}</li>
+     *   <li>交互式全屏：{@code top} / {@code htop}（带 {@code -b -n 1} 快照参数时放行）</li>
+     *   <li>无限 ping（未指定 {@code -c} / {@code -w} 次数时）</li>
+     *   <li>常驻连接：{@code ssh -N}</li>
+     *   <li>抓包：{@code tcpdump}（带 {@code -c} 次数时放行）</li>
+     * </ul>
+     */
+    private static final Pattern NEVER_ENDING_PATTERN = Pattern.compile(
+            "(?i)(?:"
+                    + "\\btail\\s+(?:-\\d*f\\b|-[-a-zA-Z]*f[a-zA-Z]*\\b|--follow)"
+                    + "|\\bjournalctl\\b[^|;]*\\s-f\\b"
+                    + "|\\bdocker\\s+logs\\b[^|;]*\\s-f\\b"
+                    + "|\\bdocker\\s+compose\\s+logs\\b[^|;]*\\s-f\\b"
+                    + "|\\bkubectl\\s+logs\\b[^|;]*\\s-f\\b"
+                    + "|\\bwatch\\s+"
+                    + "|\\b(?:top|htop)\\b(?!\\s+[^|;]*-[bn]\\s*\\d)"
+                    + "|\\bping\\b(?!\\s+[^|;]*-[cw]\\s*\\d)"
+                    + "|\\bssh\\b[^|;]*\\s-N\\b"
+                    + "|\\btcpdump\\b(?!\\s+[^|;]*-c\\s*\\d)"
+                    + ")");
+
     private final ObjectMapper objectMapper;
 
+    /**
+     * 事件总线：把命令执行进度实时推给前端（瞬时事件，不落库、不进上下文）。
+     * <p>为 null 时（单元测试 / 非 Spring 场景）进度上报自动禁用，其余功能不受影响。</p>
+     */
+    private final AgentEventBus eventBus;
+
+    /** 单参构造：保留给单元测试等非 Spring 场景，不推送执行进度 */
     public CommandTool(ObjectMapper objectMapper) {
+        this(objectMapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CommandTool(ObjectMapper objectMapper, AgentEventBus eventBus) {
         this.objectMapper = objectMapper;
+        this.eventBus = eventBus;
     }
 
     // ==================== Tool 接口 ====================
@@ -128,11 +192,25 @@ public class CommandTool implements Tool {
                 + "【action 说明】\n"
                 + "  exec  — 执行命令。**长耗时命令不会失败、也不会被杀**：前台最多等 "
                 + getBackgroundWindowHint() + " 秒，超时自动转为后台任务继续跑，并返回「任务 ID + 当前输出尾部」。\n"
-                + "  wait  — 阻塞等待某个任务结束（默认 300s / 最大 600s）：结束后返回完整输出与退出码，未结束则返回尾部并可再次 wait。\n"
+                + "  wait  — 等待任务结束。**窗口到点但任务仍在产出时会自动延长**（单次最长约 30 分钟），"
+                + "结束后返回完整输出与退出码。\n"
                 + "  start — 后台启动**持续运行**的服务（npm run dev、mvn spring-boot:run 等），返回服务 ID。\n"
                 + "  list  — 列出所有任务 / 服务及其状态（运行中 / 已结束）。\n"
                 + "  logs  — 查看任务或服务的输出（默认尾部 50 行，可用 tail 调整，tail=0 取全量）。\n"
                 + "  stop  — 停止任务或服务（默认强制终止整棵进程树）。\n"
+                + "【串行依赖场景：直接等到底，不要反复轮询】\n"
+                + "  如果后续步骤必须等当前命令完成才能继续（拉镜像、装依赖、构建、部署），"
+                + "**直接 wait 一次等到结束**——工具会按输出进展自动延长等待窗口，"
+                + "不需要自己分多次 wait 试探。\n"
+                + "  · 任务结束 → 返回完整输出与退出码，直接继续下一步；\n"
+                + "  · 连续 45 秒没有新输出 → 会提前返回并提示「可能卡住」，此时用 logs 确认，必要时 stop；\n"
+                + "  · 确实有别的事可做时，也可以先干别的，稍后用 logs 看进度（不必干等）。\n"
+                + "【wait 只适用于一次性任务，不适用于长期服务】\n"
+                + "  start 启动的服务不会自行结束，对它 wait 只会白等——工具会直接提示「无需等待」，"
+                + "请改用 logs 查看输出、stop 停止服务。\n"
+                + "【永不结束的命令会被拒绝】\n"
+                + "  tail -f / journalctl -f / docker logs -f / watch / top / ping（不带次数）等不会自行结束，"
+                + "执行会被拒绝并给出一次性替代写法（如 tail -n 200）。\n"
                 + "【长耗时命令的正确用法】编译 / 装依赖 / 下载 / 构建 这类命令：\n"
                 + "  ① 正常调 exec 即可；超过等待窗口会自动转后台，返回里带「任务 ID」，这不是失败；\n"
                 + "  ② 收到「已转后台」后**不要重复执行同一命令**（系统会拦截并提示已在运行，白等一轮）；\n"
@@ -181,8 +259,9 @@ public class CommandTool implements Tool {
         // === exec/wait 专属 ===
         ObjectNode execTimeout = props.putObject("timeout");
         execTimeout.put("type", "integer");
-        execTimeout.put("description", "【wait 可选】等待秒数，默认 300，最大 600。"
-                + "注意：exec 已改为「超过等待窗口自动转后台、不杀进程」，此参数仅用于 wait。");
+        execTimeout.put("description", "【wait 可选】本次等待窗口（秒），默认 120，最大 600。"
+                + "窗口到点但任务仍在输出时会自动延长（单次最长约 30 分钟），因此通常不需要手动调大。"
+                + "此参数仅用于 wait；exec 走自己的后台化窗口。");
 
         // === start 专属 ===
         ObjectNode waitFor = props.putObject("wait_for");
@@ -252,7 +331,11 @@ public class CommandTool implements Tool {
                     + "示例：command=\"mvn clean compile -DskipTests\"";
         }
 
-        // 预检
+        // 预检①：不会自行结束的命令直接拒绝（放行只会让模型陷入无效等待）
+        String neverEndingHint = checkNeverEnding(commandStr);
+        if (neverEndingHint != null) return neverEndingHint;
+
+        // 预检②：命令是否存在
         String checkResult = CommandUtils.checkExecutableExists(commandStr);
         if (checkResult != null) return checkResult;
 
@@ -359,6 +442,35 @@ public class CommandTool implements Tool {
     }
 
     /**
+     * 检查命令是否属于「不会自行结束」的类型。
+     *
+     * <p>命中时直接拒绝执行并给出一行式替代写法——这类命令在 agent 场景下没有正确的
+     * 「等待」方式，放行只会让模型反复 wait 直到耗尽循环预算。</p>
+     *
+     * @return 拒绝提示；不是这类命令时返回 null
+     */
+    String checkNeverEnding(String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        Matcher matcher = NEVER_ENDING_PATTERN.matcher(command);
+        if (!matcher.find()) {
+            return null;
+        }
+        String hit = matcher.group().trim();
+        return "【拒绝执行】命令里的「" + hit + "」不会自行结束——执行后会一直占用后台槽位，"
+                + "wait 永远等不到它退出。\n"
+                + "【换成一次性写法】\n"
+                + " · tail -f app.log        → tail -n 200 app.log\n"
+                + " · journalctl -f          → journalctl -n 200 --no-pager\n"
+                + " · docker logs -f xxx     → docker logs --tail 200 xxx\n"
+                + " · watch ...              → 改为手动执行一次，或先确认命令本身是否正确\n"
+                + " · top / htop             → top -b -n 1（取一次快照）\n"
+                + " · ping 不带次数          → ping -c 4 <host>\n"
+                + "如果确实需要持续观察，请用 command(action=start) 启动它，再用 logs 查看、stop 停止。";
+    }
+
+    /**
      * 查找「同工作目录 + 同命令」且仍在运行的任务
      * <p>命中的意义：模型不知道后台在跑时会重复下发同一命令，导致两个 mvn 抢 .m2 锁、
      * 两个 npm 同时写 node_modules、内存暴涨。这里直接拦掉。</p>
@@ -415,6 +527,14 @@ public class CommandTool implements Tool {
             int sid = SERVICE_ID_SEQ.getAndIncrement();
             ServiceInfo info = new ServiceInfo(sid, displayName, workDir, process,
                     System.currentTimeMillis(), true, KIND_TASK);
+            /*
+              进度上报：会话 ID 必须在当前（主）线程取——输出读取线程是异步的，那里 ThreadLocal 已丢失。
+              上报只走瞬时事件通道：不落库、不进上下文、失败静默。
+            */
+            if (eventBus != null) {
+                info.setReporter(new CommandProgressReporter(eventBus, objectMapper,
+                        ToolContext.getConversationId(), sid, displayName, info.startTime));
+            }
             SERVICES.put(sid, info);
             // 复用后台服务的输出读取线程：持续读进环形缓冲，供 logs / wait / 失败抽取使用
             startServiceOutputReader(sid, process);
@@ -742,6 +862,21 @@ public class CommandTool implements Tool {
                     + "用 command(action=list) 查看现有任务。";
         }
 
+        /*
+          长期服务（start 启动的 dev server / 应用进程）设计上就不会自行结束，
+          对它 wait 只会白等满窗口再返回「仍在运行」。这类请求直接拒绝并给出正确用法，
+          避免「等 5 分钟 → 还在跑 → 再等 5 分钟」的死循环。
+        */
+        if (!info.isTask()) {
+            long runningSeconds = (System.currentTimeMillis() - info.startTime) / 1000;
+            return "【无需等待】#" + sid + " 是长期运行的服务（已运行 " + runningSeconds + "s），"
+                    + "它不会自行结束，wait 只会等到超时。\n"
+                    + "【正确用法】\n"
+                    + " · 看输出：command(action=logs, service_id=" + sid + ", tail=100)\n"
+                    + " · 等服务就绪：用 start 启动时传 wait_for（URL 或关键字），而不是 wait\n"
+                    + " · 要停下：command(action=stop, service_id=" + sid + ")";
+        }
+
         // 已经结束：直接返回完整结果
         if (!info.isAlive()) {
             return formatCompletedResult(info);
@@ -751,27 +886,91 @@ public class CommandTool implements Tool {
         if (waitSeconds <= 0) waitSeconds = DEFAULT_WAIT_SECONDS;
         if (waitSeconds > MAX_WAIT_SECONDS) waitSeconds = MAX_WAIT_SECONDS;
 
-        boolean done = waitForTask(info, waitSeconds);
-        if (done) {
+        WaitOutcome outcome = waitForTaskSmart(info, waitSeconds);
+        if (outcome == WaitOutcome.COMPLETED) {
             return formatCompletedResult(info);
         }
 
-        // 仍未结束：给尾部 + 允许继续等
         long elapsed = (System.currentTimeMillis() - info.startTime) / 1000;
         List<String> tail = info.getOutputTail(BACKGROUND_TAIL_LINES);
+
         StringBuilder sb = new StringBuilder();
-        sb.append("任务 #").append(sid).append(" 仍在运行（已运行 ").append(elapsed)
-                .append("s，本次等待 ").append(waitSeconds).append("s 未结束）\n\n");
+        if (outcome == WaitOutcome.STALLED) {
+            long idle = Math.max(0, (System.currentTimeMillis() - info.lastOutputTime) / 1000);
+            sb.append("任务 #").append(sid).append(" 已 ").append(idle)
+                    .append(" 秒没有新输出（已运行 ").append(elapsed)
+                    .append("s），可能卡住或在等待输入。\n\n");
+        } else {
+            sb.append("任务 #").append(sid).append(" 仍在运行（已运行 ").append(elapsed)
+                    .append("s，本次已连续等待至上限 ").append(MAX_WAIT_ABSOLUTE_SECONDS / 60)
+                    .append(" 分钟）\n\n");
+        }
         if (!tail.isEmpty()) {
             sb.append("当前输出（最后 ").append(tail.size()).append(" 行）：\n");
             sb.append("────────────────────────────────────────\n");
             sb.append(String.join("\n", tail)).append("\n");
             sb.append("────────────────────────────────────────\n\n");
         }
-        sb.append("【下一步】可再次 command(action=wait, service_id=").append(sid)
-                .append(", timeout=").append(waitSeconds).append(") 继续等，"
-                        + "或用 command(action=logs, service_id=").append(sid).append(") 看进度。");
+        sb.append("【下一步】任选其一：\n");
+        sb.append(" · 看完整输出：command(action=logs, service_id=").append(sid).append(", tail=100)\n");
+        sb.append(" · 继续等：command(action=wait, service_id=").append(sid).append(")\n");
+        sb.append(" · 确认无响应：command(action=stop, service_id=").append(sid).append(")");
         return sb.toString();
+    }
+
+    /** wait 的结果分类 */
+    private enum WaitOutcome {
+        /** 任务已结束 */
+        COMPLETED,
+        /** 撞到绝对上限仍未结束（期间持续有输出） */
+        RUNNING,
+        /** 长时间无新输出，疑似卡住 */
+        STALLED
+    }
+
+    /**
+     * 带智能延长的等待。
+     *
+     * <p><b>为什么不能只等固定时长</b>：拉镜像、装依赖这类命令耗时从几十秒到十几分钟不等。
+     * 固定窗口要么不够（模型被迫反复 wait，每轮都要重发一遍上下文），要么浪费（任务早已卡死还在傻等）。</p>
+     *
+     * <p><b>判定依据是「最近有没有输出」</b>：有输出说明在推进，窗口到点就自动再延长一个窗口；
+     * 连续 {@link #STALL_THRESHOLD_SECONDS} 秒无输出则判定停滞，立刻返回让模型判断，
+     * 而不是陪着一起等。这是「串行依赖场景下等得高效」的核心。</p>
+     *
+     * <p>绝对上限 {@link #MAX_WAIT_ABSOLUTE_SECONDS} 防止输出刷个不停的命令把工具调用永久挂住。</p>
+     */
+    private WaitOutcome waitForTaskSmart(ServiceInfo info, int windowSeconds) {
+        long start = System.currentTimeMillis();
+        long windowMs = Math.max(1, windowSeconds) * 1000L;
+        long absoluteDeadline = start + MAX_WAIT_ABSOLUTE_SECONDS * 1000L;
+        long deadline = start + windowMs;
+        long stallMs = STALL_THRESHOLD_SECONDS * 1000L;
+
+        while (true) {
+            if (!info.isAlive()) {
+                return WaitOutcome.COMPLETED;
+            }
+            long now = System.currentTimeMillis();
+            if (now >= absoluteDeadline) {
+                return WaitOutcome.RUNNING;
+            }
+            // 停滞：不论窗口是否到点，长时间没输出就立刻交还控制权
+            if (now - info.lastOutputTime >= stallMs) {
+                return WaitOutcome.STALLED;
+            }
+            if (now >= deadline) {
+                // 窗口到点但任务仍在产出 → 再延长一个窗口（受绝对上限约束）
+                deadline = Math.min(now + windowMs, absoluteDeadline);
+                log.debug("wait 延长：任务 #{} 仍在输出，续等 {}s", info.id, windowSeconds);
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return info.isAlive() ? WaitOutcome.RUNNING : WaitOutcome.COMPLETED;
+            }
+        }
     }
 
     // ================================================================
@@ -900,6 +1099,19 @@ public class CommandTool implements Tool {
         volatile boolean finished; volatile Integer exitCode; volatile Set<String> detectedPorts;
         /** 结束时间戳（毫秒）；未结束时为 0。用于「结束后保留 TTL 内仍可回看」的判断 */
         volatile long finishTime;
+        /**
+         * 最近一次产生输出的时间（毫秒）。
+         * <p>wait 靠它区分「还在干活」与「卡住了」：有输出说明在推进，值得继续等；
+         * 长时间无输出则不该让模型继续傻等，必须尽早把控制权交还。</p>
+         */
+        volatile long lastOutputTime = System.currentTimeMillis();
+
+        /** 执行进度上报器（null = 不上报；仅一次性长任务会挂上） */
+        volatile CommandProgressReporter reporter;
+
+        void setReporter(CommandProgressReporter reporter) {
+            this.reporter = reporter;
+        }
         private final List<String> outputLines = new LinkedList<>();
         private int totalBytes;
 
@@ -918,6 +1130,13 @@ public class CommandTool implements Tool {
         boolean isTask() { return KIND_TASK.equals(kind); }
 
         synchronized void addOutputLine(String line) {
+            // 先打时间戳：即使下面因容量上限丢弃内容，也说明进程确实在产出
+            lastOutputTime = System.currentTimeMillis();
+            // 进度上报（内部自带限频，且失败静默，不影响输出收集）
+            CommandProgressReporter rep = reporter;
+            if (rep != null) {
+                rep.onLine(line);
+            }
             int lb = line.getBytes(StandardCharsets.UTF_8).length + 1;
             if (totalBytes + lb > MAX_OUTPUT_BYTES) return;
             outputLines.add(line); totalBytes += lb;
@@ -936,6 +1155,11 @@ public class CommandTool implements Tool {
         void markFinished() {
             finished = true;
             finishTime = System.currentTimeMillis();
+            // 把最后一批输出补齐给前端（进度是瞬时事件，结束后就不会再有）
+            CommandProgressReporter rep = reporter;
+            if (rep != null) {
+                rep.flushNow();
+            }
             try { exitCode = process.exitValue(); } catch (IllegalThreadStateException e) { exitCode = -1; }
             /*
               延迟清理：结束后保留 TASK_RETAIN_MS（30 分钟）再移除。

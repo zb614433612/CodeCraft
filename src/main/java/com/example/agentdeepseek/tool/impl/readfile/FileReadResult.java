@@ -31,6 +31,15 @@ public class FileReadResult {
     /** 已遍历的总行数（含跳过的行），有 hasMore 时是下界 */
     private final long totalLines;
 
+    /**
+     * 文件真实总行数（未统计或统计失败时为 -1）。
+     *
+     * <p>与 {@link #totalLines} 的区别：后者是「本次遍历到的行数」，截断时只是下界；
+     * 本字段是「文件到底有多少行」。输出层用它算出「还剩多少行」，
+     * 模型才能规划要读几次，而不是一段一段盲目试。</p>
+     */
+    private final long fileTotalLines;
+
     /** 是否还有更多行未读取 */
     private final boolean hasMore;
 
@@ -46,8 +55,16 @@ public class FileReadResult {
     /** 目录条目列表（仅 isDirectory=true 时有值） */
     private final List<DirectoryEntry> directoryEntries;
 
+    /** 兼容旧调用：不统计真实总行数 */
     public FileReadResult(Path filePath, Charset charset, List<String> lines,
                           int startLine, int endLine, long totalLines,
+                          boolean hasMore, boolean lineTruncated, boolean outputTruncated) {
+        this(filePath, charset, lines, startLine, endLine, totalLines, -1L,
+                hasMore, lineTruncated, outputTruncated);
+    }
+
+    public FileReadResult(Path filePath, Charset charset, List<String> lines,
+                          int startLine, int endLine, long totalLines, long fileTotalLines,
                           boolean hasMore, boolean lineTruncated, boolean outputTruncated) {
         this.filePath = filePath;
         this.charset = charset;
@@ -55,6 +72,7 @@ public class FileReadResult {
         this.startLine = startLine;
         this.endLine = endLine;
         this.totalLines = totalLines;
+        this.fileTotalLines = fileTotalLines;
         this.hasMore = hasMore;
         this.lineTruncated = lineTruncated;
         this.outputTruncated = outputTruncated;
@@ -69,6 +87,7 @@ public class FileReadResult {
         this.startLine = 0;
         this.endLine = 0;
         this.totalLines = directoryEntries.size();
+        this.fileTotalLines = directoryEntries.size();
         this.hasMore = false;
         this.lineTruncated = false;
         this.outputTruncated = false;

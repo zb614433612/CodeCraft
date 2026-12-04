@@ -67,11 +67,26 @@ public final class FileOutputFormatter {
         sb.append("编码: ").append(result.getCharset().name()).append("\n");
         sb.append("类型: 文件\n");
 
-        // 行数信息（去掉「(未完)」：是否够用应由模型按任务判断，而不是被系统暗示「必须读完」）
-        // totalLines 实为 totalSeen：文件被截断时它只是下界，故加「至少」
-        sb.append(hasMore ? "行数: 至少 " : "行数: ").append(totalLines).append(" 行");
-        sb.append(" | 本次显示: ").append(startLine).append(" - ").append(endLine);
-        sb.append("\n");
+        // --- 行数信息 ---
+        // 关键改造：给出「文件真实总行数」与「剩余多少行、从第几行续读」。
+        // 旧版只输出「至少 N 行」——那只是本次遍历到的行数，模型无法判断还要读几次，
+        // 只能一段段盲目试，这是重复读取的直接诱因。
+        long fileTotal = result.getFileTotalLines();
+        if (fileTotal > 0) {
+            sb.append("总行数: ").append(fileTotal).append(" 行\n");
+            sb.append("本次显示: 第 ").append(startLine).append(" - ").append(endLine).append(" 行");
+            int percent = (int) Math.round(Math.min(1.0d, (double) endLine / fileTotal) * 100);
+            sb.append("（读到 ").append(percent).append("%）\n");
+            if (endLine < fileTotal) {
+                sb.append("剩余: 第 ").append(endLine + 1).append(" - ").append(fileTotal)
+                        .append(" 行，共 ").append(fileTotal - endLine).append(" 行未读\n");
+            }
+        } else {
+            // 降级：统计失败时退回「至少 N 行」的保守表述
+            sb.append(hasMore ? "行数: 至少 " : "行数: ").append(totalLines).append(" 行");
+            sb.append(" | 本次显示: ").append(startLine).append(" - ").append(endLine);
+            sb.append("\n");
+        }
 
         // 截断标记
         if (lineTruncated) {
@@ -109,13 +124,72 @@ public final class FileOutputFormatter {
           （单次不超过 300 行），把开放式翻页收敛成按需取段。
          */
         if (hasMore) {
-            sb.append("本次输出已截断，文件后续内容未读入上下文。")
-                    .append("若已能定位到要修改的位置，请直接开始修改，不要重复读取本文件；")
-                    .append("确需补充时，先用 action=\"grep\" 定位行号，")
-                    .append("再用 start_line/end_line 只读该小段（单次不超过 300 行）。\n");
+            sb.append("本次输出已截断，文件后续内容未读入上下文。");
+            if (fileTotal > 0 && endLine < fileTotal) {
+                int suggestEnd = (int) Math.min(fileTotal, endLine + 300);
+                sb.append("续读可用 start_line=").append(endLine + 1)
+                        .append(", end_line=").append(suggestEnd).append("；");
+            }
+            sb.append("若已能定位到要修改的位置，请直接开始修改，不要重复读取本文件；")
+                    .append("确需补充时，优先用 symbol=\"方法名\" 精确取某个定义，")
+                    .append("或用 action=\"grep\" 定位行号后只读该小段（单次不超过 300 行）。\n");
         }
 
         return sb.toString();
+    }
+
+    /** 骨架最多展示的条目数：Lambda 多的文件会解析出大量块，全列出来反而挤占上下文 */
+    private static final int OUTLINE_MAX_ENTRIES = 80;
+
+    /**
+     * 格式化「大文件骨架」响应。
+     *
+     * <p>文件超过单次输出上限时，与其返回「前 32KB 的代码」（模型往往用不上这些内容，
+     * 还得继续往后翻），不如先给结构骨架：有哪些类和方法、各在第几行。
+     * 模型据此一次定位，直接读需要的部分，避免整篇反复读取。</p>
+     */
+    public static String formatOutline(Path filePath, long fileSize,
+                                       CodeOutline.Outline outline, int totalLines) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("路径: ").append(filePath.toAbsolutePath()).append("\n");
+        sb.append("类型: 文件（体积较大，本次返回结构骨架而非全文）\n");
+        sb.append("总行数: ").append(totalLines).append("\n");
+        sb.append("文件大小: ").append(formatSize(fileSize)).append("\n");
+        sb.append(separator()).append("\n");
+        sb.append("【结构骨架】\n");
+        if (outline == null || outline.isEmpty()) {
+            sb.append("  （未识别出结构：可能是非代码文件，或该语言暂不支持按符号读取）\n");
+        } else {
+            int limit = Math.min(OUTLINE_MAX_ENTRIES, outline.entries().size());
+            for (int i = 0; i < limit; i++) {
+                CodeOutline.Entry entry = outline.entries().get(i);
+                sb.append(String.format("  %-9s %-38s 第 %d - %d 行（%d 行）%n",
+                        entry.kind(), entry.name(), entry.startLine(), entry.endLine(), entry.lineCount()));
+            }
+            if (outline.entries().size() > limit) {
+                sb.append("  ...（共 ").append(outline.entries().size()).append(" 个结构，仅显示前 ")
+                        .append(limit).append(" 个）\n");
+            }
+        }
+        sb.append(separator()).append("\n");
+        sb.append("【如何读取】\n");
+        sb.append("  · 读某个定义（推荐）：symbol=\"方法名\"，如 symbol=\"execute\"\n");
+        sb.append("  · 读指定行段：start_line=120, end_line=260\n");
+        sb.append("  · 需要全文：start_line=1, end_line=").append(totalLines)
+                .append("（超出单次上限时会自动提示续读位置）\n");
+        sb.append("  ⚠️ 不带任何参数重复读取本文件，仍会返回这份骨架——读内容请务必带 symbol 或 start_line/end_line。\n");
+        return sb.toString();
+    }
+
+    /** 人类可读的文件大小 */
+    private static String formatSize(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format("%.1f KB", bytes / 1024.0);
+        }
+        return String.format("%.1f MB", bytes / (1024.0 * 1024));
     }
 
     private static String separator() {

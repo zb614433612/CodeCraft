@@ -1519,6 +1519,36 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   white-space: nowrap;
 }
 .cc-tool-card__state { font-size: var(--fs-xs); color: var(--ok); }
+/*
+ * 执行中进度（来自后端 tool_progress 瞬时事件）：
+ * 显示「已运行 Xs · N 行」——数字持续增长说明任务在推进；
+ * 数字停滞则用户一眼能看出卡住了（与后端 45 秒停滞判定同源）。
+ */
+.cc-tool-card__progress {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 展开态：执行中的实时输出块。任务结束后该块消失，由结果卡片接替。 */
+.cc-tool-progress {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+  color: var(--text-2);
+  background: var(--card-2);
+  padding: var(--sp-2) var(--sp-3);
+  max-height: 220px;
+  overflow: auto;
+}
+.cc-tool-progress__line { white-space: pre-wrap; word-break: break-all; }
+.cc-tool-progress__meta {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-3);
+}
 .cc-tool-card__body {
   display: none;
   border-top: 1px solid var(--border);

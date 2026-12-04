@@ -5,6 +5,81 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.4.0] - 2026-12-04
+
+> **Word / Excel editing arrives, plus a rebuild of three high-frequency tools (command, file reading, web fetch / search)**.
+> The theme is not "more features" but removing three root causes of wasted work:
+> reading the same file over and over, waiting repeatedly on serial tasks, and getting unreliable content from search and fetch.
+> With the two new Office tools the model can edit `.docx` / `.xlsx` directly; visible tools go from 22 to 24, with 184 regression checks in total.
+
+### 🆕 Added: Word / Excel editing (`word_edit` / `excel_edit`)
+
+- **Why**: `.docx` / `.xlsx` are zip + XML binary formats that text tools cannot touch — previously the model had no way to edit Office documents at all.
+- **Read and write share one anchor (core design)**: the paragraph id `[Pn]`, table id `[Tn]` and cell reference `A1` returned by `read` are exactly what the edit operations accept.
+  Three invariants: (1) id equals index — `Pn` maps directly to the n-1th body paragraph, with no filtering in between;
+  (2) **empty paragraphs still consume an id** — otherwise every later id shifts and the model edits the neighbouring paragraph;
+  (3) Word replacement runs in two passes — replace inside a single run first (zero formatting damage), and only merge a minimal range when the target was split across adjacent runs, inheriting the first run's formatting.
+  **Never concatenate a whole paragraph and write it back into one run**, which would leave the entire paragraph with just the first run's formatting.
+- **Capabilities**: Word — read structure / find-and-replace / set paragraph / set table cell; Excel — read structure / set cell / set formula / batch-write a range (one call for a whole block instead of one call per cell).
+- **Data safety**: POI keeps all edits in memory and only writes on save (inherently transactional), combined with automatic `.bak` backup, a temp file and an atomic replace.
+- **Two silent traps closed**: Excel writes now exclude leading zeros (`00123` is no longer stored as the number `123`, so employee and order ids survive intact); Word replacement walks every text node of a run (it no longer edits only the first one while reporting success).
+
+### ⚙️ Command tool: from blind waiting to smart waiting
+
+- **`wait` extends itself**: when the window expires but the task is still producing output, it extends by another window (up to roughly 30 minutes in total). Image pulls and dependency installs collapse from several `wait` rounds into a single one; 45 seconds without new output is treated as stalled and returns early.
+- **Long-running services reject `wait`**: services started with `start` never exit on their own, so the tool now returns the correct usage (logs / stop) instead of burning the full timeout.
+- **Endless commands are blocked**: `tail -f`, `journalctl -f`, `docker logs -f`, `watch`, `top`, unbounded `ping`, `ssh -N` and unlimited `tcpdump` are rejected with a one-shot alternative (e.g. `tail -n 200`).
+- **Live execution progress**: while a long task runs, the frontend card shows "elapsed Xs · N lines" and expands to reveal the output delta.
+  These progress events are **ephemeral**: never persisted, never injected into the model context, never replayed on reconnect — yet they still consume event sequence numbers so the reconnect cursor stays monotonic.
+
+### 📖 File reading: no more repeated reads
+
+- **Per-call budget raised from 14 KB to 32 KB** (context budget 16000 → 40000 characters), so a mid-sized Java file can be read in one call.
+- **Real total line count**: previously a truncated read reported "at least N lines" (actually the number of lines traversed), leaving the model unable to tell how much was left and forcing blind retries.
+  It now reports the true total, the percentage read, the remaining range and **ready-to-paste continuation arguments** (e.g. `start_line=321`).
+- **Read by symbol**: a new `symbol` parameter returns the complete definition of a method or class (Java / Kotlin / JS / TS / Go / Rust / C-family / Python).
+  When the symbol is missing, the available symbols are listed so the model stops guessing.
+- **Outline for large files**: code files above 32 KB with no range specified return a structural outline (classes / methods with line numbers) instead of the first 32 KB of code.
+  Non-code files (logs, JSON, Markdown) skip this branch so they never receive an empty outline.
+
+### 🔍 Web fetch rebuilt (`web_fetch`)
+
+- The 766-line class is split into four layers — orchestrator, channels, extraction, quality gate — across 13 classes, with the main class down to 321 lines.
+- Body extraction moved from "strip six tag types and take everything" to text-density scoring with link-density filtering and Chinese punctuation tuning.
+  Readability4J was deliberately not adopted (a 2021 library that pulls in the Kotlin runtime and an older jsoup); the extractor is self-contained behind a pluggable interface.
+- A six-criteria quality gate (character count / text ratio / link density / challenge keywords / content type / block repetition) means unreliable content is no longer returned as success — the tool explains why and suggests the next step.
+- Local fetching upgraded: HTTP/2, per-domain cookie reuse, per-domain rate limiting with jitter, same-origin-only redirects (cross-origin aborts and reports the final URL), and embedded data extraction (JSON-LD / Next.js) as a single-page-app fallback.
+- Security: private-network addresses and URLs containing credentials are never forwarded to third-party services; IPv4-mapped IPv6 addresses are judged by their embedded IPv4.
+
+### 🔎 Web search rebuilt (`web_search`)
+
+- **New endpoint**: Bing now uses its RSS machine-readable endpoint (same index as the HTML results page, but structurally stable and free of challenge pages); DuckDuckGo's static results page joins as an independent second source; Baidu remains the Chinese fallback.
+- **New ranking**: the old "authority-domain bonus" could lift a result ranked 10th to first place, effectively overriding the search engine's relevance ordering.
+  It is replaced by **Reciprocal Rank Fusion** (the original rank is the primary signal, and hits across engines accumulate), with domain weights applied as multipliers.
+- **Redirect unwrapping**: Bing `ck/a`, `apiclick.aspx` and DuckDuckGo `uddg` links are resolved to the real address, so the fetch tool no longer aborts on a cross-origin redirect.
+- Domain diversity became a soft limit: same-domain results converge when there are plenty, and are never dropped just to pad the count when results are scarce.
+- 15 new tunable settings (RRF constant, text-relevance weight, domain multipliers, quality-gate thresholds, request pacing), all with defaults so no config change is required.
+
+### 📝 Prompts
+
+- New file-reading strategy: prefer `symbol`, large files return an outline when read without a range, act once you have enough, never re-read the same file.
+- New web-tools section: use precise keywords, switch keywords instead of repeating a query (a 5-minute cache returns identical results), open official docs directly, never retry the same URL on failure, follow the diagnosis to the right tool.
+- New Office section: always read before editing, ids are the anchors, prefer `replace_text` when only a few words change.
+- Long-running command rules 8–10: wait straight through on serial dependencies, never `wait` on long-running services, endless commands are rejected.
+
+### 🔢 Version sync
+
+- Code side, 9 places: `pom.xml` line 13, `frontend-v3/package.json`, `frontend-v3/package-lock.json` (2 in the first 15 lines), `electron/package.json` (version + JAR name), `electron/package-lock.json` (2 in the first 15 lines), and `SERVER_VERSION` in `CodeCraftMcpServer.java`.
+- Docs side, 20 places: 9 document headers (version + updated date), 4 packaging command examples (2 each), and the FAQ version sample.
+- Deliberately excluded: `electron/package-lock.json` also contains `4.3.0` as the version of the `ansi-styles` dependency — it was left untouched.
+
+### ⬆️ Upgrade notes
+
+- Backend changes included: restart the backend. No database schema changes, no data migration needed.
+- Visible tools go from 22 to 24 (new `word_edit` / `excel_edit`) and only appear after a restart.
+- The semantics of command `wait` and the file-read truncation thresholds changed — these are behaviour improvements and existing call patterns remain compatible.
+- A regular overwrite install is sufficient.
+
 ## [4.3.0] - 2026-12-03
 
 > **Task progress no longer gets batched**: marking a task done is no longer a standalone tool call.

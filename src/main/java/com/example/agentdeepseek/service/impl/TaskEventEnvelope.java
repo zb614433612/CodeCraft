@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.service.impl;
 
-import lombok.AllArgsConstructor;
 import lombok.Getter;
 
 /**
@@ -14,7 +13,6 @@ import lombok.Getter;
  * </p>
  */
 @Getter
-@AllArgsConstructor
 public class TaskEventEnvelope {
 
     /** 单调递增事件序号（重连游标） */
@@ -22,4 +20,23 @@ public class TaskEventEnvelope {
 
     /** 原始 SSE 事件负载（JSON 字符串 / [DONE] 等） */
     private final String payload;
+
+    /**
+     * 是否为「瞬时事件」：只用于实时展示，重连时<b>不重放</b>。
+     *
+     * <p>典型场景是命令执行进度（tool_progress）：用户需要看到实时输出，
+     * 但页面刷新重连时把几百上千条历史进度重新推一遍既无意义又刷屏。
+     * 这类事件同样不参与任何持久化与上下文拼装。</p>
+     */
+    private final boolean ephemeral;
+
+    public TaskEventEnvelope(long seq, String payload) {
+        this(seq, payload, false);
+    }
+
+    public TaskEventEnvelope(long seq, String payload, boolean ephemeral) {
+        this.seq = seq;
+        this.payload = payload;
+        this.ephemeral = ephemeral;
+    }
 }
