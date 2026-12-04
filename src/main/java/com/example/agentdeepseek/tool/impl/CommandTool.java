@@ -1,13 +1,10 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.service.impl.AgentEventBus;
 import com.example.agentdeepseek.tool.Tool;
-import com.example.agentdeepseek.tool.impl.command.CommandProgressReporter;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;
-import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -69,10 +66,13 @@ public class CommandTool implements Tool {
     private static final long TASK_RETAIN_MS = 30 * 60 * 1000L;
 
     /**
-     * wait 的等待窗口（秒）：窗口到点时若任务仍在产出，会自动再延长一个窗口。
-     * <p>不设太长，是因为有自动延长兜底——窗口短一点，卡住时能更早发现并交还控制权。</p>
+     * wait 的等待窗口（秒）：窗口到点时若任务仍在运行，会自动再延长一个窗口。
+     *
+     * <p>窗口从 120 提到 300：窗口太短的直接后果不是「更早发现问题」，而是模型被迫多次 wait
+     * （每次返回都只是一句「还在跑」），轮次成本远高于多等两分钟。一次常规构建 / 装依赖
+     * 通常落在 5 分钟内，300 秒能让绝大多数串行依赖场景一次等到位。</p>
      */
-    private static final int DEFAULT_WAIT_SECONDS = 120;
+    private static final int DEFAULT_WAIT_SECONDS = 300;
 
     /** 模型通过 timeout 参数能要求的单次窗口上限 */
     private static final int MAX_WAIT_SECONDS = 600;
@@ -81,17 +81,38 @@ public class CommandTool implements Tool {
     private static final int MAX_WAIT_ABSOLUTE_SECONDS = 1800;
 
     /**
-     * 停滞判定阈值（秒）：超过这么久没有任何新输出，就判定「卡住了」并提前返回。
-     * <p>运维常见命令（拉镜像 / 装依赖 / 编译）通常输出密集，{@value} 秒静默基本可以确定
-     * 是卡住或在等待输入。误判的代价只是提前返回一次（模型再看眼 logs 即可），
-     * 远小于让用户陪着傻等满窗口。</p>
+     * 停滞判定阈值（秒）：超过这么久没有任何新输出，才判定「静默 / 可能卡住」并把控制权交还。
+     *
+     * <p><b>为什么一路从 45 提到 300</b>：实测一次 Maven 编译（441 个源文件）静默了 2 分 40 秒，
+     * 45 秒和 120 秒都会把它误判成「卡住」。误判的代价不是「多等几十秒」，而是模型被迫反复
+     * wait / logs、甚至用 sleep 命令去「推进时间」——一次编译验证因此烧掉十几次工具调用，
+     * 比单纯多等两分钟昂贵得多。只有 5 分钟以上毫无动静才值得把控制权交还。</p>
      */
-    private static final int STALL_THRESHOLD_SECONDS = 45;
+    private static final int STALL_THRESHOLD_SECONDS = 300;
 
-    /** 转后台提示里展示的输出行数 */
-    private static final int BACKGROUND_TAIL_LINES = 15;
-    /** logs 默认展示的尾部行数 */
-    private static final int LOGS_DEFAULT_TAIL = 50;
+    /**
+     * 静默型命令（输出重定向 / 后台执行 / 远端执行）的停滞阈值。
+     *
+     * <p>{@code 0} = <b>不做停滞判定</b>：这类命令的本地 stdout 天然为空，
+     * 用任何「静默多久算卡住」的阈值都只会误伤。它们只受等待窗口与绝对上限约束。</p>
+     */
+    private static final int STALL_THRESHOLD_SILENT_SECONDS = 0;
+
+    /**
+     * 转后台提示里展示的输出行数。
+     *
+     * <p>15 → 50：转后台的返回是模型判断「继续等还是先干别的」的唯一依据，只给 15 行常常不够
+     * （编译错误摘要 + 上下文就超了），模型会立刻再 logs 一次——多一轮约 0.1 元，
+     * 而多给 35 行不到 0.001 元。</p>
+     */
+    private static final int BACKGROUND_TAIL_LINES = 50;
+    /**
+     * logs 默认展示的尾部行数。
+     *
+     * <p>50 → 200：编译失败时的错误链（Caused by + 堆栈）经常超过 50 行，模型看不到关键行
+     * 就只能反复 logs tail=N，而每次 logs 都是一整轮工具调用。</p>
+     */
+    private static final int LOGS_DEFAULT_TAIL = 200;
 
     /**
      * 编译 / 依赖下载 / 构建类命令识别。
@@ -162,21 +183,8 @@ public class CommandTool implements Tool {
 
     private final ObjectMapper objectMapper;
 
-    /**
-     * 事件总线：把命令执行进度实时推给前端（瞬时事件，不落库、不进上下文）。
-     * <p>为 null 时（单元测试 / 非 Spring 场景）进度上报自动禁用，其余功能不受影响。</p>
-     */
-    private final AgentEventBus eventBus;
-
-    /** 单参构造：保留给单元测试等非 Spring 场景，不推送执行进度 */
     public CommandTool(ObjectMapper objectMapper) {
-        this(objectMapper, null);
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public CommandTool(ObjectMapper objectMapper, AgentEventBus eventBus) {
         this.objectMapper = objectMapper;
-        this.eventBus = eventBus;
     }
 
     // ==================== Tool 接口 ====================
@@ -203,7 +211,10 @@ public class CommandTool implements Tool {
                 + "**直接 wait 一次等到结束**——工具会按输出进展自动延长等待窗口，"
                 + "不需要自己分多次 wait 试探。\n"
                 + "  · 任务结束 → 返回完整输出与退出码，直接继续下一步；\n"
-                + "  · 连续 45 秒没有新输出 → 会提前返回并提示「可能卡住」，此时用 logs 确认，必要时 stop；\n"
+                + "  · 连续 300 秒没有新输出 → 才会提前返回（进程仍在运行，先 logs 确认再决定继续 wait 还是 stop）；\n"
+                + "    静默型命令（输出重定向 / nohup / ssh 远端）不做静默判定，一次 wait 会等满窗口。\n"
+                + "  · **一次验证只调一次命令**：同类检查（编译 + 多组测试 + 断言）合并成一条命令用 & 串联；\n"
+                + "    等待期间不要用 sleep 之类的命令「推进时间」，也不要反复 wait 试探——工具自己会等。\n"
                 + "  · 确实有别的事可做时，也可以先干别的，稍后用 logs 看进度（不必干等）。\n"
                 + "【wait 只适用于一次性任务，不适用于长期服务】\n"
                 + "  start 启动的服务不会自行结束，对它 wait 只会白等——工具会直接提示「无需等待」，"
@@ -211,6 +222,13 @@ public class CommandTool implements Tool {
                 + "【永不结束的命令会被拒绝】\n"
                 + "  tail -f / journalctl -f / docker logs -f / watch / top / ping（不带次数）等不会自行结束，"
                 + "执行会被拒绝并给出一次性替代写法（如 tail -n 200）。\n"
+                + "【远端 / 后台任务的监测边界（重要）】\n"
+                + "  本工具只能看到本地进程的 stdout。以下情况看不到真实进度，退出码 0 只代表「命令已返回」：\n"
+                + "  · ssh 到服务器执行脚本：脚本内部若用 nohup / & 放到后台，本地会立刻返回；\n"
+                + "  · 命令自带输出重定向（> log.txt / 2>&1）：进度写进文件，工具与 wait 都看不到；\n"
+                + "  · 脚本内部再起后台进程：本地进程结束 ≠ 远端任务结束。\n"
+                + "  正确做法：远程长任务用「脚本写日志 + 轮询 tail -n 200 <日志>」确认，不要对已返回的命令 wait；"
+                + "本地长任务必须重定向时，用 tee 保留一份输出或改用 start + logs。\n"
                 + "【长耗时命令的正确用法】编译 / 装依赖 / 下载 / 构建 这类命令：\n"
                 + "  ① 正常调 exec 即可；超过等待窗口会自动转后台，返回里带「任务 ID」，这不是失败；\n"
                 + "  ② 收到「已转后台」后**不要重复执行同一命令**（系统会拦截并提示已在运行，白等一轮）；\n"
@@ -259,8 +277,8 @@ public class CommandTool implements Tool {
         // === exec/wait 专属 ===
         ObjectNode execTimeout = props.putObject("timeout");
         execTimeout.put("type", "integer");
-        execTimeout.put("description", "【wait 可选】本次等待窗口（秒），默认 120，最大 600。"
-                + "窗口到点但任务仍在输出时会自动延长（单次最长约 30 分钟），因此通常不需要手动调大。"
+        execTimeout.put("description", "【wait 可选】本次等待窗口（秒），默认 300，最大 600。"
+                + "窗口到点但任务仍在运行时会自动延长（单次最长约 30 分钟），因此通常不需要手动调大。"
                 + "此参数仅用于 wait；exec 走自己的后台化窗口。");
 
         // === start 专属 ===
@@ -527,14 +545,6 @@ public class CommandTool implements Tool {
             int sid = SERVICE_ID_SEQ.getAndIncrement();
             ServiceInfo info = new ServiceInfo(sid, displayName, workDir, process,
                     System.currentTimeMillis(), true, KIND_TASK);
-            /*
-              进度上报：会话 ID 必须在当前（主）线程取——输出读取线程是异步的，那里 ThreadLocal 已丢失。
-              上报只走瞬时事件通道：不落库、不进上下文、失败静默。
-            */
-            if (eventBus != null) {
-                info.setReporter(new CommandProgressReporter(eventBus, objectMapper,
-                        ToolContext.getConversationId(), sid, displayName, info.startTime));
-            }
             SERVICES.put(sid, info);
             // 复用后台服务的输出读取线程：持续读进环形缓冲，供 logs / wait / 失败抽取使用
             startServiceOutputReader(sid, process);
@@ -578,6 +588,67 @@ public class CommandTool implements Tool {
     }
 
     /** 任务已完成：返回完整输出（失败时优先关键错误行） */
+    /**
+     * 命令是否「设计上就不产出本地输出」：输出重定向到文件 / 交给后台 / 走远端执行。
+     *
+     * <p>这类命令的本地 stdout 天然为空，用普通停滞阈值判定必然误伤——典型场景是
+     * 「ssh 到服务器跑脚本」，脚本内部把拉镜像的进度写进日志文件，本地几十秒收不到一行输出，
+     * 但任务其实跑得好好的。命中本方法时停滞阈值放宽到 {@link #STALL_THRESHOLD_SILENT_SECONDS}。</p>
+     */
+    private boolean isSilentByDesign(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String c = command.toLowerCase();
+        // ① 输出重定向（> / >> / 2>&1 / >nul）
+        if (c.contains("2>&1") || c.contains(">>") || c.contains(">nul") || c.contains("> nul")) {
+            return true;
+        }
+        if (c.matches("(?s).*[^>|]>\\s*\\S+.*")) {
+            return true;
+        }
+        // ② 后台 / 分离执行
+        if (c.contains("nohup") || c.contains("start /b") || c.matches("(?s).*&\\s*$")) {
+            return true;
+        }
+        // ③ 远端执行
+        return c.startsWith("ssh ") || c.contains("&& ssh ") || c.contains("& ssh ") || c.contains(" scp ");
+    }
+
+    /**
+     * 生成「监测边界」提示：当命令把实际工作交给远端 / 后台 / 日志文件时，
+     * 本工具只能看到本地 stdout，退出码 0 只代表「命令已返回」，不代表任务完成。
+     *
+     * <p>不写这一段，模型就会把 ssh 立即返回当成部署成功，而远端其实还在拉镜像。</p>
+     *
+     * @return 需要追加到结果末尾的提示；命令不涉及监测盲区时返回 null
+     */
+    private String monitorBoundaryNotice(String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        String c = command.toLowerCase();
+        boolean remote = c.startsWith("ssh ") || c.contains("&& ssh ") || c.contains("& ssh ") || c.contains(" scp ");
+        boolean background = c.contains("nohup") || c.contains("start /b") || c.matches("(?s).*&\\s*$");
+        boolean redirected = c.contains("2>&1") || c.contains(">>") || c.matches("(?s).*[^>|]>\\s*\\S+.*");
+        if (!remote && !background && !redirected) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder("\n\n⚠️ 监测边界：");
+        if (remote) {
+            sb.append("这是远端命令（ssh/scp），本工具只看得到远端 stdout；");
+        }
+        if (background) {
+            sb.append("命令把任务交给了后台（nohup / &），本地进程返回不代表任务结束；");
+        }
+        if (redirected) {
+            sb.append("输出被重定向，本地不会显示进度；");
+        }
+        sb.append("\n   若实际工作（拉镜像 / 部署 / 长脚本）仍在远端或后台继续，退出码 0 只表示「命令已返回」。")
+                .append("\n   确认方式：tail -n 200 <日志文件>（远端同样用 ssh 执行）；不要 wait 一个已经返回的任务。");
+        return sb.toString();
+    }
+
     private String formatCompletedResult(ServiceInfo info) {
         long elapsed = info.finishTime > 0
                 ? (info.finishTime - info.startTime) / 1000
@@ -591,9 +662,14 @@ public class CommandTool implements Tool {
         sb.append("退出码：").append(code).append("\n");
         sb.append("耗时：").append(elapsed).append(" 秒\n\n");
 
+        String notice = monitorBoundaryNotice(info.command);
+
         List<String> lines = info.getOutputLines();
         if (lines.isEmpty()) {
             sb.append("（无输出）");
+            if (notice != null) {
+                sb.append(notice);
+            }
             return sb.toString();
         }
 
@@ -608,6 +684,9 @@ public class CommandTool implements Tool {
             } else {
                 sb.append(body);
             }
+        }
+        if (notice != null) {
+            sb.append(notice);
         }
         return sb.toString();
     }
@@ -676,6 +755,10 @@ public class CommandTool implements Tool {
         sb.append(" · 阻塞等它跑完：command(action=wait, service_id=").append(info.id).append(")\n");
         sb.append(" · 想停掉：command(action=stop, service_id=").append(info.id).append(")\n\n");
         sb.append("⚠️ 不要重复执行同一命令（会触发去重拦截，白等一轮）。");
+        String notice = monitorBoundaryNotice(info.command);
+        if (notice != null) {
+            sb.append(notice);
+        }
         return sb.toString();
     }
 
@@ -886,7 +969,11 @@ public class CommandTool implements Tool {
         if (waitSeconds <= 0) waitSeconds = DEFAULT_WAIT_SECONDS;
         if (waitSeconds > MAX_WAIT_SECONDS) waitSeconds = MAX_WAIT_SECONDS;
 
-        WaitOutcome outcome = waitForTaskSmart(info, waitSeconds);
+        // 静默型命令（输出重定向 / 后台执行 / 远端执行）天然不产出本地输出，给更宽的停滞阈值
+        boolean silent = isSilentByDesign(info.command);
+        int stallSeconds = silent ? STALL_THRESHOLD_SILENT_SECONDS : STALL_THRESHOLD_SECONDS;
+
+        WaitOutcome outcome = waitForTaskSmart(info, waitSeconds, stallSeconds);
         if (outcome == WaitOutcome.COMPLETED) {
             return formatCompletedResult(info);
         }
@@ -897,9 +984,15 @@ public class CommandTool implements Tool {
         StringBuilder sb = new StringBuilder();
         if (outcome == WaitOutcome.STALLED) {
             long idle = Math.max(0, (System.currentTimeMillis() - info.lastOutputTime) / 1000);
+            /*
+              措辞必须把「静默」和「失败」分开。这里进程仍在运行，只是没有新输出；
+              写成「可能卡住」会让模型转而 stop 掉一个正在正常拉镜像的任务。
+            */
             sb.append("任务 #").append(sid).append(" 已 ").append(idle)
                     .append(" 秒没有新输出（已运行 ").append(elapsed)
-                    .append("s），可能卡住或在等待输入。\n\n");
+                    .append("s），进程仍在运行，本次未判定失败。\n")
+                    .append("常见原因：等待输入、网络卡住、或确实死循环。\n")
+                    .append("下一步：先 logs 看最后一行停在何处；确认只是慢就继续 wait，确认卡死再 stop。\n\n");
         } else {
             sb.append("任务 #").append(sid).append(" 仍在运行（已运行 ").append(elapsed)
                     .append("s，本次已连续等待至上限 ").append(MAX_WAIT_ABSOLUTE_SECONDS / 60)
@@ -940,12 +1033,12 @@ public class CommandTool implements Tool {
      *
      * <p>绝对上限 {@link #MAX_WAIT_ABSOLUTE_SECONDS} 防止输出刷个不停的命令把工具调用永久挂住。</p>
      */
-    private WaitOutcome waitForTaskSmart(ServiceInfo info, int windowSeconds) {
+    private WaitOutcome waitForTaskSmart(ServiceInfo info, int windowSeconds, int stallSeconds) {
         long start = System.currentTimeMillis();
         long windowMs = Math.max(1, windowSeconds) * 1000L;
         long absoluteDeadline = start + MAX_WAIT_ABSOLUTE_SECONDS * 1000L;
         long deadline = start + windowMs;
-        long stallMs = STALL_THRESHOLD_SECONDS * 1000L;
+        long stallMs = Math.max(1, stallSeconds) * 1000L;
 
         while (true) {
             if (!info.isAlive()) {
@@ -955,8 +1048,9 @@ public class CommandTool implements Tool {
             if (now >= absoluteDeadline) {
                 return WaitOutcome.RUNNING;
             }
-            // 停滞：不论窗口是否到点，长时间没输出就立刻交还控制权
-            if (now - info.lastOutputTime >= stallMs) {
+            // 停滞：长时间没输出才交还控制权。stallSeconds <= 0 表示该类命令不判停滞
+            // （静默型命令本地永远不会有输出，任何阈值都只会误伤）
+            if (stallSeconds > 0 && now - info.lastOutputTime >= stallMs) {
                 return WaitOutcome.STALLED;
             }
             if (now >= deadline) {
@@ -1106,12 +1200,6 @@ public class CommandTool implements Tool {
          */
         volatile long lastOutputTime = System.currentTimeMillis();
 
-        /** 执行进度上报器（null = 不上报；仅一次性长任务会挂上） */
-        volatile CommandProgressReporter reporter;
-
-        void setReporter(CommandProgressReporter reporter) {
-            this.reporter = reporter;
-        }
         private final List<String> outputLines = new LinkedList<>();
         private int totalBytes;
 
@@ -1132,11 +1220,6 @@ public class CommandTool implements Tool {
         synchronized void addOutputLine(String line) {
             // 先打时间戳：即使下面因容量上限丢弃内容，也说明进程确实在产出
             lastOutputTime = System.currentTimeMillis();
-            // 进度上报（内部自带限频，且失败静默，不影响输出收集）
-            CommandProgressReporter rep = reporter;
-            if (rep != null) {
-                rep.onLine(line);
-            }
             int lb = line.getBytes(StandardCharsets.UTF_8).length + 1;
             if (totalBytes + lb > MAX_OUTPUT_BYTES) return;
             outputLines.add(line); totalBytes += lb;
@@ -1155,11 +1238,6 @@ public class CommandTool implements Tool {
         void markFinished() {
             finished = true;
             finishTime = System.currentTimeMillis();
-            // 把最后一批输出补齐给前端（进度是瞬时事件，结束后就不会再有）
-            CommandProgressReporter rep = reporter;
-            if (rep != null) {
-                rep.flushNow();
-            }
             try { exitCode = process.exitValue(); } catch (IllegalThreadStateException e) { exitCode = -1; }
             /*
               延迟清理：结束后保留 TASK_RETAIN_MS（30 分钟）再移除。

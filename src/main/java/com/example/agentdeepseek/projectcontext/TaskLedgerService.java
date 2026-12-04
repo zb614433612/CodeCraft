@@ -853,7 +853,8 @@ public class TaskLedgerService {
             names.append(name);
         }
 
-        // 第二层：每个有决策的模块给一句最新结论；没有决策的模块只出现在名字列表里
+        // 第二层：每个有决策的模块给一句最新结论 + 记录条数；没有决策的模块只出现在名字列表里。
+        // 带条数是刻意的：摘要只给 1 条，模型容易误以为「已经全部知道了」而不去翻完整记录。
         List<String> decisionLines = new ArrayList<>();
         for (DomainInfo d : sorted) {
             List<String> decisions = readDecisionLines(root, d.domain());
@@ -865,12 +866,13 @@ public class TaskLedgerService {
             if (s.total() > 0 && !s.allDone()) {
                 suffix = "（进行中 " + s.done() + "/" + s.total() + "）";
             }
-            decisionLines.add("- " + d.domain() + "："
+            decisionLines.add("- " + d.domain() + "（共 " + decisions.size() + " 条）："
                     + compactDecision(decisions.get(decisions.size() - 1), 90) + suffix);
         }
 
-        String nav = "\n不熟悉用户提到的模块时，先翻记录再动手：task_manager action=ledger（不传 domain = 模块总览），"
-                + "再用 domain=<模块名> 读完整来龙去脉（含当时的取舍、被否掉的方案与约束）。\n";
+        String nav = "\n⚠️ 改动上表任一模块前，必须先 task_manager action=ledger domain=<模块名> 读一遍："
+                + "这里只给最新一条结论，完整记录里还有被否掉的方案与「不能破坏什么」的约束，"
+                + "只凭摘要上手容易推翻以前的取舍。不传 domain 则返回模块总览。\n";
         // 按导航行的实际长度预留，而不是写死一个数字——否则导航行略长时会超预算几字
         int reserve = nav.length() + 20;
 

@@ -186,16 +186,6 @@
               {{ headlines[i]?.label || tool.summary }}
               <template v-if="headlines[i]?.target"> · {{ headlines[i]!.target }}</template>
             </span>
-            <!--
-              执行中进度：让「等待」可见。
-              显示已运行秒数与累计输出行数——数字在涨说明在干活，
-              停住不动用户也能一眼看出来（与后端 45 秒停滞判定是同一套判断依据）。
-              ⚠️ 必须同时判 state==='running'：任务结束后 progress 只是「最后一次快照」，
-              不会自动清空；若仍按它渲染，用户会看到「已完成」的卡片还挂着运行时长。
-            -->
-            <span v-if="tool.progress && tool.state === 'running'" class="cc-tool-card__progress">
-              {{ tool.progress.elapsedSeconds }}s · {{ tool.progress.totalLines }} 行
-            </span>
             <span
               v-if="headlines[i]?.badge"
               class="cc-tool-card__badge"
@@ -207,17 +197,6 @@
           </button>
           <!-- 展开态：结构化卡片（按工具类型渲染文件改动 / 终端块 / 命中列表 …） -->
           <div v-if="openTools.has(i)" class="cc-tool-card__body is-card">
-            <!--
-              执行中：实时输出（来自后端 tool_progress 瞬时事件）。
-              同样要判 state==='running'：任务结束后这块必须让位给下方最终结果卡片，
-              否则用户会看到「已完成」下还挂着一坨执行中的日志。
-            -->
-            <div v-if="tool.progress && tool.state === 'running'" class="cc-tool-progress">
-              <div v-for="(line, li) in tool.progress.lines" :key="li" class="cc-tool-progress__line">{{ line }}</div>
-              <div class="cc-tool-progress__meta">
-                已运行 {{ tool.progress.elapsedSeconds }}s · 累计 {{ tool.progress.totalLines }} 行
-              </div>
-            </div>
             <ToolResultCard :name="tool.name" :detail="tool.detail" />
           </div>
         </div>
@@ -314,21 +293,6 @@ export interface ToolCallItem {
   /** 展开后的参数/结果文本 */
   detail?: string
   state?: 'done' | 'running' | 'failed'
-  /**
-   * 执行中的实时进度（目前只有 command 的长任务会带）。
-   *
-   * <p>数据来自后端 tool_progress「瞬时事件」：不落库、不进模型上下文，
-   * 因此只存在于「正在执行」这一刻；任务结束后卡片照常显示最终结果。
-   * 用途是让等待过程可见，避免用户面对一张静止的转圈卡片。</p>
-   */
-  progress?: {
-    /** 最近一批输出行（增量，不是全量） */
-    lines: string[]
-    /** 累计输出行数 */
-    totalLines: number
-    /** 已运行秒数 */
-    elapsedSeconds: number
-  }
 }
 
 /**

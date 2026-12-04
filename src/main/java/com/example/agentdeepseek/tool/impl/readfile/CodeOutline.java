@@ -68,8 +68,15 @@ public final class CodeOutline {
      * @param name      符号名
      * @param startLine 起始行（1-based，含）
      * @param endLine   结束行（1-based，含）
+     * @param signature 单行签名文本（含参数列表；骨架里用它让模型直接判断「是不是我要的方法」，
+     *                  避免「看完骨架还不知道方法做什么 → 又去读正文」的多余往返）
      */
-    public record Entry(String kind, String name, int startLine, int endLine) {
+    public record Entry(String kind, String name, int startLine, int endLine, String signature) {
+
+        /** 兼容无签名的调用方 */
+        public Entry(String kind, String name, int startLine, int endLine) {
+            this(kind, name, startLine, endLine, null);
+        }
 
         public int lineCount() {
             return Math.max(0, endLine - startLine + 1);
@@ -166,7 +173,8 @@ public final class CodeOutline {
                 String kind = extractKind(signature.text());
                 int end = findBlockEnd(lines, i);
                 // 起始行取签名首行，而不是花括号所在行——跨行签名时两者不同
-                entries.add(new Entry(kind, name, signature.startLine() + 1, end + 1));
+                entries.add(new Entry(kind, name, signature.startLine() + 1, end + 1,
+                        compactSignature(signature.text(), name)));
             }
             i++;
         }
@@ -287,7 +295,8 @@ public final class CodeOutline {
             }
             int indent = countIndent(raw);
             int end = findIndentBlockEnd(lines, i, indent);
-            entries.add(new Entry(matcher.group(1), matcher.group(2), i + 1, end + 1));
+            entries.add(new Entry(matcher.group(1), matcher.group(2), i + 1, end + 1,
+                    compactSignature(trimmed, matcher.group(2))));
         }
         return entries;
     }
@@ -324,6 +333,23 @@ public final class CodeOutline {
     }
 
     // ==================== 通用工具 ====================
+
+    /**
+     * 把多行签名压成单行并截断到可读长度。
+     *
+     * <p>骨架里的签名只承担一个职责：让模型判断「这个方法是不是我要找的」。
+     * 因此保留参数列表（最能区重载），过长的泛型/注解直接截断。</p>
+     */
+    private static String compactSignature(String text, String fallbackName) {
+        if (text == null || text.isBlank()) {
+            return fallbackName;
+        }
+        String s = text.replaceAll("\\s+", " ").trim();
+        if (s.length() > 110) {
+            s = s.substring(0, 107) + "...";
+        }
+        return s;
+    }
 
     /**
      * 清洗一行：去掉字符串字面量、行注释与块注释行。

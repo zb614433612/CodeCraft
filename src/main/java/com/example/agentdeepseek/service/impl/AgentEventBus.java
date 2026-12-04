@@ -122,11 +122,10 @@ public class AgentEventBus {
     /**
      * 发射「瞬时事件」：实时推给前端，重连时不重放。
      *
-     * <p><b>用途</b>：命令执行进度（tool_progress）这类只服务「当下界面」的事件。
-     * 它们不落库、不参与上下文拼装，重连时由前端从别处补齐状态即可。</p>
-     *
-     * <p><b>为什么独立成方法而不是给 emit 加参数</b>：让「瞬时」这件事在调用点显式可见，
-     * 避免以后有人顺手把需要续传的事件也标成瞬时，导致重连丢内容。</p>
+     * <p><b>当前没有调用方</b>：命令执行进度（tool_progress）已按「可见价值过低」整体移除。
+     * 方法保留是因为 {@link TaskEventEnvelope} 的瞬时标记与前端重连过滤是一套完整能力，
+     * 将来若出现「只需当下展示、不值得重放」的事件（如实时指标）可直接复用；
+     * 若长期无人使用，可与 TaskEventEnvelope.ephemeral 一并删除。</p>
      */
     public synchronized Sinks.EmitResult emitEphemeral(Long conversationId, String payload) {
         EventChannel channel = conversationId != null ? channels.get(conversationId) : null;

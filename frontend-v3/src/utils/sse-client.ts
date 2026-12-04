@@ -18,31 +18,6 @@ export interface ToolCallStartData {
   summaries: string[]
 }
 
-/**
- * 命令执行进度事件数据（后端 tool_progress JSON事件）。
- *
- * <p>场景：command 工具的一次性长任务（拉镜像 / 装依赖 / 编译）执行期间，
- * 后端按固定间隔推送增量输出，让用户在等待时看到实时进展，
- * 而不是一张静止的转圈卡片 —— 能直观区分「在干活」和「卡死了」。</p>
- *
- * <p>⚠️ 这是「瞬时事件」：后端不落库、不注入模型上下文，页面刷新重连时也不会重放。
- * 只用于实时展示，不要据此推断历史消息内容。</p>
- */
-export interface ToolProgressData {
-  /** 工具名（当前只有 command） */
-  tool: string
-  /** 后端任务 ID */
-  taskId: number
-  /** 命令原文（可能被截断） */
-  command: string
-  /** 本批新增的输出行 */
-  lines: string[]
-  /** 累计输出行数 */
-  totalLines: number
-  /** 已运行秒数 */
-  elapsedSeconds: number
-}
-
 /** 委托进度心跳事件数据（后端 delegate_progress JSON事件，2026-09-21）：
  *  A 会话在 await 阻塞期间每 ~5s 收到一次，用于委托工具卡展示「已等待时长」与跳转 B 会话。
  *  ⚠️ 目标会话用 targetSessionId 字段（sessionId 被解析器占用为「当前会话 ID」）。 */
@@ -103,10 +78,6 @@ export type StreamChatEvent = {
 } | {
   type: 'tool_call_start'
   data: ToolCallStartData
-  sessionId?: number
-} | {
-  type: 'tool_progress'
-  data: ToolProgressData
   sessionId?: number
 } | {
   type: 'delegate_progress'
@@ -181,21 +152,6 @@ export class SseParser {
         return {
           type: 'tool_call_start',
           data: { tools: parsed.tools || [], summaries: parsed.summaries || [] },
-          sessionId: this.sessionId
-        }
-      }
-      // 处理 tool_progress 事件（命令执行进度，瞬时事件：不落库、不进上下文、重连不重放）
-      if (parsed.event === 'tool_progress') {
-        return {
-          type: 'tool_progress',
-          data: {
-            tool: parsed.tool || 'command',
-            taskId: parsed.taskId || 0,
-            command: parsed.command || '',
-            lines: parsed.lines || [],
-            totalLines: parsed.totalLines || 0,
-            elapsedSeconds: parsed.elapsedSeconds || 0,
-          },
           sessionId: this.sessionId
         }
       }

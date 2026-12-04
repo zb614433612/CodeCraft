@@ -26,7 +26,11 @@ import com.example.agentdeepseek.tool.permission.ToolPermission;
 public class ProjectInfoTool implements Tool {
 
     private static final int MAX_MODULES = 50;
-    private static final int MAX_DEPENDENCIES = 100;
+    /*
+      依赖列表 100 → 300：Spring Boot 项目的直接依赖轻松过百，截断后模型会以为「就这些」，
+      或者再调一次别的工具去补全。多列 200 行约 4K token，远小于多一轮调用。
+    */
+    private static final int MAX_DEPENDENCIES = 300;
 
     private final ObjectMapper objectMapper;
 

@@ -5,6 +5,76 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.5.0] - 2026-12-04
+
+> **Tooling rework: get everything in one round.** Three measured problems — the same file read four or five times,
+> a single file edited twenty-two times, one compile check making a dozen CLI calls — are fixed at the tool-design level.
+> Every truncation threshold was re-derived from the real cost model (≈300k input tokens per loop, cache-hit price ¥0.04/M):
+> the way to save money is fewer rounds, not smaller outputs. The live execution-progress UI, which never showed anything
+> useful in practice, is removed.
+
+### ⚡ File reading: get everything in one round
+
+- **Single-read cap 32KB → 96KB**: giving 32KB more costs ≈¥0.05, while one extra loop costs ≈¥0.1 — a truncation that forces
+  a re-read is a net loss. 96KB covers 95%+ of single files; only the largest source here (383KB) falls back to an outline.
+- **Outline now carries signatures**: entries go from "name + line" to "kind + one-line signature (with parameters) + line range",
+  so the model can pick the right method without re-reading the body; entry cap 80 → 300.
+- **Multiple symbols in one call**: `symbol="doExec,formatCompletedResult"` parses the outline once, reads the file once,
+  and merges overlapping ranges.
+- **Multiple ranges in one call**: new `ranges="120-260,580-680"` for "I already know which parts to change".
+- **Default line cap 5000 → 20000**: on short-line files (logs / CSV) the line cap fired before the byte cap, wasting a read.
+- **Single-line truncation 2000 → 8000**: minified JS / single-line JSON is no longer shredded.
+- **Oversized files rejected**: files above 5 MB refuse range reads (which need whole-file line positioning) and point to grep + a small slice.
+
+### ✏️ File writing: batch replace
+
+- **New `edits` array**: change many places in one call, applied atomically — any missing / ambiguous / overlapping match
+  aborts the whole batch. A single file was measured being edited 22 times one change per call, each re-sending the entire context.
+
+### ⏱ Command waiting: wait once, get the result
+
+- **Stall threshold 45 → 300 seconds**: a real Maven build stayed silent for 2m40s; sub-minute thresholds are guaranteed false positives.
+- **Silent-by-design commands skip the stall check**: output redirection, `nohup` and remote `ssh` never print locally.
+- **Wait window 120 → 300 seconds**; backgrounded-result tail 15 → 50 lines; default `logs` tail 50 → 200 lines.
+- **Monitoring-boundary notice**: for remote / backgrounded / redirected commands, exit code 0 only means "the command returned".
+
+### 📒 Project ledger and task list
+
+- Ledger snippets now annotate each module with "N records", and the nav line is a hard requirement — acting on the snippet alone
+  overturns earlier trade-offs.
+- Task-id reuse now matches by text first and falls back to position when the line count is unchanged, fixing the list doubling
+  after a rewording (measured 6 → 11 items).
+- Context budgets: added `task_manager` 30000 / `lesson` 20000 (a full ledger was being cut at the default 12000 and then re-read),
+  `command` 10000 → 20000, `web_fetch` 16000 → 24000.
+
+### 🗑 Removed: live execution progress (tool_progress)
+
+- Only visible while a command was running *and* the card was expanded; any command past the foreground window immediately became
+  a result card, and the frontend styles were never written. Removed end to end (frontend rendering and event types, backend reporter
+  and ephemeral producer). The ephemeral-event mechanism itself is kept for future "display-only" events.
+
+### 📝 Prompt sync
+
+- Reading strategy now says "read everything at once when changing several places" (multi-symbol / multi-range); a new
+  "cost basis for tool design" section documents the cost model and past counter-examples.
+- Long-running commands: no sleep-based time padding; merge related checks into one command.
+- Project records: "look before you write" is now mandatory; task marking goes through ride-along `task_progress` with
+  `batch_complete` demoted to a fallback.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 occurrences: `pom.xml` line 13, `frontend-v3/package.json` + its lockfile (2 in the header),
+  `electron/package.json` (version + `code-craft-4.5.0.jar`) + its lockfile (2 in the header), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 16 files: 9 document headers (version), 4 packaging examples (2 each), the FAQ version sample, and the README badges (2 per line).
+- Deliberately excluded: dependency versions such as `lodash.flatten@4.4.0` and `entities@4.5.0`.
+
+### ⬆️ Upgrade notes
+
+- **Backend changed — restart the backend** (tool descriptions, system prompt and every threshold live in the backend).
+- No database schema change; overwrite install is fine.
+- Behaviour changes are additive and backward compatible: the single-read cap rises to 96KB, the stall check relaxes to 5 minutes,
+  and `edit` gains the `edits` batch mode (single `old_text/new_text` still works).
+
 ## [4.4.0] - 2026-12-04
 
 > **Word / Excel editing arrives, plus a rebuild of three high-frequency tools (command, file reading, web fetch / search)**.
@@ -29,8 +99,7 @@ This document records all important version changes of the CodeCraft project.
 - **`wait` extends itself**: when the window expires but the task is still producing output, it extends by another window (up to roughly 30 minutes in total). Image pulls and dependency installs collapse from several `wait` rounds into a single one; 45 seconds without new output is treated as stalled and returns early.
 - **Long-running services reject `wait`**: services started with `start` never exit on their own, so the tool now returns the correct usage (logs / stop) instead of burning the full timeout.
 - **Endless commands are blocked**: `tail -f`, `journalctl -f`, `docker logs -f`, `watch`, `top`, unbounded `ping`, `ssh -N` and unlimited `tcpdump` are rejected with a one-shot alternative (e.g. `tail -n 200`).
-- **Live execution progress**: while a long task runs, the frontend card shows "elapsed Xs · N lines" and expands to reveal the output delta.
-  These progress events are **ephemeral**: never persisted, never injected into the model context, never replayed on reconnect — yet they still consume event sequence numbers so the reconnect cursor stays monotonic.
+- ~~**Live execution progress**~~ (**removed**): it was only visible while a command was actually running *and* the card was expanded; the collapsed card showed two numbers ("elapsed Xs · N lines"), and any command exceeding the foreground window immediately became a result card. In practice users saw nothing useful — the CSS classes never even existed. The whole path is deleted (backend reporter, ephemeral-event producer, frontend rendering and types); the ephemeral-event mechanism itself is kept for future use.
 
 ### 📖 File reading: no more repeated reads
 

@@ -46,7 +46,7 @@ public class FileWriterTool implements Tool {
                     .maximumSize(1000)
                     .expireAfterAccess(java.time.Duration.ofMinutes(30))
                     .build();
-    private static final int MAX_FUZZY_RESULTS = 5;
+    private static final int MAX_FUZZY_RESULTS = 10;
     private static final int MAX_DIFF_LINES = 50;
 
     // ============ 注入依赖 ============
@@ -86,14 +86,17 @@ public class FileWriterTool implements Tool {
                 + "{\"action\":\"edit\",\"file_path\":\"...\",\"old_text\":\"...\",\"new_text\":\"...\"}\n"
                 + "【action 说明】\n"
                 + "  write  — 创建新文件或覆盖已有文件（content 是完整内容）\n"
-                + "  edit   — 对已有文件局部精准替换（old_text → new_text）\n"
+                + "  edit   — 对已有文件局部精准替换；支持一次改多处（edits 数组）\n"
                 + "  delete — 删除文件或目录\n"
                 + "【使用方式】\n"
                 + "  write: 提供 file_path + content，文件不存在则新建，已存在且 force=true 则覆盖\n"
-                + "  edit:  提供 file_path + old_text + new_text，自动 Search & Replace\n"
+                + "  edit:  单处 file_path + old_text + new_text；**多处 file_path + edits=[{old_text,new_text}, ...]**\n"
+                + "         ⚠️ 同一文件要改 2 处以上必须用 edits 一次改完，不要改一处调一次"
+                + "（实测一个文件被改 22 次，每次都要重发整个上下文）\n"
                 + "  delete: 传入 path，删除文件或目录（手动模式下需用户授权）\n"
                 + "【注意事项】\n"
                 + "  1) edit 的 old_text 建议先从 file_explorer(action=read) 复制（至少 3~5 行）\n"
+                + "  2) 批量 edits 是原子的：任一处未匹配 / 匹配到多处 / 区间重叠，整批不写入，不会留下改了一半的文件\n"
                 + "  2) write 覆盖已有文件需 force=true，否则安全拦截\n"
                 + "  3) delete 拒绝删除项目根目录和受保护目录\n"
                 + "  4) action 必填不可省略！";
@@ -137,6 +140,20 @@ public class FileWriterTool implements Tool {
         skipLsp.put("description", "【write 可选，默认 false】是否跳过写入后的代码诊断。非代码文件建议设 true。");
 
         // === edit 专属 ===
+        ObjectNode editsProp = props.putObject("edits");
+        editsProp.put("type", "array");
+        editsProp.put("description", "【edit 可选，强烈推荐】一次替换多处：对象数组，每项 {old_text, new_text}。"
+                + "要改同一个文件的多个位置时**务必用它**——一次调用改完全部，不要改一处调一次。"
+                + "任一处匹配失败或匹配到多个位置时整批不写入（不会留下改了一半的文件）。"
+                + "示例：edits=[{\"old_text\":\"旧A\",\"new_text\":\"新A\"},{\"old_text\":\"旧B\",\"new_text\":\"新B\"}]");
+        ObjectNode editItem = editsProp.putObject("items");
+        editItem.put("type", "object");
+        ObjectNode editItemProps = editItem.putObject("properties");
+        editItemProps.putObject("old_text").put("type", "string").put("description", "要替换的原文（需在文件中唯一）");
+        editItemProps.putObject("new_text").put("type", "string").put("description", "替换后的文本，空串表示删除");
+        ArrayNode editItemRequired = editItem.putArray("required");
+        editItemRequired.add("old_text");
+
         ObjectNode oldText = props.putObject("old_text");
         oldText.put("type", "string");
         oldText.put("description", "【edit 时必填】文件中要替换的原始文本。建议从 file_explorer(action=read) 返回内容中直接复制，至少 3~5 行。");
@@ -297,10 +314,18 @@ public class FileWriterTool implements Tool {
         String filePathStr = args.path("file_path").asText();
         String oldTextStr = args.path("old_text").asText();
         String newTextStr = args.path("new_text").asText();
+        JsonNode editsNode = args.path("edits");
 
         if (filePathStr.isEmpty()) {
             return "【参数缺失】action=edit 需要 file_path 参数。示例：file_path='src/main/java/com/example/Demo.java'";
         }
+
+        // 批量模式：一次改多处。改同一文件的多个位置时必须走这里——
+        // 实测「改一处调一次」在一个文件上累计了 22 次调用，每次都要重发整个上下文。
+        if (editsNode.isArray() && editsNode.size() > 0) {
+            return doEditBatch(filePathStr, editsNode);
+        }
+
         if (oldTextStr.isEmpty()) {
             return "【参数缺失】action=edit 需要 old_text 参数。请先用 file_explorer(action=read) 读取文件，然后从返回内容中直接复制要替换的代码段。";
         }
@@ -324,6 +349,113 @@ public class FileWriterTool implements Tool {
         } finally {
             fileLock.unlock();
         }
+    }
+
+    /**
+     * 批量替换：一次调用改同一文件的多个位置。
+     *
+     * <p><b>为什么必须有（会话实测）</b>：CommandTool.java 在一次改造里被编辑了 22 次——每改一处一次调用。
+     * 每次调用都要重发整个上下文（约 0.1 元），22 次约 2.2 元；而一次批量替换的输入总量几乎相同。
+     * 这是「按轮次算钱」最典型的浪费。</p>
+     *
+     * <p><b>原子性</b>：任何一处未匹配 / 匹配到多个位置 / 区间重叠，整批不写入。
+     * 只改一半的文件比不改更危险——模型会以为已经改完了。</p>
+     *
+     * <p><b>定位与替换</b>：全部在原文快照上定位，按起始位置从后往前替换，
+     * 前面一处变长变短不会影响后面一处的位置。</p>
+     */
+    private String doEditBatch(String filePathStr, JsonNode editsNode) {
+        Path filePath = resolvePath(filePathStr);
+        if (!Files.exists(filePath)) {
+            return "【文件不存在】" + filePath.toAbsolutePath()
+                    + "\nedit 只能修改已有文件——如需创建新文件，请使用 action=write。";
+        }
+        if (!Files.isRegularFile(filePath) || !Files.isWritable(filePath)) {
+            return "【权限不足】不是可写的普通文件 - " + filePath.toAbsolutePath();
+        }
+
+        record EditPair(String oldText, String newText) { }
+        List<EditPair> pairs = new ArrayList<>();
+        for (JsonNode node : editsNode) {
+            pairs.add(new EditPair(node.path("old_text").asText(""), node.path("new_text").asText("")));
+        }
+
+        Path normalizedPath = filePath.normalize();
+        ReentrantLock fileLock = FILE_LOCKS.get(normalizedPath, k -> new ReentrantLock());
+        fileLock.lock();
+        try {
+            String originalContent = FileEncodingDetector.readString(filePath);
+            String content = normalizeLineEndings(originalContent);
+
+            List<int[]> spans = new ArrayList<>();   // {start, end, pairIndex}
+            for (int i = 0; i < pairs.size(); i++) {
+                String oldT = normalizeLineEndings(pairs.get(i).oldText());
+                if (oldT.isEmpty()) {
+                    return "【批量编辑失败】第 " + (i + 1) + " 处 old_text 为空（共 " + pairs.size()
+                            + " 处，本次未写入任何改动）。";
+                }
+                int idx = content.indexOf(oldT);
+                if (idx < 0) {
+                    return "【批量编辑失败】第 " + (i + 1) + " 处未匹配到（共 " + pairs.size()
+                            + " 处，本次未写入任何改动）。\n失败片段：" + previewText(oldT) + "\n"
+                            + tryFuzzyMatch(content, oldT);
+                }
+                if (content.indexOf(oldT, idx + 1) >= 0) {
+                    return "【批量编辑失败】第 " + (i + 1) + " 处匹配到多个位置（需唯一）。\n"
+                            + "请给该处多加几行上下文以区分。片段：" + previewText(oldT);
+                }
+                spans.add(new int[]{idx, idx + oldT.length(), i});
+            }
+
+            // 按原文位置排序并检查重叠（重叠会导致替换区间互相破坏）
+            spans.sort(Comparator.comparingInt(a -> a[0]));
+            for (int i = 1; i < spans.size(); i++) {
+                if (spans.get(i)[0] < spans.get(i - 1)[1]) {
+                    return "【批量编辑失败】清单第 " + (spans.get(i - 1)[2] + 1) + " 处与第 "
+                            + (spans.get(i)[2] + 1) + " 处原文区间重叠，请拆成两次调用。";
+                }
+            }
+
+            // 从后往前替换：前面一处变长变短不影响后面一处的位置
+            StringBuilder result = new StringBuilder(content);
+            for (int i = spans.size() - 1; i >= 0; i--) {
+                int[] s = spans.get(i);
+                result.replace(s[0], s[1], normalizeLineEndings(pairs.get(s[2]).newText()));
+            }
+            String resultContent = result.toString();
+
+            writeFilePreservingEncoding(filePath, convertLineEndings(resultContent, originalContent));
+            PostEditPipeline.PostEditResult postResult = postEditPipeline.execute(filePath);
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("✅ 批量编辑成功：").append(filePath.toAbsolutePath()).append("\n");
+            sb.append("共修改 ").append(spans.size()).append(" 处：");
+            for (int[] s : spans) {
+                int line = countLines(content.substring(0, s[0])) + 1;
+                sb.append("\n  · 第 ").append(line).append(" 行（清单第 ").append(s[2] + 1).append(" 处）");
+            }
+            sb.append("\n文件现总行数：").append(countLines(resultContent)).append(" 行\n");
+            if (postResult.hasInfo()) {
+                sb.append("\n").append(postResult.toReport());
+            }
+            String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
+            if (agentsNotice != null) {
+                sb.append(agentsNotice);
+            }
+            log.info("批量编辑成功: {} 共 {} 处", filePath.toAbsolutePath(), spans.size());
+            return sb.toString();
+        } catch (IOException e) {
+            log.error("批量编辑失败: {}", filePath, e);
+            return "【批量编辑失败】" + e.getMessage();
+        } finally {
+            fileLock.unlock();
+        }
+    }
+
+    /** 失败提示里展示片段：压成一行并截断，避免把整段原文刷进结果 */
+    private String previewText(String text) {
+        String oneLine = text.replace("\n", "\\n");
+        return oneLine.length() <= 120 ? oneLine : oneLine.substring(0, 117) + "...";
     }
 
     private String executeReplace(Path filePath, String oldText, String newText) {

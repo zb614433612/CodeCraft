@@ -94,8 +94,9 @@ public class TaskManagerTool implements Tool {
                 + "加了「看着能删其实不能删」的约束。改文案、调样式、重命名不用记。\n"
                 + "【怎么记】domain 用【模块名】（英文短横线，如 sandbox-delivery、context-cache），不要用会话编号——"
                 + "索引按模块名组织，乱命名等于以后搜不到。同一模块继续用同一个 domain。\n"
-                + "【先查再写】改某个模块前，先 action=ledger（不传 domain = 模块总览）翻一翻以前的决策与约束；"
-                + "用户提到不熟悉的模块时，更要先翻记录再动手，不要从零猜。\n"
+                + "【先查再写（硬性）】动任何有记录的模块前，必须先 action=ledger domain=<模块名> 读一遍——"
+                + "记录里有「为什么这么定」和「不能破坏什么」，不读就改容易推翻以前的取舍；"
+                + "不确定有哪些模块时先不传 domain 看总览。\n"
                 + "【三个文件】.codecraft/tasks/<模块>/：task_plan（阶段 + 决策）、progress（每轮做了什么 + 为什么）、findings（发现与错误），跨会话保留。\n"
                 + "【list 与 ledger】list 读本会话内存清单（换会话即空）；ledger 读磁盘记录（跨会话，含决策与历史）。\n"
                 + "【字段说明】priority（HIGH/MEDIUM/LOW）、depends_on（前置依赖）、group（同组可并行）、domain（模块名）";

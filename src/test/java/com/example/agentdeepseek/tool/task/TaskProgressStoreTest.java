@@ -34,6 +34,7 @@ public class TaskProgressStoreTest {
             testApplyAppendsNewItem();
             testEnforceSingleInProgress();
             testPositionalMatchOnRewrite();
+            testPositionalMatchWithPartialOverlap();
             testSnapshotAndAck();
             testDisabledConfig();
         } finally {
@@ -197,6 +198,43 @@ public class TaskProgressStoreTest {
         check("U4c 描述更新为新文本", after != null && "创建数据表".equals(after.get(0).description),
                 String.valueOf(after));
         check("U4c 无保留告警", r.keptTexts().isEmpty(), String.valueOf(r.keptTexts()));
+    }
+
+    /**
+     * U4d：只有一行文本相同、其余都被改写 → 仍要按位置复用，不能翻倍。
+     *
+     * <p>这是 U4c 的回归用例。旧判据是「文本零匹配才按位置」，只要有一行碰巧包含相同片段
+     * （例如「汇总验证报告并清理测试产物」这种通用描述），整套清单就退化成纯追加，
+     * 旧项又被「消失但仍未完成」保留，6 项实测翻成 11 项、进度显示 0/11。</p>
+     */
+    private static void testPositionalMatchWithPartialOverlap() {
+        TaskProgressStore store = new TaskProgressStore(config());
+        store.putTasks(9L, tasks(
+                item("T1", "验证 Word 编辑能力，核对空段落编号与 Run 格式保留"),
+                item("T2", "验证 Excel 编辑能力，核对前导零不丢失"),
+                item("T3", "验证文件读取增强"),
+                item("T4", "验证命令等待增强"),
+                item("T5", "验证网页抓取重构"),
+                item("T6", "汇总验证报告并清理测试产物")));
+
+        TaskProgressStore.ApplyResult r = store.applyProgress(9L,
+                "- [x] 验证 word_edit（读结构 / 替换 / 改段落 / 改表格）\n"
+                        + "- [x] 验证 excel_edit（读结构 / 单元格 / 公式 / 区域）\n"
+                        + "- [x] 验证 file_explorer 增强（symbol / 骨架 / 总行数）\n"
+                        + "- [x] 验证 command 增强（拦截 / 拒绝 wait / 智能延长）\n"
+                        + "- [x] 验证 web_search / web_fetch 重构\n"
+                        + "- [-] 汇总验证报告并清理测试产物");
+
+        List<TaskItem> after = store.getTasks(9L);
+        check("U4d 更新成功", r.applied(), String.valueOf(r.error()));
+        check("U4d 总数仍为 6（没翻倍）", after != null && after.size() == 6, String.valueOf(after));
+        check("U4d 编号全部复用", after != null
+                        && "T1".equals(after.get(0).id) && "T6".equals(after.get(5).id),
+                String.valueOf(after));
+        check("U4d 描述已按新清单更新", after != null
+                && after.get(0).description.startsWith("验证 word_edit"), String.valueOf(after));
+        check("U4d 无保留告警", r.keptTexts().isEmpty(), String.valueOf(r.keptTexts()));
+        check("U4d 已完成 5 项", r.completed() == 5, String.valueOf(r.completed()));
     }
 
     /** U5：快照与回显格式 */

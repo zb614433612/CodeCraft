@@ -44,8 +44,14 @@ public final class ExcelDocService {
     /** 默认最多读取的行数 */
     public static final int DEFAULT_MAX_ROWS = 100;
 
-    /** 单格文本在输出中的最大长度 */
-    private static final int MAX_CELL_CHARS = 120;
+    /**
+     * 单格文本在输出中的最大长度。
+     *
+     * <p>120 → 500：备注/说明类单元格经常超过 120 字，截断后模型只能改用别的方式取内容
+     * （或者干脆误判内容就这么多）。500 字约 250 token，满表 100 行也就多几千 token，
+     * 而多一轮调用的成本远高于此。</p>
+     */
+    private static final int MAX_CELL_CHARS = 500;
 
     /**
      * 读取工作簿结构。

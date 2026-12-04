@@ -4,9 +4,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -133,19 +135,36 @@ public class TaskProgressStore {
             List<TaskItem> merged = new ArrayList<>();
             int maxSeq = maxSequence(existing);
 
-            // 文本零匹配且行数相同 → 视为「模型把清单重写了一遍（措辞变了）」，
-            // 按位置复用编号。否则旧任务会被当成「消失但仍未完成」保留、
-            // 新文本又被当成新任务追加，一进一出清单直接翻倍。
-            boolean positional = existing != null
-                    && existing.size() == parsed.size()
-                    && countTextMatches(existing, parsed) == 0;
+            /*
+              编号复用分两级：① 先按描述匹配（精确 → 互相包含）；
+              ② 匹配不到且新旧行数相同 → 按位置兜底复用。
+
+              为什么不再用「文本零匹配才按位置」这种一刀切判据：只要有一行碰巧包含相同片段
+              （例如「汇总验证报告并清理测试产物」这种通用描述），整套清单就退化成纯追加，
+              旧项又因「消失但仍未完成」被保留，一进一出清单直接翻倍（实测 6 项变 11 项）。
+              逐项匹配 + 位置兜底可以同时满足两种诉求：描述没变就按文本对应，措辞变了就按位置对应。
+            */
+            boolean sameSize = existing != null && !existing.isEmpty()
+                    && existing.size() == parsed.size();
+            Set<String> claimed = new HashSet<>();
 
             for (int i = 0; i < parsed.size(); i++) {
                 Parsed p = parsed.get(i);
-                TaskItem old = positional ? existing.get(i) : findExisting(existing, p.text());
+                TaskItem old = findExisting(existing, claimed, p.text());
+                boolean byPosition = false;
+                if (old == null && sameSize) {
+                    TaskItem candidate = existing.get(i);
+                    if (candidate != null && (candidate.id == null || !claimed.contains(candidate.id))) {
+                        old = candidate;
+                        byPosition = true;
+                    }
+                }
                 if (old != null) {
-                    merged.add(positional
-                            // 按位置复用时描述以新清单为准，编号/依赖/分组保持
+                    if (old.id != null) {
+                        claimed.add(old.id);
+                    }
+                    merged.add(byPosition
+                            // 按位置复用：描述以新清单为准，编号/依赖/分组保持
                             ? new TaskItem(old.id, p.text(), old.priority, old.dependsOn, old.group, p.status())
                             : old.withStatus(p.status()));
                 } else {
@@ -155,13 +174,15 @@ public class TaskProgressStore {
                 }
             }
 
-            // 防丢：新清单里消失、但仍未完成的旧任务必须保留。
-            // 按位置对应时所有旧项都已有归属，再保留就成了重复项——跳过。
+            // 防丢：新清单里消失、但仍未完成的旧任务必须保留（已认领的不再重复添加）。
             List<String> keptTexts = new ArrayList<>();
-            if (existing != null && !positional) {
+            if (existing != null) {
                 for (TaskItem old : existing) {
                     if (old.status == TaskStatus.COMPLETED) {
                         continue;   // 已完成且被移出：内存可丢，台账历史还在
+                    }
+                    if (old.id != null && claimed.contains(old.id)) {
+                        continue;   // 本轮清单里已经出现
                     }
                     if (findParsed(parsed, old.description) == null) {
                         merged.add(old);
@@ -274,17 +295,26 @@ public class TaskProgressStore {
 
     // ==================== 内部工具 ====================
 
-    /** 在现有清单里按描述找同一项（先精确、后互相包含） */
-    private TaskItem findExisting(List<TaskItem> existing, String text) {
+    /**
+     * 在现有清单里按描述找同一项（先精确、后互相包含）。
+     * 已被本轮更高优先级匹配认领过的项跳过——否则两行新描述可能指向同一个旧编号。
+     */
+    private TaskItem findExisting(List<TaskItem> existing, Set<String> claimed, String text) {
         if (existing == null) {
             return null;
         }
         for (TaskItem t : existing) {
+            if (t.id != null && claimed.contains(t.id)) {
+                continue;
+            }
             if (t.description.equals(text)) {
                 return t;
             }
         }
         for (TaskItem t : existing) {
+            if (t.id != null && claimed.contains(t.id)) {
+                continue;
+            }
             if (t.description.contains(text) || text.contains(t.description)) {
                 return t;
             }
@@ -323,17 +353,6 @@ public class TaskProgressStore {
             }
         }
         return max;
-    }
-
-    /** 统计「新清单里能在旧清单找到同名项」的条数（用于判断是否整体重写） */
-    private int countTextMatches(List<TaskItem> existing, List<Parsed> parsed) {
-        int count = 0;
-        for (Parsed p : parsed) {
-            if (findExisting(existing, p.text()) != null) {
-                count++;
-            }
-        }
-        return count;
     }
 
     /** 只保留第一个「进行中」，其余降级为待办 */

@@ -65,9 +65,14 @@ public class FileExplorerTool implements Tool {
     );
 
     private static final int GLOB_MAX_RESULTS = 200;
-    private static final int GREP_DEFAULT_MAX_RESULTS = 50;
+    /*
+      grep 默认条数从 50 提到 100（单文件上限 100 → 200）：
+      多返回 50 行约 2K token（≈0.004 元），而模型因为「只看到前 50 条」再搜一次是一整轮循环（≈0.58 元）。
+      截断的判据永远是「会不会逼出下一次调用」，不是「数字小一点看着省」。
+    */
+    private static final int GREP_DEFAULT_MAX_RESULTS = 100;
     private static final long GREP_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-    private static final int GREP_MAX_MATCHES_PER_FILE = 100;
+    private static final int GREP_MAX_MATCHES_PER_FILE = 200;
     private static final int TREE_DEFAULT_DEPTH = 3;
     private static final int TREE_MAX_DEPTH = 5;
 
@@ -85,27 +90,30 @@ public class FileExplorerTool implements Tool {
         return "【适用场景】文件探索一站式工具，通过 action 参数选择操作模式。\n"
                 + "⚠️ 调用示例：{\"action\":\"read\",\"file_path\":\"src/main/App.java\"} | "
                 + "{\"action\":\"read\",\"file_path\":\"src/main/App.java\",\"symbol\":\"execute\"} | "
+                + "{\"action\":\"read\",\"file_path\":\"src/main/App.java\",\"symbol\":\"doExec,doWait\"}（多符号一次读完） | "
                 + "{\"action\":\"glob\",\"pattern\":\"**/*.java\"} | "
                 + "{\"action\":\"tree\"}\n"
                 + "【action 说明】\n"
-                + "  read — 读取文件内容或列出目录（支持 symbol 精确定位 / 行范围 / 分页）\n"
+                + "  read — 读取文件内容或列出目录（支持多符号 / 多区段 / 行范围 / 分页）\n"
                 + "  glob — 按文件名模式搜索文件（如 **/*.java）\n"
                 + "  grep — 按文件内容搜索文本或正则表达式\n"
                 + "  tree — 查看项目目录树结构及文件类型统计\n"
-                + "【read 的三种读法，按需选最省的一种】\n"
-                + "  ① symbol=\"方法名\" —— 只看某个类/方法的完整定义【读代码首选，一次到位】\n"
-                + "  ② start_line/end_line —— 已知行号时精确取段（单次输出上限 32KB）\n"
-                + "  ③ 不带范围 —— 小文件一次读完；代码文件超过 32KB 时返回结构骨架"
-                + "（类/方法清单 + 各自行号），不返回全文。拿到骨架后用 ①或② 取需要的部分，\n"
-                + "     不要重复无参数读取同一文件（无参数读大文件每次都只会得到骨架）。\n"
+                + "【read 的四种读法，按轮次成本从低到高】\n"
+                + "  ① symbol=\"a,b,c\" 或 ranges=\"120-260,580-680\" —— 要多个定义 / 多段代码时一次读完"
+                + "【最省轮次，改多处必用】\n"
+                + "  ② symbol=\"方法名\" —— 只看单个定义的完整代码\n"
+                + "  ③ start_line/end_line —— 已知行号时精确取一段（单次输出上限 96KB）\n"
+                + "  ④ 不带范围 —— 小文件一次读完；代码文件超过 96KB 时返回【带签名的结构骨架】"
+                + "（每个方法带参数列表 + 行号），据此一次定位。\n"
                 + "【典型工作流】\n"
                 + "  1) 用 tree 了解项目结构\n"
                 + "  2) 用 glob/grep 找到目标文件\n"
-                + "  3) 用 read 读取具体内容（优先 symbol，其次行范围）\n"
+                + "  3) 用 read 读取具体内容（优先 ① 批量读，其次 ② 单符号）\n"
                 + "【注意事项】\n"
                 + "  · read 必填 file_path；glob/grep 必填 pattern；action 必填不可省略。\n"
-                + "  · 读到的内容够用就动手：输出里的「剩余 N 行」只是告知还有多少，不要求读完；\n"
-                + "    确需补充时按提示的 start_line 续读，不要从第 1 行重读。";
+                + "  · **同一文件不要反复读**：要改多处时，先把要看的定义列出来，用 ① 一次拿全；"
+                + "确实缺一段再单独补读。\n"
+                + "  · 读到的内容够用就动手：输出里的「剩余 N 行」只是告知还有多少，不要求读完。";
     }
 
     @Override
@@ -131,15 +139,20 @@ public class FileExplorerTool implements Tool {
 
         ObjectNode symbolProp = props.putObject("symbol");
         symbolProp.put("type", "string");
-        symbolProp.put("description", "【read 可选，强烈推荐】按符号名读取定义（类名或方法名），"
-                + "如 symbol='execute'、symbol='SearchTool'、symbol='SearchTool.execute'。"
-                + "只返回该定义的完整代码与行号，无需先读全文再定位——读代码文件最高效的方式。"
+        symbolProp.put("description", "【read 可选，强烈推荐】按符号名读取定义（类名 / 方法名）。"
+                + "支持逗号分隔多个：symbol='doExec,formatCompletedResult' 一次读完多个定义"
+                + "（命中区间自动合并去重）。要改一个文件的多个方法时务必一次传全，不要一个方法调一次。"
                 + "支持 Java/Kotlin/JS/TS/Go/Rust/C 系/Python；找不到时会把文件里的可用符号列出来。");
+
+        ObjectNode rangesProp = props.putObject("ranges");
+        rangesProp.put("type", "string");
+        rangesProp.put("description", "【read 可选】一次读取多个不连续行段，格式「起始行-结束行」、逗号分隔。"
+                + "示例：ranges='120-260,580-680'。已知要改哪几段时用它代替多次 start_line/end_line，一轮拿全。");
 
         ObjectNode startLine = props.putObject("start_line");
         startLine.put("type", "integer");
         startLine.put("description", "【read 可选】起始行号（从1开始），与 end_line 配合。"
-                + "单次输出上限 32KB；被截断时返回里会直接给出下一段的 start_line，按它续读即可，不要从头重读。");
+                + "单次输出上限 96KB；被截断时返回里会直接给出下一段的 start_line，按它续读即可，不要从头重读。");
 
         ObjectNode endLine = props.putObject("end_line");
         endLine.put("type", "integer");
@@ -263,7 +276,14 @@ public class FileExplorerTool implements Tool {
 
             Charset charset = FileEncodingDetector.detectCharset(filePath);
 
-            // ① 按符号读取：优先级最高——模型通常只想看某个方法，不必先读全文再回头定位
+            // ① 多区段一次读完：改多处时最省轮次（一次调用拿全，不用分多次 start_line）
+            String ranges = args.path("ranges").asText("").trim();
+            if (!ranges.isEmpty()) {
+                return doReadRanges(filePath, charset, ranges);
+            }
+
+            // ② 按符号读取：优先级最高——模型通常只想看某个方法，不必先读全文再回头定位。
+            //    支持逗号分隔多个（symbol="a,b,c"）：一个文件要改多个方法时一次拿全。
             String symbol = args.path("symbol").asText("").trim();
             if (!symbol.isEmpty()) {
                 return doReadSymbol(filePath, charset, fileSize, symbol);
@@ -273,13 +293,13 @@ public class FileExplorerTool implements Tool {
             boolean hasEndLine = args.has("end_line") && !args.path("end_line").isNull();
             boolean hasPage = args.has("page") && !args.path("page").isNull();
 
-            // ② 大文件且未指定范围：先返回结构骨架。
-            // 与其返回「前 32KB 代码」（模型往往用不到这一段，还得继续往后翻），
+            // ③ 大文件且未指定范围：先返回结构骨架。
+            // 与其返回「前 96KB 代码」（模型往往用不到这一段，还得继续往后翻），
             // 不如直接给出「有哪些类和方法、各在第几行」，让它一次定位到需要的部分。
             //
             // ⚠️ 仅对「能解析出结构」的代码文件启用：日志、JSON、Markdown 等类型
             // 骨架必然为空，若也走这个分支，模型既拿不到内容也没有导航线索，
-            // 反而比直接读前 32KB 更差（凭空多一轮调用）。
+            // 反而比直接读前 96KB 更差（凭空多一轮调用）。
             if (!hasStartLine && !hasEndLine && !hasPage
                     && fileSize > FileReadEngine.MAX_OUTPUT_BYTES
                     && CodeOutline.supports(filePath.getFileName().toString())) {
@@ -337,6 +357,13 @@ public class FileExplorerTool implements Tool {
                     + "MB，不做符号解析。\n请改用 action=\"grep\" 定位行号后按行段读取。";
         }
 
+        // 逗号分隔多个符号 → 一次读完。这是「同一文件读四五次」的主要来源：
+        // 改多处时逐个 symbol 调用，每个定义一轮，轮次成本是批量读取的数倍。
+        String[] names = symbol.split("[,，]");
+        if (names.length > 1) {
+            return doReadMultipleSymbols(filePath, charset, names);
+        }
+
         List<String> allLines;
         try (Stream<String> stream = Files.lines(filePath, charset)) {
             allLines = stream.collect(Collectors.toList());
@@ -387,6 +414,184 @@ public class FileExplorerTool implements Tool {
                         .append(other.endLine()).append(" 行）\n");
             }
             sb.append("如需其余定义，可用 start_line/end_line 按上面给出的行号读取。\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 一次读取多个符号定义（{@code symbol="a,b,c"}）。
+     *
+     * <p><b>为什么必须有</b>：改一个文件里的多处代码时，逐个 symbol 调用意味着
+     * 「每个定义一轮工具调用」。实测改 4 个方法读了 5 次同一个文件，轮次成本是本方法的数倍。
+     * 这里一次解析骨架、一次读文件、把所有命中定义按区间合并输出。</p>
+     */
+    private String doReadMultipleSymbols(Path filePath, Charset charset, String[] names) {
+        String fileName = filePath.getFileName().toString();
+        List<String> allLines;
+        try (Stream<String> stream = Files.lines(filePath, charset)) {
+            allLines = stream.collect(Collectors.toList());
+        } catch (IOException e) {
+            return "错误：读取文件失败 - " + e.getMessage();
+        }
+
+        CodeOutline.Outline outline = CodeOutline.build(allLines, fileName);
+        List<CodeOutline.Entry> hits = new ArrayList<>();
+        List<String> missed = new ArrayList<>();
+        for (String raw : names) {
+            String name = raw.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            List<CodeOutline.Entry> found = CodeOutline.find(outline, name);
+            if (found.isEmpty()) {
+                missed.add(name);
+            } else {
+                hits.addAll(found);
+            }
+        }
+        if (hits.isEmpty()) {
+            return buildSymbolNotFoundMessage(fileName, String.join(",", names), outline);
+        }
+
+        // 按起始行排序并合并重叠/相邻区间：重载方法可能互相包含，重复输出纯属浪费
+        hits.sort(Comparator.comparingInt(CodeOutline.Entry::startLine));
+        List<int[]> merged = new ArrayList<>();
+        for (CodeOutline.Entry entry : hits) {
+            if (!merged.isEmpty()) {
+                int[] last = merged.get(merged.size() - 1);
+                if (entry.startLine() <= last[1] + 1) {
+                    last[1] = Math.max(last[1], entry.endLine());
+                    continue;
+                }
+            }
+            merged.add(new int[]{entry.startLine(), entry.endLine()});
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("路径: ").append(filePath.toAbsolutePath()).append("\n");
+        sb.append("总行数: ").append(allLines.size()).append(" 行\n");
+        sb.append("本次读取: ").append(hits.size()).append(" 个定义，合并为 ")
+                .append(merged.size()).append(" 段\n");
+
+        long bytes = 0;
+        boolean truncated = false;
+        for (int[] r : merged) {
+            int s = Math.max(0, r[0] - 1);
+            int t = Math.min(allLines.size() - 1, r[1] - 1);
+            sb.append("\n== 第 ").append(r[0]).append('-').append(r[1]).append(" 行 ==\n");
+            for (int i = s; i <= t; i++) {
+                String line = allLines.get(i);
+                bytes += line.getBytes(charset).length + 1L;
+                if (bytes > FileReadEngine.MAX_OUTPUT_BYTES) {
+                    truncated = true;
+                    break;
+                }
+                sb.append(String.format("%5d │ ", i + 1)).append(line).append('\n');
+            }
+            if (truncated) {
+                break;
+            }
+        }
+        if (truncated) {
+            sb.append("\n（输出已达 ").append(FileReadEngine.MAX_OUTPUT_BYTES / 1024)
+                    .append(" KB 上限，剩余定义未显示；减少符号数量或改用 ranges 精确取段）\n");
+        }
+        if (!missed.isEmpty()) {
+            sb.append("\n【未找到】").append(String.join("、", missed))
+                    .append("——可用骨架里的名字重试，或改用 grep 定位\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 一次读取多个不连续行段（{@code ranges="120-260,580-680"}）。
+     *
+     * <p>适用于「已经知道要改哪几段」的场景：比多次 start_line/end_line 调用少一半以上轮次。</p>
+     */
+    private String doReadRanges(Path filePath, Charset charset, String rangesSpec) {
+        // ranges 需要按行号定位，必须整文件读入行列表：超大文件先拦下，避免把几百 MB 拉进内存
+        long fileSize;
+        try {
+            fileSize = Files.size(filePath);
+        } catch (IOException e) {
+            return "错误：读取文件失败 - " + e.getMessage();
+        }
+        if (fileSize > OUTLINE_MAX_FILE_SIZE) {
+            return "【文件过大】" + filePath.getFileName() + " 超过 "
+                    + (OUTLINE_MAX_FILE_SIZE / 1024 / 1024)
+                    + "MB，不支持按行段读取（需要先整文件定位行号）。\n"
+                    + "请改用 action=\"grep\" 定位行号后按 start_line/end_line 小段读取。";
+        }
+
+        List<int[]> ranges = new ArrayList<>();
+        for (String part : rangesSpec.split("[,，]")) {
+            String p = part.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
+            int dash = p.indexOf('-');
+            if (dash <= 0) {
+                continue;
+            }
+            try {
+                int s = Integer.parseInt(p.substring(0, dash).trim());
+                int t = Integer.parseInt(p.substring(dash + 1).trim());
+                if (s > 0 && t >= s) {
+                    ranges.add(new int[]{s, t});
+                }
+            } catch (NumberFormatException ignored) {
+                // 单段格式错误跳过，其余段照常读
+            }
+        }
+        if (ranges.isEmpty()) {
+            return "【参数格式错误】ranges 应为「起始行-结束行」，多个段用逗号分隔。\n"
+                    + "示例：ranges=\"120-260,580-680\"";
+        }
+
+        List<String> allLines;
+        try (Stream<String> stream = Files.lines(filePath, charset)) {
+            allLines = stream.collect(Collectors.toList());
+        } catch (IOException e) {
+            return "错误：读取文件失败 - " + e.getMessage();
+        }
+        if (allLines.isEmpty()) {
+            return "提示：文件为空";
+        }
+        int total = allLines.size();
+        ranges.sort(Comparator.comparingInt(a -> a[0]));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("路径: ").append(filePath.toAbsolutePath()).append("\n");
+        sb.append("总行数: ").append(total).append(" 行\n");
+        sb.append("本次读取: ").append(ranges.size()).append(" 段\n");
+
+        long bytes = 0;
+        boolean truncated = false;
+        for (int[] r : ranges) {
+            if (r[0] > total) {
+                sb.append("\n== 第 ").append(r[0]).append('-').append(r[1])
+                        .append(" 行 ==（超出文件范围，已跳过）\n");
+                continue;
+            }
+            int s = Math.max(1, r[0]);
+            int t = Math.min(total, r[1]);
+            sb.append("\n== 第 ").append(s).append('-').append(t).append(" 行 ==\n");
+            for (int i = s - 1; i < t; i++) {
+                String line = allLines.get(i);
+                bytes += line.getBytes(charset).length + 1L;
+                if (bytes > FileReadEngine.MAX_OUTPUT_BYTES) {
+                    truncated = true;
+                    break;
+                }
+                sb.append(String.format("%5d │ ", i + 1)).append(line).append('\n');
+            }
+            if (truncated) {
+                break;
+            }
+        }
+        if (truncated) {
+            sb.append("\n（输出已达 ").append(FileReadEngine.MAX_OUTPUT_BYTES / 1024)
+                    .append(" KB 上限，后续段未显示；减少段数或缩小范围后重试）\n");
         }
         return sb.toString();
     }

@@ -3542,29 +3542,6 @@ async function consumeChatStream(
         continue
       }
 
-      if (event.type === 'tool_progress') {
-        const data = event.data
-        /*
-          命令执行进度（瞬时事件）：挂到当前正在执行的 command 卡片上，
-          让「等待」变成用户看得见的实时进展，而不是一张静止的转圈卡片。
-
-          关联方式：同一时刻只会有一个 command 在跑，从后往前找最后一个 running 即可。
-          这类事件不落库、不进上下文，仅服务当下界面。
-        */
-        for (let i = tools.length - 1; i >= 0; i--) {
-          const t = tools[i]
-          if (t.name === 'command' && t.state === 'running') {
-            t.progress = {
-              lines: data.lines,
-              totalLines: data.totalLines,
-              elapsedSeconds: data.elapsedSeconds,
-            }
-            break
-          }
-        }
-        continue
-      }
-
       if (event.type === 'ask_user') {
         pendingUuidMap.set(key, event.data.uuid)
         setApproval(key, toApprovalPayload(event.data as AskUserEventData, chatAgentName()))

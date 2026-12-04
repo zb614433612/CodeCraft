@@ -1,6 +1,6 @@
 {
   "name": "codecraft-desktop",
-  "version": "4.4.0",
+  "version": "4.5.0",
   "description": "CodeCraft 桌面应用（Electron）",
   "homepage": "https://github.com/zb614433612/CodeCraft",
   "author": {
@@ -41,7 +41,7 @@
     ],
     "extraResources": [
       {
-        "from": "../target/code-craft-4.4.0.jar",
+        "from": "../target/code-craft-4.5.0.jar",
         "to": "backend/codecraft.jar"
       },
       {
