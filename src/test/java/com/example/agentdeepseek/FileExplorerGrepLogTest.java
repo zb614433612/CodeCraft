@@ -35,25 +35,57 @@ public class FileExplorerGrepLogTest {
         System.out.println("  file_explorer grep 白名单 — 回归测试");
         System.out.println("═══════════════════════════════════════════\n");
 
+        /*
+         * T1~T3、T6 原本依赖项目目录下的 logs/ 与 .planning/2026-09-21-*：
+         * 这两处都是本地产物 / 历史目录，不在仓库里 → 换一台机器或 CI 上必然失败。
+         * 2026-12-05 改（P1-13）：统一改为临时目录自造数据，验证的仍是同一件事
+         * （.log 不再被静默跳过 / 体积无关 / 轮转日志 / .md 白名单内）。
+         */
+
         // T1 核心：修复前 0 命中（.log 被静默跳过），修复后应命中
-        test("T1（核心）搜索 .log 内容：'2026-09-16' → logs/ 应命中", () -> {
-            String out = tool.execute(args("grep", "pattern", "2026-09-16", "path", "logs"));
-            int n = extractCount(out);
-            assertTrue(n > 0, "修复后应能搜到 .log 内容（修复前为 0）", out);
+        test("T1（核心）搜索 .log 内容 → 应命中", () -> {
+            Path tmp = Files.createTempDirectory("grep-log-core-test");
+            try {
+                Files.writeString(tmp.resolve("app.log"), "2026-09-16 INFO startup ok\n");
+                String out = tool.execute(args("grep", "pattern", "2026-09-16",
+                        "path", tmp.toString().replace('\\', '/')));
+                int n = extractCount(out);
+                assertTrue(n > 0, "修复后应能搜到 .log 内容（修复前为 0）", out);
+            } finally {
+                deleteRecursively(tmp);
+            }
         });
 
-        // T2 小体积日志（372KB）：证明与文件大小无关
-        test("T2 小日志 app.2026-09-09.0.log 搜 '2026-09-09'（include 指定）→ 应命中", () -> {
-            String out = tool.execute(args("grep", "pattern", "2026-09-09", "path", "logs", "include", "app.2026-09-09.0.log"));
-            int n = extractCount(out);
-            assertTrue(n > 0, "372KB 小日志也应可搜索", out);
+        // T2 小体积日志（约 372KB）：证明与文件大小无关
+        test("T2 372KB 小日志搜 '2026-09-09'（include 指定）→ 应命中", () -> {
+            Path tmp = Files.createTempDirectory("grep-log-small-test");
+            try {
+                StringBuilder sb = new StringBuilder();
+                while (sb.length() < 372 * 1024) {
+                    sb.append("2026-09-09 INFO padding line for size test\n");
+                }
+                Files.writeString(tmp.resolve("app.2026-09-09.0.log"), sb);
+                String out = tool.execute(args("grep", "pattern", "2026-09-09",
+                        "path", tmp.toString().replace('\\', '/'), "include", "app.2026-09-09.0.log"));
+                int n = extractCount(out);
+                assertTrue(n > 0, "372KB 小日志也应可搜索", out);
+            } finally {
+                deleteRecursively(tmp);
+            }
         });
 
         // T3 另一个轮转日志
-        test("T3 app.2026-09-15.0.log 搜 '2026-09-15' → 应命中", () -> {
-            String out = tool.execute(args("grep", "pattern", "2026-09-15", "path", "logs"));
-            int n = extractCount(out);
-            assertTrue(n > 0, "应能搜到第二个轮转日志", out);
+        test("T3 第二个轮转日志搜 '2026-09-15' → 应命中", () -> {
+            Path tmp = Files.createTempDirectory("grep-log-rotate-test");
+            try {
+                Files.writeString(tmp.resolve("app.2026-09-15.0.log"), "2026-09-15 WARN rotated\n");
+                String out = tool.execute(args("grep", "pattern", "2026-09-15",
+                        "path", tmp.toString().replace('\\', '/')));
+                int n = extractCount(out);
+                assertTrue(n > 0, "应能搜到第二个轮转日志", out);
+            } finally {
+                deleteRecursively(tmp);
+            }
         });
 
         // T4 逃生通道：白名单外类型（.xyz）+ 显式 include 应可搜索
@@ -85,10 +117,17 @@ public class FileExplorerGrepLogTest {
         });
 
         // T6 回归：白名单内文件（.md）正常可搜
-        test("T6 回归：.md 白名单内正常搜索（'重复检测' in .planning）", () -> {
-            String out = tool.execute(args("grep", "pattern", "重复检测", "path", ".planning/2026-09-21-subagent-early-stop"));
-            int n = extractCount(out);
-            assertTrue(n > 0, "白名单内类型不受本次修改影响", out);
+        test("T6 回归：.md 白名单内正常搜索 → 应命中", () -> {
+            Path tmp = Files.createTempDirectory("grep-md-test");
+            try {
+                Files.writeString(tmp.resolve("notes.md"), "# 重复检测\n正文内容\n");
+                String out = tool.execute(args("grep", "pattern", "重复检测",
+                        "path", tmp.toString().replace('\\', '/')));
+                int n = extractCount(out);
+                assertTrue(n > 0, "白名单内类型不受本次修改影响", out);
+            } finally {
+                deleteRecursively(tmp);
+            }
         });
 
         System.out.println("\n═══════════════════════════════════════════");

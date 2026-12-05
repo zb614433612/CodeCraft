@@ -1,6 +1,6 @@
 # 成长体系优化设计（P0 归一化管线 + P1 弯路通道）
 
-> 状态：设计完成，待实施
+> 状态：**已实施**（2026-12-05 复核：`FailureNormalizer` / `LessonRecorder` / `LessonReviewService` 均已在 `com.example.agentdeepseek.service.lesson` 下实现并接入）
 > 关联模块：成长体系（lesson 踩坑经验库）
 > 涉及文件：`FailureNormalizer` / `LessonReviewService` / `LessonRecorder` / `LessonService` / `LessonMapper` / `LessonTool` / `DeepSeekServiceImpl` / `schema.sql`
 

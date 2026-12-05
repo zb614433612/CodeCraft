@@ -279,11 +279,27 @@ public class CommandUtils {
 
         String[] pathDirs = pathEnv.split(isWindows() ? ";" : ":");
         List<String> extensions = isWindows() ? getWindowsExecutableExtensions() : List.of("");
+        /*
+         * 命令名已带扩展名（cmd.exe / python.exe / node.exe）时不再拼 PATHEXT。
+         *
+         * <p>2026-12-05 修（P1-13 回归发现）：此前无脑拼扩展名，会拼出 cmd.exe.exe、
+         * python.exe.cmd 这类永不存在的名字 → 误报「命令未找到」。
+         * 用户在 exec 里写 `cmd.exe /c dir` 这类带扩展名的命令会直接失败。
+         * 对照 {@link #resolveWindowsExecutable} 第 414 行的同款判断（那里是对的）。</p>
+         */
+        boolean hasExtension = isWindows() && name.lastIndexOf('.') > 0;
 
         for (String dir : pathDirs) {
             if (dir.isEmpty()) continue;
             Path dirPath = Paths.get(dir);
             if (!Files.isDirectory(dirPath)) continue;
+            if (hasExtension) {
+                Path direct = dirPath.resolve(name);
+                if (Files.exists(direct) && Files.isExecutable(direct)) {
+                    return direct.toString();
+                }
+                continue;
+            }
             for (String ext : extensions) {
                 Path fullPath = dirPath.resolve(name + ext);
                 if (Files.exists(fullPath) && Files.isExecutable(fullPath)) {

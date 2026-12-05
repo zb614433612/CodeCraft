@@ -12,6 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,8 +64,18 @@ public class SkillController {
 
     @PostMapping
     @Operation(summary = "创建技能")
-    public ApiResponse<Skill> createSkill(@RequestBody Skill skill) {
+    public ApiResponse<Skill> createSkill(@RequestBody Skill skill, HttpServletRequest request) {
         try {
+            /*
+             * 2026-12-05 修复：user_id 是 NOT NULL 列，但前端管理页不传（也不该知道）该字段，
+             * 原实现直接读 body 里的 skill.getUserId() → NULL → INSERT 违反非空约束，
+             * 表现为「创建技能 100% 失败」。与 UserController 保持一致：从登录态注入。
+             */
+            Long userId = (Long) request.getAttribute("userId");
+            if (userId == null) {
+                return ApiResponse.error(401, "未登录");
+            }
+            skill.setUserId(userId);
             Skill created = skillService.createSkill(
                 skill.getName(), skill.getDescription(),
                 skill.getToolNames(), skill.getInstructions(),

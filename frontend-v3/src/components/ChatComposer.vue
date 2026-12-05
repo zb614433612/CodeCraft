@@ -83,7 +83,7 @@
       <div v-if="compactionRunning" class="cc-opt-bar cc-compact-bar">
         <span class="cc-opt-spinner" aria-hidden="true" />
         <span class="cc-opt-bar__text">
-          🧹 正在整理历史上下文<template v-if="compactionElapsed > 0"> · 已用 {{ compactionElapsed }}s</template>
+          🧹 正在整理历史上下文<template v-if="compactionBatch > 0 && compactionTotal > 0"> · 第 {{ compactionBatch }}/{{ compactionTotal }} 批</template><template v-if="compactionElapsed > 0"> · 已用 {{ compactionElapsed }}s</template>
         </span>
         <span class="cc-opt-bar__tip">完成后自动解锁</span>
       </div>
@@ -160,10 +160,67 @@
       <div class="cc-composer__foot">
         <!-- 口径：已加载消息的正文 + 思考过程 + 工具返回，前端字符估算（后端未透传真实 usage）。
              精简模式下口径会变（历史轮次不计思考、工具只算摘要），故加一枚徽章说明当前口径。 -->
-        <span
-          v-if="contextTokens"
-          :title="contextTitle"
-        >上下文 <b>{{ contextTokens }}</b></span>
+        <!-- 「上下文」可点击：点开面板看用量百分比 / 距自动压缩还差多少 / 压缩失败原因。
+             自动压缩异常（连续失败或熔断）时文字变红 + 感叹号，提示「这里有异常」。 -->
+        <div ref="contextEntry" class="cc-ctx-entry">
+          <button
+            v-if="contextTokens"
+            type="button"
+            class="cc-ctx-link"
+            :class="{ 'is-alert': contextAlert }"
+            :title="contextTitle"
+            @click.stop="toggleContextPanel"
+          >上下文 <b>{{ contextTokens }}</b><span v-if="contextAlert" class="cc-ctx-link__flag">!</span></button>
+
+          <div v-if="contextPanelOpen" class="cc-ctx-panel">
+            <div class="cc-ctx-panel__head">
+              <span>上下文用量</span>
+              <button type="button" class="cc-ctx-panel__close" title="关闭" @click="contextPanelOpen = false">×</button>
+            </div>
+
+            <div v-if="!contextDetail" class="cc-ctx-panel__muted">
+              {{ contextDetailLoading ? '正在读取压缩配置…' : '暂无压缩详情（后端未返回）' }}
+            </div>
+            <template v-else>
+              <div class="cc-ctx-panel__stat">
+                <b>{{ contextPercentLabel }}</b>
+                <span class="cc-ctx-panel__muted">{{ contextUsedLabel }} / {{ formatTokenCount(contextDetail.maxTokens) }}</span>
+              </div>
+              <div class="cc-ctx-bar">
+                <div class="cc-ctx-bar__fill" :class="contextBarClass" :style="{ width: contextBarWidth }" />
+              </div>
+              <div class="cc-ctx-panel__row">{{ nextCompactLabel }}</div>
+
+              <div v-if="contextAlert" class="cc-ctx-panel__alert">
+                <div class="cc-ctx-panel__alert-title">⚠️ 自动压缩异常</div>
+                <div v-if="contextDetail.circuitOpen">
+                  已暂停自动压缩 · 约 {{ contextDetail.circuitRemainingSec }}s 后重试
+                </div>
+                <div v-else>连续失败 {{ contextDetail.consecutiveFailures }} 次</div>
+                <div v-if="contextDetail.lastFailureReason" class="cc-ctx-panel__muted">
+                  最近失败：{{ contextDetail.lastFailureReason }}
+                  <template v-if="contextDetail.lastFailureAt">（{{ formatFailureTime(contextDetail.lastFailureAt) }}）</template>
+                </div>
+              </div>
+
+              <div class="cc-ctx-panel__foot">
+                <button
+                  type="button"
+                  class="cc-btn cc-btn--primary cc-ctx-panel__btn"
+                  :disabled="contextDetail.compacting || compactionRunning"
+                  @click="$emit('compact-now')"
+                >{{ contextDetail.compacting || compactionRunning ? '正在整理…' : '立即整理上下文' }}</button>
+                <span class="cc-ctx-panel__muted">
+                  {{ contextDetail.compacting
+                    ? (contextDetail.totalBatches > 0
+                        ? `第 ${contextDetail.batch}/${contextDetail.totalBatches} 批 · 已用 ${contextDetail.elapsedSec}s`
+                        : `已用 ${contextDetail.elapsedSec}s`)
+                    : '手动触发会忽略阈值与冷却，立即压一次' }}
+                </span>
+              </div>
+            </template>
+          </div>
+        </div>
         <span v-if="compactMode" class="cc-ctx-badge" :title="compactTip">⚡ 精简</span>
         <!-- 余额排在用量之前：它是「还能花多少」，属于前提；用量是「已经花了多少」。 -->
         <span v-if="(contextTokens || compactMode) && balance" class="cc-dot" />
@@ -194,6 +251,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { openLightbox } from '../utils/lightbox'
 /* 真实用量展示：与消息底部共用同一套格式化口径（金额 / 命中率 / token 缩写） */
 import { costUnavailableReason, formatCost, formatHitRate, formatUsageTokens, isCostAvailable } from '../utils/tokenCalculator'
+/* 压缩详情：面板里展示阈值 / 窗口上限 / 熔断与失败原因（父级拉取后传入） */
+import type { CompactionDetail } from '../api/chat'
 
 export interface Attachment {
   id: string
@@ -256,6 +315,10 @@ const props = withDefaults(
     compactionRunning?: boolean
     /** 压缩已耗时（秒）：后端/轮询给的绝对值，直接展示——不做前端累加 */
     compactionElapsed?: number
+    /** 当前第几批（分批进度；0 = 无批次信息） */
+    compactionBatch?: number
+    /** 总批数（分批进度；0 = 无批次信息） */
+    compactionTotal?: number
     /**
      * 提示词优化进行中：✨ 按钮换成旋转图标、整框 readonly、
      * 输入框上方出现「AI 正在优化…」状态条（含已等待秒数）。
@@ -264,6 +327,12 @@ const props = withDefaults(
     /** 优化已完成且草稿仍是优化结果：状态条右侧给「撤销」入口 */
     undoAvailable?: boolean
     contextTokens?: string
+    /** 当前上下文 token 数值（面板里算百分比用；contextTokens 是格式化后的展示串） */
+    contextTokensRaw?: number
+    /** 后端压缩详情（阈值 / 熔断 / 最近失败原因），由父级拉取后传入 */
+    contextDetail?: CompactionDetail | null
+    /** 压缩详情加载中（面板里显示占位文案） */
+    contextDetailLoading?: boolean
     balance?: string
     /** 上下文模式：full / compact（compact 时底部加「⚡ 精简」徽章并说明口径） */
     contextMode?: string
@@ -288,9 +357,14 @@ const props = withDefaults(
     disabled: false,
     compactionRunning: false,
     compactionElapsed: 0,
+    compactionBatch: 0,
+    compactionTotal: 0,
     optimizing: false,
     undoAvailable: false,
     contextTokens: '',
+    contextTokensRaw: 0,
+    contextDetail: null,
+    contextDetailLoading: false,
     balance: '',
     contextMode: 'full',
     usage: undefined,
@@ -315,6 +389,10 @@ const emit = defineEmits<{
   (e: 'paste', ev: ClipboardEvent): void
   /** 文件被拖进输入框：由父级决定上传策略（图片走资产通道、文档走 attachment 通道） */
   (e: 'drop-files', files: File[]): void
+  /** 点开「上下文」面板：父级拉一次最新压缩详情 */
+  (e: 'open-context-panel'): void
+  /** 面板里的「立即整理上下文」：父级调用手动压缩接口 */
+  (e: 'compact-now'): void
 }>()
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -387,13 +465,23 @@ function previewAttachment(att: Attachment) {
 
 /** 点面板外部 / 按 ESC 收起附件菜单 */
 function onDocClick(ev: MouseEvent) {
-  if (!attachMenuOpen.value) return
   const target = ev.target as Node | null
-  if (attachEntry.value && target && attachEntry.value.contains(target)) return
-  attachMenuOpen.value = false
+  if (attachMenuOpen.value) {
+    if (!(attachEntry.value && target && attachEntry.value.contains(target))) {
+      attachMenuOpen.value = false
+    }
+  }
+  if (contextPanelOpen.value) {
+    if (!(contextEntry.value && target && contextEntry.value.contains(target))) {
+      contextPanelOpen.value = false
+    }
+  }
 }
 function onDocKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape') attachMenuOpen.value = false
+  if (ev.key === 'Escape') {
+    attachMenuOpen.value = false
+    contextPanelOpen.value = false
+  }
 }
 onMounted(() => {
   document.addEventListener('click', onDocClick)
@@ -456,6 +544,67 @@ const contextTitle = computed(() =>
 )
 
 const compactTip = '精简模式：历史轮次的思考过程已移除、工具调用只保留摘要，节省上下文'
+
+/* ============================ 上下文用量面板 ============================ */
+
+const contextEntry = ref<HTMLElement | null>(null)
+const contextPanelOpen = ref(false)
+
+/** 打开/收起面板；每次打开都向父级要一次最新详情（阈值与失败状态可能已变） */
+function toggleContextPanel() {
+  contextPanelOpen.value = !contextPanelOpen.value
+  if (contextPanelOpen.value) emit('open-context-panel')
+}
+
+/** 自动压缩异常：连续失败 > 0 或熔断中 → 「上下文」变红 + 面板告警 */
+const contextAlert = computed(() => {
+  const d = props.contextDetail
+  return !!d && (d.circuitOpen || d.consecutiveFailures > 0)
+})
+
+const contextPercent = computed(() => {
+  const max = props.contextDetail?.maxTokens || 0
+  const used = props.contextTokensRaw || 0
+  if (max <= 0 || used <= 0) return 0
+  return Math.min(100, (used / max) * 100)
+})
+const contextPercentLabel = computed(() => `${contextPercent.value.toFixed(1)}%`)
+const contextUsedLabel = computed(() => formatTokenCount(props.contextTokensRaw || 0))
+const contextBarWidth = computed(() => `${Math.max(2, contextPercent.value)}%`)
+const contextBarClass = computed(() => {
+  const d = props.contextDetail
+  if (!d) return ''
+  const ratio = contextPercent.value / 100
+  if (ratio >= d.dropThreshold) return 'is-danger'
+  if (ratio >= d.compactThreshold) return 'is-warn'
+  return ''
+})
+
+const nextCompactLabel = computed(() => {
+  const d = props.contextDetail
+  const used = props.contextTokensRaw || 0
+  if (!d || d.maxTokens <= 0) return '—'
+  const triggerAt = Math.floor(d.maxTokens * d.compactThreshold)
+  if (used >= triggerAt) {
+    return `已越过自动压缩阈值（${formatTokenCount(triggerAt)}），下次请求会触发整理`
+  }
+  return `距自动压缩还差 ${formatTokenCount(triggerAt - used)}（阈值 ${Math.round(d.compactThreshold * 100)}% = ${formatTokenCount(triggerAt)}）`
+})
+
+/** token 数缩写（与 App.vue 的 formatTokens 同口径） */
+function formatTokenCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`
+  if (count >= 1000) return `${(count / 1000).toFixed(1)}K`
+  return String(count)
+}
+
+function formatFailureTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
 
 /* ============================ 整会话真实用量 ============================ */
 

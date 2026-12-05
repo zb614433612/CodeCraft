@@ -27,7 +27,7 @@
           <p class="cc-page-head__sub">管理编码助手的技能库：触发词、指令与工具组合</p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('import')">
+          <button class="cc-btn" @click="onSkillImport">
             <svg class="cc-i cc-i--sm"><use href="#i-cloud-down" /></svg>导入
           </button>
           <button class="cc-btn cc-btn--primary" @click="openCreate">
@@ -58,7 +58,7 @@
 
       <!-- 统计（内联一行） -->
       <div class="cc-stats-inline" style="margin-bottom: var(--sp-4)">
-        <span><b>{{ skills.length }}</b> 个技能</span><span class="cc-dot" />
+        <span><b>{{ skillRows.length }}</b> 个技能</span><span class="cc-dot" />
         <span><b>{{ activeCount }}</b> 个已激活</span><span class="cc-dot" />
         <span>平均置信度 <b>{{ avgConfidence }}%</b></span><span class="cc-dot" />
         <span>累计使用 <b>{{ totalUsage }}</b> 次</span>
@@ -100,9 +100,9 @@
           :key="skill.id"
           :skill="skill"
           @edit="openEdit"
-          @delete="$emit('delete', $event.id)"
+          @delete="(skill) => remove(skill.id)"
           @assets="openAssets"
-          @export="$emit('export', $event)"
+          @export="onSkillExport"
         />
       </div>
 
@@ -130,12 +130,15 @@
       :skill="editingSkill"
       :agents="agents"
       :tool-groups="toolGroups"
-      @save="$emit('save', { ...$event, id: editingSkill?.id })"
+      @save="save({ ...$event, id: editingSkill?.id })"
     />
 
     <!-- 附件资源抽屉：显示技能目录与 scripts/references/assets 下的文件 -->
     <div v-if="assetsOpen" class="cc-mask is-open" @click="assetsOpen = false" />
     <SkillAssetsDrawer v-model:open="assetsOpen" :skill="assetsSkill" />
+
+    <!-- 导入 / 导出共用的目录选择器（2026-12-05 从 App.vue 下沉：各使用方自挂实例） -->
+    <DirectoryPicker v-model:open="skillPickerOpen" :title="skillPickerTitle" @pick="onPickSkillDir" />
   </div>
 </template>
 
@@ -144,53 +147,159 @@ import { computed, ref, onMounted } from 'vue'
 import SkillRow, { type SkillItem } from '../components/SkillRow.vue'
 import SkillEditDrawer from '../components/SkillEditDrawer.vue'
 import SkillAssetsDrawer from '../components/SkillAssetsDrawer.vue'
+import DirectoryPicker from '../components/DirectoryPicker.vue'
+/* 2026-12-05 容器化：列表/加载/保存/删除下沉到页面 composable */
+import { useSkillsPage } from '../composables/useSkillsPage'
+import { exportSkill, importSkill } from '../api/skill'
+import { prompt } from '../utils/prompt'
+import { toast } from '../utils/toast'
+import { readErrorMessage } from '../utils/api-error'
 
 type FilterValue = 'all' | 'active' | 'hidden'
 
 const props = withDefaults(
   defineProps<{
-    skills?: Array<SkillItem & { instructions?: string; tools?: string[] }>
     /** Agent 列表（用于作用域筛选与抽屉下拉） */
     agents?: Array<{ id: number; name: string }>
     /** 工具注册表（按分类） */
     toolGroups?: Array<{ label: string; tools: Array<{ name: string; description?: string; risk?: boolean }> }>
-    /** 请求中：显示「正在加载」提示条 */
-    loading?: boolean
-    /** 请求失败信息：显示红色错误条 */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
+    /** 按需加载 Agent 列表（全局状态由 App.vue 持有，页面只负责触发） */
+    loadAgents?: () => void
+    /** 当前用户 id（全局身份，技能接口必填；App.vue 持有） */
+    userId?: number | null
   }>(),
   {
-    skills: () => [],
     agents: () => [],
     toolGroups: () => [],
-    loading: false,
-    error: ''
+    loadAgents: undefined,
+    userId: null
   }
 )
 
-defineEmits<{
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'delete', id: number | string): void
-  /** 导出为标准 SKILL.md 目录（流程集中在 App.vue：它持有 userId 与全局弹窗） */
-  (e: 'export', skill: SkillItem): void
-  /** 从标准 SKILL.md 目录导入技能（同上，流程在 App.vue） */
-  (e: 'import'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表 / 加载 / 保存 / 删除 / 导入 / 导出全部由页面自持，App.vue 只传全局依赖。
+*/
+const { skills: skillRows, loading, error, load, save, remove } = useSkillsPage({
+  userId: () => props.userId ?? null,
+  agents: () => props.agents,
+  loadAgents: () => props.loadAgents?.()
+})
+
+/* ---------------- 导入 / 导出（2026-12-05 从 App.vue 下沉：DirectoryPicker 页面自挂） ---------------- */
+const skillPickerOpen = ref(false)
+const pickerMode = ref<'export' | 'import'>('export')
+const exportTarget = ref<{ id: number | string; name: string } | null>(null)
+const exportSlug = ref('')
+
+const skillPickerTitle = computed(() =>
+  pickerMode.value === 'import' ? '选择包含 SKILL.md 的技能目录' : '选择导出到哪个目录'
+)
+
+async function onSkillExport(skill: { id: number | string; name: string }) {
+  if (!props.userId) {
+    toast.warning('未获取到当前用户身份，无法导出技能')
+    return
+  }
+  // 第一步：填目录名（= frontmatter 的 name）
+  const slug = await prompt({
+    title: `导出「${skill.name}」`,
+    label: '目录名 / SKILL.md 的 name（小写字母、数字、单个连字符）',
+    value: `skill-${skill.id}`,
+    validate: v => {
+      const text = (v || '').trim()
+      if (!text) return '不能为空'
+      if (text.length > 64) return '不能超过 64 个字符'
+      // 与后端 SkillExportService 的校验逐条对齐，避免「填完点了确定才被后端拒绝」
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(text)) {
+        return '只能用小写字母、数字和单个连字符（不能以连字符开头或结尾）'
+      }
+      return ''
+    }
+  })
+  if (!slug) return // 用户取消
+
+  exportSlug.value = slug.trim()
+  exportTarget.value = skill
+  pickerMode.value = 'export'
+  // 第二步：选父目录（Electron 原生对话框由 DirectoryPicker 统一处理）
+  skillPickerOpen.value = true
+}
+
+/** 导入：直接选目录，不用先填任何东西 */
+function onSkillImport() {
+  if (!props.userId) {
+    toast.warning('未获取到当前用户身份，无法导入技能')
+    return
+  }
+  pickerMode.value = 'import'
+  skillPickerOpen.value = true
+}
+
+/** 目录选定后按模式分流 */
+async function onPickSkillDir(dir: string) {
+  skillPickerOpen.value = false
+  if (!dir) return
+  if (pickerMode.value === 'import') {
+    await doImport(dir)
+  } else {
+    await doExport(dir)
+  }
+}
+
+/** 导出：调接口并把路径/警告写进 toast */
+async function doExport(dir: string) {
+  const skill = exportTarget.value
+  const uid = props.userId
+  if (!skill || !uid) return
+  try {
+    const res: any = await exportSkill(Number(skill.id), uid, exportSlug.value, dir)
+    const data = res?.data ?? res
+    const warnings: string[] = Array.isArray(data?.warnings) ? data.warnings : []
+    toast.success('已导出', {
+      description: warnings.length ? warnings.join('；') : `目录：${data?.outputDir ?? dir}`
+    })
+  } catch (err) {
+    toast.error('导出失败', { description: readErrorMessage(err, '请稍后重试') })
+  } finally {
+    exportTarget.value = null
+    exportSlug.value = ''
+  }
+}
+
+/** 导入：调接口 + 立刻刷新列表 */
+async function doImport(dir: string) {
+  const uid = props.userId
+  if (!uid) return
+  try {
+    const res: any = await importSkill(uid, dir)
+    const data = res?.data ?? res
+    const warnings: string[] = Array.isArray(data?.warnings) ? data.warnings : []
+    // 跳过数量单独提一句：用户看到「附件 3 个」时不该以为 10 个文件全进来了。
+    // warnings 里是「哪个文件过大 / 哪个子目录没复制 / 描述被截断」这类必须让用户知道的细节，
+    // 与导出保持一致的展示方式 —— 只报个数字等于把原因藏起来了。
+    const skipped = data?.skippedAssets ? `，跳过 ${data.skippedAssets} 个` : ''
+    const summary = `附件 ${data?.assetCount ?? 0} 个${skipped}`
+    toast.success(`已导入「${data?.name ?? '技能'}」`, {
+      description: warnings.length ? `${summary}；${warnings.join('；')}` : summary
+    })
+    // 新技能要立刻出现在列表里，否则用户会以为没导进去
+    await load()
+  } catch (err) {
+    // 目录里没有 SKILL.md / YAML 坏了 —— 后端 400 的文案已经是给用户看的，直接透出
+    toast.error('导入失败', { description: readErrorMessage(err, '请确认目录里有 SKILL.md') })
+  }
+}
 
 /* ---------------- 统计 ---------------- */
 /** 与后端一致：confidence >= 0.1 才会被注入系统提示 */
-const activeCount = computed(() => props.skills.filter(s => (s.confidence ?? 0.5) >= 0.1).length)
+const activeCount = computed(() => skillRows.value.filter(s => (s.confidence ?? 0.5) >= 0.1).length)
 const avgConfidence = computed(() => {
-  if (!props.skills.length) return 0
-  const sum = props.skills.reduce((acc, s) => acc + (s.confidence ?? 0.5), 0)
-  return Math.round((sum / props.skills.length) * 100)
+  if (!skillRows.value.length) return 0
+  const sum = skillRows.value.reduce((acc, s) => acc + (s.confidence ?? 0.5), 0)
+  return Math.round((sum / skillRows.value.length) * 100)
 })
-const totalUsage = computed(() => props.skills.reduce((acc, s) => acc + (s.usageCount || 0), 0))
+const totalUsage = computed(() => skillRows.value.reduce((acc, s) => acc + (s.usageCount || 0), 0))
 
 /* ---------------- 筛选 ---------------- */
 const filter = ref<FilterValue>('all')
@@ -218,7 +327,7 @@ function toTriggerArray(raw: SkillItem['triggerWords']): string[] {
 
 const filteredSkills = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.skills.filter(s => {
+  return skillRows.value.filter(s => {
     const confidence = s.confidence ?? 0.5
     if (filter.value === 'active' && confidence < 0.1) return false
     if (filter.value === 'hidden' && confidence >= 0.1) return false
@@ -267,8 +376,12 @@ function openAssets(skill: SkillItem) {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载：onMounted 直接调内部 load；
+ * Agent 列表是全局状态，按需请父级补一次（作用域名与筛选依赖它）。
  */
-onMounted(() => props.load?.())
+onMounted(() => {
+  props.loadAgents?.()
+  void load()
+})
 </script>

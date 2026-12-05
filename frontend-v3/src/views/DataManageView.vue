@@ -28,7 +28,7 @@
           <p class="cc-page-head__sub">导出 / 导入 JSON 备份，或重置本机全部数据（接口：/api/system）</p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('refresh')">
+          <button class="cc-btn" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新统计
           </button>
         </div>
@@ -46,14 +46,14 @@
       <!-- 功能区：导出备份 / 导入备份（版本与更新已独立到 /about 页，本页不再嵌入） -->
       <div class="cc-data-grid">
         <!-- 导出备份 -->
-        <DataExportCard :stats="stats" :exporting="exporting" @export="$emit('export', $event)" />
+        <DataExportCard :stats="stats" :exporting="exporting" @export="exportData" />
 
         <!-- 导入备份 -->
         <DataImportCard
           :importing="importing"
           :result="importResult"
-          @import="$emit('import', $event)"
-          @clear="$emit('clear-import')"
+          @import="importFile"
+          @clear="clearImport"
         />
 
         <!-- 危险操作（整行通栏） -->
@@ -95,7 +95,7 @@
     </div>
 
     <!-- 重置确认抽屉（输入「重置」二次确认） -->
-    <DataResetDrawer v-model:open="resetOpen" :resetting="resetting" @confirm="$emit('reset')" />
+    <DataResetDrawer v-model:open="resetOpen" :resetting="resetting" @confirm="reset" />
   </div>
 </template>
 
@@ -110,61 +110,36 @@ import {
   totalCount,
   type DataImportResult
 } from '../utils/data-transfer'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useDataPage } from '../composables/useDataPage'
 
-const props = withDefaults(
-  defineProps<{
-    /** GET /api/system/data-stats：{ llmProvider: 5, agent: 2, skill: 12, ... } */
-    stats?: Record<string, number>
-    exporting?: boolean
-    importing?: boolean
-    importResult?: DataImportResult | null
-    resetting?: boolean
-    /** 最近一次导出时间（前端记录） */
-    lastExportAt?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    stats: () => ({}),
-    exporting: false,
-    importing: false,
-    importResult: null,
-    resetting: false,
-    lastExportAt: ''
-  }
-)
-
-defineEmits<{
-  (e: 'refresh'): void
-  (e: 'export', types: string[]): void
-  (e: 'import', file: File): void
-  (e: 'clear-import'): void
-  (e: 'reset'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  统计 / 导出 / 导入 / 重置全部由页面自持，App.vue 不再接线。
+*/
+const { stats, exporting, importing, importResult, resetting, lastExportAt, load, refresh, exportData, importFile, clearImport, reset } =
+  useDataPage()
 
 const resetOpen = ref(false)
 
-const totalRecords = computed(() => totalCount(props.stats))
+const totalRecords = computed(() => totalCount(stats.value))
 
 /** 后端覆盖 10 张表（chat 3 张、lesson 2 张，其余各 1 张） */
 const tableCount = computed(() =>
   DATA_CATEGORIES.reduce((sum, cat) => sum + cat.tables.length, 0)
 )
 
-/** 重置完成后父组件把 resetting 置回 false，此时自动收起抽屉 */
+/** 重置完成后 resetting 置回 false，此时自动收起抽屉 */
 watch(
-  () => props.resetting,
+  () => resetting.value,
   value => {
     if (!value) resetOpen.value = false
   }
 )
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

@@ -42,6 +42,10 @@ export interface CompactionStatusData {
   status: 'running' | 'done' | 'failed'
   elapsedSec?: number
   message?: string
+  /** 当前第几批（2026-12-05：分批进度，0/缺省表示无批次信息） */
+  batch?: number
+  /** 总批数 */
+  totalBatches?: number
 }
 
 /** 任务错误事件数据（后端 task_error JSON事件）：LLM 接口错误的用户友好反馈
@@ -179,7 +183,9 @@ export class SseParser {
             conversationId: parsed.conversationId,
             status: parsed.status === 'done' || parsed.status === 'failed' ? parsed.status : 'running',
             elapsedSec: typeof parsed.elapsedSec === 'number' ? parsed.elapsedSec : 0,
-            message: parsed.message || ''
+            message: parsed.message || '',
+            batch: typeof parsed.batch === 'number' ? parsed.batch : 0,
+            totalBatches: typeof parsed.totalBatches === 'number' ? parsed.totalBatches : 0
           },
           sessionId: this.sessionId
         }

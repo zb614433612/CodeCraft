@@ -1,8 +1,9 @@
 > 🌐 English Version：[🇬🇧 P2P_SYSTEM_EN](./P2P_SYSTEM_EN.md)
 # P2P 远程协作系统深描
 
-> 版本：v1.0.5 | 更新：2026-05-28 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.6.0 | 更新：2026-12-05 | 受众：开发者 / AI 协作伙伴
 > 本文档解剖 P2P 子系统的完整架构——从二进制协议到 Agent 远程调用的全链路。
+> **2026-12-05 重要更新**：新增「连接认证」机制（挑战-签名 + 待确认队列），消息类型 12 → 15 种；监听端口由 19527 改为 9527；心跳间隔改为 15 秒。
 
 ---
 
@@ -69,11 +70,11 @@ P2P 子系统让两台运行 CodeCraft 的电脑通过点对点加密通道互�
 - **Length**: Payload 字节数（大端序）
 - **Payload**: UTF-8 编码的 JSON 字符串
 
-### 3.2 消息类型枚举（12 种）
+### 3.2 消息类型枚举（15 种）
 
 | 代码 | 枚举名 | 方向 | 说明 |
 |:----:|--------|:----:|------|
-| 0x00 | HEARTBEAT | ↔ | 心跳保活，每 30s 发送 |
+| 0x00 | HEARTBEAT | ↔ | 心跳保活，每 15s 发送 |
 | 0x01 | HANDSHAKE | ↔ | 握手（HELLO + HELLO_ACK），交换设备名和功能信息 |
 | 0x02 | FILE_TRANSFER | ↔ | 文件传输 |
 | 0x03 | CHAT_MESSAGE | ↔ | 即时聊天消息 |
@@ -85,6 +86,9 @@ P2P 子系统让两台运行 CodeCraft 的电脑通过点对点加密通道互�
 | 0x09 | AGENT_AUTH_CANCEL | ↔ | 取消 Agent 授权 |
 | 0x0A | AGENT_INVOKE | ↔ | 调用对方 Agent |
 | 0x0B | AGENT_RESPONSE | ↔ | Agent 返回执行结果 |
+| 0x0C | CONNECT_REQUEST | → | **连接认证请求**（携带公钥与签名；未认证连接**只允许**本帧及后续两个认证帧） |
+| 0x0D | AUTH_CHALLENGE | ← | **认证挑战**（服务端下发随机数，双方据此计算 6 位核对码） |
+| 0x0E | CONNECT_RESULT | ← | **认证结果**（accepted / rejected）；客户端收到后再建业务连接 |
 
 ---
 
@@ -99,16 +103,45 @@ P2pConnectionManager.start()
     │
     ├─ ② P2pServer 启动（Netty ServerBootstrap）
     │   ├─ bossGroup(1) + workerGroup(4)
-    │   ├─ SslContext（TLS 1.2, 双向认证可选）
+    │   ├─ SslContext（TLS 1.2，**单向认证**；客户端身份靠应用层「连接认证」保证）
     │   ├─ MessageFrameDecoder + MessageFrameEncoder
-    │   ├─ 消息处理器链（MessageRouter）
-    │   └─ 绑定端口（默认 19527）
+    │   ├─ 消息处理器链（MessageRouter，内置认证闸门）
+    │   └─ 绑定端口（默认 9527）
     │
     └─ ③ Ipv6AddressCollector 收集本机 IPv6 地址
         └─ 供二维码信令使用（局域网直连）
 ```
 
-### 4.2 握手流程
+### 4.2 连接认证（2026-12 新增）
+
+> TLS 是**单向**的（服务端出示证书，不要求客户端证书），因此「谁连上来了」必须靠应用层认证解决。
+> 不完成认证的连接，`MessageRouter` 只放行 `CONNECT_REQUEST / AUTH_CHALLENGE / CONNECT_RESULT` 三种帧，其余一律断开。
+
+```
+首次配对（人工确认）：
+  发起方 A                              接收方 B
+     │── CONNECT_REQUEST ─────────────────→│  携带 peerId / 设备名 / 公钥 / 签名
+     │                                    │  验签 → 生成本地待确认记录
+     │←─ AUTH_CHALLENGE ────────────────│  下发随机数
+     │                                    │  双方各自算出同一个 6 位核对码
+     │                                    │  B 的用户核对后点「允许」
+     │←─ CONNECT_RESULT (accepted) ──────│
+     │  （A 收到后开始发业务帧）              │
+
+后续连接（设备已信任）：
+  同样的挑战-签名流程，但 B 验签通过后直接放行，不再弹窗。
+```
+
+**安全设计要点**：
+
+| 机制 | 说明 |
+|---|---|
+| 挑战-签名 | 已信任设备每次连接都要用私钥签名，攻击者没有私钥就无法冒充 |
+| 待确认队列上限 | `MAX_PENDING = 32`，超出直接拒绝——未认证连接每条要 60 秒过期，不设上限可被局域网设备用来耗尽内存与句柄 |
+| `CONNECT_RESULT` 来源校验 | 只接受出站连接（`outgoingFutures` 中有记录）的结果帧；入站连接收到一律断开——单向 TLS 下任何人都能连上并发帧，不校验就等于认证可被绕过 |
+| 信任记录与 peerId 一致 | 信任查询用公钥，注册连接池用请求自报的 peerId；两者必须一致，否则已信任设备 A 可声明 peerId=B 冒充对方 |
+
+### 4.3 握手流程
 
 ```
 发起方 A                              接收方 B
@@ -126,11 +159,11 @@ P2pConnectionManager.start()
     │═══ 连接建立，开始心跳 ═══════════════│
 ```
 
-### 4.3 心跳与重连
+### 4.4 心跳与重连
 
 ```
 心跳机制：
-  └─ 每 30 秒发送 HEARTBEAT
+  └─ 每 15 秒发送 HEARTBEAT
   └─ 60 秒未收到心跳 → 判定对方离线
   └─ 触发自动重连（指数退避：1s → 2s → 4s → ... 最大 60s）
 
@@ -186,7 +219,7 @@ AES-256-GCM 加密（用于非 TLS 场景的 Payload 加密）：
   "peerId": "abc123...",
   "name": "我的电脑",
   "addresses": ["192.168.1.5", "fe80::1"],
-  "port": 19527,
+  "port": 9527,
   "fingerprint": "SHA256:..."
 }
 ```
@@ -214,7 +247,7 @@ AES-256-GCM 加密（用于非 TLS 场景的 Payload 加密）：
 
 作为二维码的备用方案，支持手动输入连接字符串：
 ```
-codecraft-p2p://192.168.1.5:19527?fp=SHA256:xxx&name=MyPC
+codecraft-p2p://192.168.1.5:9527?fp=SHA256:xxx&name=MyPC
 ```
 
 ---

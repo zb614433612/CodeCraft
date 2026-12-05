@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.p2p;
 
 import com.example.agentdeepseek.p2p.address.Ipv6AddressCollector;
+import com.example.agentdeepseek.p2p.auth.P2pConnectionAuthService;
 import com.example.agentdeepseek.p2p.config.P2pConfig;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.message.ChatMessageHandler;
@@ -55,8 +56,15 @@ public class P2pConfiguration {
                                                       P2pChatService chatService,
                                                       P2pKnownPeerMapper knownPeerMapper,
                                                       P2pAgentService agentService,
-                                                      FileTransferManager transferManager) {
+                                                      FileTransferManager transferManager,
+                                                      P2pConnectionAuthService authService) {
         connectionManager = new P2pConnectionManager(config, addressCollector, tlsHelper);
+
+        // 连接认证必须先注册：它是所有业务帧的前置闸门（未认证只允许认证帧）
+        connectionManager.setAuthService(authService);
+        connectionManager.getMessageRouter().registerHandler(authService);
+        connectionManager.getMessageRouter().registerHandler(authService.challengeHandler());
+        connectionManager.getMessageRouter().registerHandler(authService.resultHandler());
 
         // 注册默认消息处理器
         connectionManager.getMessageRouter().registerHandler(new HandshakeHandler(connectionManager, knownPeerMapper));

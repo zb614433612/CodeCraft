@@ -1,7 +1,12 @@
 > 🌐 中文版：[🇨🇳 FAQ](./FAQ.md)
 # Frequently Asked Questions (FAQ)
 
-> Version: v1.0.5 | Last Updated: 2026-05-28 | For: All Users
+> Version: v4.6.0 | Last Updated: 2026-12-05 | For: All Users
+>
+> ⚠️ **Coverage notice**: This English FAQ covers the most common issues (Q1–Q5).
+> The [Chinese version](./FAQ.md) is the primary and most complete FAQ (20+ entries, updated 2026-12-04),
+> including context compaction, P2P pairing, lesson/growth system, MCP setup, and troubleshooting flowcharts.
+> When in doubt, refer to the Chinese version.
 
 ---
 

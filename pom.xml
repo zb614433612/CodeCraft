@@ -10,7 +10,7 @@
     </parent>
     <groupId>com.example</groupId>
     <artifactId>code-craft</artifactId>
-    <version>4.5.1</version>
+    <version>4.6.0</version>
     <name>CodeCraft</name>
     <description>CodeCraft - AI Coding Assistant</description>
     <url/>
@@ -68,6 +68,21 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!--
+            测试：JUnit 5 + 断言 + surefire（版本由 spring-boot-starter-parent 管理）
+            ==================================================================
+            2026-12-05 补（P1-13）：src/test/java 下原有 70 个 main() 自检程序，
+            因为 pom 里没有任何 test 依赖、也没有 @Test 注解，Maven 一个都不会执行
+            （test-compile 阶段会编译它们，但 surefire 只认 @Test）。
+            引入本依赖后由 test/SelfCheckSuite 用子进程隔离方式驱动这些自检程序。
+            为什么用 spring-boot-starter-test 而不是只引 junit-jupiter：
+            版本统一由 parent 管理，且自带 AssertJ / Mockito，后续补单测不用再引。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
         <!-- Lombok - 减少样板代码 -->
         <dependency>

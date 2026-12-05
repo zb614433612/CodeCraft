@@ -7,6 +7,11 @@ app:
   build-time: '@maven.build.timestamp@'
 # 服务器配置
 server:
+  # 仅绑定回环地址（2026-12-04）：桌面端只服务本机 Electron 壳与本地浏览器。
+  # 此前未配置 address，Tomcat 默认监听所有网卡（实测 :: 双栈全开），叠加免鉴权白名单
+  # 会导致同网段设备可直连后端调用接口。若将来确需局域网访问（手机调试 / 跨机 MCP），
+  # 显式改回 0.0.0.0，并同步收紧鉴权。
+  address: 127.0.0.1
   # 服务器端口
   port: 8084
   tomcat:
@@ -69,6 +74,12 @@ spring:
       mode: always
       # 建表出错时继续执行（表已存在时不中断）
       continue-on-error: true
+      # 🚨 必须显式指定 UTF-8。
+      # 缺省时 Spring 用 JVM 默认编码读取脚本，Windows 中文版是 GBK；
+      # 而 schema.sql 以 UTF-8 保存 → 中文与 emoji 被按 GBK 解码成乱码后写入库，
+      # 表现为页面上「🤖 AI 助手」渲染成「馃「 AI 鍔╂墜」、
+      # 会话/智能体名称出现「鐢ㄦ埛」这类 mojibake。
+      encoding: UTF-8
 
   # 定时任务线程池配置
   task:
@@ -178,6 +189,15 @@ delete-file:
   # 目录删除前警告阈值（键名对应 DeleteFileConfig.deleteWarningThreshold，宽松绑定）
   # 注意：旧键名 directory-deletion-warning-threshold 与字段名对不上，一直没生效（实际恒为代码默认 50）
   delete-warning-threshold: 20
+  # 项目外删除策略（两区模型，2026-12-04）：
+  #   项目内 → 直接删除（单文件有代码快照兜底；项目根、受保护目录、大目录阈值照旧）
+  #   项目外 → 强制移入系统回收站（可恢复）；系统不支持回收站或移动失败时拒绝删除，
+  #            绝不降级为永久删除——项目外文件不在代码快照范围内，删了无法找回
+  #   三类灾难级禁区（与项目内外无关，任何模式一律拒绝）：
+  #     磁盘根目录 / 用户主目录本身 / 系统目录（Windows、Program Files、ProgramData、
+  #     /etc、/usr 等）——这些目标移入回收站同样可能损坏系统
+  # use-trash=false 可一键收紧为「项目外一律禁止删除」，不改代码即可回退
+  use-trash: true
 
 # 编辑文件工具后处理配置（EditFileTool）
 edit-file:

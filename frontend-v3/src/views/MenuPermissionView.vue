@@ -31,7 +31,7 @@
           <p class="cc-page-head__sub">维护侧栏菜单项，并按角色分配可见菜单（接口：/api/menu、/api/role，需管理员）</p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('refresh')">
+          <button class="cc-btn" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
         </div>
@@ -81,7 +81,7 @@
                 :key="menu.id"
                 :menu="menu"
                 @edit="openEditMenu"
-                @delete="$emit('delete-menu', $event)"
+                @delete="removeMenu"
               />
             </div>
           </div>
@@ -161,52 +161,28 @@ import MenuRow, { type MenuItem } from '../components/MenuRow.vue'
 import MenuEditDrawer, { type MenuSavePayload } from '../components/MenuEditDrawer.vue'
 import RoleEditDrawer, { type RoleItem, type RoleSavePayload } from '../components/RoleEditDrawer.vue'
 import { groupMenusByType, menuTypeTone } from '../utils/menu-permission'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { usePermissionsPage } from '../composables/usePermissionsPage'
 
-const props = withDefaults(
-  defineProps<{
-    menus?: MenuItem[]
-    roles?: RoleItem[]
-    /** 角色 id → 已分配 menuId 列表（父级缓存，GET /api/role/menus/{roleId}） */
-    roleMenus?: Record<number, number[]>
-    /** 首次加载中（菜单树 + 角色 + 各角色菜单） */
-    loading?: boolean
-    /** 接口失败原因（非空时展示提示条） */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    menus: () => [],
-    roles: () => [],
-    roleMenus: () => ({}),
-    loading: false,
-    error: ''
-  }
-)
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  菜单树 / 角色 / 角色授权缓存 / 增删改全部由页面自持，App.vue 不再接线。
+*/
+const { menus, roles, roleMenus, loading, error, load, saveMenu, removeMenu, saveRole, assignMenus, refresh } =
+  usePermissionsPage()
 
-const emit = defineEmits<{
-  (e: 'save-menu', payload: MenuSavePayload): void
-  (e: 'delete-menu', menu: MenuItem): void
-  (e: 'save-role', payload: RoleSavePayload): void
-  (e: 'save-assign', payload: { roleId: number; menuIds: number[] }): void
-  (e: 'refresh'): void
-}>()
+const menuGroups = computed(() => groupMenusByType(menus.value))
+const visibleCount = computed(() => menus.value.filter(m => m.visible !== 0 && m.status !== 0).length)
 
-const menuGroups = computed(() => groupMenusByType(props.menus))
-const visibleCount = computed(() => props.menus.filter(m => m.visible !== 0 && m.status !== 0).length)
-
-const activeRoleId = ref<number>(props.roles[0]?.id ?? 0)
+const activeRoleId = ref<number>(roles.value[0]?.id ?? 0)
 const checkedIds = ref<number[]>([])
 
-const activeRole = computed(() => props.roles.find(r => r.id === activeRoleId.value) || null)
-const assignedCount = computed(() => (props.roleMenus[activeRoleId.value] || []).length)
+const activeRole = computed(() => roles.value.find(r => r.id === activeRoleId.value) || null)
+const assignedCount = computed(() => (roleMenus[activeRoleId.value] || []).length)
 
 /** 角色列表变化时保证选中项有效 */
 watch(
-  () => props.roles,
+  () => roles.value,
   list => {
     if (!list.length) {
       activeRoleId.value = 0
@@ -219,9 +195,9 @@ watch(
 
 /** 当前角色的勾选集合（后端 roleMenus 变化或切角色时同步） */
 watch(
-  [() => props.roleMenus, activeRoleId],
+  [roleMenus, activeRoleId],
   () => {
-    checkedIds.value = [...(props.roleMenus[activeRoleId.value] || [])]
+    checkedIds.value = [...(roleMenus[activeRoleId.value] || [])]
   },
   { immediate: true, deep: true }
 )
@@ -244,7 +220,7 @@ function groupHitCount(group: { items: MenuItem[] }) {
 
 function saveAssign() {
   if (!activeRoleId.value) return
-  emit('save-assign', { roleId: activeRoleId.value, menuIds: [...checkedIds.value] })
+  void assignMenus({ roleId: activeRoleId.value, menuIds: [...checkedIds.value] })
 }
 
 /* ---------- 菜单抽屉 ---------- */
@@ -262,7 +238,7 @@ function openEditMenu(menu: MenuItem) {
 }
 
 function onSaveMenu(payload: MenuSavePayload) {
-  emit('save-menu', payload)
+  void saveMenu(payload)
   menuDrawerOpen.value = false
 }
 
@@ -276,7 +252,7 @@ function openCreateRole() {
 }
 
 function onSaveRole(payload: RoleSavePayload) {
-  emit('save-role', payload)
+  void saveRole(payload)
   roleDrawerOpen.value = false
 }
 
@@ -292,8 +268,8 @@ watch([menuDrawerOpen, roleDrawerOpen], ([menuOpen, roleOpen]) => {
 })
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

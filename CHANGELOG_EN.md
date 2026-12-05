@@ -5,6 +5,73 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.6.0] - 2026-12-05
+
+> **Stability & security hardening release**: fixes 3 user-visible defects (interrupted content lost, failures fully silent,
+> skill creation always failing), closes two P2P auth bypasses, and wires 70 self-check programs into `mvn test` and CI.
+> Frontend finishes the App.vue (8094→3963) and ProjectFileTree (1786→1449) splits.
+
+### 🔒 Security: two P2P connection-auth bypasses fixed
+
+- **Forged `CONNECT_RESULT` bypasses authentication** (P0-1): with one-way TLS any device that can reach the P2P port can send frames;
+  `handleResult` never verified the connection was locally initiated, so a single `{"accepted":true}` frame set `AUTHENTICATED` to true
+  and disabled the MessageRouter gate (chat injection / agent invocation / file transfer all allowed). Now `PEER_ID` must be non-null
+  and present in `outgoingFutures`, otherwise the channel is closed.
+- **Trusted device can impersonate another device** (P0-2): trust lookup uses the public key, but the connection pool registers the
+  self-reported peerId — with no consistency check. Trusted device A could claim peerId=B, sign with A's key and get registered as B.
+  Now a mismatch triggers `rejectAndClose`.
+- **Whitelist `..` collapsing**: `normalizePath` silently dropped `..` on an empty stack, so `/../../api/user/login` normalized to
+  `/api/user/login` and matched the whitelist. Now the original path is returned; paths containing `..` never match.
+
+### ✨ Fixes: three user-visible defects
+
+- **D1 Interrupted content not persisted on stop**: stopping mid-stream kept content on screen but a refresh showed the round's AI reply
+  gone. Root cause: `SseEmitter.send` throwing IOException skipped persistence, and `decidePersistContent` treated "connection closed" as empty.
+- **D2 Fully silent LLM failures**: with an invalid Provider key the AI bubble had only an avatar and model name — blank body, status "ready".
+  Four stages each silently dropped the event: ① the error callback's UPDATE failure was swallowed by `catch(ignored)`;
+  ② `emitIfSame` returned early when the sink didn't match; ③ the frontend only showed a toast; ④ **ChatView had no error prop at all**.
+  Now: UPDATE failures are logged and the emit condition relaxed, `emitIfSame` falls back to a plain emit, and ChatView renders a persistent
+  error card (neutral colors, so it doesn't look like a software failure).
+- **D3 Skill creation always failed** (two stacked bugs): ① `SkillMapper`'s `@Insert` reused `COLS` including `id` (18 columns vs 17 values);
+  ② `SkillController.createSkill` read `userId` from the request body, which the frontend never sends → `user_id NOT NULL` violation.
+  Now: INSERT uses a separate column list (no auto-increment id) and userId is injected from the session.
+
+### 🧪 Testing: 70 self-checks wired into the build
+
+- `pom.xml` gains `spring-boot-starter-test` (test scope).
+- New `SelfCheckSuiteTest` scans every self-check class under `src/test/java` and drives `main()` in an **isolated subprocess**
+  (68/70 classes call `System.exit` to report results; reflective invocation in the same JVM would kill surefire).
+- `.github/workflows/release.yml` build command changed from `mvn clean package -DskipTests -B` to `mvn clean package -B` on all
+  three platforms — failing tests now block releases.
+- New `scripts/run-selfchecks.cjs` for local batch runs (per-class PASS/FAIL + timing + JSON result).
+- Fixed 4 previously failing cases (`ToolTest`'s cmd.exe.exe suffix bug, `SchemaMenuMigrationTest` menu count, `FileExplorerGrepLogTest`
+  temp-dir dependency, `QwenAdapterTest` outdated assertion).
+
+### 🧩 Frontend refactor wrap-up
+
+- **App.vue 8094 → 3963 lines** (P1-10): 18 page containers + three chat composables.
+- **ProjectFileTree 1786 → 1449 lines** (P1-12): 6 composables + `utils/dir-compact.ts`.
+- **Tree accessibility**: rows gain `tabindex="-1"` (programmatic focus, not in Tab order) + arrow-key navigation, with new
+  `focusRowAt` / `focusedRowIndex` helpers.
+- **Softer error banner**: replaced the red alert card with neutral background + amber icon and the wording "暂时无法生成回复" —
+  key/quota/network issues are user-fixable and shouldn't look like a software failure.
+
+### 📄 Documentation sync
+
+- 11 docs updated to match the implementation: P2P (full connection-auth chapter, message types 12→15, port 19527→9527, heartbeat 30s→15s),
+  BUILD_AND_RUN (testing section, version), FAQ_EN (coverage note), SNAPSHOT (version + re-verify), MCP (re-verify note),
+  LESSON_GROWTH_OPTIMIZATION ("planned" → "implemented"), RELEASE_CHECKLIST (version).
+
+### 🔢 Version sync
+
+- Code: 5 files / 8 spots — `pom.xml`, `frontend-v3/package.json` + lock (2), `electron/package.json` (version + `code-craft-4.6.0.jar`) +
+  lock (2), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs: 24 files / 38 spots — README badge, BUILD_AND_RUN, ARCHITECTURE, CONTEXT_SYSTEM, DEEPSEEK_SERVICE_IMPL, LLM_PROVIDER_SYSTEM,
+  TOOL_SYSTEM, P2P_SYSTEM, SNAPSHOT_SYSTEM, MCP_SYSTEM, FAQ, RELEASE_CHECKLIST, DEV_QUICKREF (all with EN versions).
+- **History untouched**: CHANGELOG's 4.5.1 entries and the historical section "4.5.1 费用中心" in `LLM_PROVIDER_SYSTEM.md`.
+
+---
+
 ## [4.5.1] - 2026-12-04
 
 > **Acceptance patch for 4.5.0**: fixes a consistency gap where batch editing was blocked by the pre-flight

@@ -88,6 +88,11 @@ build.log
 build2.log
 compile-verify.txt
 
+### 备份 / 临时文件（2026-12-05 补：schema.sql.bak 等编辑备份不应进版本库）###
+*.bak
+*.orig
+*.tmp
+
 ### Local AI tool config (keep local, not in repo) ###
 # .claude/ 是 Claude Code 的本地会话/配置目录，不进版本库；
 # 但 CLAUDE.md 已从排除清单里移出 —— CodeCraft 支持把它作为「项目说明书」读取

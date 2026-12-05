@@ -12,6 +12,12 @@ public class P2pKnownPeer {
     private String remark;
     private String address;
     private String certFingerprint;
+    /** 对端公钥（Base64 X.509）——已授权设备的身份校验凭据；未授权时为 null */
+    private String publicKey;
+    /** 是否已由本机用户手动确认信任（1=信任，0=未信任） */
+    private int trusted;
+    /** 授权能力范围（逗号分隔：chat,file,agent）；默认全开 */
+    private String permissions;
     private LocalDateTime firstConnectedAt;
     private LocalDateTime lastConnectedAt;
     private int connectCount;
@@ -28,6 +34,12 @@ public class P2pKnownPeer {
     public void setAddress(String address) { this.address = address; }
     public String getCertFingerprint() { return certFingerprint; }
     public void setCertFingerprint(String certFingerprint) { this.certFingerprint = certFingerprint; }
+    public String getPublicKey() { return publicKey; }
+    public void setPublicKey(String publicKey) { this.publicKey = publicKey; }
+    public int getTrusted() { return trusted; }
+    public void setTrusted(int trusted) { this.trusted = trusted; }
+    public String getPermissions() { return permissions; }
+    public void setPermissions(String permissions) { this.permissions = permissions; }
     public LocalDateTime getFirstConnectedAt() { return firstConnectedAt; }
     public void setFirstConnectedAt(LocalDateTime firstConnectedAt) { this.firstConnectedAt = firstConnectedAt; }
     public LocalDateTime getLastConnectedAt() { return lastConnectedAt; }

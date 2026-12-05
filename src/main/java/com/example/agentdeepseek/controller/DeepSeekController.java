@@ -186,6 +186,44 @@ public class DeepSeekController {
         result.put("compacting", status.compacting());
         result.put("elapsedSec", status.elapsedSeconds());
         result.put("phase", status.phase() != null ? status.phase() : "");
+        // 批次进度（2026-12-05）：用户能把「在动」与「卡死」区分开；0 表示无批次信息
+        result.put("batch", status.batch());
+        result.put("totalBatches", status.totalBatches());
+        return result;
+    }
+
+    /**
+     * 查询压缩详情（聊天页「上下文」面板）。
+     *
+     * <p>返回阈值配置、窗口上限、运行状态与失败/熔断状态 —— 前端据此展示
+     * 「到达上限的百分比」「距自动压缩还差多少」「自动压缩为什么失败」。</p>
+     *
+     * @param conversationId 会话 ID
+     * @param providerCode   Provider 编码（决定窗口上限，可选）
+     */
+    @Operation(summary = "查询压缩详情", description = "返回阈值配置、窗口上限、熔断与最近失败原因，用于聊天页上下文面板")
+    @GetMapping("/compaction/detail")
+    public CompactionService.CompactionDetail getCompactionDetail(
+            @RequestParam Long conversationId,
+            @RequestParam(required = false) String providerCode) {
+        return compactionService.getDetail(conversationId, providerCode);
+    }
+
+    /**
+     * 手动触发一次压缩（用户点「立即整理上下文」）。
+     *
+     * <p>忽略阈值与冷却、清除失败熔断；压缩在后台线程执行，接口立即返回，
+     * 前端轮询 {@code /compaction/status} 或 {@code /compaction/detail} 获取进度。</p>
+     */
+    @Operation(summary = "手动触发压缩", description = "忽略阈值与冷却立即压一次；后台执行，前端轮询状态获取进度")
+    @PostMapping("/compaction/compact")
+    public Map<String, Object> triggerCompaction(
+            @RequestParam Long conversationId,
+            @RequestParam(required = false) String providerCode) {
+        boolean accepted = compactionService.compactNow(conversationId, providerCode);
+        Map<String, Object> result = new HashMap<>();
+        result.put("accepted", accepted);
+        result.put("message", accepted ? "已开始整理上下文" : "压缩未启用或该会话已有压缩任务在进行中");
         return result;
     }
 

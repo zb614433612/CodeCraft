@@ -21,4 +21,14 @@ public class DeleteFileConfig {
 
     /** 目录删除前警告阈值，超过此文件数会要求用户二次确认 */
     private int deleteWarningThreshold = 50;
+
+    /**
+     * 项目外删除是否移入系统回收站。
+     *
+     * <p>true（默认）= 允许删除项目外文件/目录，但强制走系统回收站（可恢复）；
+     * false = 项目外删除一律拒绝（应急收紧开关，不改代码即可关闭跨目录删除能力）。</p>
+     *
+     * <p>项目内删除不受本开关影响（按既有规则直接删除，单文件有代码快照兜底）。</p>
+     */
+    private boolean useTrash = true;
 }

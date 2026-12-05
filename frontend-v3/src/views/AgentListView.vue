@@ -63,8 +63,8 @@
           :key="agent.id"
           :agent="agent"
           @edit="openEdit"
-          @set-default="$emit('set-default', $event)"
-          @delete="$emit('delete', $event.id)"
+          @set-default="setDefault"
+          @delete="(agent) => remove(agent.id)"
           @select="$emit('select', $event)"
         />
 
@@ -105,7 +105,7 @@
     :providers="providers"
     :models="models"
     :tool-groups="toolGroups"
-    @save="$emit('save', { ...$event, id: editingAgent?.id })"
+    @save="save({ ...$event, id: editingAgent?.id })"
   />
 </template>
 
@@ -114,38 +114,40 @@ import { computed, ref, onMounted } from 'vue'
 import AgentCard, { type AgentItem } from '../components/AgentCard.vue'
 import AgentEditDrawer, { type AgentProviderOption } from '../components/AgentEditDrawer.vue'
 import type { ToolGroup } from '../utils/tool-catalog'
+/* 2026-12-05 容器化：列表/Provider 来自跨页单例，本页操作下沉 useAgentsPage */
+import { useAgentList } from '../composables/useAgentList'
+import { useProviderList } from '../composables/useProviderList'
+import { useAgentsPage } from '../composables/useAgentsPage'
 
 const props = withDefaults(
   defineProps<{
-    agents?: AgentItem[]
-    /** Provider 选项（来自 `GET /api/llm-providers`），用于模型下拉联动 */
-    providers?: AgentProviderOption[]
     /** 兜底模型（Provider 未返回任何模型时使用） */
     models?: string[]
-    /** 工具分组（来自 `GET /api/tools/registry`；为空时抽屉内回退内置快照） */
+    /** 工具分组（来自工具注册表；为空时抽屉内回退内置快照） */
     toolGroups?: ToolGroup[]
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
+    /** 按需加载工具注册表（全局状态由 App.vue 持有，页面只负责触发） */
+    loadToolGroups?: () => void
   }>(),
   {
-    agents: () => [],
-    providers: () => [],
     models: () => ['deepseek-v4-pro', 'deepseek-v4-flash', 'gpt-5', 'claude-sonnet-4'],
-    toolGroups: () => []
+    toolGroups: () => [],
+    loadToolGroups: undefined
   }
 )
 
-defineEmits<{
-  (e: 'create'): void
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'delete', id: number | string): void
-  /** 卡片「更多」菜单 → 设为默认（PUT /agent-configs/{id}/default） */
-  (e: 'set-default', agent: AgentItem): void
+const emit = defineEmits<{
+  /** 点击卡片 → 切到该 Agent 的会话（应用级导航，由 App.vue 处理） */
   (e: 'select', id: number | string): void
 }>()
+
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  Agent 列表来自 useAgentList 单例（聊天页 / 定时任务页 / 技能页共享）；
+  Provider 选项来自 useProviderList 单例；保存/删除/设为默认由 useAgentsPage 自持。
+*/
+const { agentList: agents, load: loadAgents } = useAgentList()
+const { agentProviderOptions: providers } = useProviderList()
+const { save, remove, setDefault } = useAgentsPage()
 
 /* ---------------- 筛选 ---------------- */
 type FilterValue = 'all' | 'builtin' | 'custom'
@@ -158,11 +160,11 @@ const filterOptions: Array<{ label: string; value: FilterValue }> = [
   { label: '自定义', value: 'custom' }
 ]
 
-const builtinCount = computed(() => props.agents.filter(a => a.isBuiltin).length)
+const builtinCount = computed(() => agents.value.filter(a => a.isBuiltin).length)
 
 const filteredAgents = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.agents.filter(a => {
+  return agents.value.filter(a => {
     if (filter.value === 'builtin' && !a.isBuiltin) return false
     if (filter.value === 'custom' && a.isBuiltin) return false
     if (!kw) return true
@@ -188,8 +190,11 @@ function openEdit(agent: AgentItem) {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载：Agent 列表走单例，工具注册表按需请父级补一次。
  */
-onMounted(() => props.load?.())
+onMounted(() => {
+  props.loadToolGroups?.()
+  void loadAgents()
+})
 </script>

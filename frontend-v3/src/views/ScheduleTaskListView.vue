@@ -90,9 +90,9 @@
           :task="withAgentName(task)"
           :run-busy="Number(task.id) === runBusyId"
           @edit="openEdit"
-          @delete="onDelete"
-          @toggle-status="(enabled) => $emit('toggle-status', { task, enabled })"
-          @run="$emit('run', $event)"
+          @delete="(task) => remove(task.id)"
+          @toggle-status="(enabled) => toggleStatus({ task, enabled })"
+          @run="run"
           @view-conversation="$emit('view-conversation', $event)"
         />
       </div>
@@ -120,7 +120,7 @@
       v-model:open="drawerOpen"
       :task="editingTask"
       :agents="agents"
-      @save="$emit('save', { ...$event, id: editingTask?.id })"
+      @save="save({ ...$event, id: editingTask?.id })"
     />
   </div>
 </template>
@@ -129,50 +129,45 @@
 import { computed, ref, onMounted } from 'vue'
 import ScheduleTaskRow, { type ScheduleTaskItem } from '../components/ScheduleTaskRow.vue'
 import ScheduleTaskEditDrawer from '../components/ScheduleTaskEditDrawer.vue'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable，App.vue 不再接线 */
+import { useSchedulePage } from '../composables/useSchedulePage'
 
 type FilterValue = 'all' | 'enabled' | 'disabled'
 
 const props = withDefaults(
   defineProps<{
-    tasks?: Array<ScheduleTaskItem & { enabled?: 0 | 1 }>
-    /** Agent 列表：用于补全 agentName 与下拉筛选 */
+    /** Agent 列表：用于下拉筛选与 agentName 补全（来自 App.vue 的全局 Agent 列表，只读） */
     agents?: Array<{ id: number; name: string }>
-    /** 首次加载中（GET /schedule-task/list） */
-    loading?: boolean
-    /** 接口失败原因（非空时展示提示条） */
-    error?: string
-    /** 正在「立即执行」的任务 id（0 表示空闲）：用于对应行的按钮 loading 态 */
-    runBusyId?: number
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
+    /** 按需加载 Agent 列表（全局状态由 App.vue 持有，页面只负责触发） */
+    loadAgents?: () => void
   }>(),
   {
-    tasks: () => [],
     agents: () => [],
-    loading: false,
-    error: '',
-    runBusyId: 0
+    loadAgents: undefined
   }
 )
 
 const emit = defineEmits<{
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'delete', id: number | string): void
-  (e: 'run', task: ScheduleTaskItem): void
-  (e: 'toggle-status', payload: { task: ScheduleTaskItem; enabled: boolean }): void
+  /** 跳到该任务最近一次执行产生的会话（应用级导航，由 App.vue 处理） */
   (e: 'view-conversation', task: ScheduleTaskItem): void
 }>()
 
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  页面自己持有定时任务的 data / load / 增删改启停，App.vue 不再写 data 与事件接线。
+  view-conversation 仍 emit 给 App.vue —— 它要切全局会话，不属于页面内部状态。
+*/
+const { tasks, loading, error, runBusyId, load, save, remove, toggleStatus, run } = useSchedulePage({
+  agents: () => props.agents
+})
+
 /* ---------------- 统计 ---------------- */
-const enabledCount = computed(() => props.tasks.filter(t => t.status === 'ENABLED').length)
+const enabledCount = computed(() => tasks.value.filter(t => t.status === 'ENABLED').length)
 
 /** 今日已执行：按 lastExecuteTime 落在今天统计（与旧版口径一致） */
 const todayExecutedCount = computed(() => {
   const today = new Date().toDateString()
-  return props.tasks.filter(t => {
+  return tasks.value.filter(t => {
     if (!t.lastExecuteTime) return false
     const d = new Date(t.lastExecuteTime.replace(/-/g, '/'))
     return !Number.isNaN(d.getTime()) && d.toDateString() === today
@@ -192,7 +187,7 @@ const filterOptions: Array<{ label: string; value: FilterValue }> = [
 
 const filteredTasks = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.tasks.filter(t => {
+  return tasks.value.filter(t => {
     if (filter.value === 'enabled' && t.status !== 'ENABLED') return false
     if (filter.value === 'disabled' && t.status === 'ENABLED') return false
 
@@ -210,11 +205,6 @@ function withAgentName(task: ScheduleTaskItem): ScheduleTaskItem {
   return agent ? { ...task, agentName: agent.name } : task
 }
 
-/** 行内删除：只上报 id，确认框与接口调用由父组件负责 */
-function onDelete(task: ScheduleTaskItem) {
-  emit('delete', task.id)
-}
-
 /* ---------------- 抽屉 ---------------- */
 const drawerOpen = ref(false)
 const editingTask = ref<(ScheduleTaskItem & { enabled?: 0 | 1 }) | null>(null)
@@ -230,8 +220,12 @@ function openEdit(task: ScheduleTaskItem) {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载：onMounted 直接调内部 load；
+ * Agent 列表是全局状态，按需请父级补一次（行内 agentName 与筛选依赖它）。
  */
-onMounted(() => props.load?.())
+onMounted(() => {
+  props.loadAgents?.()
+  void load()
+})
 </script>

@@ -258,9 +258,16 @@
         :attachments="attachments"
         :rows="3"
         :context-mode="conversation.contextMode"
-        :compaction-running="compaction?.running ?? false"
+        :context-tokens-raw="conversation.contextTokensRaw"
+        :context-detail="contextDetail"
+        :context-detail-loading="contextDetailLoading"
+        :compaction-running="compactionRunning"
         :compaction-elapsed="compaction?.elapsedSec ?? 0"
+        :compaction-batch="compaction?.batch ?? 0"
+        :compaction-total="compaction?.totalBatches ?? 0"
         placeholder="例如：帮我梳理这个项目的登录链路，并指出风险点"
+        @open-context-panel="loadContextDetail"
+        @compact-now="onCompactNow"
         @send="onSend"
         @attach="$emit('attach')"
         @attach-history="$emit('attach-history')"
@@ -362,6 +369,32 @@
             @rollback="$emit('rollback', $event)"
             @expand="onMessageExpand"
           />
+
+          <!--
+            任务中断的提示条（2026-12-05 修 D2）。
+            --------------------------------------------------------------
+            以前 LLM 调用失败时，错误只通过 toast 提示（几秒后消失），
+            聊天区里只留下一个空白气気，用户回看时完全不知道发生了什么。
+            这里把原因落成消息流末尾的常驻提示条：只要不清空就一直在，
+            刷新后也能从 agent_task.error_message 恢复。
+
+            措辞与配色刻意避开「告警」语气：绝大多数失败是 Key / 余额 / 网络
+            这类用户自己能解决的情况，用大红警示卡会让人以为软件出了故障。
+          -->
+          <div v-if="errorMessage" class="cc-error-bar" role="status">
+            <svg class="cc-i cc-i--sm cc-error-bar__icon"><use href="#i-alert" /></svg>
+            <div class="cc-error-bar__body">
+              <div class="cc-error-bar__title">暂时无法生成回复</div>
+              <div class="cc-error-bar__text">{{ errorMessage }}</div>
+            </div>
+            <button
+              class="cc-icon-btn cc-icon-btn--sm"
+              title="关闭这条提示"
+              @click="$emit('dismiss-error')"
+            >
+              <svg class="cc-i cc-i--sm" style="transform: rotate(45deg)"><use href="#i-plus" /></svg>
+            </button>
+          </div>
 
           <!--
             任务清单不再内联在消息流末尾：
@@ -656,14 +689,21 @@
       :model="conversation.model"
       :attachments="attachments"
       :running="isStreaming"
-      :compaction-running="compaction?.running ?? false"
+      :compaction-running="compactionRunning"
       :compaction-elapsed="compaction?.elapsedSec ?? 0"
+      :compaction-batch="compaction?.batch ?? 0"
+      :compaction-total="compaction?.totalBatches ?? 0"
       :context-tokens="conversation.stats?.contextTokens"
+      :context-tokens-raw="conversation.contextTokensRaw"
+      :context-detail="contextDetail"
+      :context-detail-loading="contextDetailLoading"
       :context-mode="conversation.contextMode"
       :balance="conversation.balance"
       :usage="conversation.usage"
       :optimizing="optimizingPrompt"
       :undo-available="optimizeUndoAvailable"
+      @open-context-panel="loadContextDetail"
+      @compact-now="onCompactNow"
       @send="onSend"
       @stop="$emit('stop')"
       @attach="$emit('attach')"
@@ -797,6 +837,9 @@ import { readProjectFile, getProjectFileBlobUrl } from '../api/project'
 import { describeMissingFile, resolveFileTarget, type ResolvedFileTarget } from '../utils/file-path'
 /* AI 浏览器标签：状态来自 /api/browser/sessions（后端实时问 Electron bridge） */
 import type { BrowserTab } from '../api/browser'
+/* 上下文用量面板：压缩详情（阈值 / 窗口上限 / 熔断与失败原因）+ 手动触发压缩 */
+import { getCompactionDetail, triggerCompaction } from '../api/chat'
+import type { CompactionDetail } from '../api/chat'
 
 export interface ConversationDetail {
   id: string
@@ -805,6 +848,10 @@ export interface ConversationDetail {
   executionMode?: string
   /** 上下文模式：full / compact（输入区底部据此显示「⚡ 精简」徽章） */
   contextMode?: string
+  /** 当前 Provider 编码（压缩详情按它解析窗口上限，决定百分比是否准确） */
+  providerCode?: string
+  /** 当前上下文 token 数值（面板算百分比用；stats.contextTokens 是格式化后的字符串） */
+  contextTokensRaw?: number
   balance?: string
   /**
    * 整个会话的真实用量（后端 llm_token_usage 汇总，含全部历史轮次与工具循环）。
@@ -845,6 +892,14 @@ const props = withDefaults(
     conversation: ConversationDetail
     messages?: ChatMessageModel[]
     tasks?: TaskItem[]
+    /**
+     * 任务中断的错误文案（2026-12-05 修 D2）。
+     *
+     * <p>由 App.vue 的 chatError 传入：SSE 的 task_error 事件或发送失败都会写进来，
+     * 本页在消息流末尾渲染成持久错误卡（而不是只弹一个几秒就消失的 toast）。
+     * 为空时不占位。发新消息或点关闭时由父级清空。</p>
+     */
+    errorMessage?: string
     approval?: ApprovalPayload | null
     attachments?: Attachment[]
     /** 是否生成中（由 SSE 状态决定） */
@@ -855,7 +910,7 @@ const props = withDefaults(
      * <p>running 时输入区展示「正在整理历史上下文…」状态条并锁定发送；
      * elapsedSec 由后端/轮询给出，前端只展示最新值，不做累加。</p>
      */
-    compaction?: { running: boolean; elapsedSec: number; phase?: string; message?: string }
+    compaction?: { running: boolean; elapsedSec: number; phase?: string; message?: string; batch?: number; totalBatches?: number }
     /** 当前 Agent 工作目录（解析消息里的相对路径用） */
     projectRoot?: string
     /**
@@ -1016,6 +1071,8 @@ const emit = defineEmits<{
   (e: 'load-more'): void
   /** 聊天记录加载失败后点「重试」：由父级重新拉当前会话 */
   (e: 'reload'): void
+  /** 关闭消息流末尾的「任务执行中断」错误卡（父级清空 chatError） */
+  (e: 'dismiss-error'): void
   /** 点击概览条的「N 个文件改动」或状态栏的「改动」：打开改动/回滚面板 */
   (e: 'open-changes'): void
   /** 生成过程中补充需求：注入正在执行的 ToolLoop 下一轮迭代 */
@@ -1038,6 +1095,8 @@ const emit = defineEmits<{
   (e: 'browser-close', tabId: string): void
   /** AI 浏览器：手动刷新标签状态 */
   (e: 'browser-refresh'): void
+  /** 手动压缩结束：请父级刷新「上下文 xx」数字（后端已重算，前端本地值可能过期） */
+  (e: 'context-refresh'): void
 }>()
 
 /** 点任务浮层里的其他会话：先收起浮层，再交给父级切会话 */
@@ -1131,6 +1190,108 @@ watch(
 )
 const streamRef = ref<HTMLElement | null>(null)
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
+
+/* ============================ 上下文用量面板（压缩详情） ============================ */
+
+const contextDetail = ref<CompactionDetail | null>(null)
+const contextDetailLoading = ref(false)
+/** 手动压缩进行中：本地先锁住输入，避免用户在压缩中途发新请求 */
+const manualCompacting = ref(false)
+let contextDetailTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 压缩中 = 父级轮询到的自动压缩 || 手动触发中 || 详情里读到仍在压 */
+const compactionRunning = computed(
+  () => (props.compaction?.running ?? false) || manualCompacting.value || (contextDetail.value?.compacting ?? false)
+)
+
+function stopContextDetailPoll() {
+  if (contextDetailTimer !== undefined) {
+    clearTimeout(contextDetailTimer)
+    contextDetailTimer = undefined
+  }
+}
+
+/** 拉一次压缩详情（切会话 / 打开面板 / 压缩结束 / 手动触发后） */
+async function loadContextDetail() {
+  const convId = Number(props.conversation.id)
+  if (!Number.isFinite(convId) || convId <= 0) return
+  contextDetailLoading.value = true
+  try {
+    contextDetail.value = await getCompactionDetail(convId, props.conversation.providerCode)
+  } catch (e) {
+    // 静默失败：面板显示「暂无详情」，不影响聊天
+    console.warn('读取压缩详情失败:', e)
+  } finally {
+    contextDetailLoading.value = false
+  }
+}
+
+/** 面板里的「立即整理上下文」：提交后台压缩，然后轮询到结束 */
+async function onCompactNow() {
+  const convId = Number(props.conversation.id)
+  if (!Number.isFinite(convId) || convId <= 0) return
+  manualCompacting.value = true
+  try {
+    await triggerCompaction(convId, props.conversation.providerCode)
+    await loadContextDetail()
+    pollContextDetail(convId)
+  } catch (e) {
+    console.warn('触发压缩失败:', e)
+    manualCompacting.value = false
+  }
+}
+
+/** 手动压缩后轮询详情，直到 compacting=false（上限 5 分钟，防永久轮询） */
+function pollContextDetail(convId: number) {
+  stopContextDetailPoll()
+  const startedAt = Date.now()
+  const tick = async () => {
+    if (Number(props.conversation.id) !== convId) {
+      manualCompacting.value = false
+      return
+    }
+    try {
+      const detail = await getCompactionDetail(convId, props.conversation.providerCode)
+      contextDetail.value = detail
+      if (!detail.compacting) {
+        manualCompacting.value = false
+        // 压缩可能刚改了上下文大小：请父级重拉真实 token 数，否则底部数字要等下次请求才更新
+        emit('context-refresh')
+        return
+      }
+    } catch {
+      // 单次失败不终止轮询：压缩可能仍在后台运行
+    }
+    if (Date.now() - startedAt > 5 * 60 * 1000) {
+      manualCompacting.value = false
+      return
+    }
+    contextDetailTimer = setTimeout(() => void tick(), 2000)
+  }
+  contextDetailTimer = setTimeout(() => void tick(), 1200)
+}
+
+/* 切会话：清掉上一个会话的详情，拉新的（失败也静默） */
+watch(
+  () => props.conversation.id,
+  () => {
+    stopContextDetailPoll()
+    manualCompacting.value = false
+    contextDetail.value = null
+    void loadContextDetail()
+  },
+  { immediate: true }
+)
+
+/* 自动压缩结束（running true→false）：刷新详情，把失败原因/熔断状态及时反映到「上下文」颜色上 */
+watch(
+  () => props.compaction?.running,
+  (running, prev) => {
+    if (prev && !running) void loadContextDetail()
+  }
+)
+
+onBeforeUnmount(stopContextDetailPoll)
 
 /** 头部工具组（文件 / Git / 终端） */
 const tools = [

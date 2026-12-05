@@ -16,6 +16,16 @@ public class ToolTest {
     static int passed = 0;
     static int failed = 0;
 
+    /**
+     * T2.1 实际分配到的服务 ID。
+     *
+     * <p>不能写死 1：exec 走后台化后也会占用服务序号（服务 ID 是全局自增的），
+     * 一旦前面的 exec 成功执行并后台化，start 拿到的就不是 #1。
+     * 2026-12-05 修（P1-13）：此前 T3.2/T3.3/T3.5 写死 #1，在 T1.* 真正执行成功后会读到错的服
+     * （可能是某个 exec 的临时输出）。</p>
+     */
+    static int startedServiceId = 1;
+
     public static void main(String[] args) throws Exception {
         System.out.println("═══════════════════════════════════════════");
         System.out.println("  zb-agent 工具集成测试");
@@ -77,6 +87,8 @@ public class ToolTest {
             assertContains(result, "后台服务已启动", "应显示启动成功");
             assertContains(result, "服务 ID：", "应显示服务ID");
             assertContains(result, "8899", "应检测到端口 8899");
+            // 解析真实服务 ID，供 T3.2/T3.3/T3.5 使用（服务序号是全局自增的，不能写死 1）
+            startedServiceId = parseServiceId(result);
         });
 
         test("T2.2 command start: 缺少 command 参数", () -> {
@@ -100,19 +112,19 @@ public class ToolTest {
             try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
             ObjectNode params = mapper.createObjectNode();
             params.put("action", "logs");
-            params.put("service_id", 1);
+            params.put("service_id", startedServiceId);
             String result = command.execute(params);
-            assertContains(result, "服务 #1 输出", "应显示服务 #1 的输出");
+            assertContains(result, "服务 #" + startedServiceId + " 输出", "应显示服务 #" + startedServiceId + " 的输出");
             assertContains(result, "ServerStartTest", "输出应包含服务启动文本");
         });
 
         test("T3.3 command logs: 带 tail 参数", () -> {
             ObjectNode params = mapper.createObjectNode();
             params.put("action", "logs");
-            params.put("service_id", 1);
+            params.put("service_id", startedServiceId);
             params.put("tail", 5);
             String result = command.execute(params);
-            assertContains(result, "服务 #1 输出", "应显示服务 #1 的输出");
+            assertContains(result, "服务 #" + startedServiceId + " 输出", "应显示服务 #" + startedServiceId + " 的输出");
         });
 
         test("T3.4 command logs: 缺少 service_id", () -> {
@@ -126,7 +138,7 @@ public class ToolTest {
         test("T3.5 command stop: 停止服务", () -> {
             ObjectNode params = mapper.createObjectNode();
             params.put("action", "stop");
-            params.put("service_id", 1);
+            params.put("service_id", startedServiceId);
             params.put("force", true);
             String result = command.execute(params);
             assertContains(result, "已停止", "应显示已停止");
@@ -192,6 +204,14 @@ public class ToolTest {
             System.out.println("💥 异常: " + e.getClass().getSimpleName() + " - " + e.getMessage());
             e.printStackTrace();
         }
+    }
+
+    /** 从 start 的输出里解析真实服务 ID（格式："服务 ID：4"） */
+    static int parseServiceId(String result) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("服务 ID：(\\d+)")
+                .matcher(result == null ? "" : result);
+        return m.find() ? Integer.parseInt(m.group(1)) : 1;
     }
 
     static void assertContains(String result, String expected, String msg) {

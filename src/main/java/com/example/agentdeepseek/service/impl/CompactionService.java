@@ -15,7 +15,10 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -24,6 +27,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -208,6 +213,9 @@ public class CompactionService {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final LLMClientManager llmClientManager;
 
+    /** 显式事务模板：只用于「新摘要插入 + 旧记录废弃」两步的原子落库 */
+    private final TransactionTemplate transactionTemplate;
+
     /** 预压缩执行器（多线程，支持并发压缩不同会话） */
     private final ExecutorService precompressExecutor = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "compaction-precompress-");
@@ -230,15 +238,69 @@ public class CompactionService {
     /** 会话 → 熔断截止时间戳（毫秒）；存在且未过期表示「压缩暂停」 */
     private final Map<Long, Long> failureCircuitUntil = new ConcurrentHashMap<>();
 
+    /** 会话 → 最近一次压缩失败时间戳（毫秒），供前端「上下文」面板展示 */
+    private final Map<Long, Long> lastFailureAt = new ConcurrentHashMap<>();
+
+    /** 会话 → 最近一次压缩失败原因（一句话），供前端「上下文」面板展示 */
+    private final Map<Long, String> lastFailureReason = new ConcurrentHashMap<>();
+
+    /**
+     * 会话 → 未完成的压缩进度（内存缓存，<b>不落库</b>）。
+     *
+     * <p><b>为什么需要（2026-12-05）</b>：压缩是「全部批次成功才落库」，原先任一批失败
+     * 就整体放弃，下次从第 1 批重做 —— 10 批里第 9 批失败，前 8 批的模型调用全部作废，
+     * 这才是「压缩时长失控」的真正来源。现在每完成一批就把进度存在内存，
+     * 下次触发时从断点继续，已完成的批次不再重做。</p>
+     *
+     * <p><b>为什么只在内存</b>：数据库必须保持「全成功才写」，否则半成品摘要会污染上下文前缀。
+     * 进程重启后进度自然丢失，行为与改动前一致（从头来）。</p>
+     */
+    private final Map<Long, CompactionProgress> pendingProgress = new ConcurrentHashMap<>();
+
+    /** 断点续压进度的有效期：超过即丢弃（宁可重做，也不能把过期摘要续到新历史里） */
+    private static final long PROGRESS_TTL_MILLIS = 30 * 60 * 1000L;
+
+    /** 会话 → 当前批次 [已处理批次, 总批次]，供「第 i/N 批」展示（均在内存） */
+    private final Map<Long, int[]> compactingBatch = new ConcurrentHashMap<>();
+
+    /**
+     * 单次压缩的中间进度（全部在内存）。
+     *
+     * <p>字段含义：起始水位线与起始旧摘要用于<b>校验进度是否仍属于同一轮压缩</b>
+     * （水位线/摘要被别的压缩改过就丢弃，避免把过期摘要续到新历史里）；
+     * rollingSummary 与 newWatermark 是续跑时真正要恢复的现场。</p>
+     */
+    private static final class CompactionProgress {
+        final long startWatermark;
+        final String originalPrevSummary;
+        /** 已完成批数（续跑起点） */
+        int completedBatches;
+        /** 总批数（展示用；续跑时因新增消息可能变大） */
+        int totalBatches;
+        /** 当前累进摘要（续跑时从这里恢复） */
+        String rollingSummary;
+        /** 已压到哪条消息（续跑时从这里继续取剩余区间） */
+        long newWatermark;
+        long updatedAt;
+
+        CompactionProgress(long startWatermark, String originalPrevSummary) {
+            this.startWatermark = startWatermark;
+            this.originalPrevSummary = originalPrevSummary;
+            this.updatedAt = System.currentTimeMillis();
+        }
+    }
+
     @Autowired
     public CompactionService(DeepSeekConfig deepSeekConfig,
                              CompactionMapper compactionMapper,
                              ConversationMessageMapper conversationMessageMapper,
-                             LLMClientManager llmClientManager) {
+                             LLMClientManager llmClientManager,
+                             PlatformTransactionManager transactionManager) {
         this.deepSeekConfig = deepSeekConfig;
         this.compactionMapper = compactionMapper;
         this.conversationMessageMapper = conversationMessageMapper;
         this.llmClientManager = llmClientManager;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -757,7 +819,7 @@ public class CompactionService {
             String merged = mergeOversizedSummary(prevSummary, providerCode);
             if (merged == null || merged.isBlank()) {
                 log.warn("旧摘要归并失败，本次放弃（数据库零变更）：conversationId={}", conversationId);
-                recordCompactionFailure(conversationId);
+                recordCompactionFailure(conversationId, "旧摘要归并失败（模型超时或返回空）");
                 return null;
             }
             log.info("旧摘要归并完成：{} 字符 → {} 字符, conversationId={}",
@@ -828,23 +890,66 @@ public class CompactionService {
         }
 
         // 5. 分批（单批有字符上限，保证单次 LLM 请求不会超时）
-        List<List<ConversationMessage>> batches = splitBatches(pending, cfg.getBatchSize());
+        //
+        //    断点续跑（2026-12-05）：若上一次压缩中途失败，已完成的批次不重做 ——
+        //    从「已压到的消息」之后继续取剩余区间，rolling 摘要从进度里恢复。
+        //    校验不通过（水位线/旧摘要被改过、进度超时）则丢弃进度，按新压缩从头来。
+        CompactionProgress progress = loadValidProgress(conversationId, watermark, prevSummary);
+        String rolling;
+        long newWatermark;
+        int completedBefore;
+        List<List<ConversationMessage>> batches;
+        if (progress != null && progress.newWatermark > watermark) {
+            rolling = progress.rollingSummary;
+            newWatermark = progress.newWatermark;
+            completedBefore = progress.completedBatches;
+            List<ConversationMessage> remaining = new ArrayList<>();
+            for (ConversationMessage m : conversationMessageMapper.selectRange(
+                    conversationId, newWatermark + 1, boundaryExclusive)) {
+                if (m.getRole() != MessageRole.SYSTEM) {
+                    remaining.add(m);
+                }
+            }
+            batches = splitBatches(remaining, cfg.getBatchSize());
+            log.info("压缩断点续跑：上次已完成 {}/{} 批，剩余 {} 批（{} 条）, conversationId={}",
+                    progress.completedBatches, progress.totalBatches, batches.size(), remaining.size(), conversationId);
+        } else {
+            rolling = prevSummary;
+            newWatermark = watermark;
+            completedBefore = 0;
+            batches = splitBatches(pending, cfg.getBatchSize());
+            progress = new CompactionProgress(watermark, prevSummary);
+        }
+        int totalBatches = completedBefore + batches.size();
+        progress.totalBatches = totalBatches;
+        pendingProgress.put(conversationId, progress);
 
         // 6. 逐批累进生成摘要 —— 全部成功前不碰数据库
-        String rolling = prevSummary;
-        long newWatermark = watermark;
         for (int i = 0; i < batches.size(); i++) {
             List<ConversationMessage> batch = batches.get(i);
-            String next = summarizeOnce(rolling, batch, providerCode);
-            if (next == null || next.isBlank()) {
-                log.warn("压缩中止：第 {}/{} 批失败，本次整体放弃（数据库零变更，下次重试）, conversationId={}",
-                        i + 1, batches.size(), conversationId);
-                recordCompactionFailure(conversationId);
+            int batchNo = completedBefore + i + 1;
+            // 进度可观测：把「第 i/N 批」写进运行态，前端状态条/面板直接展示
+            updateCompactingBatch(conversationId, batchNo, totalBatches);
+            // 单批带重试 + 减半降级：模型抽风/超时不该让前面所有批次作废
+            SummarizeResult result = summarizeWithRetry(rolling, batch, providerCode, conversationId, 0);
+            if (!result.success()) {
+                String reason = result.failureReason() != null
+                        ? result.failureReason()
+                        : "第 " + batchNo + "/" + totalBatches + " 批摘要生成失败";
+                log.warn("压缩中止：第 {}/{} 批失败（{}），本次放弃（已完成 {} 批进度保留，下次续跑）, conversationId={}",
+                        batchNo, totalBatches, reason, progress.completedBatches, conversationId);
+                recordCompactionFailure(conversationId, reason);
                 return null;
             }
             // 每批产出都过一遍硬上限：避免中间过程就把摘要滚大（最终落库的必须是截断后的版本）
-            rolling = enforceSummaryLimit(next, conversationId);
+            rolling = enforceSummaryLimit(result.summary(), conversationId);
             newWatermark = batch.get(batch.size() - 1).getId();
+            // 记录进度：本次失败/进程重启以外的场景，下次续跑从这里继续
+            progress.completedBatches = batchNo;
+            progress.rollingSummary = rolling;
+            progress.newWatermark = newWatermark;
+            progress.updatedAt = System.currentTimeMillis();
+            pendingProgress.put(conversationId, progress);
         }
 
         // 7. 落库（一次性）
@@ -860,9 +965,10 @@ public class CompactionService {
 
         CompactionRecord record = new CompactionRecord(
                 conversationId, rolling, watermark, newWatermark, savings);
-        compactionMapper.insert(record);
-        compactionMapper.markSupersededExcept(conversationId, record.getId());
+        persistRecordAtomically(record);
         recordCompactionSuccess(conversationId);
+        // 压缩成功：断点进度使命完成（失败时保留，下次从这里续跑）
+        pendingProgress.remove(conversationId);
 
         log.info("压缩完成（写法B）：conversationId={}, 批数={}, 消息={} 条, 水位线 {} → {}, 摘要 {} 字符, 节省≈{} tokens",
                 conversationId, batches.size(), pending.size(), watermark, newWatermark, rolling.length(), savings);
@@ -886,11 +992,40 @@ public class CompactionService {
         String safeSummary = enforceSummaryLimit(mergedSummary, conversationId);
         CompactionRecord record = new CompactionRecord(
                 conversationId, safeSummary, watermark, watermark, 0);
-        compactionMapper.insert(record);
-        compactionMapper.markSupersededExcept(conversationId, record.getId());
+        persistRecordAtomically(record);
         recordCompactionSuccess(conversationId);
         log.info("旧摘要归并已落库（无可压历史，水位线保持 {}）：conversationId={}, 摘要 {} 字符",
                 watermark, conversationId, safeSummary.length());
+        return record;
+    }
+
+    /**
+     * 原子落库「新摘要插入 + 旧记录标记废弃」两步。
+     *
+     * <p><b>为什么必须在一个事务里</b>（2026-12-05 修复 P1-7）：两条 SQL 若只成功第一条，
+     * 库里会同时存在两条 {@code superseded=false} 的摘要；{@link #loadState} 会按创建时间
+     * 把它们拼起来，而写法 B 的新摘要本身已经包含旧摘要内容 → 同一段历史被注入两遍，
+     * 摘要体积双倍、下次压缩更容易被顶到阈值，形成「重复注入 + 持续膨胀」。
+     * 事务保证要么两步都生效、要么都不生效。</p>
+     *
+     * <p><b>为什么用 TransactionTemplate 而不是 @Transactional</b>：本方法由同类内部调用，
+     * Spring AOP 代理对自调用不生效，注解会静默失效（不报错但不开启事务）。
+     * 模板方式显式开启事务，行为可预期。</p>
+     *
+     * <p><b>事务边界必须只包这两条 SQL</b>：前面的分批 LLM 调用（单批 45 秒、可达多批）
+     * 绝不能在事务内，否则长事务会长时间占用数据库连接；本方法只接收已算好的摘要文本。</p>
+     *
+     * <p>回滚语义：默认遇到 RuntimeException 回滚，MyBatis 抛出的 DataAccessException
+     * 正是 RuntimeException，因此第二条 SQL 失败时第一条插入会一并撤销。</p>
+     *
+     * @param record 已填充好摘要/水位线/节省量但 id 为空的记录（insert 后回填 id）
+     * @return 同一记录（id 已由自增主键回填）
+     */
+    private CompactionRecord persistRecordAtomically(CompactionRecord record) {
+        transactionTemplate.executeWithoutResult(status -> {
+            compactionMapper.insert(record);
+            compactionMapper.markSupersededExcept(record.getConversationId(), record.getId());
+        });
         return record;
     }
 
@@ -909,12 +1044,13 @@ public class CompactionService {
         String rolling = null;
         for (int i = 0; i < chunks.size(); i++) {
             List<ConversationMessage> batch = List.of(virtualUserMessage(chunks.get(i)));
-            String next = summarizeOnce(rolling, batch, providerCode);
-            if (next == null || next.isBlank()) {
-                log.warn("旧摘要归并中止：第 {}/{} 批失败，本次整体放弃", i + 1, chunks.size());
+            SummarizeResult result = summarizeWithRetry(rolling, batch, providerCode, null, 0);
+            if (!result.success()) {
+                log.warn("旧摘要归并中止：第 {}/{} 批失败（{}），本次整体放弃",
+                        i + 1, chunks.size(), result.failureReason());
                 return null;
             }
-            rolling = next;
+            rolling = result.summary();
         }
         return rolling;
     }
@@ -985,8 +1121,21 @@ public class CompactionService {
         return m;
     }
 
-    /** 记录一次压缩失败；连续失败达到阈值后熔断一段时间，避免每次请求都白等 LLM 超时 */
+    /** 记录一次压缩失败（不带原因，兼容旧调用） */
     private void recordCompactionFailure(Long conversationId) {
+        recordCompactionFailure(conversationId, null);
+    }
+
+    /**
+     * 记录一次压缩失败；连续失败达到阈值后熔断一段时间，避免每次请求都白等 LLM 超时。
+     *
+     * @param reason 一句话失败原因（展示在前端「上下文」面板），null 表示不更新原因
+     */
+    private void recordCompactionFailure(Long conversationId, String reason) {
+        lastFailureAt.put(conversationId, System.currentTimeMillis());
+        if (reason != null && !reason.isBlank()) {
+            lastFailureReason.put(conversationId, reason);
+        }
         int failures = consecutiveFailures.merge(conversationId, 1, Integer::sum);
         if (failures >= MAX_CONSECUTIVE_FAILURES) {
             failureCircuitUntil.put(conversationId, System.currentTimeMillis() + FAILURE_CIRCUIT_MILLIS);
@@ -1000,6 +1149,8 @@ public class CompactionService {
     private void recordCompactionSuccess(Long conversationId) {
         consecutiveFailures.remove(conversationId);
         failureCircuitUntil.remove(conversationId);
+        lastFailureAt.remove(conversationId);
+        lastFailureReason.remove(conversationId);
     }
 
     /** 是否处于「压缩失败熔断期」 */
@@ -1024,9 +1175,10 @@ public class CompactionService {
      * @param elapsedSeconds 已耗时（秒）
      * @param phase          guard = 请求前守卫压缩；async = 请求后异步预压缩
      */
-    public record CompactionRuntimeStatus(boolean compacting, long elapsedSeconds, String phase) {
+    public record CompactionRuntimeStatus(boolean compacting, long elapsedSeconds, String phase,
+                                          int batch, int totalBatches) {
         public static CompactionRuntimeStatus idle() {
-            return new CompactionRuntimeStatus(false, 0, null);
+            return new CompactionRuntimeStatus(false, 0, null, 0, 0);
         }
     }
 
@@ -1053,7 +1205,117 @@ public class CompactionService {
         long elapsed = startedAt != null
                 ? Math.max(0, (System.currentTimeMillis() - startedAt) / 1000)
                 : 0;
-        return new CompactionRuntimeStatus(true, elapsed, compactingPhase.get(conversationId));
+        int[] batchInfo = compactingBatch.get(conversationId);
+        int batch = batchInfo != null ? batchInfo[0] : 0;
+        int totalBatches = batchInfo != null ? batchInfo[1] : 0;
+        return new CompactionRuntimeStatus(true, elapsed, compactingPhase.get(conversationId), batch, totalBatches);
+    }
+
+    /**
+     * 压缩详情快照（供聊天页「上下文」面板展示）。
+     *
+     * @param enabled             压缩开关是否开启
+     * @param maxTokens           当前 Provider 的上下文窗口上限
+     * @param compactThreshold    触发自动压缩的阈值比例（如 0.8）
+     * @param dropThreshold       危险阈值比例（超过后请求可能被模型拒绝）
+     * @param warningThreshold    告警阈值比例
+     * @param compacting          是否正在压缩
+     * @param phase               压缩阶段（guard / async / manual）
+     * @param elapsedSeconds      已耗时（秒）
+     * @param circuitOpen         是否处于失败熔断期
+     * @param circuitRemainingSeconds 熔断剩余秒数
+     * @param consecutiveFailures 当前连续失败次数（熔断时会清零，所以需同时看 circuitOpen）
+     * @param lastFailureAt       最近一次失败时间戳（毫秒）
+     * @param lastFailureReason   最近一次失败原因
+     */
+    public record CompactionDetail(
+            boolean enabled,
+            int maxTokens,
+            double compactThreshold,
+            double dropThreshold,
+            double warningThreshold,
+            boolean compacting,
+            String phase,
+            long elapsedSeconds,
+            int batch,
+            int totalBatches,
+            boolean circuitOpen,
+            long circuitRemainingSeconds,
+            int consecutiveFailures,
+            Long lastFailureAt,
+            String lastFailureReason) {
+    }
+
+    /**
+     * 查询压缩详情：阈值配置 + 运行状态 + 失败/熔断状态。
+     *
+     * <p>与 {@link #getRuntimeStatus} 的区别：那个只回答「是否在压」，
+     * 本方法给前端面板提供「还差多少触发压缩」「为什么压不动」。</p>
+     *
+     * @param conversationId 会话 ID
+     * @param providerCode   Provider 编码（决定窗口上限；null 走默认）
+     */
+    public CompactionDetail getDetail(Long conversationId, String providerCode) {
+        DeepSeekConfig.CompactionConfig cfg = deepSeekConfig.getCompaction();
+        int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
+        CompactionRuntimeStatus rt = getRuntimeStatus(conversationId);
+        boolean circuitOpen = conversationId != null && isCompactionCircuitOpen(conversationId);
+        long circuitRemaining = 0;
+        if (circuitOpen) {
+            Long until = failureCircuitUntil.get(conversationId);
+            if (until != null) {
+                circuitRemaining = Math.max(0, (until - System.currentTimeMillis()) / 1000);
+            }
+        }
+        int failures = conversationId != null
+                ? consecutiveFailures.getOrDefault(conversationId, 0) : 0;
+        return new CompactionDetail(
+                cfg.isEnabled(), maxTokens,
+                cfg.getCompactThreshold(), cfg.getDropThreshold(), cfg.getWarningThreshold(),
+                rt.compacting(), rt.phase() != null ? rt.phase() : "", rt.elapsedSeconds(),
+                rt.batch(), rt.totalBatches(),
+                circuitOpen, circuitRemaining, failures,
+                conversationId != null ? lastFailureAt.get(conversationId) : null,
+                conversationId != null ? lastFailureReason.get(conversationId) : null);
+    }
+
+    /**
+     * 手动触发一次压缩（用户点「立即整理上下文」）。
+     *
+     * <p><b>与自动压缩的区别</b>：忽略阈值与冷却，并清除失败熔断 —— 用户明确要求再试一次，
+     * 不该被「刚失败过 / 还没攒够新内容」挡住。压缩在后台线程执行，接口立即返回，
+     * 前端通过轮询 {@link #getRuntimeStatus} 或 {@link #getDetail} 感知进度。</p>
+     *
+     * @return true = 已提交；false = 压缩未启用 / 已在压缩中
+     */
+    public boolean compactNow(Long conversationId, String providerCode) {
+        DeepSeekConfig.CompactionConfig cfg = deepSeekConfig.getCompaction();
+        if (!cfg.isEnabled() || conversationId == null) {
+            return false;
+        }
+        if (!precompressingConversations.add(conversationId)) {
+            return false;
+        }
+        // 用户手动触发 = 明确的「再试一次」：清熔断与失败计数，否则真正的压缩会被跳过
+        failureCircuitUntil.remove(conversationId);
+        consecutiveFailures.remove(conversationId);
+        markCompacting(conversationId, "manual");
+        CompletableFuture.runAsync(() -> {
+            try {
+                CompactionRecord record = doCompact(conversationId, providerCode, true);
+                log.info("手动压缩结束：conversationId={}, {}", conversationId,
+                        record != null
+                                ? "成功，摘要 " + (record.getSummary() != null ? record.getSummary().length() : 0) + " 字符"
+                                : "跳过或失败（详见上方日志）");
+            } catch (Exception e) {
+                log.warn("手动压缩异常: conversationId={}, error={}", conversationId, e.getMessage());
+                recordCompactionFailure(conversationId, "手动压缩异常：" + e.getMessage());
+            } finally {
+                precompressingConversations.remove(conversationId);
+                clearCompacting(conversationId);
+            }
+        }, precompressExecutor);
+        return true;
     }
 
     /** 会话是否正在压缩（供请求入口做并发兜底校验） */
@@ -1071,6 +1333,67 @@ public class CompactionService {
     private void clearCompacting(Long conversationId) {
         compactingStartedAt.remove(conversationId);
         compactingPhase.remove(conversationId);
+        compactingBatch.remove(conversationId);
+    }
+
+    /**
+     * 更新「第 i/N 批」运行态（前端状态条 / 面板直接展示）。
+     *
+     * <p>为什么需要：压缩分批串行时，用户只能看到「已用 42 秒」——不知道还剩几批，
+     * 会把正常整理误判成卡死。带上批次号后至少能判断「在动」。</p>
+     */
+    private void updateCompactingBatch(Long conversationId, int batch, int total) {
+        if (conversationId == null || total <= 0) return;
+        compactingBatch.put(conversationId, new int[]{batch, total});
+    }
+
+    /**
+     * 定期清理过期的断点续跑进度（2026-12-05 补）。
+     *
+     * <p>过期判定原本只发生在「同一会话再次压缩」时（{@link #loadValidProgress}）。
+     * 若该会话从此不再压缩，进度对象会一直留在内存里（含累进摘要文本，KB 级），
+     * 长期运行下缓慢累积。这里按 TTL 主动清一次，与「读取时校验」互补。</p>
+     */
+    @Scheduled(fixedDelay = 10 * 60 * 1000L)
+    public void cleanupExpiredProgress() {
+        long now = System.currentTimeMillis();
+        int before = pendingProgress.size();
+        pendingProgress.entrySet().removeIf(e -> now - e.getValue().updatedAt > PROGRESS_TTL_MILLIS);
+        int removed = before - pendingProgress.size();
+        if (removed > 0) {
+            log.debug("[Compaction] 清理过期断点进度 {} 条，剩余 {}", removed, pendingProgress.size());
+        }
+    }
+
+    /**
+     * 读取可续跑的压缩进度。
+     *
+     * <p>有效期判定：起始水位线与旧摘要都没变（说明没有被别的压缩改写）、且未超过 30 分钟。
+     * 任何一项不满足就丢弃进度 —— 宁可重做，也不能把过期摘要续到新历史里。</p>
+     */
+    private CompactionProgress loadValidProgress(Long conversationId, long watermark, String prevSummary) {
+        CompactionProgress p = pendingProgress.get(conversationId);
+        if (p == null) return null;
+        if (!isProgressValid(p.startWatermark, p.originalPrevSummary, p.updatedAt,
+                watermark, prevSummary, System.currentTimeMillis())) {
+            pendingProgress.remove(conversationId);
+            return null;
+        }
+        return p;
+    }
+
+    /**
+     * 断点进度是否仍有效（纯逻辑，供自检覆盖）。
+     *
+     * <p>三条都满足才算有效：起始水位线一致（没被别的压缩改过）、起始旧摘要一致、
+     * 未超过 {@link #PROGRESS_TTL_MILLIS}。任何一条不满足都要丢弃进度重来 ——
+     * 把过期摘要续到新历史上，比「重做」危险得多。</p>
+     */
+    static boolean isProgressValid(long startWatermark, String originalPrevSummary, long updatedAt,
+                                   long currentWatermark, String currentPrevSummary, long now) {
+        if (startWatermark != currentWatermark) return false;
+        if (!java.util.Objects.equals(originalPrevSummary, currentPrevSummary)) return false;
+        return now - updatedAt <= PROGRESS_TTL_MILLIS;
     }
 
     /**
@@ -1114,22 +1437,84 @@ public class CompactionService {
     }
 
     /**
-     * 调用 LLM 生成一批的摘要（旧摘要 + 本批消息 → 新摘要，累进）。
+     * 单批摘要结果：成功带正文，失败带可读原因与是否可重试。
+     *
+     * <p>用结果对象代替「null = 失败」，是因为失败原因要写进前端「上下文」面板；
+     * 一律返回 null 只能看到「失败了」，用户不知道该重试还是该去充值。</p>
+     */
+    private record SummarizeResult(String summary, String failureReason, boolean retryable) {
+        static SummarizeResult ok(String summary) {
+            return new SummarizeResult(summary, null, false);
+        }
+
+        static SummarizeResult fail(String reason, boolean retryable) {
+            return new SummarizeResult(null, reason, retryable);
+        }
+
+        boolean success() {
+            return summary != null && !summary.isBlank();
+        }
+    }
+
+    /**
+     * 带重试与减半降级的单批摘要。
+     *
+     * <p><b>为什么重试（2026-12-05）</b>：压缩是「全成功才落库」，单批失败会让前面所有批次作废。
+     * 两类失败必须区分对待：</p>
+     * <ul>
+     *   <li>模型超时 / 网络抖动 / 返回空 —— 可恢复，同批重试一次（模型抽风很常见）；</li>
+     *   <li>认证失败 / 余额不足 —— 重试也没用，直接带明确原因失败。</li>
+     * </ul>
+     *
+     * <p>同批重试仍失败且批可拆时，把批均分成两半各自累进调用：单次 prefill 减半，
+     * 慢 Provider 上成功率显著更高。代价是「分批边界变化 → 摘要文字可能与一次成功略有差异」，
+     * 产品上以「压得成」为优先（压缩成功是会话可用的生死线）。</p>
+     *
+     * @param depth 拆批深度（0 = 原始批，最多再拆 2 层，防止无限递归）
+     */
+    private SummarizeResult summarizeWithRetry(String prevSummary, List<ConversationMessage> batch,
+                                               String providerCode, Long conversationId, int depth) {
+        SummarizeResult first = summarizeOnceResult(prevSummary, batch, providerCode);
+        if (first.success()) return first;
+        if (!first.retryable()) return first;
+
+        // 同一批重试一次：模型抽风（返回空/瞬时超时）成本最低的恢复手段
+        SummarizeResult retried = summarizeOnceResult(prevSummary, batch, providerCode);
+        if (retried.success()) {
+            log.debug("压缩批次重试成功（本批 {} 条）", batch.size());
+            return retried;
+        }
+
+        // 仍失败且批可拆：减半后各自累进（prefill 更小，慢 Provider 上成功率更高）
+        if (depth >= 2 || batch.size() <= 1) return retried;
+        int mid = batch.size() / 2;
+        List<ConversationMessage> firstHalf = new ArrayList<>(batch.subList(0, mid));
+        List<ConversationMessage> secondHalf = new ArrayList<>(batch.subList(mid, batch.size()));
+        log.warn("压缩批次重试仍失败，减半降级：{} 条 → {} + {} 条",
+                batch.size(), firstHalf.size(), secondHalf.size());
+        SummarizeResult r1 = summarizeWithRetry(prevSummary, firstHalf, providerCode, conversationId, depth + 1);
+        if (!r1.success()) return r1;
+        String rolling1 = conversationId != null
+                ? enforceSummaryLimit(r1.summary(), conversationId) : r1.summary();
+        return summarizeWithRetry(rolling1, secondHalf, providerCode, conversationId, depth + 1);
+    }
+
+    /**
+     * 调用 LLM 生成一批摘要（单次尝试，不重试）。
      *
      * @param prevSummary  上一版摘要（可为 null）
      * @param batch        本批消息
      * @param providerCode Provider 编码（必须显式传入，避免误扣其他账户余额）
-     * @return 新摘要；失败返回 {@code null}
      */
-    private String summarizeOnce(String prevSummary, List<ConversationMessage> batch, String providerCode) {
+    private SummarizeResult summarizeOnceResult(String prevSummary, List<ConversationMessage> batch, String providerCode) {
         if (providerCode == null || providerCode.isBlank()) {
             log.warn("压缩跳过：未提供 providerCode（避免误用默认 Provider 扣错账户）");
-            return null;
+            return SummarizeResult.fail("未提供 providerCode", false);
         }
         LLMClient client = llmClientManager.resolveClientByCode(providerCode);
         if (client == null) {
             log.error("无法获取 LLMClient，providerCode={}, 跳过压缩", providerCode);
-            return null;
+            return SummarizeResult.fail("无法获取 Provider 客户端（" + providerCode + "）", false);
         }
 
         String model = deepSeekConfig.getCompaction().getModel();
@@ -1142,7 +1527,8 @@ public class CompactionService {
             // 瘦身后本批只剩工具/思考/系统消息 → 不调用 LLM（否则会发一个空 prompt 白等超时）。
             // 直接视为「无新增事实」：返回上一版摘要，水位线照常推进，把这段历史覆盖掉。
             log.debug("压缩批次无可发送正文，跳过 LLM 调用（本批 {} 条）", batch.size());
-            return prevSummary != null && !prevSummary.isBlank() ? prevSummary : EMPTY_BATCH_SUMMARY;
+            return SummarizeResult.ok(prevSummary != null && !prevSummary.isBlank()
+                    ? prevSummary : EMPTY_BATCH_SUMMARY);
         }
         String prompt = buildCompactionPrompt(prevSummary, historyText);
 
@@ -1152,14 +1538,61 @@ public class CompactionService {
         userMsg.put("content", prompt);
         msgs.add(userMsg);
 
-        Map<String, Object> requestBody = client.buildRequestBody(msgs, model, 0.3, "non-thinking", false, null);
         try {
+            Map<String, Object> requestBody = client.buildRequestBody(msgs, model, 0.3, "non-thinking", false, null);
             String responseBody = client.blockingChat(requestBody, BATCH_TIMEOUT);
-            return client.extractContentFromBlockingResponse(responseBody);
+            String content = client.extractContentFromBlockingResponse(responseBody);
+            if (content == null || content.isBlank()) {
+                log.warn("压缩批次返回空摘要（本批 {} 条）", batch.size());
+                return SummarizeResult.fail("模型返回空摘要（本批 " + batch.size() + " 条）", true);
+            }
+            return SummarizeResult.ok(content);
         } catch (Exception e) {
-            log.error("压缩请求失败（本批 {} 条消息）: {}", batch.size(), e.getMessage());
-            return null;
+            String kind = classifyFailure(e);
+            log.error("压缩请求失败（本批 {} 条消息，原因：{}）: {}", batch.size(), kind, e.getMessage());
+            return SummarizeResult.fail("压缩请求失败（" + kind + "）", isRetryableFailure(e));
         }
+    }
+
+    /*
+      HTTP 状态码必须按「独立数字」匹配：旧实现用 contains("500")，
+      会把 "1500ms" 里的 500 误判成服务端错误（2026-12-05 修）。
+     */
+    private static final Pattern HTTP_STATUS = Pattern.compile("(?<![0-9])([45][0-9]{2})(?![0-9])");
+
+    /** 把异常分类成用户能看懂的原因（写进「上下文」面板；包内可见，供自检覆盖） */
+    static String classifyFailure(Exception e) {
+        String msg = (e.getMessage() != null ? e.getMessage() : "").toLowerCase();
+        if (msg.contains("timeout") || msg.contains("timed out")) return "超时";
+        if (msg.contains("unauthorized") || msg.contains("forbidden")) return "认证失败";
+        if (msg.contains("balance") || msg.contains("insufficient") || msg.contains("quota")) return "余额不足";
+        if (msg.contains("rate limit") || msg.contains("too many")) return "请求限流";
+        Matcher m = HTTP_STATUS.matcher(msg);
+        if (m.find()) {
+            String code = m.group(1);
+            return switch (code) {
+                case "401", "403" -> "认证失败";
+                case "402" -> "余额不足";
+                case "429" -> "请求限流";
+                default -> code.startsWith("5") ? "服务端错误" : "请求被拒绝（" + code + "）";
+            };
+        }
+        return "网络或协议异常";
+    }
+
+    /** 认证/余额类问题重试也没用，其余（超时/限流/网络/空摘要）都可重试（包内可见，供自检覆盖） */
+    static boolean isRetryableFailure(Exception e) {
+        String msg = (e.getMessage() != null ? e.getMessage() : "").toLowerCase();
+        if (msg.contains("unauthorized") || msg.contains("forbidden")) return false;
+        if (msg.contains("balance") || msg.contains("insufficient") || msg.contains("quota")) return false;
+        Matcher m = HTTP_STATUS.matcher(msg);
+        if (m.find()) {
+            return switch (m.group(1)) {
+                case "401", "403", "402" -> false;
+                default -> true;
+            };
+        }
+        return true;
     }
 
     /**

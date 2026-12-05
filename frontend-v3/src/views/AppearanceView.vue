@@ -31,7 +31,7 @@
           </p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('reset')">
+          <button class="cc-btn" @click="resetLook">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>恢复默认
           </button>
         </div>
@@ -64,7 +64,7 @@
               :key="opt.value"
               class="cc-look-theme"
               :class="{ 'is-on': theme === opt.value }"
-              @click="$emit('update:theme', opt.value)"
+              @click="theme = opt.value"
             >
               <span class="cc-look-theme__swatch" :class="'is-' + opt.value" />
               {{ opt.label }}
@@ -174,7 +174,7 @@
               <svg class="cc-i cc-i--sm"><use href="#i-plus" /></svg>
               {{ uploading ? '上传中…' : bgImageUrl ? '更换图片' : '上传图片' }}
             </button>
-            <button class="cc-btn" :disabled="!bgImageUrl" @click="$emit('remove-bg')">
+            <button class="cc-btn" :disabled="!bgImageUrl" @click="removeBg">
               <svg class="cc-i cc-i--sm"><use href="#i-trash" /></svg>移除
             </button>
           </div>
@@ -201,7 +201,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref } from 'vue'
+/* 2026-12-05 容器化：设置读写下沉到页面 composable（直连 settingsStore） */
+import { useAppearancePage } from '../composables/useAppearancePage'
 
 /** 主题三态（与旧前端 store/settings.ts 的 ThemeMode 一致） */
 export type ThemeMode = 'light' | 'dark' | 'auto'
@@ -212,56 +214,25 @@ export type UiDensity = 'comfortable' | 'compact'
 /** 聊天页工作台形态（与 store/settings.ts 的 LayoutMode 同构；本页只做展示与回传） */
 export type LayoutMode = 'chat' | 'code'
 
-const props = withDefaults(
-  defineProps<{
-    theme?: ThemeMode
-    /** 背景图 URL，空串表示未设置 */
-    bgImageUrl?: string
-    /** 0~1 */
-    bgOpacity?: number
-    /** 0~20 px */
-    bgBlur?: number
-    /** 0.2~1（仅 Electron 窗口级生效） */
-    windowOpacity?: number
-    /** 背景图上传中（父级 POST /api/appearance/background 期间锁按钮） */
-    uploading?: boolean
-    /** 右侧面板形态：true = 多标签工作区，false = 传统抽屉（P4） */
-    workspaceMode?: boolean
-    /** 聊天页工作台形态：chat = 对话视角（默认），code = 代码视角（P5） */
-    layoutMode?: LayoutMode
-    /** 界面密度：comfortable = 默认，compact = 收紧间距（存 settingsStore 并写 <html data-density>） */
-    uiDensity?: UiDensity
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    theme: 'light',
-    bgImageUrl: '',
-    bgOpacity: 0.5,
-    bgBlur: 0,
-    windowOpacity: 1,
-    uploading: false,
-    workspaceMode: true,
-    layoutMode: 'chat',
-    uiDensity: 'comfortable'
-  }
-)
-
-const emit = defineEmits<{
-  (e: 'update:theme', value: ThemeMode): void
-  (e: 'update:bgOpacity', value: number): void
-  (e: 'update:bgBlur', value: number): void
-  (e: 'update:windowOpacity', value: number): void
-  (e: 'update:workspaceMode', value: boolean): void
-  (e: 'update:layoutMode', value: LayoutMode): void
-  (e: 'update:uiDensity', value: UiDensity): void
-  (e: 'upload-bg', file: File): void
-  (e: 'remove-bg'): void
-  (e: 'reset'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  外观设置全部在 settingsStore（AppShell 读同一份），本页直接读写 store，
+  App.vue 不再做「双向 computed + 事件转发」的中间层。
+*/
+const {
+  theme,
+  bgImageUrl,
+  bgOpacity,
+  bgBlur,
+  windowOpacity,
+  workspaceMode,
+  layoutMode,
+  uiDensity,
+  uploading,
+  uploadBg,
+  removeBg,
+  resetLook
+} = useAppearancePage()
 
 const THEME_OPTIONS: Array<{ label: string; value: ThemeMode }> = [
   { label: '浅色', value: 'light' },
@@ -271,18 +242,18 @@ const THEME_OPTIONS: Array<{ label: string; value: ThemeMode }> = [
 
 const fileRef = ref<HTMLInputElement | null>(null)
 
-const opacityPercent = computed(() => Math.round((props.bgOpacity ?? 0.5) * 100))
-const windowOpacityPercent = computed(() => Math.round((props.windowOpacity ?? 1) * 100))
+const opacityPercent = computed(() => Math.round((bgOpacity.value ?? 0.5) * 100))
+const windowOpacityPercent = computed(() => Math.round((windowOpacity.value ?? 1) * 100))
 
 const themeLabel = computed(() => {
-  const hit = THEME_OPTIONS.find(opt => opt.value === props.theme)
+  const hit = THEME_OPTIONS.find(opt => opt.value === theme.value)
   return hit ? hit.label : '浅色'
 })
 
 const previewStyle = computed(() => ({
-  backgroundImage: `url("${props.bgImageUrl}")`,
+  backgroundImage: `url("${bgImageUrl.value}")`,
   opacity: String(opacityPercent.value / 100),
-  filter: props.bgBlur ? `blur(${props.bgBlur}px)` : 'none'
+  filter: bgBlur.value ? `blur(${bgBlur.value}px)` : 'none'
 }))
 
 function pickFile() {
@@ -294,50 +265,43 @@ function onFileChange(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  // 类型/大小校验与提示统一放在父级（App.vue onLookUploadBg），避免两处口径不一致
-  emit('upload-bg', file)
+  // 类型/大小校验与提示统一在 useAppearancePage.uploadBg 内
+  void uploadBg(file)
 }
 
 function onOpacityInput(event: Event) {
   const value = Number((event.target as HTMLInputElement).value)
-  emit('update:bgOpacity', value / 100)
+  bgOpacity.value = value / 100
 }
 
 function onBlurInput(event: Event) {
-  emit('update:bgBlur', Number((event.target as HTMLInputElement).value))
+  bgBlur.value = Number((event.target as HTMLInputElement).value)
 }
 
 function onWindowOpacityInput(event: Event) {
   const value = Number((event.target as HTMLInputElement).value)
-  emit('update:windowOpacity', value / 100)
+  windowOpacity.value = value / 100
 }
 
-/** 右侧面板形态切换（工作区 ↔ 抽屉），值由父级写回 settingsStore 并持久化 */
+/** 右侧面板形态切换（工作区 ↔ 抽屉），直接写 settingsStore 并持久化 */
 function onPanelModeChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  emit('update:workspaceMode', value === 'workspace')
+  workspaceMode.value = value === 'workspace'
 }
 
-/** 界面布局切换（对话 ↔ 代码），值由父级写回 settingsStore 并持久化 */
+/** 界面布局切换（对话 ↔ 代码），直接写 settingsStore 并持久化 */
 function onLayoutModeChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  emit('update:layoutMode', value === 'code' ? 'code' : 'chat')
+  layoutMode.value = value === 'code' ? 'code' : 'chat'
 }
 
-/**
- * 界面密度切换。
- *
- * <p>值回传父级写入 settingsStore（persist），再由 AppShell 写到 `<html data-density>`；
- * tokens.css 末尾按该属性收紧 --sp-* 与顶栏高度 —— 选完立刻见效（此前只是个不落地的本地 ref）。</p>
- */
+/** 界面密度切换：写 settingsStore，AppShell 写到 <html data-density>，tokens.css 据此收紧间距 */
 function onDensityChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  emit('update:uiDensity', value === 'compact' ? 'compact' : 'comfortable')
+  uiDensity.value = value === 'compact' ? 'compact' : 'comfortable'
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 外观页无数据加载：「进入页面」无需拉接口（背景图 URL 来自 settingsStore 持久化）。
  */
-onMounted(() => props.load?.())
 </script>

@@ -50,6 +50,30 @@ export function baseNameOf(path: string): string {
   return normalized.split('/').pop() || normalized
 }
 
+/**
+ * 取父目录（Windows 下 C:\a 的父目录是 C:\，不能返回 C:）。
+ *
+ * <p>2026-12-05 从 ProjectFileTree 上收：组件里原地定义了同一份实现，
+ * 两套路径工具并存容易漂移（历史上就因为路径口径不一致出过「文件不高亮」的 bug）。</p>
+ */
+export function parentDirOf(p: string): string {
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  if (i <= 0) return p
+  const parent = p.slice(0, i)
+  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent
+}
+
+/**
+ * 路径归一化，**只用于比较**（大小写不敏感 + 统一正斜杠 + 去尾斜杠），绝不回传后端。
+ *
+ * <p>workspace 标签的 payload.path 来自聊天里的文件链接时是正斜杠（E:/a/b），
+ * 而树里的 row.path 由后端拼成反斜杠（E:\a\b）。直接 === 会把同一个文件判成两个，
+ * 表现为「从聊天打开的文件在树里不高亮 / 不显示未保存小点」。</p>
+ */
+export function compareFsPath(p: string): string {
+  return normalizeFsPath(p).replace(/\/+$/, '').toLowerCase()
+}
+
 /* ============================ 路径清洗 ============================ */
 
 /**

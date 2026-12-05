@@ -306,8 +306,17 @@ public class QwenAdapterTest {
                 String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen3-vl-plus")));
         check("vision：qwen-omni-turbo 支持", "true",
                 String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen-omni-turbo")));
-        check("vision：qwen-plus 纯文本不支持", "false",
+        /*
+         * 2026-12-05 修（P1-13）：旧断言「qwen-plus 纯文本不支持」已随模型换代失效——
+         * 百炼官方推荐模型 qwen3.6-plus / qwen3.7-plus 明确声明「支持图片理解」，
+         * FileVisionService 已补 plus 关键词放行（见 CHANGELOG「通义千问」段与
+         * AdapterVisionMatrixTest / ProviderRegistrySelfCheck 的同款断言）。
+         * qwen-max 各代差异大、不确认就不放行，仍保守拦截。
+         */
+        check("vision：qwen-plus 支持（3.6+ 官方声明）", "true",
                 String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen-plus")));
+        check("vision：qwen-max 不支持（各代差异大，保守拦截）", "false",
+                String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen-max")));
     }
 
     // ==================== 工具方法 ====================

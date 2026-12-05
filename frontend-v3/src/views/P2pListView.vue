@@ -94,6 +94,52 @@
         </div>
       </div>
 
+      <!-- 待确认连接：人工确认 + 6 位核对码（连上不代表能做事，必须本机确认） -->
+      <div
+        v-if="pendingList.length"
+        class="cc-p2p-self"
+        style="margin-bottom: var(--sp-4); flex-direction: column; align-items: stretch"
+      >
+        <div class="cc-p2p-self__title" style="margin-bottom: var(--sp-2)">
+          <span class="cc-p2p-self__name">有 {{ pendingList.length }} 台设备请求连接</span>
+          <span class="cc-tag cc-tag--warn">需要你手动确认</span>
+        </div>
+        <div v-for="p in pendingList" :key="p.id" style="padding: var(--sp-2) 0; border-top: 1px solid var(--line)">
+          <div class="cc-p2p-kv">
+            <span class="cc-p2p-kv__item">
+              <span class="cc-p2p-kv__label">设备</span>
+              <b style="color: var(--text-1)">{{ p.peerName || '未命名设备' }}</b>
+            </span>
+            <span class="cc-p2p-kv__item">
+              <span class="cc-p2p-kv__label">来源</span>
+              <span class="cc-p2p-mono">{{ p.remoteAddress }}</span>
+            </span>
+          </div>
+          <div style="display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-2)">
+            <span style="font-size: var(--fs-xs); color: var(--text-3)">请与对方屏幕核对核对码：</span>
+            <b style="font-size: 22px; letter-spacing: 4px; font-family: var(--font-mono, monospace); color: var(--text-1)">
+              {{ formatCode(p.shortCode) }}
+            </b>
+          </div>
+          <div style="display: flex; gap: var(--sp-2); margin-top: var(--sp-2)">
+            <button class="cc-btn cc-btn--primary" @click="onApprove(p.id)">允许连接</button>
+            <button class="cc-btn" @click="onReject(p.id)">拒绝</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 已信任设备：可吊销（吊销后下次连接需重新确认） -->
+      <div v-if="trustedList.length" style="margin-bottom: var(--sp-4); font-size: var(--fs-sm); color: var(--text-3)">
+        已信任设备 <b style="color: var(--text-1)">{{ trustedList.length }}</b> 台：
+        <span v-for="t in trustedList" :key="t.peerId" style="display: inline-flex; align-items: center; gap: var(--sp-1); margin-right: var(--sp-3)">
+          {{ t.remark || t.name || t.peerId.slice(0, 8) }}
+          <button
+            style="border: none; background: none; color: var(--danger); cursor: pointer; font-size: var(--fs-xs); padding: 0"
+            @click="onRevoke(t.peerId)"
+          >吊销</button>
+        </span>
+      </div>
+
       <!-- 统计 -->
       <div class="cc-stats-inline" style="margin-bottom: var(--sp-4)">
         <span>在线设备 <b>{{ onlineCount }}</b></span><span class="cc-dot" />
@@ -144,7 +190,7 @@
           :granted-count="grantedCounts[peer.peerId] || 0"
           @open="openPeer"
           @chat="openChat"
-          @toggle="$emit('toggle', $event)"
+          @toggle="toggle"
           @delete="onDelete"
         />
       </div>
@@ -173,16 +219,16 @@
       :sent-agents="currentSentAgents"
       :received-agents="currentReceivedAgents"
       :available-agents="availableAgents"
-      @save="$emit('save-peer', $event)"
-      @delete="$emit('delete-peer', $event)"
+      @save="savePeer"
+      @delete="removePeer"
     />
 
     <P2pConnectDrawer
       v-model:open="connectOpen"
       :connecting="connecting"
       :parsed-connection-string="parsedConnectionString"
-      @connect="$emit('connect', $event)"
-      @parse-qr="$emit('parse-qr', $event)"
+      @connect="connect"
+      @parse-qr="parseQr"
     />
 
     <P2pSelfDrawer
@@ -191,8 +237,8 @@
       :status="status"
       :address="address"
       :signaling="signaling"
-      @save-name="$emit('save-name', $event)"
-      @refresh="$emit('refresh-qr')"
+      @save-name="saveName"
+      @refresh="refreshQr"
     />
 
     <!-- 聊天抽屉：关闭后重拉列表，保证「已授权 N 个」与在线状态是最新的 -->
@@ -206,72 +252,53 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
+import {
+  getPendingConnections,
+  approveConnection,
+  rejectConnection,
+  getTrustedPeers,
+  revokeTrust,
+  type PendingConnection,
+  type TrustedPeer
+} from '../api/p2p'
 import P2pPeerRow, { type P2pPeer } from '../components/P2pPeerRow.vue'
 import P2pPeerDrawer, { type AgentAuthItem } from '../components/P2pPeerDrawer.vue'
 import P2pConnectDrawer from '../components/P2pConnectDrawer.vue'
 import P2pChatDrawer from '../components/P2pChatDrawer.vue'
-import P2pSelfDrawer, {
-  type P2pStatus,
-  type P2pAddressInfo,
-  type P2pSignalingResult
-} from '../components/P2pSelfDrawer.vue'
+import P2pSelfDrawer from '../components/P2pSelfDrawer.vue'
+/* 2026-12-05 容器化：设备列表/连接/授权下沉到页面 composable */
+import { useP2pPage } from '../composables/useP2pPage'
 
 type StateFilter = 'all' | 'online' | 'offline'
 
-const props = withDefaults(
-  defineProps<{
-    selfName?: string
-    status?: P2pStatus | null
-    address?: P2pAddressInfo | null
-    signaling?: P2pSignalingResult | null
-    peers?: P2pPeer[]
-    /** 每个节点「我授权给对方的 Agent」数量 */
-    grantedCounts?: Record<string, number>
-    sentAgentsByPeer?: Record<string, AgentAuthItem[]>
-    receivedAgentsByPeer?: Record<string, AgentAuthItem[]>
-    /** 可授权的全部 Agent */
-    availableAgents?: AgentAuthItem[]
-    connecting?: boolean
-    parsedConnectionString?: string
-    /** 首次加载中（status / address / peers 并行请求） */
-    loading?: boolean
-    /** 接口失败原因（非空时展示提示条） */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    selfName: '',
-    status: null,
-    address: null,
-    signaling: null,
-    peers: () => [],
-    grantedCounts: () => ({}),
-    sentAgentsByPeer: () => ({}),
-    receivedAgentsByPeer: () => ({}),
-    availableAgents: () => [],
-    connecting: false,
-    parsedConnectionString: '',
-    loading: false,
-    error: ''
-  }
-)
-
-const emit = defineEmits<{
-  (e: 'toggle', peer: P2pPeer): void
-  (e: 'delete-peer', peerId: string): void
-  (e: 'save-peer', payload: { peerId: string; remark: string; grantedIds: number[] }): void
-  (e: 'connect', connectionString: string): void
-  (e: 'parse-qr', imageBase64: string): void
-  (e: 'save-name', name: string): void
-  (e: 'refresh-qr'): void
-  /** 聊天抽屉关闭后请求父级重拉列表 */
-  (e: 'refresh'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  设备列表 / 二维码 / 连接 / 授权全部由页面自持；连接认证状态本就是页内自包含。
+*/
+const {
+  selfName,
+  status,
+  address,
+  signaling,
+  peers,
+  grantedCounts,
+  sentAgents: sentAgentsByPeer,
+  receivedAgents: receivedAgentsByPeer,
+  availableAgents,
+  connecting,
+  parsedConnStr: parsedConnectionString,
+  loading,
+  error,
+  load,
+  toggle,
+  removePeer,
+  savePeer,
+  connect,
+  parseQr,
+  saveName,
+  refreshQr
+} = useP2pPage()
 
 const STATE_OPTIONS: Array<{ label: string; value: StateFilter }> = [
   { label: '全部', value: 'all' },
@@ -282,12 +309,12 @@ const STATE_OPTIONS: Array<{ label: string; value: StateFilter }> = [
 const keyword = ref('')
 const stateFilter = ref<StateFilter>('all')
 
-const onlineCount = computed(() => props.peers.filter(p => p.online).length)
-const offlineCount = computed(() => props.peers.length - onlineCount.value)
+const onlineCount = computed(() => peers.value.filter(p => p.online).length)
+const offlineCount = computed(() => peers.value.length - onlineCount.value)
 
 const filteredPeers = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.peers.filter(peer => {
+  return peers.value.filter(peer => {
     if (stateFilter.value === 'online' && !peer.online) return false
     if (stateFilter.value === 'offline' && peer.online) return false
     if (!kw) return true
@@ -301,7 +328,7 @@ const filteredPeers = computed(() => {
 
 /** 证书指纹缩略：只留前 16 位与末 4 位，避免撑破卡片 */
 const shortFingerprint = computed(() => {
-  const fp = props.status?.certFingerprint || ''
+  const fp = status.value?.certFingerprint || ''
   if (!fp) return '-'
   return fp.length <= 24 ? fp : `${fp.slice(0, 16)}…${fp.slice(-4)}`
 })
@@ -331,10 +358,10 @@ function openChat(peer: P2pPeer) {
   chatOpen.value = true
 }
 
-/** 抽屉自己请求关闭（点 × / ESC / 遮罩）时，顺带让父级刷新列表 */
+/** 抽屉自己请求关闭（点 × / ESC / 遮罩）时，顺带重拉列表 */
 function onChatOpenChange(value: boolean) {
   chatOpen.value = value
-  if (!value) emit('refresh')
+  if (!value) void load()
 }
 
 function openPeer(peer: P2pPeer) {
@@ -351,34 +378,92 @@ function openPeer(peer: P2pPeer) {
  */
 function openQr() {
   selfOpen.value = true
-  emit('refresh-qr')
+  void refreshQr()
 }
 
 const currentSentAgents = computed(() =>
-  currentPeer.value ? props.sentAgentsByPeer[currentPeer.value.peerId] || [] : []
+  currentPeer.value ? sentAgentsByPeer.value[currentPeer.value.peerId] || [] : []
 )
 const currentReceivedAgents = computed(() =>
-  currentPeer.value ? props.receivedAgentsByPeer[currentPeer.value.peerId] || [] : []
+  currentPeer.value ? receivedAgentsByPeer.value[currentPeer.value.peerId] || [] : []
 )
 
 function onDelete(peer: P2pPeer) {
-  // 行内删除：直接请求父组件彻底删除（连带聊天记录与接收文件）
-  emit('delete-peer', peer.peerId)
+  // 行内删除：彻底删除（连带聊天记录与接收文件，二次确认在 removePeer 内）
+  void removePeer(peer.peerId)
 }
 
 function closeAll() {
-  // 遮罩点击会走这里：聊天抽屉被关掉时同样要让父级刷新一次（与 onChatOpenChange 对齐）
+  // 遮罩点击会走这里：聊天抽屉被关掉时同样要重拉一次（与 onChatOpenChange 对齐）
   const wasChatOpen = chatOpen.value
   peerOpen.value = false
   connectOpen.value = false
   selfOpen.value = false
   chatOpen.value = false
-  if (wasChatOpen) emit('refresh')
+  if (wasChatOpen) void load()
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 连接认证状态（人工确认 + 公钥签名）。
+ *
+ * <p>页内自包含：认证接口与设备列表接口无耦合，直接轮询即可，
+ * 不需要父级 App.vue 额外注入数据（关页即停，见 onUnmounted）。</p>
  */
-onMounted(() => props.load?.())
+const pendingList = ref<PendingConnection[]>([])
+const trustedList = ref<TrustedPeer[]>([])
+let authTimer: ReturnType<typeof setInterval> | null = null
+
+async function loadAuthState() {
+  try {
+    const [pending, trusted] = await Promise.all([getPendingConnections(), getTrustedPeers()])
+    pendingList.value = pending || []
+    trustedList.value = trusted || []
+  } catch {
+    // 轮询失败静默：后端未启动时页面已有错误提示，不重复弹错
+  }
+}
+
+async function onApprove(id: string) {
+  try {
+    await approveConnection(id)
+  } finally {
+    await loadAuthState()
+  }
+}
+
+async function onReject(id: string) {
+  try {
+    await rejectConnection(id)
+  } finally {
+    await loadAuthState()
+  }
+}
+
+async function onRevoke(peerId: string) {
+  try {
+    await revokeTrust(peerId)
+  } finally {
+    await loadAuthState()
+  }
+}
+
+/** 6 位核对码格式化成「123 456」，便于口头/目视核对 */
+function formatCode(code: string) {
+  if (!code || code.length !== 6) return code || '-'
+  return `${code.slice(0, 3)} ${code.slice(3)}`
+}
+
+/**
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（设备列表 + 认证状态）。
+ */
+onMounted(() => {
+  void load()
+  void loadAuthState()
+  authTimer = setInterval(loadAuthState, 5000)
+})
+
+onUnmounted(() => {
+  if (authTimer) clearInterval(authTimer)
+})
 </script>

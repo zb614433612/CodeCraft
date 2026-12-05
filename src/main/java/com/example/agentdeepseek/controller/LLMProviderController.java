@@ -45,12 +45,7 @@ public class LLMProviderController {
         List<ProviderConfig> list = providerConfigMapper.selectAllEnabled();
         // 列表接口脱敏：已配置的 Key 返回掩码，前端据此显示"已配置"指示器
         for (ProviderConfig config : list) {
-            String key = config.getApiKey();
-            if (key != null && !key.isEmpty()) {
-                config.setApiKey("****");
-            }
-            // 扩展配置中可能含 AccessKey/SecretKey、联网搜索 Key，同样掩码返回
-            config.setExtraConfig(maskExtraConfig(config.getExtraConfig()));
+            maskProvider(config);
         }
         log.info("Provider 列表查询: count={}", list.size());
         return ApiResponse.success(list);
@@ -121,6 +116,8 @@ public class LLMProviderController {
         if (config == null) {
             return ApiResponse.error(ResponseEnum.NOT_FOUND, "Provider 不存在");
         }
+        // 详情同样脱敏：编辑表单不需要明文密钥（apiKey 留空或 **** 均视为不修改）
+        maskProvider(config);
         return ApiResponse.success(config);
     }
 
@@ -150,6 +147,9 @@ public class LLMProviderController {
         providerConfigMapper.insert(config);
         llmClientManager.refreshClients();
         log.info("Provider 创建成功: code={}, name={}, id={}", config.getCode(), config.getName(), config.getId());
+        // 响应脱敏：INSERT 之后 id 已生成，但 apiKey / extraConfig 不能明文回传
+        // （明文会出现在浏览器 Network 面板与任何抓包工具里）
+        maskProvider(config);
         return ApiResponse.success(config, "Provider 创建成功");
     }
 
@@ -204,6 +204,21 @@ public class LLMProviderController {
 
     /** 脱敏占位符（前端收到该值表示"已配置但不可见"，提交时视为未修改） */
     private static final String MASK = "****";
+
+    /**
+     * 就地脱敏一个 Provider 的密钥类字段（列表 / 详情 / 创建响应共用）。
+     *
+     * <p>为什么必须覆盖所有出站接口：列表接口早已脱敏，但创建与详情接口曾直接回传实体，
+     * 明文 apiKey 会出现在浏览器 Network 面板与任何抓包工具里。编辑表单本来也不需要明文
+     * （apiKey 留空或 **** 均视为不修改），所以统一脱敏没有副作用。</p>
+     */
+    private static void maskProvider(ProviderConfig config) {
+        String key = config.getApiKey();
+        if (key != null && !key.isEmpty()) {
+            config.setApiKey(MASK);
+        }
+        config.setExtraConfig(maskExtraConfig(config.getExtraConfig()));
+    }
 
     /**
      * 脱敏扩展配置：把 JSON 中的密钥类字段值替换为掩码，保留结构供前端展示"已配置"状态。

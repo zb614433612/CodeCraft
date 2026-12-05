@@ -1251,8 +1251,15 @@ public class ContextBuilder {
 
         try {
             // 清理SSE前缀：按行分割，去除 "data: " 前缀和 "[DONE]" 标记，拼接为纯JSON对象序列
+            //
+            // ★ 2026-12-05 修复「用户中途取消后已生成正文丢失」（D1）：
+            //   上游 bodyToFlux 是按行解码 SSE 的，多帧若首尾相接（`data: {...}data: {...}`）
+            //   会粘在同一行，下面的逐行清理只能去掉开头那一个 "data: "，余下的内容对
+            //   JSON 解析器来说是非法的 → 整体解析失败 → content 落成空串 →
+            //   最终被 decidePersistContent 判为「取消且无内容」而不落库。
+            //   这里先按 "data: " 重新断行，同时兼容「已粘连的历史数据」与「正常跨行」两种形态。
             StringBuilder cleanedInput = new StringBuilder();
-            for (String line : streamResponse.split("\n")) {
+            for (String line : streamResponse.replace("data: ", "\ndata: ").split("\n")) {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty() || trimmed.equals("[DONE]")) {
                     continue;

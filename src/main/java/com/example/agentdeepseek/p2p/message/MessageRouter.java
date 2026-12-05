@@ -3,6 +3,7 @@ package com.example.agentdeepseek.p2p.message;
 import com.example.agentdeepseek.p2p.connection.ConnectionPool;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
 import com.example.agentdeepseek.p2p.protocol.MessageType;
+import com.example.agentdeepseek.p2p.protocol.P2pAuthAttributes;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -76,6 +77,21 @@ public class MessageRouter extends ChannelInboundHandlerAdapter {
 
         // 心跳消息由 IdleStateHandler 处理，这里跳过
         if (frame.getType() == MessageType.HEARTBEAT) {
+            return;
+        }
+
+        /*
+          认证闸门：「连上什么都做不了」就靠这一条。
+          未认证连接只允许连接认证相关的帧（连接请求 / 挑战 / 结果）；聊天注入、
+          伪造授权、调用智能体、文件传输在认证完成前全部被断开。
+          认证成功后 AUTHENTICATED=true 才放行业务帧。
+         */
+        if (!P2pAuthAttributes.isAuthenticated(ctx.channel())
+                && frame.getType() != MessageType.CONNECT_REQUEST
+                && frame.getType() != MessageType.AUTH_CHALLENGE
+                && frame.getType() != MessageType.CONNECT_RESULT) {
+            log.warn("[P2P] 未认证连接尝试发送 {}，已断开: {}", frame.getType(), ctx.channel().remoteAddress());
+            ctx.close();
             return;
         }
 

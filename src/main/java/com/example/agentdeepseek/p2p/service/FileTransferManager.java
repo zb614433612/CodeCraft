@@ -37,6 +37,15 @@ public class FileTransferManager {
     /** 已完成的传输ID集合（用于快速判断是否已完成） */
     private final Set<String> completedTransfers = ConcurrentHashMap.newKeySet();
 
+    /** 单个文件大小上限（2GB，与发送侧接口校验一致） */
+    static final long MAX_FILE_SIZE = 2L * 1024 * 1024 * 1024;
+    /** 分块数上限（按 1MB/块 计算，2GB 文件仍有余量） */
+    static final int MAX_TOTAL_CHUNKS = 8192;
+    /** 分块大小上限（8MB） */
+    static final int MAX_CHUNK_SIZE = 8 * 1024 * 1024;
+    /** 路径段（peerId / transferId）最大长度 */
+    static final int MAX_ID_LENGTH = 64;
+
     // ==================== 接收方 API ====================
 
     /**
@@ -46,8 +55,38 @@ public class FileTransferManager {
                                           long fileSize, String mimeType, String category,
                                           int totalChunks, int chunkSize) {
         TransferSession session = new TransferSession();
-        session.transferId = transferId;
-        session.peerId = peerId;
+
+        /*
+          路径安全校验（必须在任何磁盘操作之前）：peerId 来自 HANDSHAKE、transferId 来自
+          FILE_META，二者都是对端可控字符串，此前直接拼进「收件根/peerId/transferId」。
+          对端传 ..\..\.. 或绝对路径即可把文件写到收件目录之外（路径穿越），因此这里做
+          字符白名单 + 长度上限；非法直接 failed，不创建任何目录。
+         */
+        String safePeerId = sanitizePathSegment(peerId);
+        String safeTransferId = sanitizePathSegment(transferId);
+        if (safePeerId == null || safeTransferId == null) {
+            log.warn("[FT] 拒绝非法路径标识: peerId={}, transferId={}", peerId, transferId);
+            session.status = "failed";
+            return session;
+        }
+        if (fileSize <= 0 || fileSize > MAX_FILE_SIZE) {
+            log.warn("[FT] 拒绝非法文件大小: {} (上限 {})", fileSize, MAX_FILE_SIZE);
+            session.status = "failed";
+            return session;
+        }
+        if (totalChunks <= 0 || totalChunks > MAX_TOTAL_CHUNKS) {
+            log.warn("[FT] 拒绝非法分块数: {} (上限 {})", totalChunks, MAX_TOTAL_CHUNKS);
+            session.status = "failed";
+            return session;
+        }
+        if (chunkSize <= 0 || chunkSize > MAX_CHUNK_SIZE) {
+            log.warn("[FT] 拒绝非法分块大小: {} (上限 {})", chunkSize, MAX_CHUNK_SIZE);
+            session.status = "failed";
+            return session;
+        }
+
+        session.transferId = safeTransferId;
+        session.peerId = safePeerId;
         session.fileName = fileName;
         session.fileSize = fileSize;
         session.mimeType = mimeType;
@@ -59,8 +98,8 @@ public class FileTransferManager {
         session.lastChunkTime = System.currentTimeMillis(); // 初始化为当前时间，避免被误判为过期
         session.status = "transferring";
 
-        // 确保接收目录存在
-        Path peerDir = getPeerReceivedDir(peerId);
+        // 确保接收目录存在（peerId 已通过白名单校验）
+        Path peerDir = getPeerReceivedDir(safePeerId);
         try {
             Files.createDirectories(peerDir);
         } catch (IOException e) {
@@ -72,8 +111,13 @@ public class FileTransferManager {
         // 防御性清理文件名：去除路径分隔符和危险字符
         String safeName = sanitizeFileName(fileName);
 
-        // 使用 transferId 子目录隔离，文件名保留原始名称
-        Path transferDir = peerDir.resolve(transferId);
+        // 使用 transferId 子目录隔离（已校验，且再确认未越界）
+        Path transferDir = peerDir.resolve(safeTransferId).normalize();
+        if (!transferDir.startsWith(peerDir)) {
+            log.error("[FT] 拒绝越界传输目录: peerId={}, transferId={}", peerId, transferId);
+            session.status = "failed";
+            return session;
+        }
         try {
             Files.createDirectories(transferDir);
         } catch (IOException e) {
@@ -97,7 +141,7 @@ public class FileTransferManager {
             return session;
         }
 
-        sessions.put(transferId, session);
+        sessions.put(safeTransferId, session);
         log.info("[FT] Session created: {} ({} chunks, {} bytes) from peer {}",
                 transferId, totalChunks, fileSize, peerId);
         return session;
@@ -109,7 +153,12 @@ public class FileTransferManager {
      * @return true=写入成功，false=失败
      */
     public boolean writeChunk(String transferId, int chunkIndex, byte[] data) {
-        TransferSession session = sessions.get(transferId);
+        String key = sanitizePathSegment(transferId);
+        if (key == null) {
+            log.warn("[FT] 拒绝非法 transferId: {}", transferId);
+            return false;
+        }
+        TransferSession session = sessions.get(key);
         if (session == null) {
             log.warn("[FT] Chunk for unknown transfer: {}", transferId);
             return false;
@@ -143,7 +192,8 @@ public class FileTransferManager {
      * @return TransferSession（含 finalFilePath），失败返回 null
      */
     public TransferSession completeTransfer(String transferId) {
-        TransferSession session = sessions.get(transferId);
+        String key = sanitizePathSegment(transferId);
+        TransferSession session = key == null ? null : sessions.get(key);
         if (session == null) {
             log.warn("[FT] Complete for unknown transfer: {}", transferId);
             return null;
@@ -198,7 +248,8 @@ public class FileTransferManager {
      * 取消/标记失败
      */
     public void failTransfer(String transferId) {
-        TransferSession session = sessions.get(transferId);
+        String key = sanitizePathSegment(transferId);
+        TransferSession session = key == null ? null : sessions.get(key);
         if (session != null) {
             session.status = "failed";
             // 清理临时文件
@@ -212,14 +263,16 @@ public class FileTransferManager {
      * 获取传输会话
      */
     public TransferSession getSession(String transferId) {
-        return sessions.get(transferId);
+        String key = sanitizePathSegment(transferId);
+        return key == null ? null : sessions.get(key);
     }
 
     /**
      * 获取传输进度
      */
     public Map<String, Object> getProgress(String transferId) {
-        TransferSession session = sessions.get(transferId);
+        String key = sanitizePathSegment(transferId);
+        TransferSession session = key == null ? null : sessions.get(key);
         if (session == null) {
             return Map.of("status", "unknown");
         }
@@ -263,8 +316,39 @@ public class FileTransferManager {
     /**
      * 获取指定 Peer 的接收目录
      */
-    private Path getPeerReceivedDir(String peerId) {
-        return Paths.get(P2pConstants.RECEIVED_DIR, peerId);
+    /**
+     * 校验「要拼进文件路径的一段标识」是否安全。
+     *
+     * <p><b>为什么必须有</b>：接收目录是 {@code 收件根/peerId/transferId}，而这两个值
+     * 都来自对端消息（peerId 来自 HANDSHAKE、transferId 来自 FILE_META），此前未做任何
+     * 校验——对端传 {@code ..\..\..} 或绝对路径即可让文件落到收件目录之外（路径穿越）。
+     * 本方法只放行「字母数字开头 + 字母数字/下划线/连字符/点」，且拒绝 {@code ..}。
+     * 正常值（64 位 hex 的 peerId、UUID 的 transferId）不受影响。</p>
+     *
+     * @return 原值（已 trim）；非法返回 null
+     */
+    static String sanitizePathSegment(String value) {
+        if (value == null) return null;
+        String v = value.trim();
+        if (v.isEmpty() || v.length() > MAX_ID_LENGTH) return null;
+        if (!v.matches("[A-Za-z0-9_-][A-Za-z0-9._-]*")) return null;
+        if (v.contains("..")) return null;
+        return v;
+    }
+
+    /**
+     * 获取指定 Peer 的接收目录。
+     *
+     * <p>{@code safePeerId} 必须已通过 {@link #sanitizePathSegment}；这里再做一次
+     * 归一化后校验「仍在收件根内」，作为即便白名单被绕过的第二道保险。</p>
+     */
+    private Path getPeerReceivedDir(String safePeerId) {
+        Path receivedRoot = Paths.get(P2pConstants.RECEIVED_DIR).toAbsolutePath().normalize();
+        Path peerDir = receivedRoot.resolve(safePeerId).normalize();
+        if (!peerDir.startsWith(receivedRoot)) {
+            throw new IllegalArgumentException("peerId 越界: " + safePeerId);
+        }
+        return peerDir;
     }
 
     /**

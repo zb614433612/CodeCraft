@@ -32,7 +32,7 @@
           </p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" :disabled="loading" @click="$emit('reload')">
+          <button class="cc-btn" :disabled="loading" @click="reload">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
           <button class="cc-btn cc-btn--primary" @click="openCreate">
@@ -98,12 +98,12 @@
           v-for="server in filteredServers"
           :key="server.id"
           :server="server"
-          @connect="$emit('connect', $event)"
-          @disconnect="$emit('disconnect', $event)"
-          @refresh="$emit('refresh', $event)"
+          @connect="connect"
+          @disconnect="disconnect"
+          @refresh="refresh"
           @edit="openEdit"
-          @delete="$emit('delete', $event.id)"
-          @toggle-enabled="(v) => $emit('toggle-enabled', { server, enabled: v })"
+          @delete="(server) => remove(server.id)"
+          @toggle-enabled="(v) => toggleEnabled({ server, enabled: v })"
         />
       </div>
 
@@ -129,7 +129,7 @@
     <McpEditDrawer
       v-model:open="drawerOpen"
       :server="editingServer"
-      @save="$emit('save', { ...$event, id: editingServer?.id })"
+      @save="save({ ...$event, id: editingServer?.id })"
     />
   </div>
 </template>
@@ -138,43 +138,23 @@
 import { computed, ref, onMounted } from 'vue'
 import McpRow, { type McpServerItem } from '../components/McpRow.vue'
 import McpEditDrawer from '../components/McpEditDrawer.vue'
+/* 2026-12-05 容器化：数据/连接/保存/删除下沉到页面 composable */
+import { useMcpPage } from '../composables/useMcpPage'
 
 type FilterValue = 'all' | 'connected' | 'disconnected' | 'failed'
 
-const props = withDefaults(
-  defineProps<{
-    servers?: Array<McpServerItem & { headers?: string; headersConfigured?: boolean }>
-    loading?: boolean
-    /** 请求失败信息：显示红色错误条 */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    servers: () => [],
-    loading: false,
-    error: ''
-  }
-)
-
-defineEmits<{
-  (e: 'reload'): void
-  (e: 'connect', server: McpServerItem): void
-  (e: 'disconnect', server: McpServerItem): void
-  (e: 'refresh', server: McpServerItem): void
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'delete', id: number | string): void
-  (e: 'toggle-enabled', payload: { server: McpServerItem; enabled: 0 | 1 }): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表 / 加载 / 连接 / 断开 / 刷新 / 保存 / 删除 / 启停全部由页面自持，App.vue 不再接线。
+*/
+const { servers, loading, error, load, reload, connect, disconnect, refresh, save, remove, toggleEnabled } =
+  useMcpPage()
 
 /* ---------------- 统计 ---------------- */
-const connectedCount = computed(() => props.servers.filter(s => s.status === 'CONNECTED').length)
-const failedCount = computed(() => props.servers.filter(s => s.status === 'FAILED').length)
+const connectedCount = computed(() => servers.value.filter(s => s.status === 'CONNECTED').length)
+const failedCount = computed(() => servers.value.filter(s => s.status === 'FAILED').length)
 const registeredToolTotal = computed(() =>
-  props.servers
+  servers.value
     .filter(s => s.status === 'CONNECTED')
     .reduce((acc, s) => acc + (s.registeredToolCount || 0), 0)
 )
@@ -192,7 +172,7 @@ const filterOptions: Array<{ label: string; value: FilterValue }> = [
 
 const filteredServers = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.servers.filter(s => {
+  return servers.value.filter(s => {
     if (filter.value === 'connected' && s.status !== 'CONNECTED') return false
     if (filter.value === 'failed' && s.status !== 'FAILED') return false
     if (filter.value === 'disconnected' && (s.status === 'CONNECTED' || s.status === 'FAILED')) return false
@@ -218,8 +198,8 @@ function openEdit(server: McpServerItem) {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

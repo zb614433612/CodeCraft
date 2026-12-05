@@ -2,7 +2,9 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DeleteFileConfig;
 import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
+import com.example.agentdeepseek.service.TrashService;
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.permission.DeleteBoundary;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.tool.postedit.Diagnostic;
@@ -55,6 +57,8 @@ public class FileWriterTool implements Tool {
     private final Diagnostic diagnostic;
     private final PostEditPipeline postEditPipeline;
     private final DeleteFileConfig deleteFileConfig;
+    /** 回收站服务：项目外删除强制走系统回收站（可恢复） */
+    private final TrashService trashService;
     /** 项目上下文注入层：写成功后给「项目说明书」追加一句留痕提醒（只读，不创建目录） */
     private final ProjectContextProvider projectContextProvider;
 
@@ -63,12 +67,14 @@ public class FileWriterTool implements Tool {
                           ObjectProvider<Diagnostic> diagnosticProvider,
                           PostEditPipeline postEditPipeline,
                           DeleteFileConfig deleteFileConfig,
+                          TrashService trashService,
                           ProjectContextProvider projectContextProvider) {
         this.objectMapper = objectMapper;
         this.formatter = formatterProvider.getIfAvailable();
         this.diagnostic = diagnosticProvider.getIfAvailable();
         this.postEditPipeline = postEditPipeline;
         this.deleteFileConfig = deleteFileConfig;
+        this.trashService = trashService;
         this.projectContextProvider = projectContextProvider;
     }
 
@@ -93,13 +99,14 @@ public class FileWriterTool implements Tool {
                 + "  edit:  单处 file_path + old_text（new_text 可选，省略=删除）；**多处 file_path + edits=[{old_text,new_text}, ...]，此时无需 old_text/new_text**\n"
                 + "         ⚠️ 同一文件要改 2 处以上必须用 edits 一次改完，不要改一处调一次"
                 + "（实测一个文件被改 22 次，每次都要重发整个上下文）\n"
-                + "  delete: 传入 path，删除文件或目录（手动模式下需用户授权）\n"
+                + "  delete: 传入 path，删除文件或目录。项目内直接删除；项目外移入系统回收站（可恢复）\n"
                 + "【注意事项】\n"
                 + "  1) edit 的 old_text 建议先从 file_explorer(action=read) 复制（至少 3~5 行）\n"
                 + "  2) 批量 edits 是原子的：任一处未匹配 / 匹配到多处 / 区间重叠，整批不写入，不会留下改了一半的文件\n"
                 + "  2) write 覆盖已有文件需 force=true，否则安全拦截\n"
-                + "  3) delete 拒绝删除项目根目录和受保护目录\n"
-                + "  4) action 必填不可省略！";
+                + "  3) delete 拒绝删除项目根目录、受保护目录、磁盘根目录、用户主目录与系统目录\n"
+                + "  4) 项目外路径也可读写，成功结果会标注「⚠️ 项目外操作」\n"
+                + "  5) action 必填不可省略！";
     }
 
     @Override
@@ -165,7 +172,12 @@ public class FileWriterTool implements Tool {
         // === delete 专属 ===
         ObjectNode delPath = props.putObject("path");
         delPath.put("type", "string");
-        delPath.put("description", "【delete 时必填】要删除的文件或目录路径。示例：'src/main/java/com/example/OldFile.java'。");
+        delPath.put("description", "【delete 时必填】要删除的文件或目录路径。示例：'src/main/java/com/example/OldFile.java'。"
+                + "也接受项目外绝对路径（如桌面文件），此时会移入系统回收站而不是永久删除。");
+
+        ObjectNode delConfirm = props.putObject("confirm");
+        delConfirm.put("type", "boolean");
+        delConfirm.put("description", "【delete 可选】目录条目数超过安全阈值时，先向用户确认，再传 true 重试以继续删除。");
 
         ArrayNode required = root.putArray("required");
         required.add("action");
@@ -298,7 +310,7 @@ public class FileWriterTool implements Tool {
             String agentsNotice = projectContextProvider.agentsDocWriteNotice(absPath);
             if (agentsNotice != null) sb.append(agentsNotice);
             sb.append("\n").append(DiffUtil.toJsonSnippet(diffResult, absPath, fileSize));
-            return sb.toString();
+            return appendOutsideNotice(sb.toString(), filePath);
 
         } catch (IOException e) {
             log.error("写入文件失败: {}", filePath, e);
@@ -443,7 +455,7 @@ public class FileWriterTool implements Tool {
                 sb.append(agentsNotice);
             }
             log.info("批量编辑成功: {} 共 {} 处", filePath.toAbsolutePath(), spans.size());
-            return sb.toString();
+            return appendOutsideNotice(sb.toString(), filePath);
         } catch (IOException e) {
             log.error("批量编辑失败: {}", filePath, e);
             return "【批量编辑失败】" + e.getMessage();
@@ -560,7 +572,7 @@ public class FileWriterTool implements Tool {
         String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
         if (agentsNotice != null) sb.append(agentsNotice);
         log.info("编辑文件成功: {} (第{}~{}行, {}行→{}行)", filePath.toAbsolutePath(), startLine, endLine, oldLineCount, newLineCount);
-        return sb.toString();
+        return appendOutsideNotice(sb.toString(), filePath);
     }
 
     // ---- 多匹配 ----
@@ -701,7 +713,7 @@ public class FileWriterTool implements Tool {
             String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
             if (agentsNotice != null) sb.append(agentsNotice);
             log.info("编辑文件成功(宽松匹配): {} ({}行→{}行, {})", filePath.toAbsolutePath(), oldLineCount, newLineCount, relaxNote);
-            return sb.toString();
+            return appendOutsideNotice(sb.toString(), filePath);
         } catch (IOException e) {
             log.error("宽松匹配替换失败: {}", filePath, e);
             return null;
@@ -758,6 +770,35 @@ public class FileWriterTool implements Tool {
 
     private record BlockMatch(int lineNum, int score, int matchingLines) {}
 
+    /**
+     * 项目外操作标注：写 / 编辑成功时，目标不在项目根内则在结果末尾追加可见提醒。
+     *
+     * <p>为什么只标注、不拦截：跨目录读写是产品明确定位（用户会说「改一下桌面的 xxx」）。
+     * 但工具结果会进入对话历史与模型上下文——标注让用户和模型都能意识到「这次改动发生在
+     * 项目外」，模型路径误判时也更容易被发现。删除不走这里：项目外删除已强制进回收站。</p>
+     */
+    private String appendOutsideNotice(String result, Path target) {
+        try {
+            String rootStr = ProjectRootContext.get();
+            Path root = (rootStr == null || rootStr.isBlank()) ? null : Paths.get(rootStr);
+            return appendOutsideNotice(result, target, root);
+        } catch (Exception e) {
+            // 路径解析异常不影响主结果
+            return result;
+        }
+    }
+
+    /** 纯逻辑版本（供自检程序注入固定项目根） */
+    static String appendOutsideNotice(String result, Path target, Path root) {
+        if (root == null) return result;
+        Path absTarget = target.normalize().toAbsolutePath();
+        if (absTarget.startsWith(root.normalize().toAbsolutePath())) {
+            return result;
+        }
+        return result + "\n\n⚠️ 项目外操作：" + absTarget
+                + "\n（该文件不在当前项目根目录内；若非用户明确要求，请确认路径是否正确）";
+    }
+
     // ================================================================
     //                      action=delete
     // ================================================================
@@ -769,12 +810,12 @@ public class FileWriterTool implements Tool {
         }
 
         String projectRoot = ProjectRootContext.get();
-        Path root = Paths.get(projectRoot).normalize();
+        Path root = Paths.get(projectRoot).normalize().toAbsolutePath();
         Path target = Paths.get(targetPath);
         if (!target.isAbsolute()) target = root.resolve(targetPath).normalize();
-        else target = target.normalize();
+        else target = target.normalize().toAbsolutePath();
 
-        // 安全检查
+        // 安全检查（灾难级禁区 + 项目根 + 受保护目录）
         String checkErr = safetyCheck(target, root);
         if (checkErr != null) return checkErr;
 
@@ -782,9 +823,14 @@ public class FileWriterTool implements Tool {
             return "【文件不存在】" + toRelativePath(target, root) + " 不存在，无法删除。";
         }
 
+        // 项目外：只走系统回收站，永不永久删除（项目外文件不在代码快照范围内）
+        if (!target.startsWith(root)) {
+            return deleteOutsideToTrash(target);
+        }
+
         try {
             if (Files.isDirectory(target)) {
-                String warn = checkLargeDirectory(target, root);
+                String warn = checkLargeDirectory(target, root, args);
                 if (warn != null) return warn;
                 return deleteDirectory(target, root);
             } else {
@@ -796,7 +842,42 @@ public class FileWriterTool implements Tool {
         }
     }
 
+    /**
+     * 项目外删除：强制走系统回收站。
+     *
+     * <p>三种结果都不做永久删除：成功则移入回收站可还原；不支持/失败则明确拒绝，
+     * 让用户手动处理。项目外目标不在代码快照范围内，降级为「永久删除」等于替用户
+     * 做了不可逆的决定。</p>
+     */
+    private String deleteOutsideToTrash(Path target) {
+        if (!deleteFileConfig.isUseTrash()) {
+            return "【安全限制】'" + target + "' 在项目外。当前配置已关闭回收站（delete-file.use-trash=false），"
+                    + "项目外删除被禁止。请在文件管理器中手动处理。";
+        }
+        boolean directory = Files.isDirectory(target);
+        String kind = directory ? "目录" : "文件";
+        TrashService.Result result = trashService.moveToTrash(target);
+        return switch (result) {
+            case MOVED -> "✅ 已移入系统回收站：" + target
+                    + "（⚠️ 项目外" + kind + "，可在回收站中还原）";
+            case UNSUPPORTED -> "【无法删除】当前系统不支持回收站，为避免不可恢复的删除，已拒绝操作：" + target
+                    + "。请在文件管理器中手动删除该" + kind + "。";
+            case FAILED -> "【删除失败】移入回收站失败（文件可能被占用或权限不足）：" + target
+                    + "。未执行永久删除，请手动处理。";
+        };
+    }
+
     private String safetyCheck(Path target, Path root) {
+        /*
+          灾难级禁区：磁盘根 / 用户主目录本身 / 系统目录。
+          与项目内外无关，任何模式一律硬拦——这三类目标「删掉就装不回来」，
+          走回收站也无法保证安全（系统目录移到回收站本身可能损坏系统）。
+         */
+        DeleteBoundary.Zone zone = DeleteBoundary.classify(target, root);
+        if (zone.isBlocked()) {
+            return "【安全限制】'" + target + "' 属于" + zone.getLabel()
+                    + "，不允许删除。该操作可能损坏系统，且无法通过回收站安全恢复。";
+        }
         if (target.equals(root)) return "【安全限制】不允许删除项目根目录。";
         for (String dir : deleteFileConfig.getProtectedDirectories()) {
             Path protectedDir = root.resolve(dir).normalize();
@@ -807,15 +888,18 @@ public class FileWriterTool implements Tool {
         return null;
     }
 
-    private String checkLargeDirectory(Path dir, Path root) {
+    private String checkLargeDirectory(Path dir, Path root, JsonNode args) {
         int threshold = deleteFileConfig.getDeleteWarningThreshold();
         if (threshold <= 0) return null;
+        // 向用户确认后可在重试时传 confirm=true 继续，避免「确认后仍被拦」的死路
+        if (args.path("confirm").asBoolean(false)) return null;
         try {
             AtomicInteger count = new AtomicInteger(0);
             try (var walk = Files.walk(dir)) { walk.forEach(p -> count.incrementAndGet()); }
             int total = count.get() - 1;
             if (total > threshold) {
-                return "【删除确认】目录 " + toRelativePath(dir, root) + " 包含 " + total + " 个文件/子目录，超过安全阈值 " + threshold + "。如需继续删除，请确认后重试。";
+                return "【删除确认】目录 " + toRelativePath(dir, root) + " 包含 " + total + " 个文件/子目录，超过安全阈值 " + threshold
+                        + "。如需继续删除，请先向用户确认，然后传 confirm=true 重试。";
             }
         } catch (IOException e) { log.warn("统计目录文件数失败: {}", toRelativePath(dir, root), e); }
         return null;

@@ -1,8 +1,9 @@
 > 🌐 中文版：[🇨🇳 P2P_SYSTEM](./P2P_SYSTEM.md)
 # P2P Remote Collaboration System Deep Dive
 
-> Version: v1.0.5 | Updated: 2026-05-28 | Audience: Developers / AI Collaborators
+> Version: v4.6.0 | Updated: 2026-12-05 | Audience: Developers / AI Collaborators
 > This document dissects the complete architecture of the P2P subsystem — from binary protocol to the full chain of Agent remote invocation.
+> **Update 2026-12-05**: Added connection authentication (challenge-signature + pending queue); message types 12 → 15; listen port 19527 → 9527; heartbeat interval now 15s.
 
 ---
 
@@ -73,7 +74,7 @@ The P2P subsystem enables two computers running CodeCraft to invoke each other's
 
 | Code | Enum Name | Direction | Description |
 |:----:|-----------|:--------:|-------------|
-| 0x00 | HEARTBEAT | ↔ | Heartbeat keepalive, every 30s |
+| 0x00 | HEARTBEAT | ↔ | Heartbeat keepalive, every 15s |
 | 0x01 | HANDSHAKE | ↔ | Handshake (HELLO + HELLO_ACK), exchange device name and features |
 | 0x02 | FILE_TRANSFER | ↔ | File transfer |
 | 0x03 | CHAT_MESSAGE | ↔ | Instant chat message |
@@ -85,6 +86,9 @@ The P2P subsystem enables two computers running CodeCraft to invoke each other's
 | 0x09 | AGENT_AUTH_CANCEL | ↔ | Cancel Agent authorization |
 | 0x0A | AGENT_INVOKE | ↔ | Invoke peer's Agent |
 | 0x0B | AGENT_RESPONSE | ↔ | Agent returns execution result |
+| 0x0C | CONNECT_REQUEST | → | **Connection auth request** (public key + signature). Unauthenticated connections may ONLY use this frame and the next two |
+| 0x0D | AUTH_CHALLENGE | ← | **Auth challenge** (server issues nonce; both sides derive a 6-digit verification code) |
+| 0x0E | CONNECT_RESULT | ← | **Auth result** (accepted / rejected); client starts business frames afterwards |
 
 ---
 
@@ -99,16 +103,45 @@ P2pConnectionManager.start()
     │
     ├─ ② P2pServer startup (Netty ServerBootstrap)
     │   ├─ bossGroup(1) + workerGroup(4)
-    │   ├─ SslContext (TLS 1.2, optional mutual auth)
+    │   ├─ SslContext (TLS 1.2, **server-auth only**; client identity is proven by the application-layer connection auth)
     │   ├─ MessageFrameDecoder + MessageFrameEncoder
-    │   ├─ Message handler chain (MessageRouter)
-    │   └─ Bind port (default 19527)
+    │   ├─ Message handler chain (MessageRouter, with auth gate)
+    │   └─ Bind port (default 9527)
     │
     └─ ③ Ipv6AddressCollector collects local IPv6 addresses
         └─ Used for QR code signaling (LAN direct connection)
 ```
 
-### 4.2 Handshake Flow
+### 4.2 Connection Authentication (added 2026-12)
+
+> TLS is **server-auth only** (no client certificate), so "who connected" must be proven at the application layer.
+> Until authentication completes, `MessageRouter` only allows `CONNECT_REQUEST / AUTH_CHALLENGE / CONNECT_RESULT`; any other frame closes the channel.
+
+```
+First pairing (manual confirmation):
+  Initiator A                          Receiver B
+     │── CONNECT_REQUEST ─────────────────→│  peerId / name / public key / signature
+     │                                    │  verify signature → create pending record
+     │←─ AUTH_CHALLENGE ────────────────│  nonce
+     │                                    │  both sides derive the same 6-digit code
+     │                                    │  B's user compares it and clicks [Allow]
+     │←─ CONNECT_RESULT (accepted) ──────│
+     │  (A may now send business frames)      │
+
+Later connections (peer already trusted):
+  Same challenge-signature flow, but B skips the dialog after signature verification.
+```
+
+**Security design points**:
+
+| Mechanism | Description |
+|---|---|
+| Challenge-signature | Trusted devices must sign every connection with their private key; an attacker without the key cannot impersonate |
+| Pending queue cap | `MAX_PENDING = 32`; each unauthenticated entry lives 60s — without a cap, a LAN device could exhaust memory and handles |
+| `CONNECT_RESULT` origin check | Only accepts result frames for outbound connections (`outgoingFutures`); inbound connections sending this frame are closed — with one-way TLS anyone can connect and send frames, so skipping this check bypasses auth entirely |
+| Trust record ↔ peerId consistency | Trust is looked up by public key, but the connection pool registers by the self-reported peerId; they must match, otherwise trusted device A can claim peerId=B and impersonate it |
+
+### 4.3 Handshake Flow
 
 ```
 Initiator A                          Receiver B
@@ -124,7 +157,7 @@ Initiator A                          Receiver B
     │═══ Connection established ═════════│
 ```
 
-### 4.3 Heartbeat & Reconnect
+### 4.4 Heartbeat & Reconnect
 
 ```
 Heartbeat:
@@ -152,7 +185,7 @@ Flow:
      ├─ SAN = all local IPv4/IPv6 addresses + localhost
      └─ Validity 365 days
   3. Load into Netty SslContext
-  4. Configure TLS 1.2, optional mutual auth
+  4. Configure TLS 1.2 (server-auth only; client identity via app-layer connection auth)
 ```
 
 ### 5.2 Message Encryption (CryptoHelper)
@@ -175,7 +208,7 @@ AES-256-GCM encryption (for non-TLS payload encryption):
   "peerId": "abc123...",
   "name": "My Computer",
   "addresses": ["192.168.1.5", "fe80::1"],
-  "port": 19527,
+  "port": 9527,
   "fingerprint": "SHA256:..."
 }
 ```
@@ -300,7 +333,7 @@ p2p/
 │   └── PeerInfo                    # Peer info POJO
 ├── protocol/                       # Binary protocol
 │   ├── MessageFrame                # ★Message frame codec
-│   ├── MessageType                 # Message type enum (12 types)
+│   ├── MessageType                 # Message type enum (15 types)
 │   ├── P2pConstants                # Constants (Magic/Version)
 │   └── codec/                      # Netty codecs
 ├── security/                       # Security

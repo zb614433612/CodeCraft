@@ -123,8 +123,31 @@ mvn clean package -DskipTests
 mvn clean package -DskipTests -DskipFrontend=true
 
 # 输出文件
-# target/code-craft-3.0.0.jar  （约 67MB）
+# target/code-craft-4.6.0.jar  （约 67MB）
 ```
+
+---
+
+## 测试
+
+> 2026-12 起测试已接入构建流程：`mvn test` 会驱动 `src/test/java` 下的 **70 个自检程序**（子进程隔离执行）。
+> 其中部分自检有已知环境依赖，见 `SelfCheckSuiteTest` 的 `KNOWN_FAILING` 列表。
+
+```bash
+# 跑全量自检（约 60 秒，不编译前端）
+mvn test -DskipFrontend=true -B
+
+# 本地批量跑自检（逐类 PASS/FAIL + 耗时 + JSON 结果）
+node scripts/run-selfchecks.cjs
+
+# 前端类型检查与构建
+cd frontend-v3
+npm run typecheck
+npm run build
+```
+
+> 注意：CI（`.github/workflows/release.yml`）三个平台已使用 `mvn clean package -B`（**不带 `-DskipTests`**），
+> 即测试失败会阻断发布。紧急发布时可手动加回 `-DskipTests`。
 
 ---
 
@@ -190,13 +213,13 @@ npm run dist:win
 
 ```
 electron/release/
-├── CodeCraft-Setup-3.0.0.exe       # NSIS 安装程序（发行用）
-└── CodeCraft-3.0.0-win.zip         # 绿色版压缩包（可选）
+├── CodeCraft-Setup-4.6.0.exe       # NSIS 安装程序（发行用）
+└── CodeCraft-4.6.0-win.zip         # 绿色版压缩包（可选）
 ```
 
 ### 安装运行
 
-双击 `CodeCraft-Setup-3.0.0.exe` 安装，安装后桌面会生成快捷方式。
+双击 `CodeCraft-Setup-4.6.0.exe` 安装，安装后桌面会生成快捷方式。
 
 > **运行注意事项：**
 > - ? **无需安装 Java** — JRE 已内置在 EXE 中

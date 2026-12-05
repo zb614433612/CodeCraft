@@ -5,6 +5,65 @@
 
 ---
 
+## [4.6.0] - 2026-12-05
+
+> **稳定性与安全加固版本**：修复 3 个用户可感知的真实缺陷（中断内容丢失、失败完全静默、技能创建失败），
+> 补齐 P2P 连接认证的两个绕过漏洞，并把 70 个自检程序接入 `mvn test` 与 CI。
+> 前端完成 App.vue（8094→3963 行）与 ProjectFileTree（1786→1449 行）的拆分收尾。
+
+### 🔒 安全：P2P 连接认证两处绕过修复
+
+- **伪造 `CONNECT_RESULT` 可绕过认证**（P0-1）：单向 TLS 下任何能连到 P2P 端口的设备都能发帧；
+  `handleResult` 原先不校验「是否为本机发起的连接」，攻击者发一条 `{"accepted":true}` 即可把 `AUTHENTICATED` 置真，
+  MessageRouter 闸门随之失效（聊天注入 / 调智能体 / 文件传输全部放行）。现校验 `PEER_ID` 非空且 `outgoingFutures` 有记录，否则断开。
+- **已信任设备可冒用其他设备身份**（P0-2）：信任查询用公钥，连接池注册用请求自报的 peerId，两者原先无一致性校验。
+  已信任设备 A 可声明 peerId=B，用 A 私钥签名照样通过，连接被注册成 B。现不一致直接 `rejectAndClose`。
+- **鉴权白名单 `..` 折叠**：`normalizePath` 栈空遇 `..` 原先静默丢弃，`/../../api/user/login` 会规范化成 `/api/user/login` 命中白名单；
+  现返回原路径，含 `..` 的路径永不匹配白名单。
+
+### ✨ 修复：三个用户可感知缺陷
+
+- **D1 停止生成后中断内容不落库**：流式生成中点停止，页面正常保留，**刷新后该轮 AI 回复完全消失**。
+  根因是 `SseEmitter.send` 抛 IOException 后跳过落库，且 `decidePersistContent` 把「连接已断」误判为空内容。
+- **D2 LLM 调用失败时完全静默**：Provider Key 无效时 AI 气泡只有头像和模型名，正文空白，状态栏直接回「就绪」。
+  四段链路每段都能静默丢事件：① 错误回调的 UPDATE 失败被 `catch(ignored)` 吞掉；② `emitIfSame` 校验 sink 不匹配直接返回；
+  ③ 收到事件后只弹 toast；④ **ChatView 根本没有接收错误文案的 prop**。
+  现：UPDATE 失败记日志并放宽下发条件、`emitIfSame` 失败降级 emit、ChatView 新增常驻错误卡片（中性配色，避免误以为软件故障）。
+- **D3 创建技能 100% 失败**（两处叠加）：① `SkillMapper` 的 `@Insert` 直接复用含 `id` 的 `COLS`，18 列 vs 17 值；
+  ② `SkillController.createSkill` 读请求体里的 `userId`，而前端不传该字段 → 违反 `user_id NOT NULL`。
+  现：INSERT 用独立列清单（不含自增 id），userId 从登录态注入。
+
+### 🧪 测试：70 个自检接入构建
+
+- `pom.xml` 加 `spring-boot-starter-test`（test scope）。
+- 新增 `SelfCheckSuiteTest`：扫描 `src/test/java` 下全部自检类，**子进程隔离**驱动 `main()`（68/70 个类用 `System.exit` 报告结果，同 JVM 反射调用会杀掉 surefire）。
+- `.github/workflows/release.yml` 三平台构建命令由 `mvn clean package -DskipTests -B` 改为 `mvn clean package -B`——测试失败会阻断发布。
+- 新增 `scripts/run-selfchecks.cjs`：本地批量跑自检，逐类 PASS/FAIL + 耗时 + JSON 结果。
+- 修好 4 个原本失败的用例（`ToolTest` 的 cmd.exe.exe 后缀问题、`SchemaMenuMigrationTest` 的菜单数量、`FileExplorerGrepLogTest` 的临时目录依赖、`QwenAdapterTest` 的过时断言）。
+
+### 🧩 前端重构收尾
+
+- **App.vue 8094 → 3963 行**（P1-10）：18 个页面容器化、聊天三条 composable（`useChatStream` / `useChatSend` / `useChatModel`）。
+- **ProjectFileTree 1786 → 1449 行**（P1-12）：拆出 6 个 composable（`useFileTrash` / `useFileClipboard` / `useFileSearch` / `useDirCache` / `useFileTree` / `useFileEditor`）+ `utils/dir-compact.ts`。
+- **树行无障碍补强**：树行加 `tabindex="-1"`（可编程聚焦、不进 Tab 顺序）+ 方向键导航（↑↓ 移动、←→ 展开折叠、Enter 执行），并新增 `focusRowAt` / `focusedRowIndex`。
+- **错误提示条美化**：从大红告警卡改为中性底色 + 琥珀图标，措辞改为「暂时无法生成回复」（Key/余额/网络类问题用户自己能解决，不该做成故障告警）。
+
+### 📄 文档同步
+
+- 11 个文档按当前实现更新：P2P（补充连接认证整章、消息类型 12→15、端口 19527→9527、心跳 30s→15s）、
+  BUILD_AND_RUN（补测试章节、版本号）、FAQ_EN（覆盖范围说明）、SNAPSHOT（版本+复核）、
+  MCP（复核标记）、LESSON_GROWTH_OPTIMIZATION（「待实施」→「已实施」）、RELEASE_CHECKLIST（版本）。
+
+### 🔢 版本号同步
+
+- 代码侧 5 个文件 8 处：`pom.xml`、`frontend-v3/package.json` + `package-lock.json`（头部 2 处）、
+  `electron/package.json`（版本 + `code-craft-4.6.0.jar`）+ `package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 24 个文件 38 处：README 徽章、BUILD_AND_RUN、ARCHITECTURE、CONTEXT_SYSTEM、DEEPSEEK_SERVICE_IMPL、
+  LLM_PROVIDER_SYSTEM、TOOL_SYSTEM、P2P_SYSTEM、SNAPSHOT_SYSTEM、MCP_SYSTEM、FAQ、RELEASE_CHECKLIST、DEV_QUICKREF（均含 EN 版）。
+- **历史记录不动**：CHANGELOG 的 4.5.1 条目、`LLM_PROVIDER_SYSTEM.md` 的历史章节「4.5.1 费用中心」保持原样。
+
+---
+
 ## [4.5.1] - 2026-12-04
 
 > **4.5.0 实测验收补丁**：修掉「批量编辑被前置校验拦住」的一致性问题——工具描述让模型用 `edits`

@@ -34,13 +34,13 @@
           </p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" :disabled="!filteredLines.length" @click="$emit('export-view')">
+          <button class="cc-btn" :disabled="!filteredLines.length" @click="exportView">
             <svg class="cc-i cc-i--sm"><use href="#i-file" /></svg>导出当前视图
           </button>
-          <button class="cc-btn" @click="$emit('export-file')">
+          <button class="cc-btn" @click="exportFile">
             <svg class="cc-i cc-i--sm"><use href="#i-disk" /></svg>下载完整日志
           </button>
-          <button class="cc-btn cc-btn--primary" @click="$emit('refresh')">
+          <button class="cc-btn cc-btn--primary" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
         </div>
@@ -61,7 +61,7 @@
       <!-- 工具栏 -->
       <div class="cc-toolbar">
         <div class="cc-seg">
-          <button :class="{ 'is-active': mode === 'tail' }" @click="$emit('switch-tail')">实时</button>
+          <button :class="{ 'is-active': mode === 'tail' }" @click="switchTail">实时</button>
           <button :class="{ 'is-active': mode === 'search' }" @click="submitSearch">搜索</button>
         </div>
 
@@ -98,7 +98,7 @@
         <div style="margin-left: auto; font-size: var(--fs-sm); color: var(--text-3)">
           <template v-if="mode === 'search'">
             找到 <b style="color: var(--text-1)">{{ total }}</b> 条
-            <button class="cc-text-btn" @click="$emit('switch-tail')">返回实时</button>
+            <button class="cc-text-btn" @click="switchTail">返回实时</button>
           </template>
           <template v-else>级别筛选只作用于已加载的行；关键词搜索走后端检索</template>
         </div>
@@ -163,6 +163,8 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import LogRow, { type LogLineItem } from '../components/LogRow.vue'
 import { countLogLevels, LOG_LEVEL_FILTERS, splitLogLine } from '../utils/log-line'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useLogsPage } from '../composables/useLogsPage'
 
 /** 搜索条件（date 为空表示最新日期，与后端 /logs/search 语义一致） */
 export interface LogSearchQuery {
@@ -171,51 +173,32 @@ export interface LogSearchQuery {
   date?: string
 }
 
-const props = withDefaults(
-  defineProps<{
-    /** 当前展示的日志行（tail 为纯文本行；search 带后端行号与来源文件） */
-    lines?: LogLineItem[]
-    /** tail=实时（只读今天） / search=历史检索 */
-    mode?: 'tail' | 'search'
-    /** 搜索命中总数（后端 total，大于当前已加载行数时提示仍有剩余） */
-    total?: number
-    /** GET /api/logs/dates 返回的日期列表（从新到旧） */
-    availableDates?: string[]
-    /** 搜索日期（空=最新） */
-    date?: string
-    loading?: boolean
-    /** tail 模式是否还有更早的日志可加载 */
-    hasMore?: boolean
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    lines: () => [],
-    mode: 'tail',
-    total: 0,
-    availableDates: () => [],
-    date: '',
-    loading: false,
-    hasMore: false
-  }
-)
-
-const emit = defineEmits<{
-  (e: 'refresh'): void
-  (e: 'search', query: LogSearchQuery): void
-  (e: 'switch-tail'): void
-  (e: 'load-more'): void
-  (e: 'copy', text: string): void
-  (e: 'export-view'): void
-  (e: 'export-file'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  tail / search 两种模式、分页加载、导出、日期列表全部由页面自持。
+*/
+const {
+  mode,
+  availableDates,
+  searchDate,
+  total,
+  loading,
+  lines,
+  hasMore,
+  loadDates,
+  loadLatest,
+  refresh,
+  search,
+  switchTail,
+  loadMore,
+  copyLine: notifyCopied,
+  exportView,
+  exportFile
+} = useLogsPage()
 
 const keyword = ref('')
 const level = ref('')
-const dateModel = ref(props.date)
+const dateModel = ref(searchDate.value)
 const autoScroll = ref(true)
 const copyHint = ref('')
 
@@ -228,8 +211,8 @@ let copyTimer: number | undefined
 const filteredLines = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   const lvl = level.value
-  if (!kw && !lvl) return props.lines
-  return props.lines.filter(line => {
+  if (!kw && !lvl) return lines.value
+  return lines.value.filter(line => {
     if (lvl && splitLogLine(line.text).level !== lvl) return false
     if (kw && !line.text.toLowerCase().includes(kw)) return false
     return true
@@ -240,36 +223,34 @@ const levelStats = computed(() => countLogLevels(filteredLines.value))
 const errorCount = computed(() => levelStats.value.error)
 const warnCount = computed(() => levelStats.value.warn)
 
-const fileName = computed(() => props.lines[0]?.fileName || 'app.log')
+const fileName = computed(() => lines.value[0]?.fileName || 'app.log')
 
 const dateLabel = computed(() => dateModel.value || '最新日期')
 
 const panelMeta = computed(() => {
-  if (props.mode === 'tail') {
-    return `实时 · 已加载 ${props.lines.length} 行${props.hasMore ? '（可继续加载更早）' : ''}`
+  if (mode.value === 'tail') {
+    return `实时 · 已加载 ${lines.value.length} 行${hasMore.value ? '（可继续加载更早）' : ''}`
   }
   // 搜索模式同样支持分页加载（page+1 翻更早的一页），这里把已加载量级暴露出来
-  return `搜索 · ${dateLabel.value} · 命中 ${props.total} 条 · 已加载 ${filteredLines.value.length} 条`
+  return `搜索 · ${dateLabel.value} · 命中 ${total.value} 条 · 已加载 ${filteredLines.value.length} 条`
 })
 
 const statusText = computed(() => {
-  if (props.mode === 'search') {
+  if (mode.value === 'search') {
     // 搜索模式已支持 page+1 翻更早页，这里必须提示用户「还能继续加载」，
     // 否则用户以为只有第一页（历史 bug：搜索模式永远看不到更早日志）
-    return props.hasMore
-      ? `共命中 ${props.total} 条，当前展示 ${filteredLines.value.length} 条 · 滚动到顶部或点「加载更早」翻上一页`
-      : `共命中 ${props.total} 条，已加载全部`
+    return hasMore.value
+      ? `共命中 ${total.value} 条，当前展示 ${filteredLines.value.length} 条 · 滚动到顶部或点「加载更早」翻上一页`
+      : `共命中 ${total.value} 条，已加载全部`
   }
-  return props.hasMore ? '滚动到顶部或点「加载更早」继续加载' : '已加载全部日志'
+  return hasMore.value ? '滚动到顶部或点「加载更早」继续加载' : '已加载全部日志'
 })
 
-const emptyTitle = computed(() =>
-  props.mode === 'tail' ? '暂无日志输出' : '未找到匹配的日志'
-)
+const emptyTitle = computed(() => (mode.value === 'tail' ? '暂无日志输出' : '未找到匹配的日志'))
 
 const emptyDesc = computed(() => {
-  if (props.mode === 'tail') {
-    return props.loading ? '正在读取日志文件…' : '应用启动后日志会写入 logs/app.log'
+  if (mode.value === 'tail') {
+    return loading.value ? '正在读取日志文件…' : '应用启动后日志会写入 logs/app.log'
   }
   return dateModel.value
     ? `${dateModel.value} 没有匹配的日志，换个关键词或级别再试`
@@ -277,7 +258,7 @@ const emptyDesc = computed(() => {
 })
 
 function submitSearch() {
-  emit('search', {
+  void search({
     keyword: keyword.value.trim() || undefined,
     level: level.value || undefined,
     date: dateModel.value || undefined
@@ -297,7 +278,7 @@ function toggleAutoScroll() {
 function requestMore() {
   const el = listRef.value
   pendingPrependHeight = el ? el.scrollHeight - el.scrollTop : 0
-  emit('load-more')
+  void loadMore()
 }
 
 function onScroll() {
@@ -307,7 +288,7 @@ function onScroll() {
   // 两种模式都支持「滚到顶部加载更早」：
   //   tail 模式 → skip 继续往前读文件；search 模式 → page+1 翻更早的一页
   // 历史坑：这里原先硬编码 mode === 'tail'，导致搜索模式永远只有第一页（见 App.vue onLogLoadMore 注释）
-  if (props.hasMore && !props.loading && el.scrollTop <= 8) {
+  if (hasMore.value && !loading.value && el.scrollTop <= 8) {
     requestMore()
   }
 }
@@ -344,12 +325,12 @@ function copyLine(text: string) {
     copyHint.value = ''
   }, 1600)
 
-  emit('copy', text)
+  notifyCopied(text)
 }
 
 /** 行数变化：加载更早时保持视口，实时模式有新日志时跟随到底部 */
 watch(
-  () => props.lines.length,
+  () => lines.value.length,
   async () => {
     await nextTick()
     const el = listRef.value
@@ -357,7 +338,7 @@ watch(
     if (pendingPrependHeight > 0) {
       el.scrollTop = el.scrollHeight - pendingPrependHeight
       pendingPrependHeight = 0
-    } else if (props.mode === 'tail' && autoScroll.value) {
+    } else if (mode.value === 'tail' && autoScroll.value) {
       el.scrollTop = el.scrollHeight
     }
   }
@@ -365,10 +346,10 @@ watch(
 
 /** 模式切换：实时滚到底部，搜索从第一条开始看 */
 watch(
-  () => props.mode,
+  () => mode.value,
   async () => {
     await nextTick()
-    if (props.mode === 'tail') {
+    if (mode.value === 'tail') {
       if (autoScroll.value) scrollToBottom()
     } else if (listRef.value) {
       listRef.value.scrollTop = 0
@@ -376,10 +357,10 @@ watch(
   }
 )
 
-/** 父组件重置搜索日期（如刷新）时同步下拉框，避免残留上一次的日期 */
+/** 搜索/刷新重置搜索日期时同步下拉框，避免残留上一次的日期 */
 watch(
-  () => props.date,
-  (value) => {
+  () => searchDate.value,
+  value => {
     dateModel.value = value
   }
 )
@@ -390,8 +371,11 @@ onMounted(async () => {
 })
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载：先拉日期列表，再读最新日志。
  */
-onMounted(() => props.load?.())
+onMounted(() => {
+  void loadDates()
+  void loadLatest()
+})
 </script>

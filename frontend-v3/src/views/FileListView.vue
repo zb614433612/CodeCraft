@@ -136,10 +136,10 @@
         <span class="cc-pager__info">
           第 <b>{{ page }}</b> / <b>{{ totalPages }}</b> 页 · 共 <b>{{ total }}</b> 个
         </span>
-        <button class="cc-btn" :disabled="loading || page <= 1" @click="$emit('page-change', page - 1)">
+        <button class="cc-btn" :disabled="loading || page <= 1" @click="pageChange(page - 1)">
           <svg class="cc-i cc-i--sm" style="transform: rotate(180deg)"><use href="#i-chev" /></svg>上一页
         </button>
-        <button class="cc-btn" :disabled="loading || page >= totalPages" @click="$emit('page-change', page + 1)">
+        <button class="cc-btn" :disabled="loading || page >= totalPages" @click="pageChange(page + 1)">
           下一页<svg class="cc-i cc-i--sm"><use href="#i-chev" /></svg>
         </button>
       </div>
@@ -152,7 +152,7 @@
       v-model:open="detailOpen"
       :file="current"
       :preview-src="previewSrc"
-      @save="$emit('rename', $event)"
+      @save="rename"
       @delete="onDeleteById"
     />
 
@@ -160,9 +160,9 @@
       v-model:open="cloudOpen"
       :cloud="cloud"
       :loading="cloudLoading"
-      @delete-cloud="$emit('delete-cloud', $event)"
-      @purge="$emit('purge-cloud')"
-      @refresh="$emit('refresh-cloud')"
+      @delete-cloud="deleteCloud"
+      @purge="purgeCloud"
+      @refresh="refreshCloud"
     />
   </div>
 </template>
@@ -172,67 +172,59 @@ import { computed, ref, onMounted } from 'vue'
 import FileRow, { type FileItem } from '../components/FileRow.vue'
 import FileDetailDrawer from '../components/FileDetailDrawer.vue'
 import CloudFilesDrawer, { type CloudFileListModel } from '../components/CloudFilesDrawer.vue'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useFilesPage } from '../composables/useFilesPage'
 
 type StorageFilter = 'all' | 'cloud' | 'local'
 type StatusFilter = 'all' | 'active' | 'deleted' | 'orphan'
 
 const props = withDefaults(
   defineProps<{
-    files?: FileItem[]
-    /** 全量文件数（同筛选口径，不受分页影响） */
-    total?: number
-    /** 全量占用空间（字节） */
-    totalSize?: number
-    page?: number
-    pageSize?: number
-    /** 当前搜索词（受控，便于父组件回填与防抖） */
-    keyword?: string
-    /** 请求进行中（禁用分页按钮，避免重复提交） */
-    loading?: boolean
-    /** 加载失败原因（父组件从接口异常中提取，空串表示无错误） */
-    error?: string
-    cloud?: CloudFileListModel | null
-    cloudLoading?: boolean
-    /** 图片预览地址（父组件 fetch + blob 生成） */
-    previewSrc?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
+    /** 当前选择的 Provider code（全局状态，App.vue 持有） */
+    providerCode?: string
   }>(),
   {
-    files: () => [],
-    total: 0,
-    totalSize: 0,
-    page: 1,
-    pageSize: 20,
-    keyword: '',
-    loading: false,
-    error: '',
-    cloud: null,
-    cloudLoading: false,
-    previewSrc: ''
+    providerCode: ''
   }
 )
 
 const emit = defineEmits<{
-  (e: 'page-change', page: number): void
-  (e: 'search', keyword: string): void
-  (e: 'filter-change', payload: { storageType: StorageFilter; status: StatusFilter }): void
-  (e: 'upload', files: File[]): void
-  /** 打开详情抽屉：父组件据此按 id 加载预览 blob（preview 接口需鉴权头） */
-  (e: 'open', file: FileItem): void
-  /** 打开云端文件抽屉：父组件按需拉取 GET /api/files/cloud（可能较慢，不随列表预加载） */
-  (e: 'open-cloud'): void
-  (e: 'rename', payload: { id: number | string; displayName: string }): void
-  (e: 'delete', id: number | string): void
-  (e: 'delete-cloud', fileId?: string): void
-  (e: 'purge-cloud'): void
-  (e: 'refresh-cloud'): void
   /** 引用到聊天：父级写入 file-ref store 后跳聊天页（附件区自动带上，不重传） */
   (e: 'reference', file: FileItem): void
 }>()
+
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表 / 分页 / 搜索 / 上传 / 详情预览 / 云端清单全部由页面自持；
+  providerCode 是唯一全局依赖；reference 仍 emit（应用级导航：跳聊天页）。
+*/
+const {
+  files,
+  total,
+  totalSize,
+  page,
+  pageSize,
+  keyword,
+  storageFilter,
+  statusFilter,
+  loading,
+  error,
+  cloud,
+  cloudLoading,
+  previewSrc,
+  load,
+  search,
+  pageChange,
+  filterChange,
+  upload,
+  open,
+  rename,
+  remove,
+  loadCloud,
+  deleteCloud,
+  purgeCloud,
+  refreshCloud
+} = useFilesPage({ providerCode: () => props.providerCode })
 
 const STORAGE_OPTIONS: Array<{ label: string; value: StorageFilter }> = [
   { label: '全部', value: 'all' },
@@ -242,22 +234,19 @@ const STORAGE_OPTIONS: Array<{ label: string; value: StorageFilter }> = [
 
 const fileInput = ref<HTMLInputElement | null>(null)
 
-/* ---------------- 搜索 / 筛选（受控） ---------------- */
+/* ---------------- 搜索 / 筛选 ---------------- */
 const keywordModel = computed({
-  get: () => props.keyword,
-  set: (v: string) => emit('search', v)
+  get: () => keyword.value,
+  set: (v: string) => search(v)
 })
 
-const storageFilter = ref<StorageFilter>('all')
-const statusFilter = ref<StatusFilter>('all')
-
 const hasFilter = computed(
-  () => Boolean(props.keyword.trim()) || storageFilter.value !== 'all' || statusFilter.value !== 'all'
+  () => Boolean(keyword.value.trim()) || storageFilter.value !== 'all' || statusFilter.value !== 'all'
 )
 
-/** 存储筛选需要服务端参与（分页场景），因此改筛选项时通知父组件 */
+/** 存储筛选需要服务端参与（分页场景），因此改筛选项时通知服务端重查 */
 function applyFilter() {
-  emit('filter-change', { storageType: storageFilter.value, status: statusFilter.value })
+  filterChange({ storageType: storageFilter.value, status: statusFilter.value })
 }
 
 function onStorageChange(value: StorageFilter) {
@@ -273,14 +262,14 @@ function resetFilter() {
 }
 
 /* ---------------- 统计 ---------------- */
-const totalPages = computed(() => Math.max(1, Math.ceil((props.total || 0) / (props.pageSize || 20))))
+const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / (pageSize.value || 20))))
 
-const pageCloudCount = computed(() => props.files.filter(f => f.storageType === 'cloud').length)
-const pageLocalCount = computed(() => props.files.filter(f => f.storageType !== 'cloud').length)
-const pageOrphanCount = computed(() => props.files.filter(f => f.status === 'orphan').length)
+const pageCloudCount = computed(() => files.value.filter(f => f.storageType === 'cloud').length)
+const pageLocalCount = computed(() => files.value.filter(f => f.storageType !== 'cloud').length)
+const pageOrphanCount = computed(() => files.value.filter(f => f.status === 'orphan').length)
 
 const totalSizeText = computed(() => {
-  const bytes = Number(props.totalSize) || 0
+  const bytes = Number(totalSize.value) || 0
   if (bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']
   let i = 0
@@ -297,8 +286,8 @@ function onPick(e: Event) {
   const input = e.target as HTMLInputElement
   const picked = [...(input.files || [])]
   if (!picked.length) return
-  // 后端为单文件接口（@RequestParam("file")），父组件按文件逐个 POST /api/files
-  emit('upload', picked)
+  // 后端为单文件接口，页面按文件逐个 POST /api/files
+  void upload(picked)
   input.value = ''
 }
 
@@ -309,26 +298,26 @@ const current = ref<FileItem | null>(null)
 function openDetail(file: FileItem) {
   current.value = file
   detailOpen.value = true
-  // 预览需要鉴权头，父组件用 fetch + blob 生成地址后回传 previewSrc
-  emit('open', file)
+  // 预览需要鉴权头，页面内部用 fetch + blob 生成地址
+  void open(file)
 }
 
 function onDelete(file: FileItem) {
-  emit('delete', file.id)
+  void remove(file.id)
 }
 
 function onDeleteById(id: number | string) {
   detailOpen.value = false
-  emit('delete', id)
+  void remove(id)
 }
 
 /* ---------------- 云端抽屉 ---------------- */
 const cloudOpen = ref(false)
 
-/** 打开云端抽屉：云端清单由服务端实时拉取（可能较慢），故交给父组件按需加载 */
+/** 打开云端抽屉：云端清单由服务端实时拉取（可能较慢），打开时按需加载 */
 function onOpenCloud() {
   cloudOpen.value = true
-  emit('open-cloud')
+  void loadCloud()
 }
 
 function closeAll() {
@@ -337,8 +326,8 @@ function closeAll() {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

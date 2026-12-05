@@ -32,7 +32,7 @@
           </p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('refresh')">
+          <button class="cc-btn" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
           <button class="cc-btn cc-btn--primary" @click="openCreate">
@@ -106,10 +106,10 @@
           :key="provider.id ?? provider.code"
           :provider="provider"
           toggle-disabled
-          @toggle="$emit('toggle', $event)"
+          @toggle="toggle"
           @balance="openBalance"
           @edit="openEdit"
-          @delete="$emit('delete', $event)"
+          @delete="remove"
         />
       </div>
 
@@ -139,8 +139,8 @@
       :balance="balance"
       :balance-loading="balanceLoading"
       :balance-error="balanceError"
-      @save="$emit('save', $event)"
-      @query-balance="$emit('query-balance', $event)"
+      @save="save"
+      @query-balance="queryBalance"
     />
   </div>
 </template>
@@ -153,44 +153,20 @@ import ProviderEditDrawer, {
   type ProviderSavePayload
 } from '../components/ProviderEditDrawer.vue'
 import { deriveCapabilities } from '../utils/provider-capability'
+/* 2026-12-05 容器化：列表来自跨页单例，本页操作下沉到 useProviderPage */
+import { useProviderList } from '../composables/useProviderList'
+import { useProviderPage } from '../composables/useProviderPage'
 
 type StateFilter = 'all' | 'on' | 'off'
 
-const props = withDefaults(
-  defineProps<{
-    providers?: ProviderItem[]
-    /** 列表请求进行中（GET /api/llm-providers） */
-    loading?: boolean
-    /** 列表请求失败信息（后端未启动 / 非管理员 / 网络异常） */
-    error?: string
-    /** 当前编辑对象的余额查询结果 */
-    balance?: ProviderBalanceModel | null
-    balanceLoading?: boolean
-    balanceError?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    providers: () => [],
-    loading: false,
-    error: '',
-    balance: null,
-    balanceLoading: false,
-    balanceError: ''
-  }
-)
-
-const emit = defineEmits<{
-  (e: 'save', payload: ProviderSavePayload): void
-  (e: 'delete', provider: ProviderItem): void
-  (e: 'toggle', provider: ProviderItem): void
-  (e: 'query-balance', code: string): void
-  (e: 'clear-balance'): void
-  (e: 'refresh'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表来自 useProviderList 的**模块级单例**（智能体页 / 聊天页共享同一份）；
+  保存 / 删除 / 启停 / 余额查询由 useProviderPage 自持。
+*/
+const { providerList: providers, providerLoading: loading, providerError: error, load } = useProviderList()
+const { balance, balanceLoading, balanceError, save, remove, toggle, queryBalance, clearBalance, refresh } =
+  useProviderPage()
 
 /**
  * 状态筛选项。
@@ -212,7 +188,7 @@ const editing = ref<ProviderItem | null>(null)
 
 const filteredProviders = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.providers.filter(provider => {
+  return providers.value.filter(provider => {
     const enabled = provider.enabled !== 0
     const matchState =
       stateFilter.value === 'all' || (stateFilter.value === 'on' ? enabled : !enabled)
@@ -231,8 +207,8 @@ const filteredProviders = computed(() => {
   })
 })
 
-const enabledCount = computed(() => props.providers.filter(p => p.enabled !== 0).length)
-const defaultCount = computed(() => props.providers.filter(p => p.isDefault === 1).length)
+const enabledCount = computed(() => providers.value.filter(p => p.enabled !== 0).length)
+const defaultCount = computed(() => providers.value.filter(p => p.isDefault === 1).length)
 
 /** 能力统计（与行内徽章同一推导函数，避免两处口径不一致） */
 const capabilityStats = computed(() => {
@@ -241,7 +217,7 @@ const capabilityStats = computed(() => {
   let searchReady = 0
   let searchPending = 0
   let balance = 0
-  props.providers.forEach(provider => {
+  providers.value.forEach(provider => {
     const caps = deriveCapabilities(
       provider.requestTemplate,
       provider.code,
@@ -269,13 +245,13 @@ const balanceCount = computed(() => capabilityStats.value.balance)
 
 /** 空状态标题：区分「一条都没有」与「筛选/关键词无匹配」 */
 const emptyTitle = computed(() => {
-  if (!props.providers.length) return '还没有配置 LLM Provider'
+  if (!providers.value.length) return '还没有配置 LLM Provider'
   return stateFilter.value === 'off' ? '列表里没有停用的 Provider' : '没有匹配的 Provider'
 })
 
 /** 空状态说明：把「已停用筛选恒为空」的后端原因讲清楚，避免被当成 bug */
 const emptyDesc = computed(() => {
-  if (!props.providers.length) {
+  if (!providers.value.length) {
     return '接入一个平台（DeepSeek / 火山方舟 / 通义千问 / Claude 等）后即可选择模型'
   }
   if (stateFilter.value === 'off') {
@@ -286,22 +262,22 @@ const emptyDesc = computed(() => {
 
 function openCreate() {
   editing.value = null
-  emit('clear-balance')
+  clearBalance()
   drawerOpen.value = true
 }
 
 function openEdit(provider: ProviderItem) {
   editing.value = provider
-  emit('clear-balance')
+  clearBalance()
   drawerOpen.value = true
 }
 
 /** 行内「查询余额」：先打开抽屉，再按 code 拉取余额 */
 function openBalance(provider: ProviderItem) {
   editing.value = provider
-  emit('clear-balance')
+  clearBalance()
   drawerOpen.value = true
-  emit('query-balance', provider.code)
+  void queryBalance(provider.code)
 }
 
 /** 抽屉关闭后清空编辑对象，避免下次打开闪现旧数据 */
@@ -310,8 +286,8 @@ watch(drawerOpen, open => {
 })
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调单例的 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

@@ -46,6 +46,9 @@ public class SchemaMenuMigrationTest {
         EXPECTED.put(8L, new String[]{"SYSTEM", "1", "模型配置"});
         EXPECTED.put(10L, new String[]{"SYSTEM", "2", "运行日志"});
         EXPECTED.put(14L, new String[]{"SYSTEM", "3", "数据管理"});
+        // 2026-12-05 补：schema.sql 新增「成本看板」（id=19，SYSTEM/13），
+        // 此前测试仍按 15 个菜单 / SYSTEM 3 个断言，故接入回归时首跑即红。
+        EXPECTED.put(19L, new String[]{"SYSTEM", "13", "成本看板"});
         EXPECTED.put(7L, new String[]{"MANAGE", "1", "个人信息"});
         EXPECTED.put(5L, new String[]{"MANAGE", "2", "用户管理"});
         EXPECTED.put(6L, new String[]{"MANAGE", "3", "菜单权限管理"});
@@ -104,7 +107,7 @@ public class SchemaMenuMigrationTest {
                 true, true, "--", ";", "/*", "*/");
     }
 
-    /** 断言 15 个菜单的目标态 + 组计数 + SETTING 清零 + user 断链修复 */
+    /** 断言 16 个菜单的目标态 + 组计数 + SETTING 清零 + user 断链修复 */
     static void verifyTargetState(Connection conn, String round) throws Exception {
         for (Map.Entry<Long, String[]> e : EXPECTED.entrySet()) {
             long id = e.getKey();
@@ -131,11 +134,11 @@ public class SchemaMenuMigrationTest {
         assertCount(conn, round + " LINK 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'LINK'", 1);
         assertCount(conn, round + " AI 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'AI'", 5);
         assertCount(conn, round + " TOOL 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'TOOL'", 3);
-        assertCount(conn, round + " SYSTEM 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'SYSTEM'", 3);
+        assertCount(conn, round + " SYSTEM 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'SYSTEM'", 4);
         assertCount(conn, round + " MANAGE 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'MANAGE'", 3);
         // SETTING 清零 + 菜单总数
         assertCount(conn, round + " SETTING 残留", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'SETTING'", 0);
-        assertCount(conn, round + " 菜单总数", "SELECT COUNT(*) FROM sys_menu", 15);
+        assertCount(conn, round + " 菜单总数", "SELECT COUNT(*) FROM sys_menu", 16);
         // user 角色断链修复（AI 助手 = id 4，COUNT 天然验证不重复）
         assertCount(conn, round + " user 角色含 AI 助手", "SELECT COUNT(*) FROM sys_role_menu WHERE role_id = 2 AND menu_id = 4", 1);
     }

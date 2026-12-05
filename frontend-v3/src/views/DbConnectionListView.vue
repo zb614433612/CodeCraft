@@ -37,7 +37,7 @@
           </p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" :disabled="loading" @click="$emit('refresh')">
+          <button class="cc-btn" :disabled="loading" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
           <button class="cc-btn cc-btn--primary" @click="openEdit()">
@@ -108,12 +108,12 @@
           :key="db.id"
           :db="db"
           :test-state="rowTestStates[String(db.id)] || null"
-          @test="$emit('test', $event)"
+          @test="test"
           @schema="openSchema"
           @execute="openExecute"
           @edit="openEdit"
           @delete="onDelete"
-          @toggle="$emit('toggle', $event)"
+          @toggle="toggle"
         />
       </div>
 
@@ -140,7 +140,7 @@
       :connection="editing"
       :test-state="editTestState"
       @save="onSave"
-      @test="$emit('test-form', $event)"
+      @test="testForm"
     />
 
     <DbExecuteDrawer
@@ -149,7 +149,7 @@
       :result="executeResult"
       :error="executeError"
       :running="executingRequest"
-      @execute="$emit('execute', $event)"
+      @execute="execute"
     />
 
     <DbSchemaDrawer
@@ -161,7 +161,7 @@
       :columns="schemaColumns"
       :columns-loading="schemaColumnsLoading"
       :columns-error="schemaColumnsError"
-      @load="schemaTarget && $emit('load-schema', schemaTarget)"
+      @load="schemaTarget && loadSchema(schemaTarget)"
       @load-columns="onLoadColumns"
     />
   </div>
@@ -174,78 +174,48 @@ import DbConnectionEditDrawer from '../components/DbConnectionEditDrawer.vue'
 import DbExecuteDrawer, { type SqlExecuteResult } from '../components/DbExecuteDrawer.vue'
 import DbSchemaDrawer from '../components/DbSchemaDrawer.vue'
 import type { DbSchemaGroup, DbTableColumns } from '../api/db-connection'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useDbPage } from '../composables/useDbPage'
 
 type TypeFilter = 'all' | 'mysql' | 'postgresql' | 'h2'
 
-const props = withDefaults(
-  defineProps<{
-    connections?: DbConnectionItem[]
-    /** 请求进行中（禁用刷新按钮，避免重复提交） */
-    loading?: boolean
-    /** 加载失败原因（父组件从接口异常中提取，空串表示无错误） */
-    error?: string
-    /** 行内「测试连接」结果，按连接 id 索引 */
-    rowTestStates?: Record<string, DbTestState>
-    /** 编辑抽屉内「测试连接」结果 */
-    editTestState?: DbTestState | null
-    /** 执行 SQL 结果 / 错误 / 进行中标记 */
-    executeResult?: SqlExecuteResult | null
-    executeError?: string
-    executingRequest?: boolean
-    /** 结构抽屉：库 → 表骨架（GET /api/db-connections/{id}/schema） */
-    schemaGroups?: DbSchemaGroup[]
-    schemaLoading?: boolean
-    schemaError?: string
-    /** 结构抽屉：当前选中表的字段（GET /{id}/schema/columns） */
-    schemaColumns?: DbTableColumns | null
-    schemaColumnsLoading?: boolean
-    schemaColumnsError?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    connections: () => [],
-    loading: false,
-    error: '',
-    rowTestStates: () => ({}),
-    editTestState: null,
-    executeResult: null,
-    executeError: '',
-    executingRequest: false,
-    schemaGroups: () => [],
-    schemaLoading: false,
-    schemaError: '',
-    schemaColumns: null,
-    schemaColumnsLoading: false,
-    schemaColumnsError: ''
-  }
-)
-
-const emit = defineEmits<{
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'delete', id: number | string): void
-  (e: 'toggle', db: DbConnectionItem): void
-  /** 行内「测试连接」：payload 为连接行（含 id） */
-  (e: 'test', db: DbConnectionItem): void
-  /** 编辑抽屉内「测试连接」：payload 为表单配置（新建时无 id） */
-  (e: 'test-form', payload: Record<string, unknown>): void
-  (e: 'execute', payload: { id: number | string; sql: string; maxRows: number }): void
-  /** 打开结构抽屉：需要拉「库 → 表」骨架 */
-  (e: 'load-schema', db: DbConnectionItem): void
-  /** 结构抽屉内选中某张表：按需拉字段 */
-  (e: 'load-columns', payload: { id: number | string; catalog?: string | null; schema?: string | null; table: string }): void
-  (e: 'refresh'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  连接列表 / 测试 / 执行 SQL / 结构浏览全部由页面自持，App.vue 不再接线。
+*/
+const {
+  connections,
+  loading,
+  error,
+  schemaGroups,
+  schemaLoading,
+  schemaError,
+  schemaColumns,
+  schemaColumnsLoading,
+  schemaColumnsError,
+  rowTestStates,
+  editTestState,
+  executeResult,
+  executeError,
+  executingRequest,
+  load,
+  refresh,
+  save,
+  remove,
+  toggle,
+  test,
+  testForm,
+  execute,
+  loadSchema,
+  loadColumns
+} = useDbPage()
 
 /* ---------------- 统计 ---------------- */
-const enabledCount = computed(() => props.connections.filter(c => Number(c.enabled) === 1).length)
-const disabledCount = computed(() => props.connections.filter(c => Number(c.enabled) !== 1).length)
+const enabledCount = computed(() => connections.value.filter(c => Number(c.enabled) === 1).length)
+const disabledCount = computed(() => connections.value.filter(c => Number(c.enabled) !== 1).length)
 /** 后端脱敏后的 hasPassword=false 即视为「未配置密码」（h2 + sa 允许空密码） */
-const noPasswordCount = computed(() => props.connections.filter(c => !c.hasPassword).length)
-const systemCount = computed(() => props.connections.filter(c => c.userId == null).length)
+const noPasswordCount = computed(() => connections.value.filter(c => !c.hasPassword).length)
+const systemCount = computed(() => connections.value.filter(c => c.userId == null).length)
 
 /* ---------------- 筛选 ---------------- */
 const keyword = ref('')
@@ -269,7 +239,7 @@ function resetFilter() {
 
 const filteredConnections = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.connections.filter(c => {
+  return connections.value.filter(c => {
     if (typeFilter.value !== 'all' && (c.dbType || 'mysql').toLowerCase() !== typeFilter.value) return false
     if (statusFilter.value !== 'all' && String(Number(c.enabled) === 1 ? 1 : 0) !== statusFilter.value) return false
     if (!kw) return true
@@ -292,13 +262,13 @@ function openEdit(db?: DbConnectionItem) {
 }
 
 function onSave(payload: Record<string, unknown>) {
-  emit('save', payload)
+  void save(payload)
   // 乐观关闭：真实请求失败时由父组件重新打开抽屉并提示错误
   editOpen.value = false
 }
 
 function onDelete(db: DbConnectionItem) {
-  emit('delete', db.id)
+  void remove(db.id)
 }
 
 /* ---------------- 执行 SQL 抽屉 ---------------- */
@@ -314,17 +284,17 @@ function openExecute(db: DbConnectionItem) {
 const schemaOpen = ref(false)
 const schemaTarget = ref<DbConnectionItem | null>(null)
 
-/** 打开结构抽屉：记住目标连接，再让父组件拉「库 → 表」骨架 */
+/** 打开结构抽屉：记住目标连接，再拉「库 → 表」骨架 */
 function openSchema(db: DbConnectionItem) {
   schemaTarget.value = db
   schemaOpen.value = true
-  emit('load-schema', db)
+  void loadSchema(db)
 }
 
 /** 选中某张表 → 按需拉字段（id 取自当前目标连接，避免 payload 里重复传） */
 function onLoadColumns(payload: { catalog?: string | null; schema?: string | null; table: string }) {
   if (!schemaTarget.value) return
-  emit('load-columns', { id: schemaTarget.value.id, ...payload })
+  void loadColumns({ id: schemaTarget.value.id, ...payload })
 }
 
 function closeAll() {
@@ -334,8 +304,8 @@ function closeAll() {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

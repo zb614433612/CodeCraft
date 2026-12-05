@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 BUILD_AND_RUN](./BUILD_AND_RUN.md)
 # Build & Run Guide (Lazy Channel)
 
-> Applicable version: v3.0.0+
+> Applicable version: v4.6.0+
 
 ## TL;DR
 
@@ -9,10 +9,10 @@
 
 ```bash
 # Windows
-scripts\build.bat v3.0.0
+scripts\build.bat v4.6.0
 
 # Mac / Linux
-./scripts/build.sh v3.0.0
+./scripts/build.sh v4.6.0
 ```
 
 ### One-click Run

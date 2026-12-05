@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.p2p.connection;
 
 import com.example.agentdeepseek.p2p.address.Ipv6AddressCollector;
+import com.example.agentdeepseek.p2p.auth.P2pConnectionAuthService;
 import com.example.agentdeepseek.p2p.config.P2pConfig;
 import com.example.agentdeepseek.p2p.message.HandshakeHandler;
 import com.example.agentdeepseek.p2p.message.MessageRouter;
@@ -35,6 +36,8 @@ public class P2pConnectionManager {
 
     private P2pServer server;
     private P2pClient client;
+    /** 连接认证服务（人工确认 + 公钥签名）；由 P2pConfiguration 注入 */
+    private P2pConnectionAuthService authService;
 
     /** 本机自定义名称 */
     private volatile String myName = "";
@@ -60,6 +63,11 @@ public class P2pConnectionManager {
         this.tlsHelper = tlsHelper;
         this.connectionPool = new ConnectionPool();
         this.messageRouter = new MessageRouter(connectionPool);
+    }
+
+    /** 注入连接认证服务（由 P2pConfiguration 在创建完 messageRouter 后设置） */
+    public void setAuthService(P2pConnectionAuthService authService) {
+        this.authService = authService;
     }
 
     // ==================== 生命周期 ====================
@@ -152,21 +160,33 @@ public class P2pConnectionManager {
             return f;
         }
 
-        return client.connect(address, clientSslCtx).thenApply(channel -> {
+        return client.connect(address, clientSslCtx).thenCompose(channel -> {
             PeerInfo peerInfo = new PeerInfo(peerId, address, certFingerprint, peerName);
             connectionPool.register(peerId, channel, peerInfo);
-            log.info("[P2P] Successfully connected to peer: {}", peerInfo);
+            log.info("[P2P] TCP 连接已建立，开始连接认证: {}", peerInfo);
 
-            // 发送握手帧（告知对端本机信息）
-            String myAddress = addressCollector.getBestAddressString()
-                    .orElse("[::1]:" + config.getPort());
-            MessageFrame handshake = HandshakeHandler.createHandshakeFrame(
-                    addressCollector.getPeerId(), myAddress, tlsHelper.getCertFingerprint(), myName);
-            channel.writeAndFlush(handshake);
+            if (authService == null) {
+                // 认证服务未配置（理论上不会发生）：退回旧握手，避免整个 P2P 不可用
+                String myAddress = addressCollector.getBestAddressString()
+                        .orElse("[::1]:" + config.getPort());
+                channel.writeAndFlush(HandshakeHandler.createHandshakeFrame(
+                        addressCollector.getPeerId(), myAddress, tlsHelper.getCertFingerprint(), myName));
+                reconnectAttempts.remove(peerId);
+                return CompletableFuture.completedFuture(channel);
+            }
 
-            // 重置重连计数
-            reconnectAttempts.remove(peerId);
-            return channel;
+            // 人工确认 + 签名：对端确认（或已信任设备验签通过）后才算连接成功，
+            // 在此之前本机也不会发送任何业务帧（MessageRouter 闸门同样生效）。
+            return authService.authenticateOutgoing(channel, peerId, myName).thenApply(ok -> {
+                if (!ok) {
+                    connectionPool.remove(peerId);
+                    channel.close();
+                    throw new IllegalStateException("P2P 连接未通过认证：对端未确认、拒绝或等待超时");
+                }
+                reconnectAttempts.remove(peerId);
+                log.info("[P2P] 连接认证通过: {}", peerInfo);
+                return channel;
+            });
         });
     }
 

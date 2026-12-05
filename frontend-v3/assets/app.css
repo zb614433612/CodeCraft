@@ -2427,6 +2427,155 @@ html[data-theme="dark"] .cc-stop-btn:hover {
   cursor: help;
 }
 
+/* ---------------------------- 上下文用量面板（2026-12-05） ----------------------------
+   「上下文 X」从纯文本改成可点击入口：点开看用量百分比 / 距自动压缩还差多少 /
+   自动压缩失败原因，并可手动触发一次压缩（忽略阈值与冷却）。
+   自动压缩异常（连续失败或熔断）时文字变红 + 感叹号，让用户一眼看出「这里有问题」。 */
+.cc-ctx-entry { position: relative; display: inline-flex; align-items: center; }
+.cc-ctx-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-4);
+  cursor: pointer;
+  border-radius: var(--r-xs);
+}
+.cc-ctx-link:hover { color: var(--text-2); }
+.cc-ctx-link b { color: var(--text-3); font-weight: 600; }
+.cc-ctx-link.is-alert,
+.cc-ctx-link.is-alert b { color: var(--danger); }
+.cc-ctx-link__flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+.cc-ctx-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  width: 300px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-align: left;
+}
+.cc-ctx-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.cc-ctx-panel__close {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--text-4);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cc-ctx-panel__close:hover { background: var(--bg-2, rgba(127, 127, 127, .12)); color: var(--text-2); }
+.cc-ctx-panel__muted { color: var(--text-4); font-size: 11px; }
+.cc-ctx-panel__stat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: 6px;
+}
+.cc-ctx-panel__stat b {
+  font-size: 18px;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.cc-ctx-bar {
+  height: 6px;
+  margin-bottom: 8px;
+  border-radius: 3px;
+  background: var(--bg-2, rgba(127, 127, 127, .12));
+  overflow: hidden;
+}
+.cc-ctx-bar__fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--ok);
+  transition: width .25s ease;
+}
+.cc-ctx-bar__fill.is-warn { background: var(--warn); }
+.cc-ctx-bar__fill.is-danger { background: var(--danger); }
+.cc-ctx-panel__row { margin-bottom: 8px; line-height: 1.5; }
+.cc-ctx-panel__alert {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--danger-lt);
+  line-height: 1.6;
+}
+.cc-ctx-panel__alert-title { margin-bottom: 2px; font-weight: 600; color: var(--danger); }
+.cc-ctx-panel__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.cc-ctx-panel__btn { height: 28px; padding: 0 12px; font-size: var(--fs-xs); }
+
+/* ---- 任务中断的提示条（2026-12-05，原红色告警卡改柔和版） ----
+   为什么不用红色：绝大多数失败是「Key 没配好 / 余额不足 / 网络抖动」这类
+   用户自己能解决的情况，大红警示卡会让人以为软件出了故障，体感很差。
+   这里改成中性底色 + 琥珀色图标的「提示条」：看得见，但不制造故障错觉。
+   详细原因（含解决建议与原始信息）完整保留，保证用户能自助排查。 */
+.cc-error-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0;
+  padding: 10px var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-2, rgba(127, 127, 127, 0.06));
+}
+.cc-error-bar__icon { flex: none; margin-top: 2px; color: var(--warn); }
+.cc-error-bar__body { flex: 1; min-width: 0; }
+.cc-error-bar__title {
+  margin-bottom: 4px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.cc-error-bar__text {
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--text-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ============================ 14. 右侧工具抽屉 ============================ */
 .cc-drawer {
   position: fixed;

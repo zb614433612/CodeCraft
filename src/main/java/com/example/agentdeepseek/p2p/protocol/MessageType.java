@@ -39,7 +39,20 @@ public enum MessageType {
     AGENT_INVOKE((byte) 0x0A),
 
     /** Agent 返回结果 */
-    AGENT_RESPONSE((byte) 0x0B);
+    AGENT_RESPONSE((byte) 0x0B),
+
+    /**
+     * 连接认证请求（携带设备 ID / 公钥 / 随机数 / 可选签名）。
+     *
+     * <p>未认证连接**只允许**本类型帧，其余一律断开——这是「连上什么都做不了」的强制点。</p>
+     */
+    CONNECT_REQUEST((byte) 0x0C),
+
+    /** 连接认证挑战（服务端下发随机数，双方据此计算核对短码与签名内容） */
+    AUTH_CHALLENGE((byte) 0x0D),
+
+    /** 连接认证结果（accepted / rejected） */
+    CONNECT_RESULT((byte) 0x0E);
 
     private final byte code;
 

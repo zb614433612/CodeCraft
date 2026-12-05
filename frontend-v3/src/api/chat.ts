@@ -243,6 +243,10 @@ export async function getCompactionStatus(conversationId: number): Promise<{
   compacting: boolean
   elapsedSec: number
   phase?: string
+  /** 当前第几批（0 表示无批次信息） */
+  batch?: number
+  /** 总批数（0 表示无批次信息） */
+  totalBatches?: number
 }> {
   try {
     const res = await authFetch(`/api/deepseek/compaction/status?conversationId=${conversationId}`)
@@ -251,13 +255,90 @@ export async function getCompactionStatus(conversationId: number): Promise<{
     return {
       compacting: Boolean(data?.compacting),
       elapsedSec: Number(data?.elapsedSec) || 0,
-      phase: typeof data?.phase === 'string' ? data.phase : ''
+      phase: typeof data?.phase === 'string' ? data.phase : '',
+      batch: Number(data?.batch) || 0,
+      totalBatches: Number(data?.totalBatches) || 0
     }
   } catch (e) {
     // 查询失败按「未压缩」处理：不能让一个可选的可观测性接口把输入永久锁死
     console.warn('查询压缩状态失败:', e)
     return { compacting: false, elapsedSec: 0 }
   }
+}
+
+/**
+ * 上下文压缩详情（聊天页「上下文」面板用）。
+ *
+ * <p>与 {@link getCompactionStatus} 的分工：那个只回答「是否正在压缩」（用于锁输入框），
+ * 本接口回答「离上限还有多远 / 距自动压缩还差多少 / 自动压缩为什么失败」。</p>
+ */
+export interface CompactionDetail {
+  /** 压缩开关是否开启 */
+  enabled: boolean
+  /** 当前 Provider 的上下文窗口上限（token） */
+  maxTokens: number
+  /** 触发自动压缩的阈值比例（如 0.8） */
+  compactThreshold: number
+  /** 危险阈值比例（超过后请求可能被模型拒绝，如 0.9） */
+  dropThreshold: number
+  /** 告警阈值比例（如 0.6） */
+  warningThreshold: number
+  /** 是否正在压缩 */
+  compacting: boolean
+  /** 压缩阶段：guard / async / manual */
+  phase?: string
+  /** 已耗时（秒） */
+  elapsedSec: number
+  /** 当前第几批（0 表示无批次信息） */
+  batch: number
+  /** 总批数（0 表示无批次信息） */
+  totalBatches: number
+  /** 是否处于连续失败后的熔断期 */
+  circuitOpen: boolean
+  /** 熔断剩余秒数 */
+  circuitRemainingSec: number
+  /** 当前连续失败次数（熔断时会清零，所以需同时看 circuitOpen） */
+  consecutiveFailures: number
+  /** 最近一次失败时间（毫秒时间戳） */
+  lastFailureAt?: number | null
+  /** 最近一次失败原因（一句话） */
+  lastFailureReason?: string | null
+}
+
+/**
+ * 查询压缩详情（阈值 / 窗口上限 / 熔断与失败原因）。
+ *
+ * @param conversationId 会话 ID
+ * @param providerCode   Provider 编码（决定窗口上限；不传走后端默认）
+ */
+export async function getCompactionDetail(
+  conversationId: number,
+  providerCode?: string
+): Promise<CompactionDetail> {
+  const query = new URLSearchParams({ conversationId: String(conversationId) })
+  if (providerCode) query.set('providerCode', providerCode)
+  const res = await authFetch(`/api/deepseek/compaction/detail?${query.toString()}`)
+  if (!res.ok) throw new Error(`查询压缩详情失败（HTTP ${res.status}）`)
+  return res.json()
+}
+
+/**
+ * 手动触发一次压缩（「立即整理上下文」）。
+ *
+ * <p>后端忽略阈值与冷却、清除失败熔断，在后台线程执行；返回 accepted=false
+ * 表示压缩未启用或该会话已有压缩任务在进行中。</p>
+ */
+export async function triggerCompaction(
+  conversationId: number,
+  providerCode?: string
+): Promise<{ accepted: boolean; message: string }> {
+  const query = new URLSearchParams({ conversationId: String(conversationId) })
+  if (providerCode) query.set('providerCode', providerCode)
+  const res = await authFetch(`/api/deepseek/compaction/compact?${query.toString()}`, {
+    method: 'POST'
+  })
+  if (!res.ok) throw new Error(`触发压缩失败（HTTP ${res.status}）`)
+  return res.json()
 }
 
 // ===== 附件上传 =====

@@ -53,8 +53,11 @@ jobs:
         shell: bash
         run: bash scripts/sync-version.sh "${{ steps.version.outputs.version }}"
 
+      # 2026-12-05（P1-13）：去掉 -DskipTests，让 66 个自检程序随发布自动回归
+      # （由 src/test/java/.../SelfCheckSuiteTest 子进程隔离驱动，约 60s；
+      #  紧急发布时仍可手动换成 mvn clean package -DskipTests -B）
       - name: Maven 构建
-        run: mvn clean package -DskipTests -B
+        run: mvn clean package -B
 
       - name: jlink 裁剪 JRE
         shell: cmd
@@ -150,8 +153,9 @@ jobs:
       - name: 同步版本号
         run: bash scripts/sync-version.sh "${{ steps.version.outputs.version }}"
 
+      # 2026-12-05（P1-13）：去掉 -DskipTests，让 66 个自检程序随发布自动回归
       - name: Maven 构建
-        run: mvn clean package -DskipTests -B
+        run: mvn clean package -B
 
       - name: jlink 裁剪 JRE (macOS ${{ matrix.arch }})
         run: |
@@ -273,8 +277,9 @@ jobs:
       - name: 同步版本号
         run: bash scripts/sync-version.sh "${{ steps.version.outputs.version }}"
 
+      # 2026-12-05（P1-13）：去掉 -DskipTests，让 66 个自检程序随发布自动回归
       - name: Maven 构建
-        run: mvn clean package -DskipTests -B
+        run: mvn clean package -B
 
       - name: jlink 裁剪 JRE
         run: |

@@ -36,7 +36,7 @@
           <button class="cc-btn" :disabled="!clusters.length" @click="clustersOpen = !clustersOpen">
             <svg class="cc-i cc-i--sm"><use href="#i-branch" /></svg>归并重复
           </button>
-          <button class="cc-btn" @click="$emit('refresh')">
+          <button class="cc-btn" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
         </div>
@@ -124,7 +124,7 @@
           <span v-if="group.errorCategory" class="cc-tag">{{ group.errorCategory }}</span>
           <span>{{ group.toolName || '-' }}</span>
           <span class="cc-cluster-count">{{ group.count || 0 }} 条记录</span>
-          <button class="cc-text-btn cc-cluster-action" @click="$emit('merge', group)">归并</button>
+          <button class="cc-text-btn cc-cluster-action" @click="merge(group)">归并</button>
         </div>
       </div>
 
@@ -135,8 +135,8 @@
           :key="lesson.id"
           :lesson="lesson"
           @edit="openDrawer"
-          @feedback="(l, effective) => $emit('feedback', { lesson: l, effective })"
-          @delete="$emit('delete', $event.id)"
+          @feedback="(l, effective) => feedback({ lesson: l, effective })"
+          @delete="(lesson) => remove(lesson.id)"
         />
       </div>
 
@@ -157,7 +157,7 @@
     <LessonEditDrawer
       v-model:open="drawerOpen"
       :lesson="editingLesson"
-      @save="$emit('save', { ...$event, id: editingLesson?.id ?? $event.id })"
+      @save="save({ ...$event, id: editingLesson?.id ?? $event.id })"
     />
   </div>
 </template>
@@ -166,61 +166,27 @@
 import { computed, ref, onMounted } from 'vue'
 import LessonRow, { type LessonItem } from '../components/LessonRow.vue'
 import LessonEditDrawer from '../components/LessonEditDrawer.vue'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useLessonsPage, type LessonClusterItem } from '../composables/useLessonsPage'
 
-/** 重复经验组（后端 /lessons/clusters 返回下划线风格键，这里做前端归一） */
-export interface LessonClusterItem {
-  projectKey?: string
-  toolName?: string
-  errorCategory?: string
-  errorCode?: string
-  /** 组内记录条数 */
-  count?: number
-  /** 归并时保留的样本 ID */
-  sampleId?: number | string
-}
+/** 重复经验组类型仍从页面对外导出（兼容可能的外部引用） */
+export type { LessonClusterItem }
 
 type TypeFilter = 'all' | 'FAILURE' | 'DETOUR'
 
-const props = withDefaults(
-  defineProps<{
-    lessons?: LessonItem[]
-    clusters?: LessonClusterItem[]
-    /** 后端 total（筛选条件下的全量条数；大于已加载条数时统计行会标注「已载入 N 条」） */
-    total?: number
-    /** 请求中 */
-    loading?: boolean
-    /** 请求失败信息 */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
-  }>(),
-  {
-    lessons: () => [],
-    clusters: () => [],
-    total: 0,
-    loading: false,
-    error: ''
-  }
-)
-
-defineEmits<{
-  (e: 'save', payload: Record<string, unknown>): void
-  (e: 'feedback', payload: { lesson: LessonItem; effective: boolean }): void
-  (e: 'delete', id: number | string): void
-  (e: 'merge', group: LessonClusterItem): void
-  (e: 'refresh'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表 / 重复组 / 加载 / 保存 / 反馈 / 删除 / 归并全部由页面自持，App.vue 不再接线。
+*/
+const { lessons, clusters, total, loading, error, load, save, feedback, remove, merge, refresh } = useLessonsPage()
 
 /* ---------------- 统计 ---------------- */
 /** 总条数：优先用后端 total（筛选条件下的全量），未提供时回落已加载条数 */
-const totalCount = computed(() => props.total || props.lessons.length)
-const activeCount = computed(() => props.lessons.filter(l => Number(l.status) === 1).length)
-const draftCount = computed(() => props.lessons.filter(l => Number(l.status) === 0).length)
-const hiddenCount = computed(() => props.lessons.filter(l => Number(l.status) === 2).length)
-const totalHits = computed(() => props.lessons.reduce((sum, l) => sum + (Number(l.hitCount) || 0), 0))
+const totalCount = computed(() => total.value || lessons.value.length)
+const activeCount = computed(() => lessons.value.filter(l => Number(l.status) === 1).length)
+const draftCount = computed(() => lessons.value.filter(l => Number(l.status) === 0).length)
+const hiddenCount = computed(() => lessons.value.filter(l => Number(l.status) === 2).length)
+const totalHits = computed(() => lessons.value.reduce((sum, l) => sum + (Number(l.hitCount) || 0), 0))
 
 /* ---------------- 筛选 ---------------- */
 const keyword = ref('')
@@ -241,7 +207,7 @@ const hasFilter = computed(
 
 const filteredLessons = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.lessons.filter(l => {
+  return lessons.value.filter(l => {
     if (typeFilter.value !== 'all' && (l.type || 'FAILURE') !== typeFilter.value) return false
     if (statusFilter.value !== 'all' && String(Number(l.status)) !== statusFilter.value) return false
     if (zeroHitOnly.value && Number(l.hitCount) > 0) return false
@@ -267,8 +233,8 @@ function openDrawer(lesson: LessonItem) {
 }
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

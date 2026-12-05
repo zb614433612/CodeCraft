@@ -203,4 +203,14 @@ public class TlsHelper {
     public String getCertFingerprint() {
         return certFingerprint;
     }
+
+    /** 本机私钥（P2P 连接认证签名用；仅在内存中，不对外传输） */
+    public PrivateKey getPrivateKey() {
+        return privateKey;
+    }
+
+    /** 本机公钥（随连接请求发送，供对端保存以便后续验签） */
+    public PublicKey getPublicKey() {
+        return certificate == null ? null : certificate.getPublicKey();
+    }
 }

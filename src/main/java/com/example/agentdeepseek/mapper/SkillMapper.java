@@ -27,11 +27,22 @@ public interface SkillMapper {
             + "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, "
             + "license, compatibility, metadata, created_at, updated_at";
 
+    /*
+     * INSERT 专用列清单（不含 id）。
+     * 2026-12-05 修复：@Insert 原先直接复用 COLS，而 COLS 含 id（供 SELECT 用），
+     * VALUES 里却只有 17 个参数（id 由数据库自增生成），触发 H2 的
+     * 「Column count does not match」——创建技能 100% 失败（18 列 vs 17 值）。
+     * 自增主键不能出现在 INSERT 列清单里，故单独定义一份。
+     */
+    String INSERT_COLS = "name, description, tool_names, instructions, trigger_words, confidence, "
+            + "usage_count, success_count, fail_count, user_id, agent_type, agent_config_id, "
+            + "license, compatibility, metadata, created_at, updated_at";
+
     String INSERT_VALUES = "(#{name}, #{description}, #{toolNames}, #{instructions}, #{triggerWords}, #{confidence}, "
             + "#{usageCount}, #{successCount}, #{failCount}, #{userId}, #{agentType}, #{agentConfigId}, "
             + "#{license}, #{compatibility}, #{metadata}, #{createdAt}, #{updatedAt})";
 
-    @Insert("INSERT INTO skill (" + COLS + ") VALUES " + INSERT_VALUES)
+    @Insert("INSERT INTO skill (" + INSERT_COLS + ") VALUES " + INSERT_VALUES)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Skill skill);
 

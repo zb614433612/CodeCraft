@@ -86,22 +86,41 @@ public class AgentForkManager {
     /** 子Agent运行线程池（独立于主Agent线程池，避免互相影响）
      *  <p>
      *  corePoolSize = MAX_CONCURRENT_AGENTS 确保所有子Agent立即获得线程并行执行，
-     *  不再因队列缓冲导致串行化。使用 SynchronousQueue 避免任务排队。
+     *  不再因队列缓冲导致串行化。使用 SynchronousQueue 避免任务排队；
+     *  池满时由 AbortPolicy 明确拒绝，绝不征用调用者线程。
      *  </p>
      */
-    private final ExecutorService agentExecutor = new ThreadPoolExecutor(
-            MAX_CONCURRENT_AGENTS,          // corePoolSize（=20，确保所有子Agent并行启动）
-            MAX_CONCURRENT_AGENTS,          // maximumPoolSize（=20，与core一致，无扩容延迟）
-            30L,                            // keepAliveTime
-            TimeUnit.SECONDS,
-            new SynchronousQueue<>(),       // 无缓冲队列：core线程满后直接拒绝 → 触发CallerRunsPolicy
-            r -> {
-                Thread t = new Thread(r, "sub-agent-");
-                t.setDaemon(true);
-                return t;
-            },
-            new ThreadPoolExecutor.CallerRunsPolicy()
-    );
+    private final ExecutorService agentExecutor = createAgentExecutor();
+
+    /**
+     * 创建子 Agent 线程池。
+     *
+     * <p>抽成静态方法是为了让自检程序能验证「拒绝策略 = AbortPolicy」这一关键约定，
+     * 避免以后有人顺手改回 CallerRunsPolicy 而测试无感知。</p>
+     */
+    static ThreadPoolExecutor createAgentExecutor() {
+        return new ThreadPoolExecutor(
+                MAX_CONCURRENT_AGENTS,          // corePoolSize（=20，确保所有子Agent并行启动）
+                MAX_CONCURRENT_AGENTS,          // maximumPoolSize（=20，与core一致，无扩容延迟）
+                30L,                            // keepAliveTime
+                TimeUnit.SECONDS,
+                new SynchronousQueue<>(),       // 无缓冲队列：core线程满后直接拒绝
+                r -> {
+                    Thread t = new Thread(r, "sub-agent-");
+                    t.setDaemon(true);
+                    return t;
+                },
+                /*
+                  拒绝策略必须是 AbortPolicy（2026-12-05 改）。
+                  原 CallerRunsPolicy 的语义是「池满时由提交任务的线程亲自执行」——而提交者是
+                  主对话的流式线程（SSE/Reactor），一跑就是整个子 Agent 工具循环（可能几分钟），
+                  期间主对话输出、心跳全部停摆，用户只看到「突然卡住」且没有任何提示。
+                  改为直接拒绝后，forkAgent 会把「并发已满/线程池繁忙」作为业务错误返回给模型，
+                  模型可以自行减少并行数或先 collect，主对话线程始终不被占用。
+                 */
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+    }
 
     /**
      * 容器关闭时收敛子Agent线程池（2026-11-16 补）。
@@ -175,9 +194,10 @@ public class AgentForkManager {
     public String forkAgent(ForkAgentRequest request, Long parentConversationId,
                             String parentTurnId, String parentContext,
                             Long userId, String mode) {
-        // 检查并发限制
+        // 快速失败：避免白构建提示词/消息（真正的原子占位在下方 runningAgents.put 处）
         if (runningAgents.size() >= MAX_CONCURRENT_AGENTS) {
-            throw new IllegalStateException("子Agent并发数已达上限（" + MAX_CONCURRENT_AGENTS + "个），请先 collect 已完成的任务");
+            throw new IllegalStateException("子Agent并发数已达上限（" + MAX_CONCURRENT_AGENTS
+                    + " 个正在运行或待收集），请先 collect 已完成的任务，或减少并行 fork 数量");
         }
 
         String agentId = request.getAgentId();
@@ -210,7 +230,21 @@ public class AgentForkManager {
         context.setConversationId(parentConversationId);
         context.setTemperature(request.getTemperature());
         context.setProviderCode(request.getProviderCode());
-        runningAgents.put(agentId, context);
+        /*
+          原子占位（2026-12-05）：检查与注册放在同一把锁内。
+          入口处的检查距这里隔着提示词/消息/future/日志的构建（几十行），多个请求可能
+          同时看到「19 个」而一起通过；在锁内再判一次，超限立即清理并拒绝。
+          锁只在「判 + put」这一小段持有，不影响并发的子 Agent 执行。
+         */
+        synchronized (runningAgents) {
+            if (runningAgents.size() >= MAX_CONCURRENT_AGENTS) {
+                IllegalStateException rejected = new IllegalStateException("子Agent并发数已达上限（" + MAX_CONCURRENT_AGENTS
+                        + " 个正在运行或待收集），请先 collect 已完成的任务，或减少并行 fork 数量");
+                discardFuture(agentId, rejected);
+                throw rejected;
+            }
+            runningAgents.put(agentId, context);
+        }
 
         // 4. 注册到待收集列表（主Agent完成时自动收集）
         pendingAgentsByConversation.computeIfAbsent(parentConversationId, k -> ConcurrentHashMap.newKeySet()).add(agentId);
@@ -230,7 +264,7 @@ public class AgentForkManager {
         // 5. 在后台线程执行子Agent工具循环
         // 先获取父线程的项目工作目录，子线程需要继承
         String parentProjectRoot = ProjectRootContext.get();
-        agentExecutor.submit(() -> {
+        Runnable task = () -> {
             // 设置线程名以区分不同子Agent
             String originalThreadName = Thread.currentThread().getName();
             Thread.currentThread().setName("sub-agent-" + agentId);
@@ -277,7 +311,26 @@ public class AgentForkManager {
                 // 导致新任务无理由以「中断」结束
                 Thread.interrupted();
             }
-        });
+        };
+
+        try {
+            agentExecutor.submit(task);
+        } catch (RejectedExecutionException e) {
+            /*
+              池满兜底（2026-12-05）：AbortPolicy 抛出 RejectedExecutionException。
+              清理已注册的 future / pending / running 占位，并把「繁忙」作为业务错误抛给模型——
+              模型能据此减少并行数或先 collect，主对话线程始终不被占用。
+              future 必须 completeExceptionally（不能只 remove）：只 remove 的话，
+              若已有调用方拿到这个 future 并在 get() 上等待，会永久挂起。
+             */
+            IllegalStateException busy = new IllegalStateException("子Agent线程池繁忙（并发上限 " + MAX_CONCURRENT_AGENTS
+                    + "），请先 collect 已完成的 Agent，或减少并行 fork 数量", e);
+            discardFuture(agentId, busy);
+            removePending(agentId);
+            runningAgents.remove(agentId);
+            log.warn("子Agent线程池繁忙，拒绝创建: agentId={}, running={}", agentId, runningAgents.size());
+            throw busy;
+        }
 
         log.info("子Agent已创建: agentId={}, name={}, tools={}, skills={}",
                 agentId, request.getName(), request.getTools(), request.getSkills());
@@ -466,6 +519,20 @@ public class AgentForkManager {
         }
         pendingAgentsByConversation.remove(conversationId);
         return count;
+    }
+
+    /**
+     * 移除一个 future 并「异常完成」它（2026-12-05 补）。
+     *
+     * <p>拒绝创建子 Agent 时不能只 {@code remove}：若有调用方已经拿到这个 future
+     * 并在 {@code get()} 上等待，永远等不到结果（永久挂起）。当前两条拒绝路径都是
+     * 同步抛异常、暂无实际影响，但把语义补完整，避免以后改成「异步 fork + 等待 future」时踩坑。</p>
+     */
+    private void discardFuture(String agentId, Throwable cause) {
+        CompletableFuture<SubAgentResult> future = agentFutures.remove(agentId);
+        if (future != null) {
+            future.completeExceptionally(cause);
+        }
     }
 
     /**

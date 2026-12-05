@@ -144,6 +144,7 @@
           :data-path="row.path"
           role="treeitem"
           :aria-expanded="row.directory ? row.expanded : undefined"
+          tabindex="-1"
           :class="{
             'is-active': isActiveRow(row),
             'is-drop-target': dropTarget === row.path,
@@ -320,14 +321,20 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import {
-  getDirChildren,
-  readProjectFile,
-  searchProjectFiles,
-  writeProjectFile,
-  type DirectoryEntry
-} from '../api/project'
-import { absolutizePath, baseNameOf } from '../utils/file-path'
+import { getDirChildren, type DirectoryEntry } from '../api/project'
+import { absolutizePath, baseNameOf, compareFsPath, isAbsoluteFsPath, parentDirOf } from '../utils/file-path'
+/* 2026-12-05：删除→撤销栈下沉到 useFileTrash（P1-12 步骤 2） */
+import { useFileTrash } from '../composables/useFileTrash'
+/* 2026-12-05：剪贴板（复制/剪切/粘贴）下沉到 useFileClipboard（P1-12 步骤 2） */
+import { useFileClipboard } from '../composables/useFileClipboard'
+/* 2026-12-05：文件搜索（防抖/请求序号/卸载清理）下沉到 useFileSearch（P1-12 步骤 2） */
+import { useFileSearch } from '../composables/useFileSearch'
+/* 2026-12-05：目录内容缓存下沉到 useDirCache（P1-12 步骤 2） */
+import { useDirCache } from '../composables/useDirCache'
+/* 2026-12-05：扁平行/展开集合/重建下沉到 useFileTree（P1-12 步骤 2） */
+import { useFileTree, type TreeRow } from '../composables/useFileTree'
+/* 2026-12-05：编辑器的读写/脏标记/保存下沉到 useFileEditor（P1-12 步骤 2） */
+import { useFileEditor } from '../composables/useFileEditor'
 import { fileBadgeOf, fileBadgeStyle } from '../utils/file-icon'
 import { Icon } from '@iconify/vue'
 import { ensureFileIcons } from '../utils/file-icons'
@@ -426,22 +433,14 @@ function desktopFs():
 }
 
 /** 剪贴板：记路径 + 是复制还是剪切 */
-const clipboard = ref<{ path: string; name: string; cut: boolean } | null>(null)
+const { clipboard, copyRow, cutRow, pasteInto, pasteToRoot } = useFileClipboard({
+  runFs,
+  // 传 getter：localRoot 是 const，定义在组件后半段，这里直接解构会撞暂时性死区
+  root: () => localRoot.value
+})
 
-/** 撤销栈上限：够覆盖「手滑连删几个」的场景，又不至于无限涨 */
-const MAX_UNDO = 20
-
-/**
- * 撤销栈：本次打开面板后删除过的条目。
- *
- * <p><b>为什么用栈而不是只记最后一个</b>：用户删错三个文件会连按三次 Ctrl+Z，
- * 只记最后一个等于后两次白按。</p>
- *
- * <p><b>为什么只放内存</b>：删除本身已经落盘到 {@code .codecraft/trash/} 了，
- * 栈只是「这一会儿删了哪些」的快捷入口。关掉面板再打开，栈清空，
- * 但文件仍在回收站里，并没有丢。</p>
- */
-const undoStack = ref<Array<{ trashId: string; name: string; path: string }>>([])
+/* 撤销栈已下沉到 useFileTrash（2026-12-05，P1-12 步骤 2）；三个依赖均为函数声明（提升可用） */
+const { undoStack, pushDeleted, undoDelete } = useFileTrash({ execFs, refresh, focusTree })
 /** 当前拖拽经过的目录（用于高亮落点） */
 const dropTarget = ref('')
 /** 树内拖拽的源路径 */
@@ -482,6 +481,31 @@ const selectedRow = ref<FsRow | null>(null)
  */
 function focusTree() {
   treeRootRef.value?.focus()
+}
+
+/*
+ * 行级焦点工具（2026-12-05 无障碍补）：
+ * ----------------------------------------------------------------
+ * 树行原本只有 role="treeitem" 没有 tabindex，导致两个问题：
+ *   1) 键盘用户只能 Tab 到整个容器，方向键逐行浏览完全用不了；
+ *   2) 自动化测试工具（如浏览器 snapshot）无法定位到具体树行。
+ * 现在行加 tabindex="-1"：可被 focus() 编程聚焦，但不进 Tab 顺序，
+ * 不会让 Tab 在一千个文件之间空转；方向键把焦点在行间移动。
+ */
+
+/** 聚焦 rows 里的第 idx 行（越界忽略；DOM 按 rows 顺序渲染） */
+function focusRowAt(idx: number) {
+  const nodes = treeRootRef.value?.querySelectorAll<HTMLElement>('.cc-tree__row')
+  if (!nodes || idx < 0 || idx >= nodes.length) return
+  nodes[idx]?.focus()
+}
+
+/** 当前聚焦行在 rows 中的下标（焦点不在任何行上时返回 -1） */
+function focusedRowIndex(): number {
+  const path = (document.activeElement as HTMLElement | null)?.dataset?.path
+  if (!path) return -1
+  const norm = normPath(path)
+  return rows.value.findIndex((r) => normPath(r.path) === norm)
 }
 
 // ---------------- 右键菜单 ----------------
@@ -574,54 +598,11 @@ async function runFs(
 
 // ---------------- 复制 / 剪切 / 粘贴 ----------------
 
-/** 复制一个节点（菜单与 Ctrl+C 共用） */
-function copyRow(row: FsRow) {
-  clipboard.value = { path: row.path, name: row.name, cut: false }
-  toast.success('已复制', { description: `${row.name}（Ctrl+V 或右键「粘贴到此处」）` })
-}
+/* 状态与三种粘贴语义已下沉到 useFileClipboard（2026-12-05）；下面是菜单入口包装 */
 
-/** 剪切一个节点（菜单与 Ctrl+X 共用） */
-function cutRow(row: FsRow) {
-  clipboard.value = { path: row.path, name: row.name, cut: true }
-  toast.success('已剪切', { description: `${row.name}（Ctrl+V 或右键「粘贴到此处」）` })
-}
 
-/** 取父目录（Windows 下 C:\a 的父目录是 C:\，不能返回 C:） */
-function parentDirOf(p: string): string {
-  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
-  if (i <= 0) return p
-  const parent = p.slice(0, i)
-  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent
-}
 
-/** 路径最后一段的名字 */
-function lastSegment(p: string): string {
-  return p.split(/[\\/]/).filter(Boolean).pop() || p
-}
-
-/**
- * 把剪贴板内容粘贴到目标节点。
- *
- * <p>目标是目录 → 放进目录；目标是文件 → 放进它所在的目录。
- * 用户在某个文件上按 Ctrl+V，期待的是「放到这个文件旁边」，而不是什么也不发生。</p>
- */
-async function pasteInto(row: Pick<FsRow, 'path' | 'name' | 'directory'>) {
-  const clip = clipboard.value
-  if (!clip) {
-    toast.error('剪贴板为空', { description: '先用 Ctrl+C 或右键「复制」选一个文件' })
-    return
-  }
-  const targetDir = row.directory ? row.path : parentDirOf(row.path)
-  const targetName = row.directory ? row.name : lastSegment(targetDir)
-  if (clip.cut) {
-    const ok = await runFs('move', { source: clip.path, targetDir }, `已移动到 ${targetName}`)
-    if (ok) clipboard.value = null
-  } else {
-    await runFs('copy', { source: clip.path, targetDir }, `已复制到 ${targetName}`)
-  }
-}
-
-/* 菜单入口：从 menu.row 取目标，再转交给上面的 row 版本 */
+/* 菜单入口：从 menu.row 取目标，再转交给 useFileClipboard 的 row 版本 */
 function doCopy() {
   const row = menu.row
   closeMenu()
@@ -676,28 +657,6 @@ async function doRevealInExplorer() {
 }
 
 /**
- * 粘贴到「当前根目录」。
- *
- * <p><b>补的是哪一块</b>：右键菜单的「粘贴」必须依托某一行，而根目录本身不是一行——
- * 用户复制/剪切一个文件后想粘到项目根下，此前根本没有入口，只能先随便粘到某个子目录、
- * 或者先建一个子目录再粘进去。工具栏这个按钮把这个缺口补上。</p>
- *
- * <p>只在剪贴板非空时显示：没复制东西时摆一个永远灰着的按钮只会让人困惑「为什么点不了」。</p>
- */
-async function pasteToRoot() {
-  const root = localRoot.value
-  if (!root) {
-    toast.error('当前没有打开的工作目录')
-    return
-  }
-  await pasteInto({
-    path: root,
-    name: lastSegment(root) || root,
-    directory: true
-  })
-}
-
-/**
  * 粘贴「系统剪贴板」里的文件。
  *
  * <p>覆盖的场景：用户在资源管理器 / 桌面上 Ctrl+C 复制文件，回到文件树按 Ctrl+V。
@@ -738,7 +697,7 @@ async function pasteFromSystem(target: Pick<FsRow, 'path' | 'name' | 'directory'
     toast.error('当前没有打开的工作目录')
     return
   }
-  const dirName = lastSegment(dir) || dir
+  const dirName = baseNameOf(dir) || dir
   let okCount = 0
   const failed: string[] = []
   for (const p of paths) {
@@ -833,12 +792,15 @@ async function doDelete() {
     toast.warning('不能删除项目根目录', { description: row.path })
     return
   }
-  // 用原生 confirm：Electron 只禁用 prompt，confirm 仍可用且无额外依赖
-  const ok = window.confirm(
-    row.directory
+  // 统一走 utils/confirm：与全站确认框样式一致，且支持统一拦截 / 可测
+  const ok = await confirm({
+    title: row.directory ? '删除目录' : '删除文件',
+    content: row.directory
       ? `确定删除目录「${row.name}」及其全部内容？（会移入回收站，可用 Ctrl+Z 撤销）`
-      : `确定删除「${row.name}」？（会移入回收站，可用 Ctrl+Z 撤销）`
-  )
+      : `确定删除「${row.name}」？（会移入回收站，可用 Ctrl+Z 撤销）`,
+    okText: '删除',
+    type: 'warning'
+  })
   if (!ok) return
   const res = await execFs('delete', { source: row.path })
   if (!res.ok) {
@@ -847,40 +809,12 @@ async function doDelete() {
   }
   // 记进撤销栈：后端把内容搬进了 .codecraft/trash/，trashId 就是取回它的钥匙
   const trashId = res.data?.trashId
-  if (trashId) {
-    undoStack.value.push({ trashId, name: row.name, path: row.path })
-    if (undoStack.value.length > MAX_UNDO) undoStack.value.shift()
-  }
+  if (trashId) pushDeleted({ trashId, name: row.name, path: row.path })
   await refresh()
   toast.success(`已移入回收站：${row.name}`, { description: 'Ctrl+Z 可撤销' })
   // 删掉的正是当前选中行 → 清掉，否则后续 Ctrl+C 会作用在一个已不存在的路径上
   if (selectedRow.value?.path === row.path) selectedRow.value = null
   // 焦点还给树：菜单关掉后焦点会落回 body，此时按 Ctrl+Z 根本收不到 keydown
-  focusTree()
-}
-
-/**
- * 撤销最近一次删除（Ctrl+Z）。
- *
- * <p>从栈顶取一条，让后端把它从 {@code .codecraft/trash/} 搬回原路径。
- * 恢复失败时把条目塞回栈里——失败通常是「原位置已被别的文件占用」，
- * 用户腾出位置后应该还能再试一次。</p>
- */
-async function undoDelete() {
-  const top = undoStack.value.pop()
-  if (!top) {
-    toast.error('没有可撤销的删除', { description: '只能撤销本次打开文件面板之后的删除' })
-    return
-  }
-  const res = await execFs('restore', { trashId: top.trashId })
-  if (!res.ok) {
-    undoStack.value.push(top)
-    toast.error('撤销失败', { description: res.error })
-    return
-  }
-  await refresh()
-  toast.success(`已恢复：${top.name}`)
-  // 保持焦点在树上：用户连续按 Ctrl+Z 撤销多个时，第二次的 keydown 才不会丢
   focusTree()
 }
 
@@ -954,6 +888,46 @@ function onTreeKeydown(ev: KeyboardEvent) {
     return
   }
 
+  /*
+   * 方向键 / Enter 的行内导航（2026-12-05 无障碍补）。
+   *
+   * <p>必须放在「选中行」检查之前：导航的起点是「当前焦点所在行」，
+   * 而不是 selectedRow——键盘用户可能用方向键浏览、尚未选中任何行。
+   * 角色分工：方向键只移动焦点（读屏会朗读文件名与 aria-expanded），
+   * 左右展开/折叠、Enter 执行默认动作，语义与资源管理器一致。</p>
+   */
+  const navIdx = focusedRowIndex()
+  if (!mod && navIdx >= 0) {
+    if (key === 'arrowdown') {
+      ev.preventDefault()
+      focusRowAt(Math.min(navIdx + 1, rows.value.length - 1))
+      return
+    }
+    if (key === 'arrowup') {
+      ev.preventDefault()
+      focusRowAt(Math.max(navIdx - 1, 0))
+      return
+    }
+    const navRow = rows.value[navIdx]
+    if (navRow) {
+      if (key === 'arrowright') {
+        ev.preventDefault()
+        if (navRow.directory && !navRow.expanded) void onRowClick(navRow)
+        return
+      }
+      if (key === 'arrowleft') {
+        ev.preventDefault()
+        if (navRow.directory && navRow.expanded) void onRowClick(navRow)
+        return
+      }
+      if (key === 'enter') {
+        ev.preventDefault()
+        void onRowClick(navRow)
+        return
+      }
+    }
+  }
+
   const row = selectedRow.value
   if (!row) return
 
@@ -997,10 +971,11 @@ function onTreeKeydown(ev: KeyboardEvent) {
  * `E:\root\E:\root\src` 这种畸形结果。</p>
  */
 function toAbsolutePath(p: string): string {
-  // 已经是绝对路径：Windows 盘符 / UNC 共享 / POSIX 根
-  if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') || p.startsWith('\\\\')) return p
+  // 已经是绝对路径：统一走 utils 的判断（Windows 盘符 / UNC 共享 / POSIX 根）
+  if (isAbsoluteFsPath(p)) return p
   const root = localRoot.value.replace(/[\\/]+$/, '')
   if (!root) return p
+  // 保留 root 的分隔符风格：Electron 的 fs:startDrag 对路径形态敏感，不在这里统一成正斜杠
   const sep = root.includes('\\') ? '\\' : '/'
   return `${root}${sep}${p.replace(/^[\\/]+/, '')}`
 }
@@ -1153,7 +1128,7 @@ async function onDropRoot(ev: DragEvent) {
   if (dragSource.value) return          // 树内拖拽由行上的 handler 处理
   const root = localRoot.value
   if (!root) return
-  await importFilesInto(root, lastSegment(root) || root, Array.from(ev.dataTransfer?.files ?? []))
+  await importFilesInto(root, baseNameOf(root) || root, Array.from(ev.dataTransfer?.files ?? []))
 }
 
 /**
@@ -1177,24 +1152,19 @@ function onDragEnd() {
  */
 const applyWorkDir = inject<((path: string) => Promise<boolean>) | null>('ccApplyWorkDir', null)
 
-interface TreeRow extends DirectoryEntry {
-  level: number
-  expanded: boolean
-}
-
 /** 当前浏览的根目录：默认跟随 Agent 工作目录，用户可在面板内改成任意目录 */
 const localRoot = ref(props.root)
 const pickerOpen = ref(false)
 /** 是否仍跟随 Agent 工作目录（用于决定要不要显示「跟随 Agent」按钮） */
 const isAgentRoot = computed(() => !localRoot.value || localRoot.value === props.root)
 
-const rows = ref<TreeRow[]>([])
-const loading = ref(false)
-const error = ref('')
-/** 目录内容缓存：key = 目录绝对路径 */
-const childrenCache = new Map<string, DirectoryEntry[]>()
-/** 当前展开的目录路径集合 */
-const expanded = ref(new Set<string>())
+/** 目录内容缓存（key = 目录绝对路径）已下沉 useDirCache；失效入口只有 clearDirCache 一个 */
+const { loadChildren, clearDirCache } = useDirCache(async p => (await getDirChildren(p, true)).data ?? [])
+/* 2026-12-05：rows / expanded / rebuild 已下沉 useFileTree（P1-12 步骤 2） */
+const { rows, loading, error, expanded, rebuild, clearCompactCache } = useFileTree({
+  root: () => localRoot.value,
+  loadChildren
+})
 
 /* ============================ 文件搜索 ============================ */
 /*
@@ -1204,62 +1174,12 @@ const expanded = ref(new Set<string>())
     所以直接走后端 /project/search 全量扫描（跳过 .git / node_modules / target）。
 */
 
-/** 搜索关键字：trim 后非空即切到「结果视图」 */
-const keyword = ref('')
+/** 搜索输入框（DOM ref，聚焦属视图层，留在组件） */
 const searchInput = ref<HTMLInputElement | null>(null)
-const searchLoading = ref(false)
-const searchError = ref('')
-const searchResults = ref<string[]>([])
-/** 请求序号：快速输入时旧响应可能后到，用它丢弃过期结果 */
-let searchSeq = 0
-/** 防抖定时器（输入每变一次都重新计时） */
-let searchTimer = 0
 
-const searching = computed(() => keyword.value.trim().length > 0)
-
-/** 命中的文件名（结果行的主文本） */
-function hitName(path: string): string {
-  return baseNameOf(path)
-}
-
-/** 命中文件所在目录（结果行的次要文本；根目录下的文件返回空串） */
-function hitDir(path: string): string {
-  const normalized = path.replace(/\\/g, '/')
-  const idx = normalized.lastIndexOf('/')
-  return idx > 0 ? normalized.slice(0, idx) : ''
-}
-
-async function runSearch(kw: string) {
-  if (!localRoot.value) {
-    searchResults.value = []
-    searchError.value = '还没有选择目录'
-    return
-  }
-  const seq = ++searchSeq
-  searchLoading.value = true
-  searchError.value = ''
-  try {
-    const res = await searchProjectFiles(localRoot.value, kw, 100)
-    if (seq !== searchSeq) return
-    searchResults.value = (res?.data || []).filter((p): p is string => typeof p === 'string' && !!p)
-  } catch (err) {
-    if (seq !== searchSeq) return
-    searchResults.value = []
-    searchError.value = err instanceof Error ? err.message : '搜索失败'
-  } finally {
-    if (seq === searchSeq) searchLoading.value = false
-  }
-}
-
-/** 清空搜索并回到文件树视图（不主动聚焦，供切目录等被动场景使用） */
-function resetSearch() {
-  if (searchTimer) window.clearTimeout(searchTimer)
-  keyword.value = ''
-  searchResults.value = []
-  searchError.value = ''
-  searchLoading.value = false
-  searchSeq++
-}
+/* 2026-12-05：搜索状态 / 防抖 / 请求序号 / 卸载清理已下沉到 useFileSearch（P1-12 步骤 2） */
+const { keyword, searchLoading, searchError, searchResults, searching, hitName, hitDir, runSearch, resetSearch } =
+  useFileSearch({ root: () => localRoot.value })
 
 /** 用户主动清空（Esc / 点 ×）：清空后把焦点留在输入框，方便重新输入 */
 function clearSearch() {
@@ -1283,33 +1203,22 @@ function onSearchPick(hit: string) {
   void openFile(target)
 }
 
-watch(keyword, () => {
-  const kw = keyword.value.trim()
-  if (searchTimer) window.clearTimeout(searchTimer)
-  if (!kw) {
-    searchResults.value = []
-    searchError.value = ''
-    searchLoading.value = false
-    searchSeq++
-    return
-  }
-  searchTimer = window.setTimeout(() => void runSearch(kw), 250)
-})
+/* 防抖 watch 与卸载清定时器随搜索一起下沉到 useFileSearch（2026-12-05） */
 
-onBeforeUnmount(() => {
-  if (searchTimer) window.clearTimeout(searchTimer)
-  searchSeq++
-})
-
-const activeFile = ref('')
-const fileContent = ref('')
-/** 读取到的原始内容：与 fileContent 不一致即「未保存」（旧版用一个布尔 ref，切文件后容易漏重置） */
-const fileOriginal = ref('')
-const fileLoading = ref(false)
-const fileError = ref('')
-const saving = ref(false)
-/** 未保存判定：内容比较，编辑器内部也用它点亮「未保存」徽章 */
-const dirty = computed(() => fileContent.value !== fileOriginal.value)
+/* 2026-12-05：编辑器状态与行为已下沉 useFileEditor（P1-12 步骤 2） */
+const {
+  activeFile,
+  fileContent,
+  fileOriginal,
+  fileLoading,
+  fileError,
+  saving,
+  dirty,
+  openFile,
+  closeEditor,
+  tryCloseEditor,
+  save
+} = useFileEditor()
 
 /* ==================== 「当前文件」高亮 + 未保存小点 ==================== */
 
@@ -1358,9 +1267,8 @@ const highlightPath = computed(() => activeFile.value || wsActivePath.value)
  * 而树里的 row.path 由后端拼成反斜杠（E:\a\b）。直接 === 会把同一个文件判成两个，
  * 表现为「从聊天打开的文件在树里不高亮 / 不显示未保存小点」。</p>
  */
-function normPath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-}
+/* 路径归一化统一走 utils 的 compareFsPath（2026-12-05 收敛；仅用于比较，不回传后端） */
+const normPath = compareFsPath
 
 /** 当前高亮文件（归一化），模板里的逐行比较统一走它 */
 const activeNormPath = computed(() => (highlightPath.value ? normPath(highlightPath.value) : ''))
@@ -1471,15 +1379,7 @@ async function revealActiveFile() {
   if (row) selectedRow.value = row
 }
 
-/** 目录内容：命中缓存直接返回，否则请求一次并写入缓存 */
-async function loadChildren(path: string): Promise<DirectoryEntry[]> {
-  const cached = childrenCache.get(path)
-  if (cached) return cached
-  const res = await getDirChildren(path, true)
-  const list = res.data ?? []
-  childrenCache.set(path, list)
-  return list
-}
+/** 目录内容：命中缓存直接返回，否则请求一次并写入（实现见 useDirCache） */
 
 /**
  * 单链目录压缩（对应 IDEA / VS Code 的 compact folders）
@@ -1499,111 +1399,7 @@ async function loadChildren(path: string): Promise<DirectoryEntry[]> {
  * 合并行的身份（path）取**链最深处**那个目录：展开、右键新建、拖拽落点都在最深层生效，
  * 与用户「我点的是 com/example/agentdeepseek」的直觉一致。
  */
-const COMPACT_MAX_DEPTH = 6
-const COMPACT_MAX_ENTRIES = 60
-const compactCache = new Map<string, { node: DirectoryEntry; label: string }>()
-
-/** 从 entry 一路向下合并「独占子目录」，返回末端节点与显示名 */
-async function resolveCompact(entry: DirectoryEntry): Promise<{ node: DirectoryEntry; label: string }> {
-  if (!entry.directory) return { node: entry, label: entry.name }
-  const cached = compactCache.get(entry.path)
-  if (cached) return cached
-
-  let current = entry
-  const names = [entry.name]
-  for (let i = 0; i < COMPACT_MAX_DEPTH; i++) {
-    let children: DirectoryEntry[]
-    try {
-      children = await loadChildren(current.path)
-    } catch {
-      // 读不到就按当前层收手：压缩只是展示优化，不能因为一次请求失败把整棵树搞挂
-      break
-    }
-    if (children.length !== 1) break
-    const only = children[0]
-    if (!only.directory) break
-    current = only
-    names.push(only.name)
-  }
-
-  const result = { node: current, label: names.join('/') }
-  compactCache.set(entry.path, result)
-  return result
-}
-
-/**
- * rebuild 序号。
- * 快速连续点开多个目录时会有多次 rebuild 并发：单链压缩要预取子目录，单次 rebuild 变慢，
- * 不设序号就会出现「后发起的先完成、先发起的后完成」，旧结果把新结果覆盖 → 少展开一层。
- * 只应用最后一次的结果，过期结果直接丢弃。
- */
-let rebuildSeq = 0
-
-/** 按当前展开集合重建扁平行列表 */
-async function rebuild() {
-  if (!localRoot.value) {
-    rows.value = []
-    return
-  }
-  const seq = ++rebuildSeq
-  loading.value = true
-  error.value = ''
-  try {
-    const out: TreeRow[] = []
-    const rootPath = localRoot.value
-
-    /*
-     * 根目录本身也占一行（level 0），与 IDEA / VSCode 的项目树一致。
-     * 用户需要一个「整个项目」的锚点：
-     *   · 折叠它 → 整棵树收成一行，视觉上明确「当前在看哪个项目」；
-     *   · 右键它 → 对项目根新建 / 粘贴（右键菜单的新建项只对目录行显示，根行天然满足）；
-     *   · 它在 expanded 集合里，所以和普通目录共用同一套展开逻辑。
-     * 子项从 level 1 起，缩进自然多一层。
-     */
-    const rootExpanded = expanded.value.has(rootPath)
-    out.push({
-      path: rootPath,
-      name: baseNameOf(rootPath) || rootPath,
-      directory: true,
-      level: 0,
-      expanded: rootExpanded
-    })
-
-    const walk = async (path: string, level: number) => {
-      const list = await loadChildren(path)
-      /*
-       * 同层并行探测压缩链：串行 await 会把「十几个子目录」放大成十几倍等待。
-       * 预算按「目录个数」计（不是列表下标）：前面一堆文件不该占掉目录的探测名额。
-       */
-      let probeBudget = COMPACT_MAX_ENTRIES
-      const metas = await Promise.all(
-        list.map(entry => {
-          if (!entry.directory || probeBudget <= 0) {
-            return Promise.resolve({ node: entry, label: entry.name })
-          }
-          probeBudget -= 1
-          return resolveCompact(entry)
-        })
-      )
-      for (const meta of metas) {
-        const rowPath = meta.node.path
-        const isExpanded = meta.node.directory && expanded.value.has(rowPath)
-        out.push({ ...meta.node, name: meta.label, level, expanded: isExpanded })
-        if (isExpanded) await walk(rowPath, level + 1)
-      }
-    }
-    // 根折叠时不加载子项：省一次目录请求，也避免折叠态下混进不可见的行
-    if (rootExpanded) await walk(rootPath, 1)
-    // 过期结果直接丢弃：rows 只由最后一次 rebuild 写入
-    if (seq !== rebuildSeq) return
-    rows.value = out
-  } catch (err) {
-    if (seq !== rebuildSeq) return
-    error.value = err instanceof Error ? err.message : '读取目录失败'
-  } finally {
-    if (seq === rebuildSeq) loading.value = false
-  }
-}
+/* 压缩结果缓存与合并调用已下沉 useFileTree（2026-12-05）；合并规则本体在 utils/dir-compact */
 
 /**
  * 刷新：清空目录缓存并重建树。
@@ -1618,9 +1414,9 @@ async function rebuild() {
  * @param keepExpanded 是否保留展开状态，默认 true
  */
 function refresh(keepExpanded = true) {
-  childrenCache.clear()
+  clearDirCache()
   // 目录内容变了（新建 / 删除 / 重命名），单链可能变成多兄弟，压缩结果必须一起失效
-  compactCache.clear()
+  clearCompactCache()
   // 只保留「根默认展开」：清空后必须把新根重新放回集合，
   // 否则刷新 / 撤销删除后树只剩孤零零一行根目录
   if (!keepExpanded) expanded.value = new Set(localRoot.value ? [localRoot.value] : [])
@@ -1692,75 +1488,7 @@ async function onRowDblClick(row: TreeRow) {
   await openFile(row.path)
 }
 
-async function openFile(path: string) {
-  if (activeFile.value === path && !fileError.value) return
-  // 切到另一个文件前先给未保存的修改一次机会
-  if (activeFile.value && activeFile.value !== path && dirty.value) {
-    if (!(await tryCloseEditor())) return
-  }
-  activeFile.value = path
-  fileLoading.value = true
-  fileError.value = ''
-  fileContent.value = ''
-  fileOriginal.value = ''
-  try {
-    const res = await readProjectFile(path)
-    // 后端读取失败时返回 Spring 默认错误页或空串，统一按「读不到」处理
-    const content = typeof res.data === 'string' ? res.data : ''
-    if (!content && res.code !== 200) {
-      fileError.value = res.message || '文件内容为空或不可读取'
-      return
-    }
-    fileContent.value = content
-    fileOriginal.value = content
-  } catch (err) {
-    fileError.value = err instanceof Error ? err.message : '读取文件失败'
-  } finally {
-    fileLoading.value = false
-  }
-}
-
-/** 无条件关闭编辑区（不做脏检查，调用方自行决定是否已确认过） */
-function closeEditor() {
-  activeFile.value = ''
-  fileContent.value = ''
-  fileOriginal.value = ''
-  fileError.value = ''
-}
-
-/**
- * 关闭编辑区（带未保存确认）。
- * @returns true 表示可以继续（已关闭或本来就没打开），false 表示用户取消
- */
-async function tryCloseEditor(): Promise<boolean> {
-  if (!activeFile.value) return true
-  if (dirty.value) {
-    const ok = await confirm({
-      title: '放弃未保存的修改？',
-      content: `${activeFile.value} 有未保存的修改，继续操作会丢失这些改动。`,
-      okText: '放弃修改',
-      type: 'danger'
-    })
-    if (!ok) return false
-  }
-  closeEditor()
-  return true
-}
-
-async function save() {
-  if (!activeFile.value || saving.value) return
-  saving.value = true
-  try {
-    await writeProjectFile(activeFile.value, fileContent.value)
-    // 目录没变，但文件大小/内容变了，无需重拉树；把基线推到当前内容即清掉「未保存」
-    fileOriginal.value = fileContent.value
-    toast.success('已保存', { description: activeFile.value })
-  } catch (err) {
-    toast.error('保存失败', { description: err instanceof Error ? err.message : '请稍后重试' })
-  } finally {
-    saving.value = false
-  }
-}
+/* 打开 / 关闭 / 保存已下沉 useFileEditor（2026-12-05）；下面只剩换 Agent 时的整树重置 */
 
 /**
  * 切换 Agent（props.root 变化）时把浏览根目录重置回 Agent 的工作目录。
@@ -1772,8 +1500,8 @@ watch(
     // 换 Agent 是被动变化，弹确认框会打断切换流程，改为提示后直接丢弃
     if (dirty.value) toast.warning('已切换工作目录，未保存的编辑已丢弃')
     localRoot.value = value
-    childrenCache.clear()
-    compactCache.clear()
+    clearDirCache()
+    clearCompactCache()
     // 换根后默认展开新根（根目录自己也是树里的一行，见 rebuild 的说明）
     expanded.value = new Set(value ? [value] : [])
     // 搜索关键字属于「旧目录」的上下文，换 Agent 后必须清掉，否则会拿新根去搜旧关键字

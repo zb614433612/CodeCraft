@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.example.agentdeepseek.model.entity.P2pChatMessage;
 import com.example.agentdeepseek.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.agent.P2pAgentService;
+import com.example.agentdeepseek.p2p.auth.P2pConnectionAuthService;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.connection.PeerInfo;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
@@ -64,6 +65,9 @@ public class P2pController {
 
     @Autowired
     private FileTransferManager transferManager;
+
+    @Autowired
+    private P2pConnectionAuthService authService;
 
     public P2pController(P2pConnectionManager connectionManager) {
         this.connectionManager = connectionManager;
@@ -154,7 +158,10 @@ public class P2pController {
     // ==================== 连接管理 ====================
 
     /**
-     * 连接对端（阻塞等待连接结果，超时 10 秒）
+     * 连接对端（阻塞等待认证结果）。
+     *
+     * <p>首次连接需要对方在本机手动确认，最长可能等 30 秒（与认证超时一致）；
+     * 超时不再直接报失败，而是返回「等待对方确认」状态与核对码，前端提示用户与对方核对。</p>
      */
     @PostMapping("/connect")
     public ApiResponse<Map<String, Object>> connect(@RequestBody Map<String, String> body) {
@@ -163,24 +170,40 @@ public class P2pController {
             return ApiResponse.error(400, "Missing 'connectionString'");
         }
 
+        SignalingData data;
         try {
-            SignalingData data = ConnectionStringHelper.parse(connectionString);
-            // 使用连接串中携带的对方名称（握手后还会更新为对方设置的名称）
+            data = ConnectionStringHelper.parse(connectionString);
+        } catch (Exception e) {
+            return ApiResponse.error(400, "连接串格式错误: " + e.getMessage());
+        }
+
+        try {
+            // 使用连接串中携带的对方名称（认证通过后仍以对方设置的为准）
             String peerName = data.getName() != null ? data.getName() : "";
             CompletableFuture<Channel> future = connectionManager.connect(
                     data.getPeerId(), data.getAddress(), data.getCertFingerprint(), peerName);
 
-            Channel channel = future.get(10, TimeUnit.SECONDS);
+            Channel channel = future.get(P2pConnectionAuthService.AUTH_TIMEOUT_SECONDS + 5, TimeUnit.SECONDS);
 
             Map<String, Object> result = new HashMap<>();
             result.put("status", "connected");
             result.put("peerId", data.getPeerId());
             result.put("address", data.getAddress());
             result.put("channelActive", channel.isActive());
-            return ApiResponse.success(result);
+            return ApiResponse.success(result, "连接已通过认证");
         } catch (java.util.concurrent.TimeoutException e) {
-            log.error("[P2P] Connect timeout");
-            return ApiResponse.error(408, "连接超时，请检查对方地址和网络");
+            log.warn("[P2P] Connect awaiting confirmation: {}", data.getPeerId());
+            String code = authService.listOutgoing().stream()
+                    .filter(item -> data.getPeerId().equals(item.get("peerId")))
+                    .map(item -> String.valueOf(item.get("shortCode")))
+                    .findFirst().orElse(null);
+            Map<String, Object> result = new HashMap<>();
+            result.put("status", "awaiting-confirmation");
+            result.put("peerId", data.getPeerId());
+            result.put("shortCode", code);
+            return ApiResponse.success(result, code != null
+                    ? "已发起连接，等待对方确认（核对码 " + code + "，请与对方屏幕核对）"
+                    : "已发起连接，等待对方确认");
         } catch (Exception e) {
             log.error("[P2P] Connect failed", e);
             return ApiResponse.error(400, "连接失败: " + e.getMessage());
@@ -315,6 +338,55 @@ public class P2pController {
         }
 
         return ApiResponse.success(peers);
+    }
+
+    // ==================== 连接认证（人工确认 + 公钥签名） ====================
+
+    /**
+     * 待本机用户确认的连接列表（含 6 位核对码）。
+     *
+     * <p>前端轮询此接口弹窗展示；用户核对短码与对方屏幕一致后调用 approve。</p>
+     */
+    @GetMapping("/auth/pending")
+    public ApiResponse<List<Map<String, Object>>> listPendingConnections() {
+        return ApiResponse.success(authService.listPending());
+    }
+
+    /** 允许该设备连接（写入信任表；已信任设备以后免确认） */
+    @PostMapping("/auth/pending/{id}/approve")
+    public ApiResponse<Map<String, Object>> approveConnection(@PathVariable String id) {
+        if (authService.approve(id)) {
+            return ApiResponse.success(Map.of("approved", true), "已允许该设备连接");
+        }
+        return ApiResponse.error(400, "连接已失效或不存在");
+    }
+
+    /** 拒绝该设备连接 */
+    @PostMapping("/auth/pending/{id}/reject")
+    public ApiResponse<Map<String, Object>> rejectConnection(@PathVariable String id) {
+        authService.reject(id);
+        return ApiResponse.success(Map.of("rejected", true), "已拒绝该连接");
+    }
+
+    /** 已信任设备列表 */
+    @GetMapping("/auth/trusted")
+    public ApiResponse<List<Map<String, Object>>> listTrustedPeers() {
+        return ApiResponse.success(authService.listTrusted());
+    }
+
+    /** 吊销设备信任（下次连接需重新确认） */
+    @DeleteMapping("/auth/trusted/{peerId}")
+    public ApiResponse<Map<String, Object>> revokeTrust(@PathVariable String peerId) {
+        if (authService.revoke(peerId)) {
+            return ApiResponse.success(Map.of("revoked", true), "已吊销该设备的信任");
+        }
+        return ApiResponse.error(400, "未找到已信任设备");
+    }
+
+    /** 本机正在等待对方确认的连接（含核对码，供发起方展示） */
+    @GetMapping("/auth/outgoing")
+    public ApiResponse<List<Map<String, Object>>> listOutgoingConnections() {
+        return ApiResponse.success(authService.listOutgoing());
     }
 
     // ==================== 消息 ====================

@@ -29,7 +29,7 @@
           <p class="cc-page-head__sub">管理系统账号、角色与启用状态（接口：/api/user，需管理员）</p>
         </div>
         <div class="cc-page-head__actions">
-          <button class="cc-btn" @click="$emit('refresh')">
+          <button class="cc-btn" @click="refresh">
             <svg class="cc-i cc-i--sm"><use href="#i-refresh" /></svg>刷新
           </button>
           <button class="cc-btn cc-btn--primary" @click="openCreate">
@@ -97,16 +97,16 @@
           :user="user"
           :self-id="selfId"
           @edit="openEdit"
-          @toggle="$emit('toggle', $event)"
+          @toggle="toggle"
           @delete="confirmDelete"
         />
       </div>
 
       <!-- 分页（PageResult 分页；单页时隐藏） -->
       <div v-if="totalPages > 1" class="cc-pager">
-        <button class="cc-btn" :disabled="currentPage <= 1" @click="$emit('page-change', currentPage - 1)">上一页</button>
+        <button class="cc-btn" :disabled="currentPage <= 1" @click="pageChange(currentPage - 1)">上一页</button>
         <span>第 {{ currentPage }} / {{ totalPages }} 页</span>
-        <button class="cc-btn" :disabled="currentPage >= totalPages" @click="$emit('page-change', currentPage + 1)">下一页</button>
+        <button class="cc-btn" :disabled="currentPage >= totalPages" @click="pageChange(currentPage + 1)">下一页</button>
       </div>
 
       <!-- 空状态 -->
@@ -140,49 +140,28 @@
 import { computed, ref, watch, onMounted } from 'vue'
 import UserRow, { type UserItem } from '../components/UserRow.vue'
 import UserEditDrawer, { type UserSavePayload } from '../components/UserEditDrawer.vue'
+/* 2026-12-05 容器化：数据/操作下沉到页面 composable */
+import { useUsersPage } from '../composables/useUsersPage'
 
 type RoleFilter = '' | 'admin' | 'user'
 type StatusFilter = '' | '1' | '0'
 
 const props = withDefaults(
   defineProps<{
-    users?: UserItem[]
-    /** PageResult.total（不受当前页影响） */
-    total?: number
-    page?: number
-    pageSize?: number
     /** 当前登录用户 id（禁用「删除 / 禁用本人」） */
     selfId?: number
-    /** 列表请求中（GET /user/list） */
-    loading?: boolean
-    /** 接口失败原因（非空时展示提示条） */
-    error?: string
-    /**
-     * 进入页面时的数据加载（由 App.vue 的 PAGE_BINDINGS 注入）
-     * 页面随路由真实挂载，所以在这里调一次即可；重复进页由父级的「已加载 / 加载中 / 已失败」跳过
-     */
-    load?: () => void
   }>(),
   {
-    users: () => [],
-    total: 0,
-    page: 1,
-    pageSize: 10,
-    selfId: 0,
-    loading: false,
-    error: ''
+    selfId: 0
   }
 )
 
-const emit = defineEmits<{
-  (e: 'search', keyword: string): void
-  (e: 'filter-change', payload: { role: string; status: string }): void
-  (e: 'page-change', page: number): void
-  (e: 'save', payload: UserSavePayload): void
-  (e: 'delete', user: UserItem): void
-  (e: 'toggle', user: UserItem): void
-  (e: 'refresh'): void
-}>()
+/*
+  数据与操作下沉（2026-12-05 页面容器化）：
+  列表 / 分页 / 搜索 / 保存 / 删除 / 启停全部由页面自持；selfId 是唯一全局依赖。
+*/
+const { page, pageSize, total, users, loading, error, load, search, filterChange, pageChange, save, remove, toggle, refresh } =
+  useUsersPage({ currentUserId: () => props.selfId || null })
 
 const ROLE_FILTERS: Array<{ label: string; value: RoleFilter }> = [
   { label: '全部', value: '' },
@@ -202,16 +181,16 @@ const statusFilter = ref<StatusFilter>('')
 const drawerOpen = ref(false)
 const editing = ref<UserItem | null>(null)
 
-const currentPage = computed(() => props.page || 1)
+const currentPage = computed(() => page.value || 1)
 const totalPages = computed(() => {
-  const size = props.pageSize || 10
-  return Math.max(1, Math.ceil((props.total || 0) / size))
+  const size = pageSize.value || 10
+  return Math.max(1, Math.ceil((total.value || 0) / size))
 })
 
-/** 演示环境为本地过滤；接真实接口后改为由后端 search / 筛选参数返回 */
+/** 角色 / 状态由视图对当前页本地过滤（后端 list 只支持 search 参数） */
 const filteredUsers = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return props.users.filter(user => {
+  return users.value.filter(user => {
     if (roleFilter.value && user.role !== roleFilter.value) return false
     if (statusFilter.value !== '' && String(user.status) !== statusFilter.value) return false
     if (!kw) return true
@@ -220,22 +199,22 @@ const filteredUsers = computed(() => {
   })
 })
 
-const activeCount = computed(() => props.users.filter(u => u.status === 1).length)
-const adminCount = computed(() => props.users.filter(u => u.role === 'admin').length)
-const memberCount = computed(() => props.users.filter(u => u.role !== 'admin').length)
+const activeCount = computed(() => users.value.filter(u => u.status === 1).length)
+const adminCount = computed(() => users.value.filter(u => u.role === 'admin').length)
+const memberCount = computed(() => users.value.filter(u => u.role !== 'admin').length)
 
 function applySearch() {
-  emit('search', keyword.value.trim())
+  search(keyword.value.trim())
 }
 
 function setRoleFilter(value: RoleFilter) {
   roleFilter.value = value
-  emit('filter-change', { role: value, status: statusFilter.value })
+  filterChange({ role: value, status: statusFilter.value })
 }
 
 function setStatusFilter(value: StatusFilter) {
   statusFilter.value = value
-  emit('filter-change', { role: roleFilter.value, status: value })
+  filterChange({ role: roleFilter.value, status: value })
 }
 
 function openCreate() {
@@ -249,12 +228,12 @@ function openEdit(user: UserItem) {
 }
 
 function onSave(payload: UserSavePayload) {
-  emit('save', payload)
+  void save(payload)
   drawerOpen.value = false
 }
 
 function confirmDelete(user: UserItem) {
-  emit('delete', user)
+  void remove(user)
 }
 
 /** 抽屉关闭后清空编辑对象，避免下次打开闪现旧数据 */
@@ -263,8 +242,8 @@ watch(drawerOpen, open => {
 })
 
 /**
- * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
- * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
+ * 「进入页面才拉数据」的触发点。
+ * 2026-12-05 容器化后页面自己负责加载（onMounted 直接调内部 load）。
  */
-onMounted(() => props.load?.())
+onMounted(() => void load())
 </script>

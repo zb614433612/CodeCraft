@@ -1660,10 +1660,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         // 心跳：每 15 秒一条「最新状态」（elapsedSec 递增）；前端同类型事件覆盖上一条，绝不累加
         Flux<String> heartbeat = Flux.interval(GUARD_HEARTBEAT_INTERVAL)
-                .map(seq -> createCompactionStatusEvent(
-                        conversationId, "running",
-                        (int) ((seq + 1) * GUARD_HEARTBEAT_INTERVAL.toSeconds()),
-                        "仍在整理历史上下文…"))
+                .map(seq -> {
+                    // 带上「第 i/N 批」：用户能把「在动」与「卡死」区分开
+                    CompactionService.CompactionRuntimeStatus rt = compactionService.getRuntimeStatus(conversationId);
+                    return createCompactionStatusEvent(
+                            conversationId, "running",
+                            (int) ((seq + 1) * GUARD_HEARTBEAT_INTERVAL.toSeconds()),
+                            "仍在整理历史上下文…",
+                            rt.batch(), rt.totalBatches());
+                })
                 .takeUntilOther(finished.asMono());
 
         // 结束状态：无论成功/失败都发 done（applyDeferredContextGuard 内部已吞异常，按原上下文继续）
@@ -1790,6 +1795,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // 短对话在成本看板上是 0，用户以为免费。这里补齐同一套采集口径。
             java.util.concurrent.atomic.AtomicReference<TokenUsageParser.UsageSnapshot> chatUsageRef =
                     new java.util.concurrent.atomic.AtomicReference<>();
+            /** 本轮是否发生过错误：onErrorResume 会把错误转成正常完成，doFinally 需要额外区分 */
+            final AtomicBoolean chatErrorOccurred = new AtomicBoolean(false);
             final String chatUsageProtocol = ctxClient != null
                     ? ctxClient.getUsageProtocol() : TokenUsageParser.PROTOCOL_OPENAI;
             final String chatUsageModel = (String) apiRequest.get("model");
@@ -1823,7 +1830,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             log.trace("usage 帧解析异常（忽略）: {}", e.getMessage());
                         }
                         // 收集响应块
-                        responseBuilder.append(chunk);
+                        // ★ 2026-12-05：必须补换行分隔。WebClient 对 SSE 是按行解码的，
+                        //   直接首尾相接会把多帧粘成 `data: {...}data: {...}` 这种无法解析的字符串，
+                        //   导致落库前的正文提取失败、用户取消后的内容被当成空回合丢弃（D1）。
+                        responseBuilder.append(chunk).append('\n');
                     })
                     .filter(chunk -> {
                         // 过滤掉空行和[DONE]事件
@@ -1839,34 +1849,20 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         return data;
                     })
                     .doOnError(error -> {
+                        chatErrorOccurred.set(true);
                         log.error("DeepSeek API流式调用失败", error);
                     })
                     .doOnCancel(() -> {
-                        log.debug("流式调用被取消");
+                        // 取消不再丢弃已生成内容：doFinally 会按 CANCEL 信号统一落库
+                        log.debug("流式调用被取消，已生成 {} 字符", responseBuilder.length());
                     })
                     .doOnComplete(() -> {
-                        // 流式响应完成，保存助手消息
-                        String fullResponse = responseBuilder.toString();
-                        Map<String, String> extracted = contextBuilder.extractContentAndReasoningFromStreamResponse(fullResponse);
-                        String content = extracted.get("content");
-                        String reasoning = extracted.get("reasoning");
-                        if (content == null || content.isEmpty()) {
-                            content = contextBuilder.cleanSseContent(fullResponse);
-                            if (content == null || content.isBlank()) {
-                                // 空回合（无工具路径）：模型思考完直接 stop，正文全空。
-                                // 既不能把原始 SSE JSON 当正文（cleanSseContent 已改为「仍像协议帧则返回空串」），
-                                // 也不能保存空消息（前端只会显示一条空气泡，用户毫无线索）。
-                                content = EMPTY_ROUND_NOTICE;
-                                log.warn("空回合（无工具路径）：模型未产出正文，reasoning 长度={}，已用提示文案替代",
-                                        reasoning != null ? reasoning.length() : 0);
-                            } else {
-                                log.warn("未能从流式响应解析出content, 使用清洗后的 fullResponse（len={}）",
-                                        content.length());
-                            }
-                        }
-                        messagePersister.saveAssistantMessage(storageConversationId, content, reasoning);
-                        log.debug("流式调用完成，保存助手消息，content长度: {}, reasoning长度: {}",
-                                content != null ? content.length() : 0, reasoning != null ? reasoning.length() : 0);
+                        /*
+                          这里不再保存助手消息（2026-12-05 移入 doFinally 统一出口）。
+                          原因：用户点「停止」时 doOnComplete 不会执行，此前已生成的正文被静默丢弃——
+                          屏幕上有字、数据库里没有，刷新/切会话后回答消失。现在三种终止
+                          （正常完成 / 取消 / 异常）都由 doFinally 分类处理。
+                         */
                         // 异步预压缩：提前压缩最早的历史，降低下次请求延迟
                         // （带上 tools raw + 本次生效的 contextMode，保证估算与真实请求同口径）
                         compactionService.asyncPrecompress(conversationId, providerCode,
@@ -1874,6 +1870,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                 ContextMode.from((String) apiRequest.get("_contextMode"), ContextMode.DEFAULT));
                     })
                     .onErrorResume(error -> {
+                        chatErrorOccurred.set(true);
                         // ★ 用户友好错误反馈（无工具直连路径，与任务级 error 回调用同一转换器）：
                         //   把 DeepSeek HTTP 错误转换为 task_error SSE 事件 + [DONE] 正常收尾，
                         //   替代原先「错误信号直接断流」——否则前端只能看到网络层错误，
@@ -1882,14 +1879,103 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         LLMErrorFormatter.FriendlyError friendlyError = LLMErrorFormatter.format(error);
                         return Flux.just(LLMErrorFormatter.toTaskErrorEventJson(friendlyError), "[DONE]");
                     })
-                    // 成本可观测：流终止（正常完成 / 取消 / 异常）统一落库，
-                    // 与工具循环同一口径，保证「每次真实请求 = 一条用量记录」。
-                    // iteration 传 0：本路径没有工具循环，只有一次请求。
-                    .doFinally(signalType -> persistTokenUsageSafely(
-                            conversationId, (String) apiRequest.get("_turnId"), 0,
-                            providerCode, chatUsageModel, chatUsageRef.get(),
-                            readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
-                            chatRequestStartedAt)));
+                    .doFinally(signalType -> {
+                        // 助手回复统一落库（正常完成 / 取消 / 异常），保证「看到的」与「存下的」一致
+                        persistAssistantReplySafely(storageConversationId, responseBuilder,
+                                signalType, chatErrorOccurred.get());
+                        // 成本可观测：流终止（正常完成 / 取消 / 异常）统一落库，
+                        // 与工具循环同一口径，保证「每次真实请求 = 一条用量记录」。
+                        // iteration 传 0：本路径没有工具循环，只有一次请求。
+                        persistTokenUsageSafely(
+                                conversationId, (String) apiRequest.get("_turnId"), 0,
+                                providerCode, chatUsageModel, chatUsageRef.get(),
+                                readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
+                                chatRequestStartedAt);
+                    }));
+        }
+    }
+
+    /**
+     * 根据终止信号决定最终落库内容（纯逻辑，供自检程序覆盖）。
+     *
+     * @return 应保存的内容；null 表示不保存（取消/异常且无正文、或空回合但非正常完成）
+     */
+    static String decidePersistContent(String content, reactor.core.publisher.SignalType signalType, boolean hadError) {
+        boolean cancelled = signalType == reactor.core.publisher.SignalType.CANCEL;
+        boolean failed = hadError || signalType == reactor.core.publisher.SignalType.ON_ERROR;
+        if (content == null || content.isBlank()) {
+            // 空内容只有「正常完成且无错误」才用提示文案占位；取消/异常不保存空气泡
+            return (signalType == reactor.core.publisher.SignalType.ON_COMPLETE && !failed)
+                    ? EMPTY_ROUND_NOTICE : null;
+        }
+        if (cancelled) {
+            return content + "\n\n（已中断）";
+        }
+        if (failed) {
+            return content + "\n\n（生成中断）";
+        }
+        return content;
+    }
+
+    /**
+     * 统一落库助手回复（正常完成 / 取消 / 异常三种终止都保存）。
+     *
+     * <p><b>为什么提出来</b>（2026-12-05）：原先只在 {@code doOnComplete} 保存，用户点「停止」时
+     * 已生成的正文被静默丢弃——屏幕上有字、数据库里没有，刷新/切会话后回答消失。
+     * 现在按终止信号分类处理，保证「用户看到的」与「落库的」一致：</p>
+     * <ul>
+     *   <li><b>正常完成</b>：内容为空 → 用 {@link #EMPTY_ROUND_NOTICE} 占位（避免空气泡）；</li>
+     *   <li><b>用户取消</b>：有内容 → 保存并标注「（已中断）」；无内容 → 不保存（用户什么都没看到）；</li>
+     *   <li><b>异常</b>：有内容 → 保存并标注「（生成中断）」；无内容 → 不保存（错误事件另行告知）。</li>
+     * </ul>
+     *
+     * @param responseBuilder 已收到的原始 SSE 块（与 doOnNext 同订阅串行写入，取消后不再追加）
+     * @param signalType      Reactor 终止信号
+     * @param hadError        本轮是否发生过错误（onErrorResume 会把错误转成正常完成，需额外区分）
+     */
+    private void persistAssistantReplySafely(Long conversationId, StringBuilder responseBuilder,
+                                             reactor.core.publisher.SignalType signalType, boolean hadError) {
+        try {
+            String fullResponse = responseBuilder.toString();
+            boolean failed = hadError || signalType == reactor.core.publisher.SignalType.ON_ERROR;
+
+            if (fullResponse.isEmpty()) {
+                // 取消/异常且一个字都没收到：不保存空消息（用户什么都没看到，空气泡只会造成困惑）
+                if (signalType == reactor.core.publisher.SignalType.ON_COMPLETE && !failed) {
+                    messagePersister.saveAssistantMessage(conversationId, EMPTY_ROUND_NOTICE, null);
+                }
+                return;
+            }
+
+            Map<String, String> extracted = contextBuilder.extractContentAndReasoningFromStreamResponse(fullResponse);
+            String content = extracted.get("content");
+            String reasoning = extracted.get("reasoning");
+            if (content == null || content.isEmpty()) {
+                content = contextBuilder.cleanSseContent(fullResponse);
+                if (content != null && !content.isBlank()) {
+                    log.warn("未能从流式响应解析出content, 使用清洗后的 fullResponse（len={}）", content.length());
+                }
+            }
+
+            if ((content == null || content.isBlank())
+                    && signalType == reactor.core.publisher.SignalType.ON_COMPLETE && !failed) {
+                // 空回合（无工具路径）：模型思考完直接 stop，正文全空。
+                // 既不能把原始 SSE JSON 当正文（cleanSseContent 已改为「仍像协议帧则返回空串」），
+                // 也不能保存空消息（前端只会显示一条空气泡，用户毫无线索）。
+                log.warn("空回合（无工具路径）：模型未产出正文，reasoning 长度={}，已用提示文案替代",
+                        reasoning != null ? reasoning.length() : 0);
+            }
+
+            String toSave = decidePersistContent(content, signalType, hadError);
+            if (toSave == null) {
+                return;
+            }
+            messagePersister.saveAssistantMessage(conversationId, toSave, reasoning);
+            log.debug("助手回复落库（{}）：content 长度={}, reasoning 长度={}",
+                    signalType, toSave.length(), reasoning != null ? reasoning.length() : 0);
+        } catch (Exception e) {
+            // 落库失败不能影响流终止与用量记录
+            log.error("助手回复落库失败（{}）: {}", signalType, e.getMessage(), e);
         }
     }
 
@@ -2108,14 +2194,60 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     String friendlyMsg = friendlyError.message() != null ? friendlyError.message() : "未知错误";
                                     updatedRows = jdbcTemplate.update("UPDATE agent_task SET status = 'failed', error_message = ?, updated_at = NOW() WHERE id = ? AND status = 'running'",
                                             friendlyMsg.length() > 500 ? friendlyMsg.substring(0, 500) : friendlyMsg, task.getId());
-                                } catch (Exception ignored) {}
+                                } catch (Exception e) {
+                                    // ★ 2026-12-05 修复 D2：这条 UPDATE 过去是 catch(ignored)，
+                                    //   它失败会让下面「是否下发 task_error」的判断永远为 false，
+                                    //   表现为「LLM 报 401，前端却是一片空白、连错误提示都没有」。
+                                    //   至少留下可诊断的日志。
+                                    log.warn("更新任务失败态时出错（仍会下发错误事件）: {}", e.getMessage());
+                                }
                             }
-                            // 仅「真正失败」（非取消竞态）才下发错误事件：取消场景下任务状态已被置为
-                            // cancelled（updatedRows=0），且事件通道已被 toolLoopManager.cancelRunningTask
-                            // 注销（emitIfSame 身份校验兜底）——前端静默收尾，不误报错误。
-                            if (task.getId() == null || updatedRows > 0) {
-                                agentEventBus.emitIfSame(conversationId, sink,
-                                        LLMErrorFormatter.toTaskErrorEventJson(friendlyError));
+                            /*
+                             * ★ 2026-12-05 修复 D2「LLM 调用失败时前端完全静默」。
+                             *
+                             * 原条件 `task.getId() == null || updatedRows > 0` 把两种情况混为一谈：
+                             *   ① 真正的取消竞态 —— 状态已被置为 cancelled，此时不该再报错误（正确）；
+                             *   ② UPDATE 失败 / 状态字段不匹配 —— updatedRows 同样是 0，
+                             *      却把「该告诉用户的失败原因」一起丢掉了。
+                             *
+                             * 用户看到的现象就是：发消息 → AI 气泡里只有头像和模型名 → 正文空白 →
+                             * 状态栏回到「就绪」，完全不知道是 Key 无效还是网络断了。
+                             *
+                             * 现在只在「确认任务已是 cancelled」时才静默，其余一律下发。
+                             */
+                            boolean cancelledRace = false;
+                            if (task.getId() != null && updatedRows == 0) {
+                                try {
+                                    String currentStatus = jdbcTemplate.queryForObject(
+                                            "SELECT status FROM agent_task WHERE id = ?", String.class, task.getId());
+                                    cancelledRace = "cancelled".equalsIgnoreCase(currentStatus);
+                                } catch (Exception ignored) {
+                                    // 查不到状态时不假设是取消：宁可多发一次错误提示，也不要静默
+                                }
+                            }
+                            if (!cancelledRace) {
+                                String errorEventJson = LLMErrorFormatter.toTaskErrorEventJson(friendlyError);
+                                reactor.core.publisher.Sinks.EmitResult emitResult =
+                                        agentEventBus.emitIfSame(conversationId, sink, errorEventJson);
+                                if (emitResult != reactor.core.publisher.Sinks.EmitResult.OK) {
+                                    /*
+                                     * ★ 2026-12-05 修复 D2（静默失败）。
+                                     *
+                                     * emitIfSame 会校验「当前通道仍是本任务的 sink」，不匹配时
+                                     * 静默返回 FAIL_ZERO_SUBSCRIBER。而前端在拿到 taskId 之后会
+                                     * 再连一次 /task/{id}/stream 做续传，此时总线里的通道已经换成
+                                     * 新的 sink —— 本任务的 sink 自然对不上，错误事件就这么被丢掉了。
+                                     *
+                                     * 表现为：LLM 报 401，前端 AI 气泡一片空白、状态栏回到「就绪」，
+                                     * 用户完全不知道发生了什么。
+                                     *
+                                     * 这里降级为「发给当前通道」：错误信息宁可重复出现在新任务的流里，
+                                     * 也不能让用户看不到失败原因（误报一条远好于静默失败）。
+                                     */
+                                    log.warn("task_error 未命中本任务通道（{}），降级发送到当前通道: conversationId={}",
+                                            emitResult, conversationId);
+                                    agentEventBus.emit(conversationId, errorEventJson);
+                                }
                             }
                             // ★ 不再使用 sink.tryEmitError(error)：Reactor 错误信号会直接掐断 SSE 连接
                             //   （SseBatchUtil 在 error 时丢弃缓冲），前端只能看到「网络错误」而丢失真实原因。
@@ -4156,6 +4288,18 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      */
     private String createCompactionStatusEvent(Long conversationId, String status,
                                                int elapsedSeconds, String message) {
+        return createCompactionStatusEvent(conversationId, status, elapsedSeconds, message, 0, 0);
+    }
+
+    /**
+     * 创建压缩状态事件（带批次进度）。
+     *
+     * @param batch        当前第几批（0 表示无批次信息）
+     * @param totalBatches 总批数（0 表示无批次信息）
+     */
+    private String createCompactionStatusEvent(Long conversationId, String status,
+                                               int elapsedSeconds, String message,
+                                               int batch, int totalBatches) {
         ObjectNode root = objectMapper.createObjectNode();
         root.put("event", "compaction_status");
         if (conversationId != null) {
@@ -4164,6 +4308,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         root.put("status", status);
         root.put("elapsedSec", elapsedSeconds);
         root.put("message", message != null ? message : "");
+        if (totalBatches > 0) {
+            root.put("batch", batch);
+            root.put("totalBatches", totalBatches);
+        }
         return root.toString();
     }
 
@@ -4429,7 +4577,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         log.trace("usage 帧解析异常（忽略）: {}", e.getMessage());
                     }
                     // 收集响应块
-                    responseBuilder.append(chunk);
+                    // ★ 2026-12-05：同上（无工具路径），补换行分隔，避免多帧粘连导致正文提取失败
+                    responseBuilder.append(chunk).append('\n');
                 })
                 .filter(chunk -> {
                     String trimmed = chunk.trim();

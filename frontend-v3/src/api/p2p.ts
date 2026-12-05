@@ -257,3 +257,64 @@ export async function getTransferProgress(peerId: string, transferId: string): P
   const res = await request<FileTransferProgress>(`/p2p/file/${peerId}/${transferId}/progress`)
   return res.data
 }
+
+// ==================== 连接认证（人工确认 + 公钥签名） ====================
+
+/** 待本机用户确认的连接 */
+export interface PendingConnection {
+  id: string
+  peerId: string
+  peerName: string
+  fingerprint: string
+  remoteAddress: string
+  /** 6 位核对码：必须与对方屏幕显示的一致 */
+  shortCode: string
+  createdAt: number
+  signatureVerified: boolean
+}
+
+/** 已信任设备 */
+export interface TrustedPeer {
+  peerId: string
+  name: string
+  remark: string
+  certFingerprint: string
+  permissions: string
+  lastConnectedAt: string
+}
+
+/** 待确认连接列表（含核对码） */
+export async function getPendingConnections() {
+  const res = await request<PendingConnection[]>('/p2p/auth/pending')
+  return res.data
+}
+
+/** 允许该设备连接（写入信任表，之后免确认） */
+export async function approveConnection(id: string) {
+  const res = await request<{ approved: boolean }>(`/p2p/auth/pending/${id}/approve`, { method: 'POST' })
+  return res.data
+}
+
+/** 拒绝该设备连接 */
+export async function rejectConnection(id: string) {
+  const res = await request<{ rejected: boolean }>(`/p2p/auth/pending/${id}/reject`, { method: 'POST' })
+  return res.data
+}
+
+/** 已信任设备列表 */
+export async function getTrustedPeers() {
+  const res = await request<TrustedPeer[]>('/p2p/auth/trusted')
+  return res.data
+}
+
+/** 吊销设备信任（下次连接需重新确认） */
+export async function revokeTrust(peerId: string) {
+  const res = await request<{ revoked: boolean }>(`/p2p/auth/trusted/${peerId}`, { method: 'DELETE' })
+  return res.data
+}
+
+/** 本机正在等待对方确认的连接（含核对码） */
+export async function getOutgoingConnections() {
+  const res = await request<Array<{ peerId: string; shortCode: string }>>('/p2p/auth/outgoing')
+  return res.data
+}

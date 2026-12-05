@@ -7,11 +7,8 @@ CREATE TABLE IF NOT EXISTS conversation (
   agent_config_id BIGINT COMMENT '所属Agent配置ID，关联agent_config.id',
   work_dir VARCHAR(500) COMMENT '会话级工作目录',
   created_at DATETIME NOT NULL COMMENT '创建时间',
-  updated_at DATETIME NOT NULL COMMENT '更新时间',
-  INDEX idx_user_id (user_id),
-  INDEX idx_agent_type (agent_type),
-  INDEX idx_agent_config_id (agent_config_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='会话表';
+  updated_at DATETIME NOT NULL COMMENT '更新时间'
+);
 
 -- 创建会话消息表
 CREATE TABLE IF NOT EXISTS conversation_message (
@@ -25,10 +22,8 @@ CREATE TABLE IF NOT EXISTS conversation_message (
   message_type VARCHAR(32) DEFAULT NULL COMMENT '消息类型：NULL=普通消息，desktop_inject=桌面截图自动注入（前端不渲染为用户气泡）',
   latest_reminder LONGTEXT COMMENT 'DeepSeek latest_reminder 内容（每轮用户消息一条）',
   created_at DATETIME NOT NULL COMMENT '创建时间',
-  INDEX idx_conversation_id (conversation_id),
-  INDEX idx_created_at (created_at),
   FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
-) DEFAULT CHARSET=utf8mb4 COMMENT='会话消息表';
+);
 
 -- 创建上下文压缩记录表
 CREATE TABLE IF NOT EXISTS conversation_compaction (
@@ -38,14 +33,10 @@ CREATE TABLE IF NOT EXISTS conversation_compaction (
   start_message_id BIGINT NOT NULL COMMENT '被压缩的起始消息ID',
   end_message_id BIGINT NOT NULL COMMENT '被压缩的结束消息ID',
   token_savings INT NOT NULL DEFAULT 0 COMMENT '压缩节省的token数',
-  superseded TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已被后续压缩覆盖（逻辑删除）',
+  superseded BOOLEAN NOT NULL DEFAULT 0 COMMENT '是否已被后续压缩覆盖（逻辑删除）',
   created_at DATETIME NOT NULL COMMENT '创建时间',
-  INDEX idx_compaction_cid (conversation_id),
-  INDEX idx_start_message (start_message_id),
-  INDEX idx_end_message (end_message_id),
-  INDEX idx_superseded (superseded),
   FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
-) DEFAULT CHARSET=utf8mb4 COMMENT='上下文压缩记录表';
+);
 
 -- 创建用户表（使用sys_user避免关键字冲突）
 CREATE TABLE IF NOT EXISTS sys_user (
@@ -59,9 +50,8 @@ CREATE TABLE IF NOT EXISTS sys_user (
   avatar VARCHAR(255) COMMENT '头像URL',
   status TINYINT DEFAULT 1 COMMENT '状态：1=启用, 0=禁用',
   create_time DATETIME NOT NULL COMMENT '创建时间',
-  update_time DATETIME NOT NULL COMMENT '更新时间',
-  INDEX idx_username (username)
-) DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
+  update_time DATETIME NOT NULL COMMENT '更新时间'
+);
 
 
 
@@ -119,12 +109,8 @@ CREATE TABLE IF NOT EXISTS sub_agent_log (
   created_at DATETIME NOT NULL COMMENT '创建时间',
   completed_at DATETIME COMMENT '完成时间',
   updated_at DATETIME NOT NULL COMMENT '更新时间',
-  INDEX idx_parent_conversation_id (parent_conversation_id),
-  INDEX idx_parent_turn_id (parent_turn_id),
-  INDEX idx_agent_id (agent_id),
-  INDEX idx_status (status),
   FOREIGN KEY (parent_conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
-) DEFAULT CHARSET=utf8mb4 COMMENT='子Agent执行记录表';
+);
 
 
 -- ============================================================
@@ -141,13 +127,11 @@ CREATE TABLE IF NOT EXISTS sys_menu (
   sort_order INT DEFAULT 0 COMMENT '排序号',
   permission_code VARCHAR(100) COMMENT '权限标识',
   menu_type VARCHAR(20) DEFAULT 'LINK' COMMENT '类型：LINK=对话, AI=AI能力, TOOL=数据与工具, SYSTEM=系统, MANAGE=管理页面',
-  visible TINYINT DEFAULT 1 COMMENT '是否可见',
+  visible BOOLEAN DEFAULT 1 COMMENT '是否可见',
   status TINYINT DEFAULT 1 COMMENT '状态：1=启用, 0=禁用',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  INDEX idx_parent_id (parent_id),
-  INDEX idx_sort (sort_order)
-) DEFAULT CHARSET=utf8mb4 COMMENT='菜单表';
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
 -- 2. 角色表
 CREATE TABLE IF NOT EXISTS sys_role (
@@ -157,26 +141,26 @@ CREATE TABLE IF NOT EXISTS sys_role (
   description VARCHAR(200) COMMENT '角色描述',
   status TINYINT DEFAULT 1 COMMENT '状态：1=启用, 0=禁用',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-) DEFAULT CHARSET=utf8mb4 COMMENT='角色表';
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
 -- 3. 角色-菜单关联表
 CREATE TABLE IF NOT EXISTS sys_role_menu (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   role_id BIGINT NOT NULL COMMENT '角色ID',
   menu_id BIGINT NOT NULL COMMENT '菜单ID',
-  UNIQUE KEY uk_role_menu (role_id, menu_id),
+  CONSTRAINT uk_role_menu UNIQUE (role_id, menu_id),
   FOREIGN KEY (role_id) REFERENCES sys_role(id) ON DELETE CASCADE,
   FOREIGN KEY (menu_id) REFERENCES sys_menu(id) ON DELETE CASCADE
-) DEFAULT CHARSET=utf8mb4 COMMENT='角色菜单关联表';
+);
 
 -- 初始化数据
 -- 角色
-INSERT IGNORE INTO sys_role (id, name, code, description) VALUES (1, '管理员', 'admin', '系统管理员，拥有所有权限');
-INSERT IGNORE INTO sys_role (id, name, code, description) VALUES (2, '普通用户', 'user', '普通用户，仅基础功能');
+INSERT INTO sys_role (id, name, code, description) VALUES (1, '管理员', 'admin', '系统管理员，拥有所有权限');
+INSERT INTO sys_role (id, name, code, description) VALUES (2, '普通用户', 'user', '普通用户，仅基础功能');
 
 -- 菜单项（LINK=对话组, AI=AI能力组, TOOL=数据与工具组, SYSTEM=系统组, MANAGE=管理页面/底部菜单入口）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (4, 'AI 助手', '/code-assistant', 'CodeOutlined', NULL, 4, 'LINK'),
 (5, '用户管理', '/user-management', 'UserOutlined', NULL, 5, 'MANAGE'),
 (6, '菜单权限管理', '/menu-permission', 'SafetyOutlined', NULL, 6, 'MANAGE'),
@@ -184,11 +168,11 @@ INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_t
 (8, '配置', '/config', 'SettingOutlined', NULL, 2, 'SETTING');
 
 -- 管理员分配所有菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin';
 
 -- 普通用户分配左侧菜单 + 个人信息
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m
 WHERE r.code = 'user' AND m.name IN ('AI 助手','个人信息');
 
@@ -199,11 +183,10 @@ CREATE TABLE IF NOT EXISTS sys_config (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   config_key VARCHAR(100) NOT NULL UNIQUE COMMENT '配置键',
   config_value TEXT COMMENT '配置值',
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  INDEX idx_config_key (config_key)
-) DEFAULT CHARSET=utf8mb4 COMMENT='系统配置表';
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
-INSERT IGNORE INTO sys_config (config_key, config_value) VALUES ('deepseek_api_key', '');
+INSERT INTO sys_config (config_key, config_value) VALUES ('deepseek_api_key', '');
 
 -- ============================================================
 -- 定时任务表
@@ -223,22 +206,19 @@ CREATE TABLE IF NOT EXISTS schedule_task (
   max_execute_count INT DEFAULT 0 COMMENT '最大执行次数（0=不限）',
   user_id BIGINT NOT NULL COMMENT '创建者用户ID',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  INDEX idx_task_status (status),
-  INDEX idx_task_agent_type (agent_type),
-  INDEX idx_task_user_id (user_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='定时任务表';
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
 -- 新增 SETTING 菜单：定时任务
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (9, '定时任务', '/schedule-tasks', 'ClockCircleOutlined', NULL, 6, 'SETTING');
 
 -- 新增 SETTING 菜单：运行日志
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (10, '运行日志', '/logs', 'FileTextOutlined', NULL, 7, 'SETTING');
 
 -- 管理员分配新菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id IN (9, 10);
 
 -- ============================================================
@@ -257,16 +237,16 @@ CREATE TABLE IF NOT EXISTS agent_config (
   temperature DOUBLE DEFAULT 0.3 COMMENT '采样温度，0-2之间，控制输出随机性',
   work_dir VARCHAR(500) COMMENT '工作目录（绝对路径），为空使用项目根目录',
   sort_order INT DEFAULT 0 COMMENT '排序号',
-  enabled TINYINT DEFAULT 1 COMMENT '是否启用',
-  is_default TINYINT DEFAULT 0 COMMENT '是否为默认Agent',
-  is_builtin TINYINT DEFAULT 0 COMMENT '是否为内置Agent（不允许修改删除）',
+  enabled BOOLEAN DEFAULT 1 COMMENT '是否启用',
+  is_default BOOLEAN DEFAULT 0 COMMENT '是否为默认Agent',
+  is_builtin BOOLEAN DEFAULT 0 COMMENT '是否为内置Agent（不允许修改删除）',
   provider_id BIGINT DEFAULT NULL COMMENT 'LLM Provider ID',
   provider_code VARCHAR(30) DEFAULT NULL COMMENT 'LLM Provider Code',
   character_profile TEXT DEFAULT NULL COMMENT '角色设定',
   user_id BIGINT COMMENT '创建者用户ID（null=系统级）',
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL
-) DEFAULT CHARSET=utf8mb4 COMMENT='Agent配置表';
+);
 
 -- H2 兼容的索引创建（照 skill/file_asset 表惯例）：H2 的索引名是 schema 级唯一，而 MySQL 是表级，
 -- 原内联索引名 idx_user_id 与 conversation 表重名会导致本表建表失败（全新库执行 schema.sql 时 agent_config 缺失）
@@ -288,25 +268,23 @@ CREATE TABLE IF NOT EXISTS llm_provider (
   model_list TEXT COMMENT '可用模型列表 JSON 数组，如 ["deepseek-v4-pro","deepseek-v4-flash"]',
   extra_config TEXT COMMENT '扩展配置 JSON（如火山引擎 AccessKey/SecretKey、联网搜索 API Key 等平台增强能力凭证）',
   request_template VARCHAR(30) DEFAULT 'deepseek' COMMENT '请求模板类型：deepseek / openai / anthropic / ollama / custom / volcengine',
-  is_default TINYINT DEFAULT 0 COMMENT '是否为默认 Provider',
-  enabled TINYINT DEFAULT 1 COMMENT '是否启用',
+  is_default BOOLEAN DEFAULT 0 COMMENT '是否为默认 Provider',
+  enabled BOOLEAN DEFAULT 1 COMMENT '是否启用',
   sort_order INT DEFAULT 0 COMMENT '排序号',
   created_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL,
-  INDEX idx_provider_code (code),
-  INDEX idx_provider_enabled (enabled)
-) DEFAULT CHARSET=utf8mb4 COMMENT='LLM Provider 配置表';
+  updated_at DATETIME NOT NULL
+);
 
 -- agent_config 表新增 provider_id 字段（用于绑定 Agent → LLM Provider）
 -- H2 不支持 IF NOT EXISTS 的 ALTER TABLE ADD COLUMN，使用 MySQL/MariaDB 语法
 -- ALTER TABLE agent_config ADD COLUMN IF NOT EXISTS provider_id BIGINT DEFAULT 1 COMMENT 'LLM Provider ID，关联 llm_provider.id' AFTER is_builtin;
 
 -- 初始化默认编码助手 Agent（内置，不可修改删除）
-INSERT IGNORE INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at)
+INSERT INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at)
 VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', 0.3, NULL, 1, 1, 1, 1, 1, NULL, NULL, NOW(), NOW());
 
 -- 新增 SETTING 菜单：智能体
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (11, '智能体', '/agent-config', 'RobotOutlined', NULL, 5, 'SETTING');
 
 -- ============================================================
@@ -322,55 +300,54 @@ CREATE TABLE IF NOT EXISTS mcp_server (
   headers TEXT COMMENT '自定义请求头 JSON，如 {"Authorization":"Bearer xxx"}',
   tool_prefix VARCHAR(50) DEFAULT '' COMMENT '工具名前缀（防冲突），如 github_，空则用服务器名小写',
   permission_level VARCHAR(20) DEFAULT 'SAFE' COMMENT '权限档位：SAFE=只读 / DATA=可写数据 / HIGH_RISK=高危（写文件、执行命令等）',
-  enabled TINYINT DEFAULT 0 COMMENT '是否启用：1=启用, 0=停用',
-  auto_register TINYINT DEFAULT 1 COMMENT '启用时是否自动注册其工具到 ToolRegistry：1=是, 0=否',
+  enabled BOOLEAN DEFAULT 0 COMMENT '是否启用：1=启用, 0=停用',
+  auto_register BOOLEAN DEFAULT 1 COMMENT '启用时是否自动注册其工具到 ToolRegistry：1=是, 0=否',
   created_at DATETIME NOT NULL COMMENT '创建时间',
-  updated_at DATETIME NOT NULL COMMENT '更新时间',
-  INDEX idx_mcp_server_enabled (enabled)
-) DEFAULT CHARSET=utf8mb4 COMMENT='MCP 外部服务器配置表';
+  updated_at DATETIME NOT NULL COMMENT '更新时间'
+);
 
 -- 管理员分配智能体菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 11;
 
 -- 新增 SETTING 菜单：技能
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (12, '技能', '/skill-manage', 'ToolOutlined', NULL, 4, 'SETTING');
 
 -- 管理员分配技能菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 12;
 
 -- 新增 SETTING 菜单：协作
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (13, '协作', '/p2p', 'LinkOutlined', NULL, 3, 'SETTING');
 
 -- 管理员分配协作菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 13;
 
 -- 新增 SETTING 菜单：数据管理（重置所有数据）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (14, '数据管理', '/system-setting', 'DeleteOutlined', NULL, 8, 'SETTING');
 
 -- 管理员分配数据管理菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 14;
 
 -- 新增 SETTING 菜单：MCP 服务器（外部 MCP Server 配置与连接管理）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (15, 'MCP 服务器', '/mcp-config', 'ApiOutlined', NULL, 9, 'SETTING');
 
 -- 管理员分配 MCP 服务器菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 15;
 
 -- 新增 SETTING 菜单：踩坑经验（成长体系管理页面）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (16, '踩坑经验', '/lesson-manage', 'BookOutlined', NULL, 10, 'SETTING');
 
 -- 管理员分配踩坑经验菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 16;
 
 -- ============================================================
@@ -430,9 +407,7 @@ CREATE TABLE IF NOT EXISTS p2p_agent_authorization (
     direction VARCHAR(10) NOT NULL COMMENT '方向：sent=我授权给对方, received=对方授权给我',
     status VARCHAR(10) NOT NULL DEFAULT 'active' COMMENT 'active / cancelled',
     created_at DATETIME NOT NULL,
-    cancelled_at DATETIME,
-    INDEX idx_paa_peer_dir (peer_id, direction),
-    INDEX idx_paa_peer_agent (peer_id, agent_config_id)
+    cancelled_at DATETIME
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_paa_peer_agent_dir ON p2p_agent_authorization(peer_id, agent_config_id, direction);
 
@@ -445,9 +420,7 @@ CREATE TABLE IF NOT EXISTS p2p_agent_conversation (
     agent_config_id BIGINT NOT NULL COMMENT '使用的Agent配置ID',
     conversation_id BIGINT NOT NULL COMMENT '本机conversation表的会话ID',
     created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL,
-    INDEX idx_pac_peer_agent (peer_id, agent_config_id),
-    INDEX idx_pac_conv (conversation_id)
+    updated_at DATETIME NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id);
 
@@ -478,7 +451,7 @@ CREATE TABLE IF NOT EXISTS lesson (
   env_params      VARCHAR(512) COMMENT '环境参数 JSON：{"os":"windows"}（P2：记录时自动附加，检索异环境降权）',
   created_at      DATETIME NOT NULL COMMENT '创建时间',
   updated_at      DATETIME NOT NULL COMMENT '更新时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='踩坑经验表';
+);
 
 -- P1 弯路通道：已有库兼容（H2 2.x ADD COLUMN IF NOT EXISTS）
 ALTER TABLE lesson ADD COLUMN IF NOT EXISTS type VARCHAR(16) DEFAULT 'FAILURE' COMMENT '经验类型：FAILURE=失败经验 / DETOUR=弯路经验';
@@ -501,7 +474,7 @@ CREATE TABLE IF NOT EXISTS lesson_norm_cache (
   solution        VARCHAR(2048) COMMENT '解法（可空：归一化不强求解法，主要靠 C2 复盘）',
   created_at      DATETIME NOT NULL COMMENT '创建时间',
   updated_at      DATETIME NOT NULL COMMENT '最后命中时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='归一化缓存表';
+);
 
 -- ============================================================
 -- P0 归一化管线：规则自学习表（P0 简化版：只沉淀不淘汰）
@@ -519,7 +492,7 @@ CREATE TABLE IF NOT EXISTS lesson_rule (
   status          TINYINT DEFAULT 0 COMMENT '状态：0=候选 1=转正',
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
-) DEFAULT CHARSET=utf8mb4 COMMENT='归一化规则自学习表';
+);
 -- P2 使用度追踪：已有库兼容（match_hit_count 列）
 ALTER TABLE lesson_rule ADD COLUMN IF NOT EXISTS match_hit_count INT DEFAULT 0 COMMENT '提取命中次数（归一化时实际匹配到该规则时 +1）';
 -- L3 修复：text_pattern 唯一约束（防并发重复插入；learnRule 捕获 DuplicateKey 降级计数转正）
@@ -548,27 +521,26 @@ CREATE TABLE IF NOT EXISTS db_connection (
   username VARCHAR(100) COMMENT '用户名',
   password_encrypted TEXT COMMENT '密码（AES-GCM 加密存储，API 不回显明文）',
   extra_params VARCHAR(500) COMMENT 'JDBC URL 附加参数，如 useSSL=false&serverTimezone=Asia/Shanghai',
-  enabled TINYINT DEFAULT 1 COMMENT '是否启用：1=启用 0=停用',
+  enabled BOOLEAN DEFAULT 1 COMMENT '是否启用：1=启用 0=停用',
   user_id BIGINT COMMENT '归属用户（null=系统级共享，所有用户可见）',
   created_at DATETIME NOT NULL COMMENT '创建时间',
-  updated_at DATETIME NOT NULL COMMENT '更新时间',
-  INDEX idx_db_connection_user (user_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='外部数据库连接配置表（Phase 20）';
+  updated_at DATETIME NOT NULL COMMENT '更新时间'
+);
 
 -- 新增 SETTING 菜单：数据库连接（外部业务库连接管理）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (17, '数据库连接', '/db-connections', 'DatabaseOutlined', NULL, 11, 'SETTING');
 
 -- 管理员分配数据库连接菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 17;
 
 -- 新增 SETTING 菜单：文件管理（图片文件资产——普通用户可用，仅本人数据）
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (18, '文件管理', '/file-manage', 'FolderOpenOutlined', NULL, 12, 'SETTING');
 
 -- 分配文件管理菜单：管理员 + 普通用户（页面本身按"仅本人"隔离数据）
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code IN ('admin', 'user') AND m.id = 18;
 
 -- ============================================================
@@ -592,7 +564,7 @@ CREATE TABLE IF NOT EXISTS file_asset (
   orphan_retry_count INT DEFAULT 0 COMMENT 'orphan 补偿重试次数（远端删除失败累计；超阈值保留告警）',
   expires_at DATETIME COMMENT '远端过期时间（永久策略下恒为 NULL，字段保留兼容）',
   created_at DATETIME NOT NULL COMMENT '上传时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='文件资产表（对齐远端 Files API，永久保存）';
+);
 
 CREATE TABLE IF NOT EXISTS file_reference (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -600,7 +572,7 @@ CREATE TABLE IF NOT EXISTS file_reference (
   conversation_id BIGINT NOT NULL COMMENT '引用所在会话',
   message_id BIGINT COMMENT '引用所在用户消息ID（发送时回填；供历史消息回显）',
   created_at DATETIME NOT NULL COMMENT '引用建立时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='文件引用关联表（支撑历史回显/级联清理/跨会话引用保护）';
+);
 
 -- H2 兼容的索引创建（照 lesson/db_connection 表惯例：内联 INDEX 在 H2 MODE=MySQL 下部分不支持）
 CREATE INDEX IF NOT EXISTS idx_file_asset_user ON file_asset(user_id);
@@ -680,7 +652,7 @@ UPDATE sys_menu SET sort_order = 1 WHERE id = 7 AND menu_type = 'MANAGE';
 UPDATE sys_menu SET sort_order = 2 WHERE id = 5 AND menu_type = 'MANAGE';
 UPDATE sys_menu SET sort_order = 3 WHERE id = 6 AND menu_type = 'MANAGE';
 -- 附带修复：普通用户角色补上「AI 助手」（历史分配语句按旧名'编码助手'断链；初始化语句已同步修正）
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'user' AND m.id = 4;
 
 -- ============================================================
@@ -722,12 +694,8 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
   pricing_period VARCHAR(10) COMMENT '计价时段：peak/off-peak；NULL=平台未启用峰谷或历史数据',
   pricing_version VARCHAR(32) COMMENT '计价口径版本（区分新旧两批数据；历史不回算）',
   unit_price_snapshot VARCHAR(200) COMMENT '当时生效的三档单价快照（JSON，审计用）',
-  created_at DATETIME NOT NULL COMMENT '创建时间',
-  INDEX idx_usage_conversation (conversation_id),
-  INDEX idx_usage_turn (conversation_id, turn_id),
-  INDEX idx_usage_created_at (created_at),
-  INDEX idx_usage_model (model)
-) DEFAULT CHARSET=utf8mb4 COMMENT='LLM 调用用量记录表（成本可观测）';
+  created_at DATETIME NOT NULL COMMENT '创建时间'
+);
 
 -- ============================================================
 -- 老库迁移：llm_token_usage 增加 turn_id（按「一次用户提问」聚合成本）
@@ -762,7 +730,7 @@ ALTER TABLE llm_token_usage ADD COLUMN unit_price_snapshot VARCHAR(200);
 --    五组（见 frontend/src/layouts/Layout.vue 的 MENU_GROUPS），
 --    写 SETTING 会导致该菜单在任何分组下都不渲染 —— 页面和路由都在，但用户点不到。
 -- ============================================================
-INSERT IGNORE INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
 (19, '成本看板', '/token-usage', 'BarChartOutlined', NULL, 13, 'SYSTEM');
 
 -- 老库迁移：早期把成本看板写成了 SETTING（旧版侧栏没有该分组，菜单不可见），这里改回 SYSTEM。
@@ -772,11 +740,11 @@ UPDATE sys_menu SET menu_type = 'SYSTEM', sort_order = 13
 WHERE id = 19 AND name = '成本看板' AND menu_type = 'SETTING';
 
 -- 管理员分配成本看板菜单
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 19;
 
 -- 普通用户分配成本看板菜单（页面只读：本机全部会话的用量汇总）
-INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'user' AND m.id = 19;
 
 -- ============================================================
@@ -806,3 +774,37 @@ ALTER TABLE skill ADD COLUMN metadata TEXT;
 ALTER TABLE skill ALTER COLUMN description SET DATA TYPE VARCHAR(1024);
 -- MySQL/MariaDB 语法兜底（H2 下该句报语法错误但被 continue-on-error 容忍，不影响启动）
 ALTER TABLE skill MODIFY COLUMN description VARCHAR(1024) NOT NULL;
+
+-- 2026-12-05：内联 INDEX/KEY 移出 CREATE TABLE（H2 不支持该 MySQL 语法，全新安装会全表建失败）
+CREATE INDEX IF NOT EXISTS idx_user_id ON conversation (user_id);
+CREATE INDEX IF NOT EXISTS idx_agent_type ON conversation (agent_type);
+CREATE INDEX IF NOT EXISTS idx_agent_config_id ON conversation (agent_config_id);
+CREATE INDEX IF NOT EXISTS idx_conversation_id ON conversation_message (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_created_at ON conversation_message (created_at);
+CREATE INDEX IF NOT EXISTS idx_compaction_cid ON conversation_compaction (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_start_message ON conversation_compaction (start_message_id);
+CREATE INDEX IF NOT EXISTS idx_end_message ON conversation_compaction (end_message_id);
+CREATE INDEX IF NOT EXISTS idx_superseded ON conversation_compaction (superseded);
+CREATE INDEX IF NOT EXISTS idx_username ON sys_user (username);
+CREATE INDEX IF NOT EXISTS idx_parent_conversation_id ON sub_agent_log (parent_conversation_id);
+CREATE INDEX IF NOT EXISTS idx_parent_turn_id ON sub_agent_log (parent_turn_id);
+CREATE INDEX IF NOT EXISTS idx_agent_id ON sub_agent_log (agent_id);
+CREATE INDEX IF NOT EXISTS idx_status ON sub_agent_log (status);
+CREATE INDEX IF NOT EXISTS idx_parent_id ON sys_menu (parent_id);
+CREATE INDEX IF NOT EXISTS idx_sort ON sys_menu (sort_order);
+CREATE INDEX IF NOT EXISTS idx_config_key ON sys_config (config_key);
+CREATE INDEX IF NOT EXISTS idx_task_status ON schedule_task (status);
+CREATE INDEX IF NOT EXISTS idx_task_agent_type ON schedule_task (agent_type);
+CREATE INDEX IF NOT EXISTS idx_task_user_id ON schedule_task (user_id);
+CREATE INDEX IF NOT EXISTS idx_provider_code ON llm_provider (code);
+CREATE INDEX IF NOT EXISTS idx_provider_enabled ON llm_provider (enabled);
+CREATE INDEX IF NOT EXISTS idx_mcp_server_enabled ON mcp_server (enabled);
+CREATE INDEX IF NOT EXISTS idx_paa_peer_dir ON p2p_agent_authorization (peer_id, direction);
+CREATE INDEX IF NOT EXISTS idx_paa_peer_agent ON p2p_agent_authorization (peer_id, agent_config_id);
+CREATE INDEX IF NOT EXISTS idx_pac_peer_agent ON p2p_agent_conversation (peer_id, agent_config_id);
+CREATE INDEX IF NOT EXISTS idx_pac_conv ON p2p_agent_conversation (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_db_connection_user ON db_connection (user_id);
+CREATE INDEX IF NOT EXISTS idx_usage_conversation ON llm_token_usage (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_usage_turn ON llm_token_usage (conversation_id, turn_id);
+CREATE INDEX IF NOT EXISTS idx_usage_created_at ON llm_token_usage (created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_model ON llm_token_usage (model);
