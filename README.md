@@ -6,7 +6,7 @@
   <p>自然语言对话驱动：自动读写文件、搜索代码、执行命令、管理 Git，复杂任务自动拆解并行执行</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-4.6.0-7C5CFC" alt="v4.6.0">
+    <img src="https://img.shields.io/badge/version-4.6.2-7C5CFC" alt="v4.6.2">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">

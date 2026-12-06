@@ -184,13 +184,21 @@ export async function checkActiveTask(conversationId: number): Promise<{
     status?: string
     errorMessage?: string
   } | null
+  /**
+   * 本次探测是否失败（网络不通 / 接口异常）。
+   *
+   * <p>失败时也返回 active=false，但这个 false 是「不知道」而不是「确认没任务」。
+   * 调用方必须区分：重连逻辑若把它当成「任务已结束」，就会在真实的断网场景下
+   * 直接放弃重连 —— 那正是需要重连的时候。</p>
+   */
+  probeFailed?: boolean
 }> {
   try {
     const response = await authFetch(`/api/deepseek/task/${conversationId}`)
     return await response.json()
   } catch (e) {
     console.warn('检查活跃任务失败:', e)
-    return { active: false }
+    return { active: false, probeFailed: true }
   }
 }
 
@@ -207,13 +215,61 @@ export async function* taskStream(
 ): AsyncGenerator<StreamChatEvent, void, unknown> {
   const controller = abortController ?? new AbortController()
 
-  try {
-    yield* readSseStream(`/api/deepseek/task/${conversationId}/stream?cursor=${cursor}`, {
-      signal: controller.signal
-    })
-  } catch (e) {
-    console.warn('任务流读取失败:', e)
-    return
+  /*
+    断线自动重连（2026-12-06）。
+
+    <p>这条流存在的意义就是「把正在跑的后台任务接回来」，所以中断后静默 return 是最差的处理：
+    用户看到回答停在半截、输入框锁着，而任务其实仍在后端跑，只能手动刷新页面才能接回。</p>
+
+    <p>重连前用 checkActiveTask 取一次最新 seq 作为新游标：断线期间丢掉的那几条过程事件
+    由数据库历史兜底（与页面刷新同一机制），既不会重复追加，也不会重复弹审批框。</p>
+
+    <p>三道刹车：① 用户主动停止（signal.aborted）立即退出；② 任务已结束（active=false）不再重连；
+    ③ 最多 3 次、1s / 2s / 4s 退避，避免后端长时间不可用时打成请求风暴。</p>
+
+    <p>边界：空闲超时（90s 无任何数据含心跳）不在此处重连 —— 那是 sse-client 的既有收尾语义，
+    正常情况由后端 15s 心跳保证不会触发；若真触发，说明后端已长时间无响应，靠这里的重连也接不回来。</p>
+  */
+  const MAX_RETRIES = 3
+  const BASE_DELAY_MS = 1000
+  let attempt = 0
+  let currentCursor = cursor
+
+  while (true) {
+    try {
+      yield* readSseStream(`/api/deepseek/task/${conversationId}/stream?cursor=${currentCursor}`, {
+        signal: controller.signal
+      })
+      // 流正常收尾（后端关闭连接）：任务已结束，不再重连
+      return
+    } catch (e) {
+      if (controller.signal.aborted) return
+
+      if (attempt >= MAX_RETRIES) {
+        console.warn(`任务流中断，已重试 ${MAX_RETRIES} 次仍失败，停止重连:`, e)
+        return
+      }
+      attempt++
+
+      // 重连前确认任务仍在跑：已结束或不存在就不要再拉（也避免对 404 反复重试）
+      const info = await checkActiveTask(conversationId)
+      /*
+        注意区分「确认没任务」与「没查到」。网络断开时这次探测本身也会失败（probeFailed），
+        若把它当成 active=false 直接 return，重连就永远不会发生 —— 而那正是最需要重连的
+        场景（断网/后端重启）。所以只在「确实拿到了响应且明确 active=false」时才停止。
+       */
+      if (!info.probeFailed && !info.active) {
+        console.warn('任务流中断，但任务已结束，停止重连')
+        return
+      }
+      if (!info.probeFailed && typeof info.seq === 'number' && info.seq > currentCursor) {
+        currentCursor = info.seq
+      }
+
+      const delay = BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`任务流中断，${delay}ms 后第 ${attempt}/${MAX_RETRIES} 次重连（cursor=${currentCursor}）`)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
   }
 }
 

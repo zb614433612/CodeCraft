@@ -1431,6 +1431,41 @@ function createWindow() {
     return { action: 'deny' }
   })
 
+  /*
+    <webview> 准入校验（2026-12-06）。
+
+    <p>主窗口开了 webviewTag（「网页标签页」要嵌外部站点），但 will-navigate 与
+    setWindowOpenHandler 都管不住 <webview src="..."> —— webview 是独立的 guest
+    WebContents，上层的导航闸门不会触发。</p>
+
+    <p>危险的组合是：不加约束时，渲染进程可以挂任意页面，还能用 webview 的 preload
+    属性给它注入本地脚本；而 guest 页面同样能触达主进程 IPC（pty / shell:openPath），
+    等于把「执行任意命令」的能力交给外部内容。参照 browser-bridge.js 给 AI 浏览器
+    窗口的配置（nodeIntegration:false / contextIsolation:true / webviewTag:false /
+    不给 preload），这里对 guest 做同样的收紧。</p>
+
+    <p>① 删掉 preload（绝不给 guest 注入脚本）；② 关掉它自己的 webviewTag 与 Node；
+    ③ 只放行 http/https，挡掉 file:// / data: / javascript: 这类本地与脚本协议。</p>
+   */
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload
+    webPreferences.nodeIntegration = false
+    webPreferences.contextIsolation = true
+    webPreferences.webviewTag = false
+    webPreferences.sandbox = true
+    let protoOk = false
+    try {
+      const proto = new URL(params.src).protocol
+      protoOk = proto === 'http:' || proto === 'https:'
+    } catch (_) {
+      protoOk = false
+    }
+    if (!protoOk) {
+      event.preventDefault()
+      console.log('已阻止 webview 附加（协议不合法）:', params.src)
+    }
+  })
+
   // 清除 HTTP 缓存，避免覆盖安装后旧缓存与新前端资源冲突导致页面白屏
   mainWindow.webContents.session.clearCache().then(() => {
     console.log('HTTP 缓存已清除')
@@ -1492,6 +1527,21 @@ ipcMain.handle('shell:openExternal', async (_event, url) => {
   return false
 })
 
+/*
+  可执行 / 脚本类后缀：一律不交给系统默认程序「打开」（2026-12-06）。
+
+  <p>shell.openPath 走的是文件关联 —— Windows 上 .exe 会直接运行，.bat / .cmd /
+  .ps1 会拉起解释器。这条通道原本只校验「绝对路径 + 文件存在」，等于给渲染进程
+  留了一个「点一下就跑任意程序」的按钮；而传进来的路径可能来自 LLM 输出或网页内容。</p>
+
+  <p>只拦「打开即执行」的类型。.js / .py / .txt 这类仍放行 —— 它们在多数机器上
+  关联到编辑器，拦掉会伤及「用默认程序打开代码文件」这个正常用法。</p>
+ */
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  '.exe', '.com', '.bat', '.cmd', '.msi', '.scr', '.pif',
+  '.ps1', '.psm1', '.vbs', '.vbe', '.wsf', '.wsh', '.hta', '.cpl', '.lnk', '.reg'
+])
+
 /**
  * IPC handler：用系统默认程序打开本地文件 / 目录
  * 由渲染进程在文件标签的「用默认程序打开」按钮调用（VS Code、系统编辑器等由文件关联决定）。
@@ -1508,6 +1558,11 @@ ipcMain.handle('shell:openPath', async (_event, targetPath) => {
   if (!path.isAbsolute(targetPath)) return false
   try {
     if (!fs.existsSync(targetPath)) return false
+    const stat = fs.statSync(targetPath)
+    if (stat.isFile() && BLOCKED_OPEN_EXTENSIONS.has(path.extname(targetPath).toLowerCase())) {
+      console.warn('[shell:openPath] 已拒绝打开可执行文件:', targetPath)
+      return false
+    }
     // shell.openPath 的返回值是「错误信息字符串」，空串才代表成功
     const err = await shell.openPath(targetPath)
     return !err

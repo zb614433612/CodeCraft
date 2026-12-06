@@ -808,3 +808,17 @@ CREATE INDEX IF NOT EXISTS idx_usage_conversation ON llm_token_usage (conversati
 CREATE INDEX IF NOT EXISTS idx_usage_turn ON llm_token_usage (conversation_id, turn_id);
 CREATE INDEX IF NOT EXISTS idx_usage_created_at ON llm_token_usage (created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_model ON llm_token_usage (model);
+
+-- ============================================================
+-- 2026-12-06：补三处查询热点的索引（全量审查发现）
+-- ============================================================
+-- ① 按轮查询/删除（selectByTurnIdAndMessageType / selectFirstIdByTurnId / 重新生成的按轮裁剪）
+--    走的是 conversation_id + turn_id 组合，只有 conversation_id 单列索引时 turn_id 仍需回表过滤。
+--    复合索引的前缀已覆盖 conversation_id，原单列索引保留（老库迁移成本低，写放大可忽略）。
+CREATE INDEX IF NOT EXISTS idx_conversation_turn ON conversation_message (conversation_id, turn_id);
+-- ② 云端文件清单比对：SELECT ... WHERE provider_code = ? AND file_id IS NOT NULL ORDER BY id
+--    目前只有 file_id / status / storage_type 三个单列索引，provider_code 每次全表扫。
+CREATE INDEX IF NOT EXISTS idx_file_asset_provider ON file_asset (provider_code);
+-- ③ 定时任务扫描（每 30 秒一次）：WHERE status='ENABLED' AND execute_time <= NOW() ORDER BY execute_time
+--    只有 status 单列索引，排序阶段要额外 sort；execute_time 建索引后可顺带消除排序。
+CREATE INDEX IF NOT EXISTS idx_task_execute_time ON schedule_task (execute_time);

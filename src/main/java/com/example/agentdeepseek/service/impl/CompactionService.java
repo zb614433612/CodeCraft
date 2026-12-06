@@ -32,7 +32,9 @@ import java.util.regex.Pattern;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -216,12 +218,24 @@ public class CompactionService {
     /** 显式事务模板：只用于「新摘要插入 + 旧记录废弃」两步的原子落库 */
     private final TransactionTemplate transactionTemplate;
 
-    /** 预压缩执行器（多线程，支持并发压缩不同会话） */
-    private final ExecutorService precompressExecutor = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "compaction-precompress-");
-        t.setDaemon(true);
-        return t;
-    });
+    /**
+     * 预压缩执行器（最多 3 个并发压缩，排队上限 32）。
+     *
+     * <p>2026-12-06：由 {@code newFixedThreadPool} 改为显式有界池。原来的固定池用的是无界
+     * 队列，拒绝策略永远不触发 —— 请求超过 3 个时任务会无限排队，而会话锁在提交前就占上了，
+     * 于是「排队中」会被 {@link #isCompacting()} 误报成「压缩中」。改为有界队列后，超出容量
+     * 会明确拒绝，由提交侧负责释放锁（见 {@link #asyncPrecompress} 的 catch）。</p>
+     */
+    private final ExecutorService precompressExecutor = new ThreadPoolExecutor(
+            3, 3, 0L, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(32),
+            r -> {
+                Thread t = new Thread(r, "compaction-precompress-");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.AbortPolicy()
+    );
 
     /** 会话是否正在预压缩中（防止同一会话并发压缩） */
     private final Set<Long> precompressingConversations = ConcurrentHashMap.newKeySet();
@@ -517,7 +531,7 @@ public class CompactionService {
             return;
         }
 
-        CompletableFuture.runAsync(() -> {
+        Runnable precompressTask = () -> {
             boolean compactingMarked = false;
             try {
                 // 1. 增量读取：只取「SYSTEM + 水位线之后」的消息（与请求路径同一口径），
@@ -581,7 +595,20 @@ public class CompactionService {
                     clearCompacting(conversationId);
                 }
             }
-        }, precompressExecutor);
+        };
+        /*
+          提交被拒时必须释放会话锁（2026-12-06）。
+
+          旧写法直接 runAsync(..., pool)：线程池一旦饱和或已关闭，拒绝异常从提交点抛出，
+          而会话锁在上面就已经占上，lambda 里的 finally 永远不会执行 —— 该会话此后
+          每次异步预压缩都会被「已有任务在跑」挡掉，永久失去自动压缩能力，而且没有报错。
+         */
+        try {
+            CompletableFuture.runAsync(precompressTask, precompressExecutor);
+        } catch (RejectedExecutionException ree) {
+            precompressingConversations.remove(conversationId);
+            log.warn("异步预压缩提交被拒绝（线程池繁忙），已释放会话锁: conversationId={}", conversationId);
+        }
     }
 
     /**

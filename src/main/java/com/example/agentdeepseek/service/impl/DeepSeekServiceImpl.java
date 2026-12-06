@@ -96,10 +96,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -282,19 +278,16 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private static final int MAX_EVENT_REPLAY_BUFFER = 10000;
 
     // ===== 后台任务相关 =====
-    private final ExecutorService taskExecutor = new ThreadPoolExecutor(
-            2,                              // corePoolSize — 核心常驻线程数
-            10,                             // maximumPoolSize — 最大线程数
-            30L,                            // keepAliveTime — 空闲线程回收时间
-            TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(100), // 工作队列容量，排队超出后创建新线程
-            r -> {
-                Thread t = new Thread(r, "bg-task-");
-                t.setDaemon(true);
-                return t;
-            },
-            new ThreadPoolExecutor.CallerRunsPolicy() // 拒绝策略：调用者线程执行
-    );
+    /*
+      后台任务不在独立线程池里跑（2026-12-06）。
+
+      这里原本有个 2~10 个线程、拒绝策略为 CallerRunsPolicy 的 taskExecutor，但全类
+      从未向它提交过任务（后台任务是 executeSemiStreamingToolCycle(...).subscribe()，
+      由工具循环在订阅时自己切到弹性线程池，见 doHandleToolCallIteration）。
+      留着它有两个坏处：① 让人误以为后台任务跑在这 2~10 个线程上，排查线程问题时看错地方；
+      ② 它的 CallerRunsPolicy 与 AgentForkManager 里「池满时绝不征用提交者线程」的
+      结论正好相反，容易被后来者当成先例照抄。故直接删除，后台任务的线程模型保持不变。
+     */
     // 活跃任务的 Sinks 事件总线（conversationId → Sink），委托给 AgentEventBus 管理
     // 活跃任务的 Flux 订阅引用（conversationId → Disposable，用于取消）
     private final Map<Long, Disposable> taskSubscriptions = new ConcurrentHashMap<>();
@@ -302,12 +295,12 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private final Map<Long, Integer> judgeGrantedIterations = new ConcurrentHashMap<>();
 
     /**
-     * 容器关闭时收敛后台任务线程池与在途订阅（2026-11-16 补）。
+     * 容器关闭时收敛在途订阅与内存计数器（2026-11-16 补，2026-12-06 调整）。
      *
-     * <p>线程都设了 daemon，JVM 退出本身不会卡住；但 Spring 上下文重建（热部署、
-     * 多次 {@code @SpringBootTest} 刷新）时线程池与订阅会累积泄漏：
-     * 旧的 ExecutorService 不再有人用却仍持有线程，旧订阅还会继续往已废弃的
-     * Sink 里推事件。这里按「先取消订阅、再关池」的顺序收尾。</p>
+     * <p>旧订阅会继续往已废弃的 Sink 里推事件，Spring 上下文重建（热部署、多次
+     * {@code @SpringBootTest} 刷新）时会累积泄漏；所以关闭时先取消订阅、再清计数器。</p>
+     *
+     * <p>原先这里还要关一个后台任务线程池；该池经确认从未被使用，已于 2026-12-06 删除。</p>
      */
     @jakarta.annotation.PreDestroy
     public void shutdown() {
@@ -321,17 +314,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
         taskSubscriptions.clear();
         judgeGrantedIterations.clear();
-        // 再收敛线程池：中断在途任务并清空队列，最多等 5 秒
-        try {
-            taskExecutor.shutdownNow();
-            if (!taskExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                log.warn("后台任务线程池在 5 秒内未能完全终止，已强制放弃等待");
-            }
-            log.info("后台任务线程池已关闭");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            log.warn("关闭后台任务线程池时被中断");
-        }
     }
 
 
@@ -2590,11 +2572,22 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 初始化评委扩展计数器
         judgeGrantedIterations.put(conversationId, 0);
 
-        // 防止内存泄漏：如果 Map 大小超过 1000，清理可能残留的旧条目
+        // 防止内存泄漏：超过 1000 条时清理「已无活跃任务」的残留条目
         if (judgeGrantedIterations.size() > 1000) {
-            log.warn("judgeGrantedIterations Map 大小超过 1000，清理旧条目");
-            judgeGrantedIterations.clear();
-            judgeGrantedIterations.put(conversationId, 0);
+            int before = judgeGrantedIterations.size();
+            /*
+              不能整体 clear()（2026-12-06）：那会把其它正在跑的会话的评委扩容预算一起
+              清零 —— 别的会话本来已经扩到 80 次，被这么一清又从 0 开始数，等于凭空
+              多给了额度，而且完全静默、只表现为「评委怎么突然更好说话了」。
+
+              只删两类之外的条目：taskSubscriptions 里没有的（说明该会话已无后台任务在跑）
+              且不是当前会话。正常路径下工具循环收尾会主动 remove，剩下的都是异常残留。
+              清理后若仍超限也无所谓 —— 1000 条的 Map 本身只有几十 KB。
+             */
+            judgeGrantedIterations.keySet().removeIf(
+                    cid -> !cid.equals(conversationId) && !taskSubscriptions.containsKey(cid));
+            log.warn("judgeGrantedIterations 超过 1000 条，已清理无活跃任务的条目：{} → {}",
+                    before, judgeGrantedIterations.size());
         }
 
         // 使用递归函数处理工具调用循环

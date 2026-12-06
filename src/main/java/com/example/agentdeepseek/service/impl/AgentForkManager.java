@@ -123,6 +123,33 @@ public class AgentForkManager {
     }
 
     /**
+     * 收集任务专用线程池（2026-12-06 新增）。
+     *
+     * <p><b>为什么不能复用 agentExecutor</b>：它是 20 槽 + SynchronousQueue + AbortPolicy，
+     * 而 20 个子 Agent 全在跑时，batch_collect 投递收集任务会被直接拒绝 —— 这恰恰是
+     * 并发满仓时用户最可能调用的功能（「都跑完了帮我一起收」）。</p>
+     *
+     * <p><b>为什么用弹性池</b>：{@code collectAgent} 是阻塞等待（future.get(timeout)），
+     * 只占线程不烧 CPU；0 个核心线程 + SynchronousQueue 让空闲线程 60 秒后回收，
+     * 不会像固定池那样常年占着一批核心线程。</p>
+     */
+    private final ExecutorService collectExecutor = createCollectExecutor();
+
+    static ThreadPoolExecutor createCollectExecutor() {
+        return new ThreadPoolExecutor(
+                0, MAX_CONCURRENT_AGENTS + 12,   // 32：单次 batch_collect 通常 ≤ 20，留出余量
+                60L, TimeUnit.SECONDS,
+                new SynchronousQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "sub-agent-collect-");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+    }
+
+    /**
      * 容器关闭时收敛子Agent线程池（2026-11-16 补）。
      *
      * <p>线程虽然是 daemon，但 Spring 上下文重建时旧池会一直持有 20 个核心线程
@@ -141,6 +168,16 @@ public class AgentForkManager {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("关闭子Agent线程池时被中断");
+        }
+        try {
+            collectExecutor.shutdownNow();
+            if (!collectExecutor.awaitTermination(3, TimeUnit.SECONDS)) {
+                log.warn("收集线程池在 3 秒内未完全终止，已放弃等待");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            log.warn("关闭收集线程池失败: {}", e.getMessage());
         }
         // 跟踪表均为无界 ConcurrentHashMap，关闭时一并清空，避免残留引用阻止回收
         agentFutures.clear();
@@ -447,8 +484,19 @@ public class AgentForkManager {
         List<CompletableFuture<SubAgentResult>> futures = new ArrayList<>();
         List<String> futureAgentIds = new ArrayList<>();  // 记录每个future对应的agentId
         for (String agentId : agentIds) {
-            CompletableFuture<SubAgentResult> collector = CompletableFuture.supplyAsync(
-                    () -> collectAgent(agentId, timeoutSec), agentExecutor);
+            CompletableFuture<SubAgentResult> collector;
+            try {
+                collector = CompletableFuture.supplyAsync(
+                        () -> collectAgent(agentId, timeoutSec), collectExecutor);
+            } catch (RejectedExecutionException ree) {
+                /*
+                  收集池也满了（>32 个并发收集请求，正常不会发生）。
+                  这时降级为「当前线程直接收这一个」，而不是把整次 batch_collect 打崩 ——
+                  调用方要的结果本来就只是「等到子 Agent 完成」，慢一点好过报错。
+                 */
+                log.warn("收集线程池繁忙，降级为当前线程串行收集: agentId={}", agentId);
+                collector = CompletableFuture.completedFuture(collectAgent(agentId, timeoutSec));
+            }
             futures.add(collector);
             futureAgentIds.add(agentId);
         }

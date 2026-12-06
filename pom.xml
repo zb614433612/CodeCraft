@@ -10,7 +10,7 @@
     </parent>
     <groupId>com.example</groupId>
     <artifactId>code-craft</artifactId>
-    <version>4.6.1</version>
+    <version>4.6.2</version>
     <name>CodeCraft</name>
     <description>CodeCraft - AI Coding Assistant</description>
     <url/>
@@ -342,6 +342,24 @@
                         </configuration>
                     </execution>
                 </executions>
+            </plugin>
+
+            <!--
+                测试兜底超时（2026-12-06）。
+
+                <p>SelfCheckSuiteTest 对每个自检类已有 180s 超时，但子进程若在「读到 EOF
+                之前」挂住，光靠类内超时挡不住整条构建挂死（详见该类 runInSubprocess 的注释）。
+                这里在 surefire 层再加一道进程级兜底：fork 出去的 JVM 超过 15 分钟没结束，
+                直接判失败，而不是无限期等待。</p>
+
+                <p>15 分钟是「正常全量约 1 分钟」的 15 倍，只用来兜住异常挂起，不会误伤慢机器。</p>
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkedProcessTimeoutInSeconds>900</forkedProcessTimeoutInSeconds>
+                </configuration>
             </plugin>
         </plugins>
     </build>

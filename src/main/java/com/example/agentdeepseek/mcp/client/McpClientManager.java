@@ -210,6 +210,28 @@ public class McpClientManager implements ApplicationRunner {
     }
 
     /**
+     * 断开全部外部 MCP 连接并注销其注册的工具（重置用户数据时调用）。
+     *
+     * <p>只清数据库表是不够的：{@code connections} 里还留着已建立的客户端，它们的工具
+     * 也已经注册进 ToolRegistry —— 用户看到 MCP 列表空了，但模型依然能调用那些
+     * 「已被删除」的 MCP 工具。所以清表之后必须把连接一起断掉。</p>
+     */
+    public synchronized void disconnectAll() {
+        if (connections.isEmpty()) {
+            return;
+        }
+        List<Long> serverIds = List.copyOf(connections.keySet());
+        for (Long serverId : serverIds) {
+            try {
+                removeConnection(serverId);
+            } catch (Exception e) {
+                log.warn("重置时断开 MCP 连接失败: serverId={}, err={}", serverId, e.getMessage());
+            }
+        }
+        log.info("MCP Client：已断开全部 {} 个外部服务器连接", serverIds.size());
+    }
+
+    /**
      * 重新拉取服务器工具列表（先断开再重连）
      */
     public synchronized void refreshTools(Long serverId) {

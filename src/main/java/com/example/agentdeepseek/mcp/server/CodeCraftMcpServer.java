@@ -86,7 +86,12 @@ public class CodeCraftMcpServer implements ServletContextInitializer {
 
             log.info("MCP Server 启动成功: 端点={}, 暴露工具数={}, 认证={}",
                     props.getPath(), toolSpecs.size(),
-                    (props.getAuthToken() == null || props.getAuthToken().isEmpty()) ? "未开启" : "已开启(X-API-Key)");
+                    (props.getAuthToken() == null || props.getAuthToken().isEmpty())
+                            ? "未配置（仅本机可访问）" : "已开启(X-API-Key)");
+            if (props.getAuthToken() == null || props.getAuthToken().isEmpty()) {
+                log.warn("MCP 未配置 auth-token：端点仅接受本机（回环地址）请求。"
+                        + "如需从其他机器访问，请设置 codecraft.mcp.server.auth-token 并在请求头携带 X-API-Key");
+            }
         } catch (Exception e) {
             log.error("MCP Server 启动失败: {}", e.getMessage(), e);
         }

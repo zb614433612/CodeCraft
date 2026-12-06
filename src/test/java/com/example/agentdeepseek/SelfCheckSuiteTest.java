@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -156,12 +157,56 @@ class SelfCheckSuiteTest {
         );
         pb.redirectErrorStream(true);
         Process process = pb.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+
+        /*
+          必须先「异步读流 + 带超时等待」，不能先 readAllBytes 再 waitFor（2026-12-06）。
+
+          <p>InputStream.readAllBytes() 会一直阻塞到子进程关闭 stdout。子进程一旦挂住就
+          永远读不到 EOF —— 后面的 waitFor(TIMEOUT_SECONDS) 根本没机会执行，超时保护
+          形同虚设，整条构建链会无限期挂住（CI 上要等到 job 的 6 小时上限才失败，
+          且期间没有任何输出能提示卡在哪个类）。</p>
+
+          <p>这里反过来：读流放到独立线程（同时避开「输出量大时管道写满导致子进程阻塞」），
+          主线程只负责 waitFor(timeout)，超时就 destroyForcibly 并读回已收集的输出。</p>
+
+          <p>读流必须用 InputStreamReader（而不是自己 read 字节块再 new String）：
+          在字节块边界上会把一个多字节 UTF-8 字符（中文 3 字节）切成两半，
+          每一半单独解码都会变成替换符，失败信息里的中文直接变乱码。</p>
+         */
+        StringBuilder buf = new StringBuilder();
+        Thread readerThread = new Thread(() -> {
+            try (InputStreamReader in = new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)) {
+                char[] chunk = new char[4096];
+                int n;
+                while ((n = in.read(chunk)) != -1) {
+                    synchronized (buf) {
+                        buf.append(chunk, 0, n);
+                    }
+                }
+            } catch (IOException ignored) {
+                // 进程被强杀时流会异常关闭，属于预期情况
+            }
+        }, "selfcheck-reader-" + cls);
+        readerThread.setDaemon(true);
+        readerThread.start();
+
+        boolean finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        if (!finished) {
             process.destroyForcibly();
-            assertEquals(0, -1, cls + " 超时（" + TIMEOUT_SECONDS + "s），输出尾部：\n" + tail(output));
+            process.waitFor(5, TimeUnit.SECONDS);
+            readerThread.join(2000);
+            assertEquals(0, -1, cls + " 超时（" + TIMEOUT_SECONDS + "s，已强制终止），输出尾部：\n" + tail(drain(buf)));
         }
-        assertEquals(0, process.exitValue(), cls + " 失败，输出尾部：\n" + tail(output));
+        // 进程已退出，EOF 很快到达；留一点时间把剩余输出收完再断言
+        readerThread.join(5000);
+        assertEquals(0, process.exitValue(), cls + " 失败，输出尾部：\n" + tail(drain(buf)));
+    }
+
+    /** 取出已收集的输出（读线程可能仍在写，必须加锁） */
+    private static String drain(StringBuilder buf) {
+        synchronized (buf) {
+            return buf.toString();
+        }
     }
 
     private static String tail(String output) {

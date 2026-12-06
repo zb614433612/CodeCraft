@@ -27,6 +27,8 @@ public class ScheduleTaskServiceImpl implements ScheduleTaskService {
         if (task.getStatus() == null) task.setStatus("ENABLED");
         if (task.getMaxExecuteCount() == null) task.setMaxExecuteCount(100);
         if (task.getExecuteCount() == null) task.setExecuteCount(0);
+        // 默认每次新建会话（保持既有行为）；只有用户显式勾选才复用
+        if (task.getReuseConversation() == null) task.setReuseConversation(false);
         taskMapper.insert(task);
         log.info("创建定时任务: id={}, name={}, agentType={}", task.getId(), task.getName(), task.getAgentType());
         return task;

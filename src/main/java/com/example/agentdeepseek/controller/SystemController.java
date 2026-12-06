@@ -1,7 +1,9 @@
 package com.example.agentdeepseek.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
+import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.service.DataTransferService;
+import com.example.agentdeepseek.service.SkillAssetService;
 import com.example.agentdeepseek.service.UserService;
 import com.example.agentdeepseek.service.llm.LLMClientManager;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -16,7 +18,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -59,10 +62,27 @@ public class SystemController {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    /** 显式事务模板：resetData 分多段执行，只有「清表 + 重建出厂数据」这一段是事务的（见该方法注释） */
+    private TransactionTemplate resetTransactionTemplate;
+
+    @jakarta.annotation.PostConstruct
+    void initResetTransactionTemplate() {
+        this.resetTransactionTemplate = new TransactionTemplate(transactionManager);
+    }
+
+    @Autowired
     private UserService userService;
 
     @Autowired
     private LLMClientManager llmClientManager;
+
+    @Autowired
+    private McpClientManager mcpClientManager;
+
+    @Autowired
+    private SkillAssetService skillAssetService;
 
     @Autowired
     private DataTransferService dataTransferService;
@@ -87,11 +107,34 @@ public class SystemController {
     @Value("${app.build-time:}")
     private String appBuildTime;
 
+    /*
+      三个上传文件的存储目录（可配置，与各自的 Store 保持同一个 key 与默认值）。
+      重置时要把目录里的文件清掉：数据库记录没了、磁盘副本还在，就是一批无主文件；
+      反过来若只删文件不清表，界面上会出现一堆点不开的缩略图。
+     */
+    @Value("${avatar.store.dir:data/avatars}")
+    private String avatarStoreDir;
+
+    @Value("${background.store.dir:data/backgrounds}")
+    private String backgroundStoreDir;
+
+    @Value("${file-asset.store.dir:data/file-assets}")
+    private String fileAssetStoreDir;
+
     /** 版本号兜底值：资源过滤未生效时使用（与 pom.xml 的 &lt;version&gt; 保持一致） */
     private static final String FALLBACK_VERSION = "3.0.0";
 
-    /** 需要清空的业务表（按外键依赖顺序：先子表后父表） */
+    /**
+     * 需要清空的业务表（按依赖顺序：先子表后父表）。
+     *
+     * <p><b>范围（2026-12-06 补齐）</b>：除菜单权限体系（sys_menu / sys_role / sys_role_menu，
+     * 由 schema.sql 维护、清了会登不进去）外，所有用户可产生的数据都在这里。
+     * 上一版漏了四组：踩坑经验（3 张）、文件资产（2 张）、MCP 服务器配置、数据库连接 ——
+     * 而「数据导出」清单里是包含它们的，导致导出带得上、重置清不掉，语义不一致；
+     * 且 file_asset 不清会留下一批指向已删文件的悬空记录。</p>
+     */
     private static final String[] BUSINESS_TABLES = {
+            // 消息与会话
             "conversation_message",
             "conversation_compaction",
             "sub_agent_log",
@@ -99,58 +142,116 @@ public class SystemController {
             "llm_token_usage",
             "conversation",
             "agent_task",
+            /* 文件资产：先删引用记录再删资产本体 */
+            "file_reference",
+            "file_asset",
+            // 定时任务与技能
             "schedule_task",
             "skill",
+            /* 踩坑经验（成长体系）：归一化缓存 → 自学习规则 → 经验本体 */
+            "lesson_norm_cache",
+            "lesson_rule",
+            "lesson",
+            // 模型与智能体配置
             "llm_provider",
             "agent_config",
+            "mcp_server",
+            "db_connection",
             "sys_config",
             "sys_user",
+            // P2P
             "p2p_chat_message",
             "p2p_agent_authorization",
             "p2p_agent_conversation"
     };
 
     /**
+     * 主键不是自增 id 的表（重置自增起点时跳过）。
+     *
+     * <p>lesson_norm_cache 的主键是 cache_key（字符串），对它执行
+     * {@code ALTER TABLE ... ALTER COLUMN id RESTART WITH 1} 会报「列不存在」，
+     * 被 catch 后变成一条误导性的警告日志。</p>
+     */
+    private static final List<String> TABLES_WITHOUT_AUTO_ID = List.of("lesson_norm_cache");
+
+    /**
      * 重置所有用户数据（仅管理员）
      * <p>
      * 保留系统基础表 sys_role / sys_menu / sys_role_menu（菜单权限体系，由 schema.sql 维护）。
-     * 业务表清空后立即重建出厂基础数据（默认管理员、内置 AI 助手，与 schema.sql 初始化一致），
-     * 因此无需重启应用即可恢复可用状态。
      * <p>
-     * 整个重置过程在一个事务内执行：任一步失败则整体回滚，
-     * 避免"表已清空但基础数据未重建"的半重置状态。
+     * <b>原子性边界（2026-12-06 修正）</b>：整个流程分三段，只有第一段在事务里。
+     * <ol>
+     *   <li><b>事务内</b>：清空业务表 + 重建出厂基础数据（默认管理员、内置 AI 助手）。
+     *       这一段必须原子——任何一步失败就整体回滚，杜绝「表已清空但管理员没重建 → 登录不了」
+     *       这种只能改库或重装才能恢复的死状态。</li>
+     *   <li><b>事务外</b>：重置各表自增起点。{@code ALTER TABLE} 是 DDL，H2/MySQL 都会隐式提交，
+     *       塞进事务会把上一段的原子性一起破坏（原实现正是如此：每张表清完立即提交，
+     *       注释却承诺「整体回滚」）。失败只告警：自增没重置不影响可用性，只是新数据 ID 不从 1 开始。</li>
+     *   <li><b>事务外</b>：刷新模型客户端缓存 + 删除文件类数据。前者是内存操作、后者是文件系统操作，
+     *       都不可回滚，按「尽力而为」处理，失败不中断。</li>
+     * </ol>
      */
     @PostMapping("/reset-data")
-    @Transactional
     @Operation(summary = "重置所有用户数据", description = "清空会话、消息、技能、定时任务、用户、LLM Provider 等全部业务数据并恢复出厂基础数据；同时删除快照、日志、P2P 接收文件、附件暂存目录。危险操作，需管理员权限。")
     public ApiResponse<Void> resetData(HttpServletRequest request) {
         checkAdmin(request);
         log.warn("收到重置所有数据的请求，由用户 {} 触发", request.getAttribute("username"));
 
-        // 1. 清空业务表
+        // ===== 第 1 段（事务内）：清空业务表 + 重建出厂基础数据 =====
+        resetTransactionTemplate.executeWithoutResult(status -> {
+            for (String table : BUSINESS_TABLES) {
+                jdbcTemplate.execute("DELETE FROM " + table);
+            }
+
+            // 重建出厂基础数据（与 schema.sql 的 INSERT IGNORE 初始化保持一致）
+            userService.createDefaultAdminIfNotExists();
+            // 内置默认 AI 助手（schema.sql 同款：id=1 内置不可删改，provider_id=1 由用户创建 Provider 后绑定）
+            jdbcTemplate.execute("INSERT INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at) "
+                    + "VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', 0.3, NULL, 1, 1, 1, 1, 1, NULL, NULL, NOW(), NOW())");
+            // 出厂配置项（sys_config 被清空后补回 schema.sql 里的那条，保持出厂状态完整）
+            jdbcTemplate.execute("INSERT INTO sys_config (config_key, config_value) VALUES ('deepseek_api_key', '')");
+        });
+
+        // ===== 第 2 段（事务外）：重置自增起点（DDL 隐式提交，必须与清表分开做）=====
         for (String table : BUSINESS_TABLES) {
-            jdbcTemplate.execute("DELETE FROM " + table);
-            // 重置自增主键，恢复出厂 ID 起点
-            jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN id RESTART WITH 1");
+            if (TABLES_WITHOUT_AUTO_ID.contains(table)) {
+                continue;   // 主键不是自增 id，没有自增起点可重置
+            }
+            try {
+                jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN id RESTART WITH 1");
+            } catch (Exception e) {
+                log.warn("重置自增起点失败（不影响数据清空与可用性）: table={}, err={}", table, e.getMessage());
+            }
         }
 
-        // 2. 重建出厂基础数据（与 schema.sql 的 INSERT IGNORE 初始化保持一致）
-        userService.createDefaultAdminIfNotExists();
-        // 内置默认 AI 助手（schema.sql 同款：id=1 内置不可删改，provider_id=1 由用户创建 Provider 后绑定）
-        jdbcTemplate.execute("INSERT INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at) "
-                + "VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', 0.3, NULL, 1, 1, 1, 1, 1, NULL, NULL, NOW(), NOW())");
-
-        // 3. 刷新 LLM Provider 内存缓存（清空已删除的 Provider 客户端，防止残留 API Key）
+        // ===== 第 3 段（事务外）：刷新缓存 + 删除文件（不可回滚，失败仅告警）=====
+        // 清空已删除的 Provider 客户端，防止残留 API Key
         try {
             llmClientManager.refreshClients();
         } catch (Exception e) {
             log.warn("重置后刷新 LLM Provider 缓存失败: {}", e.getMessage());
         }
 
-        // 4. 删除文件类数据（尽力而为，失败仅告警不中断）
-        deleteQuietly(Paths.get("snapshots"));
-        deleteQuietly(Paths.get("data/p2p/received"));
-        deleteQuietly(Paths.get(System.getProperty("java.io.tmpdir"), "codecraft-attachments"));
+        // MCP 外部连接：表清了但内存里的客户端与已注册工具还在，必须一起断，
+        // 否则模型仍然能调用那些「已被删除」的 MCP 工具
+        try {
+            mcpClientManager.disconnectAll();
+        } catch (Exception e) {
+            log.warn("重置后断开 MCP 连接失败: {}", e.getMessage());
+        }
+
+        deleteDirContentsQuietly(Paths.get("snapshots"));
+        deleteDirContentsQuietly(Paths.get("data/p2p/received"));
+        deleteDirContentsQuietly(Paths.get(System.getProperty("java.io.tmpdir"), "codecraft-attachments"));
+        // 三个上传文件目录：表已清空，磁盘副本一起清（只清内容，保留目录本身 —— 目录在 Store 启动时创建）
+        deleteDirContentsQuietly(Paths.get(avatarStoreDir));
+        deleteDirContentsQuietly(Paths.get(backgroundStoreDir));
+        deleteDirContentsQuietly(Paths.get(fileAssetStoreDir));
+        // 技能附件（scripts / references / assets）在用户数据区，随技能表一起清；
+        // skillsRoot() 与 SkillAssetService 同一解析口径（app.userdata 或 user.dir/runtime）
+        deleteDirContentsQuietly(skillAssetService.skillsRoot());
+        // 注意：data/p2p/certs（TLS 自签密钥库）属于「设备身份」而不是用户数据，
+        // 清了会让本机身份变掉、已配对设备全部需要重新确认，故意保留。
         deleteLogFiles();
 
         log.warn("所有数据已重置完成");
@@ -282,7 +383,7 @@ public class SystemController {
     }
 
     /**
-     * 递归删除目录（含目录本身）
+     * 递归删除目录（含目录本身）。
      */
     private void deleteQuietly(Path dir) {
         if (dir == null || !Files.exists(dir)) {
@@ -299,6 +400,25 @@ public class SystemController {
             log.info("已删除目录: {}", dir.toAbsolutePath());
         } catch (IOException e) {
             log.warn("删除目录失败: {} ({})", dir, e.getMessage());
+        }
+    }
+
+    /**
+     * 清空目录内容，但保留目录本身（resetData 专用）。
+     *
+     * <p>为什么不能直接删目录：avatars / backgrounds / file-assets 三个目录是在各自 Store
+     * 的构造函数里创建的，运行期删掉后不会重建 —— 之后的头像上传、背景切换、文件上传
+     * 都会因为目录不存在而失败，用户看到的是「重置完之后传什么都失败」。</p>
+     */
+    private void deleteDirContentsQuietly(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return;
+        }
+        try (Stream<Path> children = Files.list(dir)) {
+            children.forEach(this::deleteQuietly);
+            log.info("已清空目录内容: {}", dir.toAbsolutePath());
+        } catch (IOException e) {
+            log.warn("清空目录失败: {} ({})", dir, e.getMessage());
         }
     }
 

@@ -57,7 +57,8 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
       status: task.status,
       enabled: task.status === 'ENABLED' ? 1 : 0,
       lastExecuteTime: normalizeTimeText(task.lastExecuteTime) ?? '',
-      lastConversationId: task.lastConversationId ?? undefined
+      lastConversationId: task.lastConversationId ?? undefined,
+      reuseConversation: Boolean(task.reuseConversation)
     }
   }
 
@@ -89,6 +90,7 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
     const cronExpression = (payload.cronExpression as string | null) ?? null
     const executeTime = (payload.executeTime as string | null) ?? null
     const maxExecuteCount = Number(payload.maxExecuteCount ?? 0)
+    const reuseConversation = Boolean(payload.reuseConversation)
     const status = String(payload.status ?? 'ENABLED')
     const agentConfigId = (payload.agentConfigId as number | null) ?? null
     const editingId = payload.id ? Number(payload.id) : 0
@@ -104,6 +106,7 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
           cronExpression: cronExpression ?? undefined,
           executeTime: executeTime ?? undefined,
           maxExecuteCount,
+          reuseConversation,
           status
         })
         // update 会把 execute_time 写成 NULL（cron 模式），必须让后端重算一次，
@@ -118,7 +121,8 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
           instruction,
           cronExpression: cronExpression ?? undefined,
           executeTime: executeTime ?? undefined,
-          maxExecuteCount
+          maxExecuteCount,
+          reuseConversation
         })
         const newId = Number(res.data?.id ?? 0)
         if (newId && status === 'ENABLED' && cronExpression) await enableTask(newId)

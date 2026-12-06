@@ -11,6 +11,8 @@ export interface ScheduleTaskItem {
   status: string
   lastExecuteTime?: string
   lastConversationId?: number
+  /** 周期任务是否复用上次会话（true=接着上次那个会话继续；false/缺省=每次新建） */
+  reuseConversation?: boolean
   executeCount: number
   maxExecuteCount: number
   userId: number
@@ -24,6 +26,8 @@ export interface CreateTaskParams {
   cronExpression?: string
   executeTime?: string
   maxExecuteCount?: number
+  /** 周期任务是否复用上次会话（仅 cron 模式生效，一次性任务忽略） */
+  reuseConversation?: boolean
 }
 
 // 获取定时任务列表

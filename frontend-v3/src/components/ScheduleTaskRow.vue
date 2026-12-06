@@ -36,6 +36,10 @@
           <span class="cc-sched-plan__sep">·</span>
           <code>{{ task.cronExpression }}</code>
         </template>
+        <template v-if="task.cronExpression && task.reuseConversation">
+          <span class="cc-sched-plan__sep">·</span>
+          <span title="每次执行复用上次那个会话，Agent 能看到之前的执行记录">复用会话</span>
+        </template>
         <span class="cc-sched-plan__sep">·</span>
         <span>{{ agentName }}</span>
       </div>
@@ -109,6 +113,8 @@ export interface ScheduleTaskItem {
   status?: 'ENABLED' | 'DISABLED' | string
   lastExecuteTime?: string
   lastConversationId?: string | number
+  /** 周期任务是否复用上次会话（true=接着上次那个会话继续；false/缺省=每次新建） */
+  reuseConversation?: boolean
 }
 
 const props = withDefaults(

@@ -78,6 +78,43 @@ function defaultShell() {
 }
 
 /**
+ * 允许作为终端入口的 shell（按文件名比对，不认完整路径）。
+ *
+ * <p>终端当然能执行命令 —— 这是它的功能。但「用哪个程序作为 shell 入口」没有必要开放：
+ * 原来 {@code create} 直接拿渲染进程传的 {@code opts.shell} 去 spawn，等于额外送了一条
+ * 「启动任意可执行文件」的通道（不需要经过命令解析）。收紧到平台内置的几种即可，
+ * 用户能做的事一件不少。</p>
+ */
+function allowedShells() {
+  if (process.platform === 'win32') {
+    return ['cmd.exe', 'powershell.exe', 'pwsh.exe']
+  }
+  return ['bash', 'zsh', 'sh', 'dash', 'ksh', 'fish']
+}
+
+/**
+ * 把请求的 shell 归一化到白名单内；不在白名单则回退默认 shell并记日志。
+ *
+ * <p>白名单命中也不用渲染进程给的完整路径：只取文件名，再由系统按可信路径解析
+ * （Windows 的 cmd 直接用 COMSPEC），避免 {@code C:\evil\cmd.exe} 这类同名伪装。</p>
+ */
+function resolveShell(requested) {
+  const fallback = defaultShell()
+  if (!requested || typeof requested !== 'string') return fallback
+  const name = path.basename(requested).toLowerCase()
+  if (!allowedShells().includes(name)) {
+    console.warn('[pty] 拒绝非白名单 shell（' + requested + '），已回退默认:', fallback)
+    return fallback
+  }
+  if (process.platform === 'win32') {
+    if (name === 'cmd.exe') return process.env.COMSPEC || 'cmd.exe'
+    return name // powershell / pwsh 交给系统 PATH 解析
+  }
+  const candidate = path.join('/bin', name)
+  return fs.existsSync(candidate) ? candidate : name
+}
+
+/**
  * 计算「启动 shell 时该带哪些参数」。
  *
  * <p><b>为什么需要这一步（中文乱码的根因）</b>：
@@ -144,7 +181,8 @@ function createSession(event, payload) {
   const cols = clamp(opts.cols, 2, 400, 80)
   const rows = clamp(opts.rows, 2, 200, 24)
   const cwd = sanitizeCwd(opts.cwd)
-  const shell = (opts.shell && String(opts.shell)) || defaultShell()
+  // shell 必须过白名单：见 resolveShell 的注释（不能直接信任渲染进程传的可执行路径）
+  const shell = resolveShell(opts.shell)
 
   // Windows 上把代码页切成 UTF-8 再起 shell：cmd.exe 默认 GBK，
   // 而 node-pty 固定按 UTF-8 解码输出，不切的话中文全是乱码（详见 buildSpawnSpec）

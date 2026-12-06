@@ -5,6 +5,113 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.6.2] - 2026-12-06
+
+> **Security hardening and scheduler enhancement release**: closes three privilege-escalation paths in the
+> desktop shell, fixes a defect that could hang the build forever, resolves four silent failures in
+> concurrency and transactions, tightens inbound MCP authentication, adds three missing indexes, makes
+> "reset all data" actually reset all data, and adds a "reuse last conversation" switch for cron tasks.
+
+### 🔒 Security: three privilege-escalation paths in the desktop shell
+
+- **Web tabs inherited Node capabilities**: the main window allows embedding web pages, but child pages
+  inherited the preload script and Node access — effectively handing "execute arbitrary commands" to any
+  page opened there. Child pages now get no preload script, no Node access and no nested webview; only
+  plain http/https URLs are allowed, while local file and script protocols are rejected outright.
+- **"Open with system default program" actually executed executables**: the channel only checked that the
+  path existed, so `.exe` / `.bat` / `.ps1` / `.msi` / `.reg` passed by the model would be run by the OS.
+  Executables and script types are now blocked by extension (`.js` / `.py` / `.txt` still allowed).
+- **Terminal could launch any program as the shell**: the UI could pass an arbitrary program path when
+  creating a terminal session, with only the directory being validated. It is now a whitelist (command
+  prompt, both PowerShell variants, bash/zsh/sh), and only the file name is taken so the OS resolves it —
+  preventing a same-named impostor executable from being used.
+
+### 🔒 Security: inbound MCP authentication
+
+- **The service was fully open when no token was configured**: the MCP server (consumed by Claude Desktop /
+  Cursor and similar) accepted requests from any source. Without a token it now only allows loopback;
+  external requests get 403 with a hint to configure a token. The filter is not registered at all when the
+  service is disabled.
+- Startup log now says "not configured (loopback only)" instead of "authentication disabled", with an extra
+  warning for remote-access scenarios.
+- Loopback detection now covers IPv6-mapped addresses (`::ffff:127.0.0.1`), so local requests on dual-stack
+  systems are no longer misjudged as external.
+
+### 🐛 Fix: the build could hang forever
+
+- **The self-check suite read all output before checking the timeout**: reading output is itself a blocking
+  wait, so when a child process hung the timeout check never got a chance to run. Two runs of the same code
+  hung for 8+ minutes (the previous run took 53 seconds); on CI it would wait out the full 6-hour limit.
+  Output is now read on a separate thread while the main thread only waits with a timeout, plus a 15-minute
+  process-level backstop in the build config.
+- Chunked reading produced garbled Chinese output (characters split across chunk boundaries): switched to
+  character streams so the decoder handles multi-chunk characters.
+
+### 🐛 Fix: silent failures in concurrency and transactions
+
+- **Result collection failed 100% of the time when sub-agents were saturated**: collection shared the same
+  20-slot pool as business work, so submissions were rejected once full. Collection now has its own elastic
+  pool (up to 32 waiting threads, 60-second idle reclaim), degrading to serial collection on the caller
+  thread when that pool is full as well.
+- **Compaction pool queued without bound**: requests piled up and queuing was misreported as "compacting".
+  Now bounded with explicit rejection, and the session lock is released on rejection — otherwise that
+  session permanently loses automatic compaction.
+- **Three writes in the scheduled-task flow had no transaction at all**: the annotation silently failed due
+  to same-class self-invocation. The typical failure was "conversation created but next-run time not
+  advanced", causing the scanner to consider the task due again 30 seconds later and run it repeatedly.
+  Now an explicit transaction template, with the AI trigger kept outside the transaction.
+- Removed a thread pool that never had a task submitted (declared 2~10 threads); its
+  "caller-runs-when-full" policy contradicts the rule established for the sub-agent module. Also, the judge
+  capacity counter no longer wipes everything past 1000 entries (which erased quotas of other running
+  sessions) — only stale entries without background tasks are cleared.
+
+### 🐛 Fix: data and indexes
+
+- **Three indexes added**: messages by turn / delete-after-turn (conversation id prefix), cloud file
+  manifest by provider, and scheduled-task due scan. A new self-check executes the real schema script
+  against an in-memory database and then verifies the indexes in system tables, so the schema script's
+  tolerant execution can no longer swallow the errors.
+- **"Reset all data" did not reset all data**: it only cleared 15 tables — MCP server configs, database
+  connections, lessons learned and file assets were left behind; and clearing the config table did not
+  disconnect live MCP clients, so the model could still call deleted tools. The reset now covers 22 tables,
+  disconnects all MCP clients and unregisters their tools, and clears seven disk directories — aligned with
+  what "export data" includes.
+- **The promised "full rollback" of reset could not be honored**: table clearing and identity reseeding
+  were in the same loop, but reseeding implicitly commits, so every table was committed individually. The
+  worst case was "most business tables cleared but the default admin never recreated", leaving the user
+  unable to log in. Now split into three phases: clearing + factory-data recreation inside the transaction,
+  reseeding and file deletion outside it (warn-only on failure).
+
+### ✨ New: cron tasks can reuse their last conversation
+
+- A "reuse last conversation" switch is available when creating / editing a cron task (not shown for
+  one-off tasks). **On**: each run continues in the previous conversation, so the agent can see earlier
+  execution records — suited to "what changed this week". **Off (default)**: a fresh conversation every
+  run — suited to "generate the daily report". Off by default, so existing tasks keep their behavior.
+- Four preconditions must all hold: the switch is on, it is a cron task, the previous conversation still
+  exists, and it has no active task right now. The last one matters because the scheduled flow cancels any
+  running task in that conversation before starting a new one — without the check it would interrupt an
+  unfinished run or a conversation the user is having. Losing context in a fresh conversation is preferable
+  to interrupting work in progress.
+- The list view badges tasks that have reuse enabled.
+
+### 🐛 Fix: streaming connections did not reconnect
+
+- The task resume stream now reconnects automatically (up to 3 attempts, 1 / 2 / 4 second backoff). Before
+  each attempt it queries backend task state and the latest event cursor, then pulls only the delta — no
+  duplicated messages, no duplicated approval prompts; events lost during the outage are recovered from
+  database history.
+- Three brakes: user-initiated stop exits immediately, finished tasks are not reconnected, and three failed
+  attempts stop with a log entry.
+- **Key detail**: the state-query endpoint swallows network errors and reports "no active task", so trusting
+  it directly would make reconnection useless — the stream would be considered finished during an outage.
+  The query now carries a "probe succeeded" flag, and only a real backend response ends reconnection.
+
+### 🧪 Engineering
+
+- Self-check suite at 72 items; this release adds an "index existence" check (verified against the real
+  schema script rather than by code inspection).
+
 ## [4.6.1] - 2026-12-06
 
 > **Defect-fix and polish release**: fixes 8 defects that genuinely broke functionality (command encoding,

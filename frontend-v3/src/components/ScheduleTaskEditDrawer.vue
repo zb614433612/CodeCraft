@@ -77,6 +77,24 @@
           <div class="cc-field__hint">到点后执行一次，执行结束任务自动停用</div>
         </div>
 
+        <!-- 周期任务：是否复用上次会话（一次性任务没有「下次」，故不显示） -->
+        <div v-if="form.scheduleType === 'cron'" class="cc-field">
+          <div class="cc-switch-row">
+            <div
+              class="cc-switch"
+              :class="{ 'is-on': form.reuseConversation }"
+              @click="form.reuseConversation = !form.reuseConversation"
+            />
+            <div class="cc-switch-row__text">
+              <div class="cc-switch-row__title">复用上次会话</div>
+              <div class="cc-switch-row__desc">
+                开启后每次执行接着上次那个会话继续，Agent 能看到之前的执行记录（适合「看看这周有什么变化」）；
+                关闭则每次新建会话，互不影响（适合「每天生成一份日报」）
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 任务指令 -->
         <div class="cc-field">
           <label class="cc-field__label">任务指令<em>*</em></label>
@@ -158,6 +176,7 @@ const form = reactive({
   scheduleType: 'cron' as 'cron' | 'once',
   cronExpression: '0 0 9 * * ?',
   executeTime: '',
+  reuseConversation: false,
   instruction: '',
   maxExecuteCount: 100,
   enabled: 1 as 0 | 1
@@ -177,6 +196,7 @@ watch(
     form.executeTime = (t?.executeTime || '').replace(' ', 'T').slice(0, 16)
     form.instruction = t?.instruction ?? ''
     form.maxExecuteCount = Number(t?.maxExecuteCount ?? 100)
+    form.reuseConversation = Boolean(t?.reuseConversation)
     form.enabled = (t?.enabled ?? (t?.status === 'ENABLED' ? 1 : 1)) as 0 | 1
   },
   { immediate: true }
@@ -204,6 +224,8 @@ function onSave() {
     cronExpression: form.scheduleType === 'cron' ? form.cronExpression.trim() : null,
     executeTime: form.scheduleType === 'once' ? form.executeTime.replace('T', ' ') + ':00' : null,
     maxExecuteCount: Number(form.maxExecuteCount) || 0,
+    // 一次性任务没有「下次」，统一提交 false，避免后端残留旧值
+    reuseConversation: form.scheduleType === 'cron' ? form.reuseConversation : false,
     status: form.enabled === 1 ? 'ENABLED' : 'DISABLED'
   })
   // 新建不幂等，保存后立即关闭抽屉，避免重复提交

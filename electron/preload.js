@@ -20,10 +20,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Chromium 不会把「在资源管理器里复制的文件」暴露成 clipboardData.files，
   // 只能由主进程按 FileNameW 格式读原始 Buffer 再解析。
   readClipboardFiles: () => ipcRenderer.invoke('clipboard:readFiles'),
-  // 在资源管理器 / Finder 中高亮显示文件。
-  // 浏览器内核不能把文件写入系统剪贴板，所以「复制到桌面」只能靠这条路径绕：
-  // 打开所在文件夹，用户自己复制一次。
-  showItemInFolder: (filePath) => ipcRenderer.invoke('shell:showItemInFolder', filePath),
   setTheme: (mode) => ipcRenderer.invoke('theme:setTheme', mode),
   // 设置窗口整体透明度（0.2~1），用于「外观设置」中的整体透明度调节
   setWindowOpacity: (value) => ipcRenderer.invoke('window:setOpacity', value),
@@ -32,7 +28,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 用系统默认程序打开本地文件（文件标签的「用默认程序打开」按钮；VS Code 等由文件关联决定）
   // 主进程侧只接受已存在的绝对路径，失败返回 false（前端 toast 提示）
   openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
-  // 在系统文件管理器中定位文件（资源管理器 / Finder 选中该文件）
+  // 在系统文件管理器中定位文件（资源管理器 / Finder 选中该文件）。
+  // 浏览器内核不能把文件写入系统剪贴板，所以「复制到桌面」只能靠这条路径绕：
+  // 打开所在文件夹，用户自己复制一次。
+  // 注：这里曾与上面重复声明过一次同名键（后者静默覆盖前者），已合并（2026-12-06）。
   showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath),
   // 监听启动进度（启动画面 loading.html 专用）：
   // 回调接收 { percent, message, error, done }；返回取消监听函数

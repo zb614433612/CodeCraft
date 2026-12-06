@@ -22,6 +22,7 @@ public interface ScheduleTaskMapper {
         @Result(property = "status", column = "status"),
         @Result(property = "lastExecuteTime", column = "last_execute_time"),
         @Result(property = "lastConversationId", column = "last_conversation_id"),
+        @Result(property = "reuseConversation", column = "reuse_conversation"),
         @Result(property = "executeCount", column = "execute_count"),
         @Result(property = "maxExecuteCount", column = "max_execute_count"),
         @Result(property = "userId", column = "user_id"),
@@ -35,15 +36,15 @@ public interface ScheduleTaskMapper {
     @ResultMap("taskResultMap")
     ScheduleTask selectById(Long id);
 
-    @Insert("INSERT INTO schedule_task (name, agent_type, agent_config_id, instruction, cron_expression, execute_time, status, max_execute_count, user_id) " +
+    @Insert("INSERT INTO schedule_task (name, agent_type, agent_config_id, instruction, cron_expression, execute_time, status, max_execute_count, reuse_conversation, user_id) " +
             "VALUES (#{name}, #{agentType}, #{agentConfigId}, #{instruction}, #{cronExpression}, #{executeTime}, " +
-            "COALESCE(#{status}, 'ENABLED'), COALESCE(#{maxExecuteCount}, 0), #{userId})")
+            "COALESCE(#{status}, 'ENABLED'), COALESCE(#{maxExecuteCount}, 0), COALESCE(#{reuseConversation}, FALSE), #{userId})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(ScheduleTask task);
 
     @Update("UPDATE schedule_task SET name=#{name}, agent_type=#{agentType}, agent_config_id=#{agentConfigId}, instruction=#{instruction}, " +
             "cron_expression=#{cronExpression}, execute_time=#{executeTime}, status=#{status}, " +
-            "max_execute_count=#{maxExecuteCount} WHERE id=#{id}")
+            "max_execute_count=#{maxExecuteCount}, reuse_conversation=COALESCE(#{reuseConversation}, FALSE) WHERE id=#{id}")
     int update(ScheduleTask task);
 
     @Update("UPDATE schedule_task SET status=#{status} WHERE id=#{id}")
