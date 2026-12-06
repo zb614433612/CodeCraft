@@ -160,8 +160,30 @@ const emit = defineEmits<{
   (e: 'open-session', sessionId: number, agentId?: number): void
 }>()
 
-/** 默认选中「委托」：本次改造的主体是 agent_invoke 的可见性 */
-const tab = ref<'delegate' | 'fork'>('delegate')
+/**
+ * 有没有 fork 子 Agent 正在跑。
+ *
+ * <p>大小写不敏感：后端可能给 {@code RUNNING} / {@code running}，也可能在
+ * 排队阶段给 {@code PENDING} —— 这两种都属于「用户点开就想看的那一拨」。</p>
+ */
+function hasRunningFork(): boolean {
+  return (props.runs ?? []).some(run => {
+    const status = String((run as { status?: unknown }).status ?? '').toUpperCase()
+    return status === 'RUNNING' || status === 'PENDING'
+  })
+}
+
+/**
+ * 默认标签页：优先展示「正在干活的那一拨」（2026-12-06 调整）。
+ *
+ * <p>原来固定为「委托」，于是子 Agent 执行期间点开面板，看到的是一片
+ * 「还没有跨智能体委托」—— 用户必须再切一次 Tab 才能找到真正在跑的东西。
+ * 现在只有「没有 fork 在跑」时才回到「委托」。</p>
+ *
+ * <p>面板是 {@code v-if} 挂载的，每次打开都是新实例，所以这个初始值就是
+ * 「打开那一刻」的快照，不会出现「开着开着自动跳 Tab」。</p>
+ */
+const tab = ref<'delegate' | 'fork'>(hasRunningFork() ? 'fork' : 'delegate')
 
 const delegateCount = computed(() => mergedActivities.value.list.length)
 

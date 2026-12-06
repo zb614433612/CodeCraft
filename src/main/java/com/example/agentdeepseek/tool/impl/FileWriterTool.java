@@ -36,7 +36,8 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 @Slf4j
 @Component
-@ToolPermission(category = OperationCategory.WRITE, affectsData = true, isPathSensitive = true, description = "文件写入/编辑/删除")
+@ToolPermission(category = OperationCategory.WRITE, affectsData = true, isPathSensitive = true,
+        modifiesFiles = true, description = "文件写入/编辑/删除")
 public class FileWriterTool implements Tool {
 
     // ============ write 常量 ============
@@ -105,7 +106,8 @@ public class FileWriterTool implements Tool {
                 + "  2) 批量 edits 是原子的：任一处未匹配 / 匹配到多处 / 区间重叠，整批不写入，不会留下改了一半的文件\n"
                 + "  2) write 覆盖已有文件需 force=true，否则安全拦截\n"
                 + "  3) delete 拒绝删除项目根目录、受保护目录、磁盘根目录、用户主目录与系统目录\n"
-                + "  4) 项目外路径也可读写，成功结果会标注「⚠️ 项目外操作」\n"
+                + "  4) 项目外路径也可读写，成功结果会标注「⚠️ 项目外操作」；"
+                + "但项目外文件不创建代码快照，改动无法通过回滚恢复\n"
                 + "  5) action 必填不可省略！";
     }
 

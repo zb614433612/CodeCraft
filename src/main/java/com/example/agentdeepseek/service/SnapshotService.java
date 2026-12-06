@@ -635,6 +635,21 @@ public class SnapshotService {
             Path backupPath = resolveBackupPath(snapshotId, meta, entry);
 
             /*
+              二进制文件（Office 文档 / 图片 / 压缩包等）不计行数（2026-12-06）。
+
+              快照本身照常创建、回滚不受影响，这里只跳过「改了几行」这个展示项：
+              强行按文本读会得到一堆乱码行，既无意义，又要把整个文件读进内存做一次
+              全文件编码检测 —— 而 .docx / .xlsx 动辄几 MB，每次编辑都白跑一遍。
+
+              判据用「文件头是否含 NUL 字节」而不是扩展名：不用维护名单，也与内容一致。
+             */
+            if ((Files.isRegularFile(absPath) && looksBinary(absPath))
+                    || (Files.isRegularFile(backupPath) && looksBinary(backupPath))) {
+                log.debug("二进制文件跳过 diff 统计（快照仍可回滚）: {}", relativePath);
+                return;
+            }
+
+            /*
               第二道防线（2026-11-16）：旧版本写下的快照里可能残留目录条目
               （createSnapshot 的入口拦截只对**新**快照生效，已落盘的 metadata 不会自动清）。
               这里逐个校验「可读的普通文件」，非普通文件（目录/设备/符号链接目标）一律跳过，
@@ -675,6 +690,43 @@ public class SnapshotService {
             log.debug("diff 统计已更新: {} +{} -{}", relativePath, entry.getLinesAdded(), entry.getLinesDeleted());
         } catch (IOException e) {
             log.error("computeDiffStats 失败: file={}", absoluteFilePath, e);
+        }
+    }
+
+    /**
+     * 粗判文件是否二进制：读文件头 8KB，出现 NUL 字节即视为二进制。
+     *
+     * <p>用内容判据而不是扩展名名单：名单会漏（新的二进制格式、无扩展名文件），
+     * 而 NUL 字节在文本文件里几乎不可能出现。读失败时返回 true（当作二进制跳过统计）——
+     * 统计失败无伤大雅，快照与回滚不受影响。</p>
+     */
+    private static boolean looksBinary(Path file) {
+        byte[] head = new byte[8192];
+        try (java.io.InputStream in = Files.newInputStream(file)) {
+            int n = in.readNBytes(head, 0, head.length);
+            /*
+              UTF-16 文本必须先判为文本（2026-12-06）。
+
+              <p>UTF-16 里 ASCII 字符的高字节是 0x00，所以任何 UTF-16 编码的纯文本都会
+              命中下面的 NUL 判据、被误判成二进制 —— 这类文件会静默失去「改了几行」统计
+              （快照与回滚不受影响，但用户看不到 diff）。</p>
+
+              <p>用 BOM 区分：FF FE（小端）/ FE FF（大端）开头即视为文本。没有 BOM 的 UTF-16
+              无法与二进制可靠区分，维持原判据。</p>
+             */
+            if (n >= 2
+                    && (((head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xFE)
+                        || ((head[0] & 0xFF) == 0xFE && (head[1] & 0xFF) == 0xFF))) {
+                return false;
+            }
+            for (int i = 0; i < n; i++) {
+                if (head[i] == 0) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (IOException e) {
+            return true;
         }
     }
 

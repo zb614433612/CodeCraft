@@ -649,13 +649,19 @@ public class FileExplorerTool implements Tool {
         }
 
         Path projectRoot = Paths.get(ProjectRootContext.get()).normalize().toAbsolutePath();
+        /*
+          不限制搜索根必须在项目内（2026-12-06 统一）。
+
+          <p>此前只有 glob 这一个动作会拦项目外路径，而同一工具的 read / grep / tree 都放行 ——
+          同一个工具四种动作三种态度，模型无法归纳出稳定规则，实际表现是「能读能搜却列不出来」，
+          然后据此误判「这个工具只能在项目内」，放弃本来能做的事。</p>
+
+          <p>本产品定位是单机通用 Agent：工作目录是给模型的参考项目目录，不是操作边界。
+          读类操作没有破坏性，因此统一为「不限制、不标注」——与 read / grep / tree 保持一致。</p>
+         */
         Path rootPath;
         if (!rootStr.isEmpty()) {
             rootPath = resolvePath(rootStr);
-            if (!rootPath.startsWith(projectRoot)) {
-                return "【路径越界】搜索路径超出项目目录范围。\n请求路径：" + rootPath.toAbsolutePath()
-                        + "\n项目根目录：" + projectRoot + "\n建议：使用相对于项目根目录的路径，如 'src/main'";
-            }
         } else {
             rootPath = projectRoot;
         }

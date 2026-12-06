@@ -36,6 +36,20 @@ public @interface ToolPermission {
      */
     boolean highRisk() default false;
 
+    /**
+     * 是否直接改写文件内容（2026-12-06 新增）。
+     *
+     * <p>true → 执行前创建代码快照、执行后计算 diff 统计，也就是「改坏了能回滚」的前提。
+     * 凡是会落盘改写文件内容的工具都必须标 true。</p>
+     *
+     * <p><b>为什么用注解而不是按工具名判断</b>：此前 ToolExecutor 里写死了
+     * {@code "file_writer".equals(toolName)}，于是 word_edit / excel_edit 修改
+     * .docx / .xlsx 时既不建快照也不做 diff —— 用户改坏了发现没有快照可回，
+     * 而工具描述里明明承诺了「每次文件修改前自动创建快照」。漏标不会报错，
+     * 只会静默失去回滚能力；写在工具自己身上，新增工具时才不容易忘。</p>
+     */
+    boolean modifiesFiles() default false;
+
     /** 描述（用于审批弹窗的文案） */
     String description() default "";
 }

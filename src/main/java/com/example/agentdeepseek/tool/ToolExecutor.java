@@ -6,6 +6,7 @@ import com.example.agentdeepseek.service.lesson.LessonRecorder;
 import com.example.agentdeepseek.tool.task.TaskProgressConfig;
 import com.example.agentdeepseek.tool.task.TaskProgressSupport;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;
+import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.tool.permission.ToolPermissionRegistry;
 import com.example.agentdeepseek.util.OperationDetailGenerator;
 import com.example.agentdeepseek.util.ProjectRootContext;
@@ -380,7 +381,7 @@ public class ToolExecutor {
             String filePathStr = resolveFilePath(toolName, arguments);
 
             // 文件修改类工具：创建代码快照
-            if (isFileModifyingTool(toolName) && filePathStr != null) {
+            if (isFileModifyingTool(tool) && filePathStr != null) {
                 String turnId = ToolContext.getTurnId();
                 Long sessionId = ToolContext.getConversationId();
                 log.info("快照创建: tool={}, filePath={}, turnId={}, sessionId={}",
@@ -407,7 +408,7 @@ public class ToolExecutor {
             }
 
             // 工具执行后：计算文件改动统计
-            if (isFileModifyingTool(toolName) && filePathStr != null) {
+            if (isFileModifyingTool(tool) && filePathStr != null) {
                 String turnId = ToolContext.getTurnId();
                 snapshotService.computeDiffStats(turnId, filePathStr);
             }
@@ -436,8 +437,23 @@ public class ToolExecutor {
         }
     }
 
-    private boolean isFileModifyingTool(String toolName) {
-        return "file_writer".equals(toolName);
+    /**
+     * 工具是否会直接改写文件内容（决定「执行前建快照、执行后算 diff」）。
+     *
+     * <p>判据来自 {@link ToolPermission#modifiesFiles()}，不再按工具名硬编码。
+     * 此前只认 file_writer，导致 word_edit / excel_edit 修改 .docx / .xlsx 时
+     * 既不建快照也不做 diff —— 用户改坏了才发现没有回滚点，而工具描述里承诺了
+     * 「每次文件修改前自动创建快照」。</p>
+     *
+     * <p>新增会改文件的工具时，在它的 {@code @ToolPermission} 上标
+     * {@code modifiesFiles = true} 即可，不需要改这里。</p>
+     */
+    private boolean isFileModifyingTool(Tool tool) {
+        if (tool == null) {
+            return false;
+        }
+        ToolPermission permission = tool.getClass().getAnnotation(ToolPermission.class);
+        return permission != null && permission.modifiesFiles();
     }
 
     /**

@@ -588,6 +588,25 @@ function setCompactionState(
   key: string,
   state: { running: boolean; elapsedSec: number; phase?: string; message?: string; batch?: number; totalBatches?: number }
 ) {
+  /*
+    内容完全相同时不重写（2026-12-06）。
+
+    <p>压缩期间状态有两个来源（请求内 SSE + 请求外轮询），同一条状态会被重复推上来；
+    原实现每次都生成新对象，依赖它的 computed 与页面视图跟着重算，等于整页重渲染。</p>
+
+    <p>注意：running 期间 elapsedSec 会持续递增，那种情况本来就需要更新 —— 这条挡的是
+    「字段全等」的重复推送，不是「不刷新界面」。</p>
+   */
+  const prev = compactionMap.value[key]
+  if (prev
+      && prev.running === state.running
+      && prev.elapsedSec === state.elapsedSec
+      && prev.phase === state.phase
+      && prev.message === state.message
+      && prev.batch === state.batch
+      && prev.totalBatches === state.totalBatches) {
+    return
+  }
   compactionMap.value = { ...compactionMap.value, [key]: state }
 }
 
@@ -1953,6 +1972,7 @@ async function onSelectConversation(id: string) {
     dropConversationState(previous)
   }
   activeConversationId.value = id
+  releaseAllLocalPreviews()
   attachments.value = []
   chatError.value = ''
   chatChangesOpen.value = false
@@ -2308,6 +2328,7 @@ function onNewChat() {
   }
   activeConversationId.value = `${DRAFT_PREFIX}${Date.now()}`
   // 新会话没有 id，tasks / 审批 / 改动 / 分页状态都由新 key 派生为空，无需逐个清
+  releaseAllLocalPreviews()
   attachments.value = []
   chatError.value = ''
   chatLoadError.value = ''
@@ -2599,6 +2620,7 @@ onMounted(() => {
   遗漏 browserPollTimer 会导致每次 HMR 多一个 4 秒轮询，累积后持续打后端。
  */
 onBeforeUnmount(() => {
+  releaseAllLocalPreviews()
   /*
     在飞 SSE：先中断再清空（光清表会丢掉中断能力 → 僵尸流）。
     顺序放在定时器清理之前：先断流、再停轮询，避免轮询在中断后还去访问已销毁的状态。
@@ -2621,6 +2643,37 @@ watch(
   }
 )
 
+/*
+  本地 objectURL 的生命周期（2026-12-06）。
+
+  <p>图片附件用 objectURL 出缩略图，它持有整张图的二进制，不释放就一直在内存里。
+  但「文件库来的预览」也是 blob URL，那是按 id 缓存的、后续还会复用 —— 一律 revoke
+  会导致第二次打开同一张图裂掉。所以只释放「本模块自己创建的」。</p>
+ */
+const localPreviewUrls = new Set<string>()
+
+/** 创建本地预览地址并登记（只登记本模块创建的） */
+function createLocalPreview(file: File): string {
+  const url = URL.createObjectURL(file)
+  localPreviewUrls.add(url)
+  return url
+}
+
+/** 释放一个本地预览地址；非本模块创建（文件库缓存）的忽略 */
+function releaseLocalPreview(url?: string): void {
+  if (!url || !localPreviewUrls.has(url)) return
+  URL.revokeObjectURL(url)
+  localPreviewUrls.delete(url)
+}
+
+/** 释放所有仍存活的本地预览地址（切会话 / 新建会话 / 卸载时） */
+function releaseAllLocalPreviews(): void {
+  for (const url of localPreviewUrls) {
+    URL.revokeObjectURL(url)
+  }
+  localPreviewUrls.clear()
+}
+
 /** 附件上传：文档走 /deepseek/upload（LLM 通过 chat_attachment 工具读取） */
 async function uploadChatAttachment(file: File) {
   const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -2632,7 +2685,7 @@ async function uploadChatAttachment(file: File) {
     icon: isImage ? '🖼️' : '📎',
     // 图片走「文件选择框」而不是粘贴时也会进这个分支：立即用本地 objectURL 出缩略图
     isImage,
-    previewUrl: isImage ? URL.createObjectURL(file) : undefined,
+    previewUrl: isImage ? createLocalPreview(file) : undefined,
     uploading: true
   })
   try {
@@ -2644,6 +2697,9 @@ async function uploadChatAttachment(file: File) {
       target.uploading = false
     }
   } catch (err) {
+    // 失败时附件会被移出列表：本地预览地址必须一起释放，否则彻底没人持有它了
+    const failed = attachments.value.find(a => a.id === tempId)
+    releaseLocalPreview(failed?.previewUrl)
     attachments.value = attachments.value.filter(a => a.id !== tempId)
     toast.error('附件上传失败', { description: readErrorMessage(err, file.name) })
   }
@@ -2660,7 +2716,7 @@ async function uploadChatImage(file: File) {
     isImage: true,
     // 本地 objectURL 先出缩略图（不等上传完成），上传成功后不需要替换：
     // 内容是同一张图，换 URL 反而会让 <img> 闪一下
-    previewUrl: URL.createObjectURL(file),
+    previewUrl: createLocalPreview(file),
     uploading: true
   })
   try {
@@ -2677,6 +2733,9 @@ async function uploadChatImage(file: File) {
       target.uploading = false
     }
   } catch (err) {
+    // 同上：失败路径也要释放，否则 blob 随附件一起失联
+    const failedImg = attachments.value.find(a => a.id === tempId)
+    releaseLocalPreview(failedImg?.previewUrl)
     attachments.value = attachments.value.filter(a => a.id !== tempId)
     toast.error('图片上传失败', { description: readErrorMessage(err, '请稍后重试') })
   }
@@ -2974,6 +3033,8 @@ async function onChatModelApply(payload: {
 }
 
 function onRemoveAttachment(id: string) {
+  const target = attachments.value.find(a => a.id === id)
+  releaseLocalPreview(target?.previewUrl)
   attachments.value = attachments.value.filter(a => a.id !== id)
 }
 

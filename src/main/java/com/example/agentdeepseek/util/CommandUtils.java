@@ -404,7 +404,11 @@ public class CommandUtils {
     }
 
     /**
-     * 判断 Windows 当前代码页是否为 UTF-8（65001）
+     * 判断 Windows 当前代码页是否为 UTF-8（65001）。
+     *
+     * <p><b>注意</b>：不要用它决定「是否给命令加 chcp 前缀」——2026-12-06 已移除该用法。
+     * 读取端 {@link #getProcessOutputCharset()} 按系统代码页解码，运行时切换代码页只会让
+     * 输出方与解码方走向不同编码，必然制造乱码。保留本方法仅供诊断 / 日志用途。</p>
      */
     public static boolean isUtf8CodePage() {
         if (!isWindows()) return true;

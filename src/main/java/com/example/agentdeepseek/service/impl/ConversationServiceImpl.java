@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -106,6 +107,14 @@ public class ConversationServiceImpl implements ConversationService {
     private static final int DEFAULT_PAGE_ROUNDS = 5;
     /** 分页轮数上限，防止前端传入异常值导致一次拉取过多 */
     private static final int MAX_PAGE_ROUNDS = 50;
+    /**
+     * 单页消息条数兜底上限（2026-12-06 新增）。
+     *
+     * <p>只在「用户轮数不足一页」时生效（见 getMessagesPage）：长工具循环的会话可能只有
+     * 1 条提问、却有上千条工具消息，此时「按轮取」退化为「取全部」，一次读进几十 MB。
+     * 2000 条足够覆盖正常的几轮对话，同时把极端会话的内存占用封顶。</p>
+     */
+    private static final int MAX_PAGE_MESSAGES = 2000;
 
     @Override
     public ConversationMessagePageVO getMessagesPage(Long conversationId, Long beforeId, int rounds) {
@@ -123,14 +132,37 @@ public class ConversationServiceImpl implements ConversationService {
         Long startId = conversationMessageMapper.selectNthUserMessageIdFromTail(
                 conversationId, beforeId, safeRounds - 1);
 
-        // 2) 取该起点到游标之间的全部消息（含 assistant/tool，保证一轮完整）
-        List<ConversationMessage> messages = conversationMessageMapper.selectRange(conversationId, startId, beforeId);
+        // 2) 取该起点到游标之间的消息（含 assistant/tool，保证一轮完整）
+        List<ConversationMessage> messages;
+        if (startId != null) {
+            messages = conversationMessageMapper.selectRange(conversationId, startId, beforeId);
+        } else {
+            /*
+              起点为 null：本页之前不足 safeRounds 个用户消息。
+
+              <p>此时不能「查 beforeId 之前的全部」：长工具循环的会话可能只有 1 条提问、
+              却有上千条工具消息（实测单会话曾达 3 万条 / 4400 万字符），一次全读会卡住甚至 OOM。
+              改为从尾部倒序取最近 MAX_PAGE_MESSAGES 条，再反转回升序 —— 用户看到的仍是
+              「最新的一屏」，往回翻页由 nextBeforeId 游标接力。</p>
+             */
+            List<ConversationMessage> latest = conversationMessageMapper.selectLatest(
+                    conversationId, beforeId, MAX_PAGE_MESSAGES);
+            messages = latest == null ? new ArrayList<>() : new ArrayList<>(latest);
+            Collections.reverse(messages);
+        }
         if (messages == null) {
             messages = Collections.emptyList();
         }
 
         // 3) 是否还有更早的消息（决定前端是否还能继续上滑加载）
-        boolean hasMore = startId != null && conversationMessageMapper.countBefore(conversationId, startId) > 0;
+        Long earliestId = messages.isEmpty() ? null : messages.get(0).getId();
+        boolean hasMore;
+        if (startId != null) {
+            hasMore = conversationMessageMapper.countBefore(conversationId, startId) > 0;
+        } else {
+            // 走了尾部兜底：以本页最早一条为基准判断还有没有更早的
+            hasMore = earliestId != null && conversationMessageMapper.countBefore(conversationId, earliestId) > 0;
+        }
 
         // 4) 下一页游标 = 本页最早一条消息 id；空页返回 null，避免前端无意义地重复请求
         Long nextBeforeId = messages.isEmpty() ? null : messages.get(0).getId();

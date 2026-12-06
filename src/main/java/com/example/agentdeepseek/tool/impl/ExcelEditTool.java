@@ -3,6 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.impl.office.ExcelDocService;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
+import com.example.agentdeepseek.tool.permission.OutsidePathNotice;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -30,7 +31,7 @@ import java.util.List;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.WRITE, affectsData = true, isPathSensitive = true,
-        description = "Excel 文档编辑")
+        modifiesFiles = true, description = "Excel 文档编辑")
 public class ExcelEditTool implements Tool {
 
     /** 支持的最大文件体积 */
@@ -71,6 +72,8 @@ public class ExcelEditTool implements Tool {
                 + "【格式保留】只改动目标单元格，其余单元格、样式、合并区域原样保留；"
                 + "POI 对复杂图表（chart）的写回支持有限，含图表的文件建议先备份。\n"
                 + "【安全】编辑前自动备份为 .bak，写临时文件成功后原子替换；中途出错不会损坏原文件。\n"
+                + "【路径】文件可以在项目目录外（例如桌面上的 .xlsx）——本产品不限制编辑范围，"
+                + "跨目录编辑成功时会在结果末尾标注；但项目外文件不创建代码快照，改动无法通过回滚恢复。\n"
                 + "【限制】仅支持 .xlsx（.xls 请先另存为 .xlsx）；体积上限 50MB。";
     }
 
@@ -141,7 +144,7 @@ public class ExcelEditTool implements Tool {
 
         Path path;
         try {
-            path = resolveSafePath(args.path("file_path").asText("").trim());
+            path = resolvePath(args.path("file_path").asText("").trim());
         } catch (IllegalArgumentException e) {
             return "【参数错误】" + e.getMessage();
         }
@@ -154,7 +157,7 @@ public class ExcelEditTool implements Tool {
         String sheetName = args.path("sheet").asText("").trim();
 
         try {
-            return switch (action) {
+            String result = switch (action) {
                 case "read" -> {
                     int maxRows = args.path("max_rows").asInt(DEFAULT_MAX_ROWS);
                     int maxChars = args.path("max_chars").asInt(DEFAULT_MAX_CHARS);
@@ -167,6 +170,12 @@ public class ExcelEditTool implements Tool {
                 case "set_range" -> doSetRange(path, sheetName, args);
                 default -> "【参数错误】未知 action「" + action + "」，仅支持 read / set_cell / set_formula / set_range";
             };
+            // 写类操作落在项目外时追加可见标注；read 不标（读无破坏性，标了只是噪声）。
+            // 只标「成功」的结果：失败本身已有明确文案，再叠一行会淹没真正的原因。
+            if (!"read".equals(action) && result.startsWith("✅")) {
+                result = OutsidePathNotice.append(result, path);
+            }
+            return result;
         } catch (IllegalArgumentException e) {
             return "【参数错误】" + e.getMessage();
         } catch (Exception e) {
@@ -234,19 +243,22 @@ public class ExcelEditTool implements Tool {
 
     // ==================== 校验与工具方法 ====================
 
-    private Path resolveSafePath(String pathStr) {
+    /**
+     * 解析路径（相对路径按项目根展开）。
+     *
+     * <p>不限制目标必须在项目内（2026-12-06 统一）：本产品是单机通用 Agent，工作目录只是
+     * 给模型的参考项目目录。用户说「改一下桌面那份台账」时，Office 编辑与文本编辑应给出一致
+     * 答案——此前这里硬拦项目外，而 file_writer 允许并标注，同一个需求因工具不同而结论相反。
+     * 项目外写入的可见性改由结果末尾的标注承担（见 OutsidePathNotice），不再靠拒绝。</p>
+     */
+    private Path resolvePath(String pathStr) {
         if (pathStr.isEmpty()) {
             throw new IllegalArgumentException("file_path 不能为空");
         }
         String root = ProjectRootContext.get();
         Path rootPath = Paths.get(root).normalize();
         Path target = Paths.get(pathStr);
-        target = target.isAbsolute() ? target.normalize() : rootPath.resolve(pathStr).normalize();
-        if (!target.startsWith(rootPath)) {
-            throw new IllegalArgumentException("路径超出项目范围：" + target
-                    + "\n只能编辑项目目录内的文件（项目根：" + rootPath + "）");
-        }
-        return target;
+        return target.isAbsolute() ? target.normalize() : rootPath.resolve(pathStr).normalize();
     }
 
     private String validate(Path path) {

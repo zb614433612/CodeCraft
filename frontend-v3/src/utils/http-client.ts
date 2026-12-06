@@ -274,10 +274,19 @@ async function rawFetch(
   /*
     ⚠️ 保持原有语义：无论调用方是否传 signal，都安装超时定时器（2026-11-16 修复误归因时
     刻意不改这一点）。原实现是 `signal: init.signal ?? controller.signal` —— 一旦调用方
-    传了自己的 signal，内建超时就形同虚设；这是既有行为，本次不改动以降低引入新 bug 的风险。
+    传了自己的 signal，内建超时就形同虚设；这是既有行为，2026-12-06 已改为合并信号（见下方 mergedSignal）。
   */
   const timer = setTimeout(() => controller.abort(), timeout)
   const externalSignal = init.signal ?? null
+  /*
+    超时必须真正生效（2026-12-06 修复）：把「调用方取消」与「内建超时」两个信号合并，谁先触发都算数。
+    老环境（无 AbortSignal.any）降级为「只用外部信号」——与旧行为一致，不会更差。
+   */
+  const mergedSignal: AbortSignal = externalSignal
+    ? (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([externalSignal, controller.signal])
+        : externalSignal)
+    : controller.signal
 
   // FormData 必须让浏览器自动带 boundary，不能手写 Content-Type
   const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData
@@ -291,7 +300,7 @@ async function rawFetch(
   }
 
   try {
-    return await fetch(fullUrl, { ...init, headers, signal: externalSignal ?? controller.signal })
+    return await fetch(fullUrl, { ...init, headers, signal: mergedSignal })
   } catch (error) {
     /*
       标记「这次 AbortError 是调用方取消的」（2026-11-16 修复误归因）。
@@ -594,7 +603,30 @@ export async function request<T>(
       throw new Error(await extractErrorMessage(response))
     }
 
-    const body = (await response.json()) as ApiResponse<T>
+    /*
+      响应不是 JSON 时给可读错误（2026-12-06 修复）。
+
+      后端返回 HTML（SPA 回退页、代理错误页、反向代理截断）时，`response.json()` 抛 SyntaxError，
+      会把 `Unexpected token '<'` 原样透给用户 —— 那是给开发者看的，用户完全不知道发生了什么。
+     */
+    const rawText = await response.text()
+    let body: ApiResponse<T>
+    try {
+      body = JSON.parse(rawText) as ApiResponse<T>
+    } catch {
+      const preview = rawText.trim().slice(0, 120)
+      throw new Error('服务器返回了非预期内容（可能后端未就绪，或代理返回了错误页）：'
+        + (preview || '（空响应）'))
+    }
+    /*
+      解析成功不等于结构正确（2026-12-06）：后端若返回 `null` 或一个数组字面量，
+      JSON.parse 不会报错，但下面读 body.code 会抛 TypeError，用户看到的又变成
+      「Cannot read properties of null」—— 恰好是这里要消除的那类技术黑话。
+     */
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      const preview = rawText.trim().slice(0, 120)
+      throw new Error('服务器返回了非预期的响应结构（不是标准的接口返回体）：' + (preview || '（空响应）'))
+    }
 
     // 业务码 401：HTTP 200 但 code=401（部分 Controller 内部自行校验登录态）
     if (body.code === 401 && !isAuth) {

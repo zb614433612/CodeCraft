@@ -1402,10 +1402,23 @@ function createWindow() {
     console.warn('主窗口 loadURL 调用失败:', err.message)
   })
 
-  // 阻止主窗口被外部链接「导航走」：否则点击聊天中的链接后当前页面被替换，无法返回应用
-  // 应用自身（后端页面）的导航放行，外部 http(s) 链接一律阻止（由前端改为在「网页标签页」内打开）
+  /*
+    导航放行必须比较 origin（协议 + 主机 + 端口），不能用字符串前缀（2026-12-06）。
+
+    <p>`url.startsWith(BACKEND_URL)` 把 `http://127.0.0.1:8084.evil.com` 判成了应用自身
+    —— 它确实以应用地址开头，于是外部导航被放行，主窗口被替换成第三方页面。</p>
+
+    <p>解析失败（非法 URL、非 http 协议）一律按外部处理：这里是放行的唯一闸门，宁可
+    多拦也不能漏放。</p>
+   */
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(BACKEND_URL)) {
+    let sameOrigin = false
+    try {
+      sameOrigin = new URL(url).origin === new URL(BACKEND_URL).origin
+    } catch {
+      sameOrigin = false
+    }
+    if (!sameOrigin) {
       event.preventDefault()
       console.log('已阻止主窗口外部导航:', url)
     }

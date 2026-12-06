@@ -5,6 +5,103 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.6.1] - 2026-12-06
+
+> **Defect-fix and polish release**: fixes 8 defects that genuinely broke functionality (command encoding,
+> thread-pool re-entrancy, compaction consistency, Office rollback, paging fallback, process management,
+> credential leak in logs, bypassable navigation guard), polishes 10 rough edges users can feel, and wires
+> frontend type-checking into the build while making the self-check suite capability-aware.
+
+### 🐛 Fixes: 8 defects that broke functionality
+
+- **Garbled command output on Chinese Windows**: a `chcp 65001` prefix was added to commands while the reader
+  decoded using the system code page — encoder and decoder disagreed, so garbling was guaranteed. The prefix is
+  removed and the whole path uses the system code page, with a comment preventing regression.
+- **Tool-loop re-entry never switched thread pools** (eleven sites): the loop guard performs synchronous LLM
+  compaction (20–60 s timeouts) and sub-agent result waits (up to 300 s). Blocking on a reactor IO thread
+  **stalls every conversation carried by that thread** — the symptom is "the reply ended, but it neither emits
+  tokens nor calls tools". The switch is now done once at the loop entry, so future re-entry points cannot miss it.
+- **Compaction in-memory state diverged from the DB rebuild**: rebuilt context did not match memory (old-summary
+  retention, watermark advance), surfacing as "context length changes by itself" after a page refresh. Both paths
+  now derive from the same logic.
+- **Office edits could not be rolled back**: `word_edit` / `excel_edit` created no snapshot and computed no diff,
+  even though the tool descriptions promised "a snapshot before every modification". The executor hard-coded the
+  decision by tool name; it now reads `modifiesFiles` from the tool annotation.
+- **Paging fallback had no limit**: when a conversation had fewer user turns than one page, the start point was
+  empty and the query degenerated into "everything before the cursor" — first paint could read tens of MB for
+  long tool-loop sessions. It now reads the latest 2000 messages in reverse order from the tail.
+- **Three process-management edge cases**: (1) timeout kill terminated only the shell process, leaving `mvn`
+  children orphaned and holding ports; (2) output reading stopped at 1 MB, filling the pipe buffer and blocking
+  the child process — reported as "command timeout" while the real cause was a stall; (3) app exit never cleaned
+  up background processes. All three now kill the whole process tree, keep reading but discard, and clean up on exit.
+- **Truncated command results did not carry the task id**: result trimming (20k chars) happens far earlier than
+  the 1MB limit, so the model saw "output truncated — use logs with the task id" without ever receiving that id,
+  wasting a full tool round. Results now always include the id, and the follow-up hint uses a segment size that
+  will not exceed the budget again.
+- **Logout logged the full credential**: a token is equivalent to a password, and logs are the most-shared
+  artifact in this product (users paste them into chats, or feed them to models for analysis). Only a prefix
+  plus length is logged now.
+
+### 🔒 Security: two bypassable checks
+
+- **Main-window navigation guard compared string prefixes**: `http://127.0.0.1:8084.evil.com` starts with the
+  app URL and was therefore treated as "ours", allowing the main window to be replaced by a third-party page.
+  It now compares origins (scheme + host + port) and treats unparsable URLs as external.
+- **Logout log** (listed above; security impact is the heavier part).
+
+### ✨ Experience: 10 rough edges
+
+- Image attachments never released their object URLs (memory grows when pasting screenshots repeatedly): release
+  is now source-aware — locally created ones are released, file-library cached ones are never touched.
+- Manual compaction failure was **completely silent**: an error toast is shown now.
+- Compaction-detail polling continued after the page was closed (up to 5 minutes): an "unmounted" flag is checked
+  both on entry and before re-scheduling.
+- The chat auto-scroll watcher recalculated on every streamed chunk: 80 ms throttling plus one explicit
+  scroll at stream end, so the view really stops at the bottom.
+- Request timeout was completely ineffective when the caller passed an abort signal: the two signals are merged now,
+  whichever fires first wins.
+- Non-JSON responses (SPA fallback page / proxy error page) surfaced `Unexpected token '<'`: readable errors now.
+- Snapshots misclassified UTF-16 text as binary and silently dropped line-diff stats: BOM is detected first now.
+- Task id and log hint appeared twice in command results: the tail now reports only the line count.
+- Structured-but-wrong responses (`null` / arrays) fell back to technical jargon: structure validation added.
+
+### 🎨 UI: two popovers
+
+- **The agent-collaboration panel had no styles at all** — the template referenced twenty-plus class names while
+  the stylesheet defined none of them, so it rendered as a bare div with content overlapping the chat. Full styles
+  added (position/background/radius/shadow aligned with the task popover), and tabs became a segmented control.
+- **Default tab**: while sub-agents were running, opening the panel showed "no cross-agent delegations yet". It now
+  opens the sub-agent tab whenever any fork run is executing or queued.
+- **Context usage panel**: the button wrapped onto two lines, the progress bar was too thin and the panel too
+  narrow — all adjusted.
+
+### ⚠️ Behaviour change (please note)
+
+- **Write-capable tools no longer restrict paths to the project**: file writes, Office edits and command execution
+  now share one policy. The product is a general-purpose agent where the project root is a reference directory,
+  not an operational boundary — "edit that spreadsheet on my desktop" should not get opposite answers depending on
+  the tool. **Mitigation**: out-of-project operations append an explicit notice to the result, and the command tool
+  gained the path-sensitive flag (confirmation dialog in manual mode). **Cost**: files outside the project get no
+  snapshot, so those changes cannot be rolled back — the notice states this.
+
+### 🧪 Engineering
+
+- **Self-check suite is capability-aware now**: it previously collected every `.java` under the test tree and
+  launched each with `java -cp … ClassName`, implicitly requiring every test class to have `main`. A conventional
+  JUnit test would be launched as a self-check program, fail with "main method not found", and break the build with
+  an opaque message. It now reflects for `public static void main` and lets surefire handle the rest.
+- **Frontend type-checking wired into the build**: previously only backend packaging plus frontend transpilation ran,
+  and transpilation does not type-check, so type errors could ship. Type-checking is now part of the build (before
+  `npm build`), consistent locally and in CI.
+- **Removed hard-coded counts**: "N self-check programs" in pipeline comments and the suite header became "all".
+  Those numbers were already stale on the day they were written (comment said 66, actual was 72).
+
+### 📄 Docs
+
+- Version bumped to 4.6.1 (`pom.xml`, both `package.json` / `package-lock.json` files, MCP server constant).
+
+---
+
 ## [4.6.0] - 2026-12-05
 
 > **Stability & security hardening release**: fixes 3 user-visible defects (interrupted content lost, failures fully silent,

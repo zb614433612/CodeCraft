@@ -10,7 +10,7 @@
     </parent>
     <groupId>com.example</groupId>
     <artifactId>code-craft</artifactId>
-    <version>4.6.0</version>
+    <version>4.6.1</version>
     <name>CodeCraft</name>
     <description>CodeCraft - AI Coding Assistant</description>
     <url/>
@@ -309,6 +309,26 @@
                         <phase>generate-resources</phase>
                         <configuration>
                             <arguments>install --no-audit --no-fund</arguments>
+                            <workingDirectory>${project.basedir}/frontend-v3</workingDirectory>
+                        </configuration>
+                    </execution>
+
+                    <!--
+                        类型检查（2026-12-06）。
+
+                        <p>vite 构建只做转译、不做类型检查 —— 这是它的设计取舍（构建快，
+                        类型正确性交给专门的检查器）。所以「构建成功」不等于「类型正确」，
+                        类型错误的代码可以一路进到发布包里。</p>
+
+                        <p>放在 npm build 之前：类型错了就别浪费时间打包。与前后两个 execution
+                        一样受 skipFrontend 开关控制，不额外增加开关语义。</p>
+                     -->
+                    <execution>
+                        <id>v3 typecheck</id>
+                        <goals><goal>npm</goal></goals>
+                        <phase>generate-resources</phase>
+                        <configuration>
+                            <arguments>run typecheck</arguments>
                             <workingDirectory>${project.basedir}/frontend-v3</workingDirectory>
                         </configuration>
                     </execution>

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,18 +20,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /**
- * 70 个 main() 自检程序的统一入口（P1-13，2026-12-05）。
+ * src/test/java 下全部 main() 自检程序的统一入口（P1-13，2026-12-05）。
  * ============================================================================
- * <p><b>为什么需要这一层</b>：src/test/java 下的 70 个类都是 {@code main()} 自检程序，
+ * <p><b>为什么需要这一层</b>：测试目录下的自检类都是 {@code main()} 自检程序，
  * 没有 {@code @Test} 注解。Maven surefire 只认 {@code @Test}，所以它们虽然被
  * test-compile 编译，却<b>一个都不会被执行</b>——CI 的 {@code -DskipTests} 更是直接跳过。</p>
  *
- * <p><b>为什么用子进程而不是反射调用</b>：70 个类里有 68 个用
+ * <p><b>为什么用子进程而不是反射调用</b>：这些类里绝大多数用
  * {@code System.exit(失败码)} 报告结果。在同一 JVM 里反射调用 {@code main}，
  * 一旦断言失败就会把 surefire 进程一起杀掉——构建结果变成"未知"，而不是"失败"。
  * 子进程隔离后，{@code System.exit} 只终止子进程，退出码可以正常断言。</p>
  *
- * <p><b>为什么不逐个改文件加 {@code @Test}</b>：70 个文件各自有一套断言框架
+ * <p><b>为什么不逐个改文件加 {@code @Test}</b>：每个文件各自有一套断言框架
  * （{@code static passed/failed} + {@code test("...", () -> ...)}），
  * 侵入式修改会碰坏它们原有的单跑方式（注释里写明了
  * {@code java -cp target/classes;target/test-classes 类名}）。
@@ -93,11 +95,43 @@ class SelfCheckSuiteTest {
                 if (cls.equals(SelfCheckSuiteTest.class.getName())) {
                     continue;
                 }
+                /*
+                  只收「自检程序」（带 main、能独立运行），跳过标准单元测试（2026-12-06）。
+
+                  <p>此前这里无条件收集所有 .java，运行阶段用 `java -cp … 类名` 启动。
+                  新增一个普通 JUnit 测试类（只有 @Test、没有 main）会被当成自检程序启动，
+                  子进程报 "Main method not found"、退出码非 0，整个构建失败 —— 而报错只说
+                  「某类失败，输出尾部…」，看不出真正原因。</p>
+
+                  <p>这条约定此前没有写进任何文档，新同事按惯例写 JUnit 一定会踩。</p>
+                 */
+                if (!hasMainMethod(cls)) {
+                    continue;
+                }
                 out.add(cls);
             }
         }
         out.sort(Comparator.naturalOrder());
         return out;
+    }
+
+    /**
+     * 判断类是否为可独立运行的自检程序（有 {@code public static void main(String[])}）。
+     *
+     * <p>用 {@code Class.forName(name, false, loader)}：第二个参数传 false 表示不触发
+     * 静态初始化 —— 这里只查签名，不该产生副作用（有些自检类的静态块会真的去跑东西）。</p>
+     */
+    private static boolean hasMainMethod(String className) {
+        try {
+            Class<?> clazz = Class.forName(className, false, SelfCheckSuiteTest.class.getClassLoader());
+            Method main = clazz.getDeclaredMethod("main", String[].class);
+            return Modifier.isStatic(main.getModifiers())
+                    && Modifier.isPublic(main.getModifiers())
+                    && main.getReturnType() == void.class;
+        } catch (ClassNotFoundException | NoSuchMethodException | LinkageError e) {
+            // 加载不了或没有 main：不是自检程序，交给 surefire 自己跑
+            return false;
+        }
     }
 
     /**

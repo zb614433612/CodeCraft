@@ -3,6 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.impl.office.WordDocService;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
+import com.example.agentdeepseek.tool.permission.OutsidePathNotice;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -28,7 +29,7 @@ import java.nio.file.Paths;
 @Slf4j
 @Component
 @ToolPermission(category = OperationCategory.WRITE, affectsData = true, isPathSensitive = true,
-        description = "Word 文档编辑")
+        modifiesFiles = true, description = "Word 文档编辑")
 public class WordEditTool implements Tool {
 
     /** 支持的最大文件体积 */
@@ -67,6 +68,8 @@ public class WordEditTool implements Tool {
                 + "  · set_paragraph 是整段替换，段内原有的局部加粗/变色会合并成一种——"
                 + "若只需改几个字，请改用 replace_text。\n"
                 + "【安全】编辑前自动备份原文件为 .bak，写临时文件成功后原子替换；中途出错不会损坏原文件。\n"
+                + "【路径】文件可以在项目目录外（例如桌面上的 .docx）——本产品不限制编辑范围，"
+                + "跨目录编辑成功时会在结果末尾标注；但项目外文件不创建代码快照，改动无法通过回滚恢复。\n"
                 + "【限制】仅支持 .docx（.doc 请先另存为 .docx）；文件体积上限 50MB。";
     }
 
@@ -134,7 +137,7 @@ public class WordEditTool implements Tool {
 
         Path path;
         try {
-            path = resolveSafePath(args.path("file_path").asText("").trim());
+            path = resolvePath(args.path("file_path").asText("").trim());
         } catch (IllegalArgumentException e) {
             return "【参数错误】" + e.getMessage();
         }
@@ -145,7 +148,7 @@ public class WordEditTool implements Tool {
         }
 
         try {
-            return switch (action) {
+            String result = switch (action) {
                 case "read" -> {
                     int maxChars = args.path("max_chars").asInt(DEFAULT_MAX_CHARS);
                     if (maxChars <= 0) {
@@ -158,6 +161,12 @@ public class WordEditTool implements Tool {
                 case "set_table_cell" -> doSetTableCell(path, args);
                 default -> "【参数错误】未知 action「" + action + "」，仅支持 read / replace_text / set_paragraph / set_table_cell";
             };
+            // 写类操作落在项目外时追加可见标注；read 不标（读无破坏性，标了只是噪声）。
+            // 只标「成功」的结果：失败/未找到本身已有明确文案，再叠一行会淹没真正的原因。
+            if (!"read".equals(action) && result.startsWith("✅")) {
+                result = OutsidePathNotice.append(result, path);
+            }
+            return result;
         } catch (IllegalArgumentException e) {
             return "【参数错误】" + e.getMessage();
         } catch (Exception e) {
@@ -218,20 +227,22 @@ public class WordEditTool implements Tool {
 
     // ==================== 校验与工具方法 ====================
 
-    /** 解析路径并确保落在项目根目录内 */
-    private Path resolveSafePath(String pathStr) {
+    /**
+     * 解析路径（相对路径按项目根展开）。
+     *
+     * <p>不限制目标必须在项目内（2026-12-06 统一）：本产品是单机通用 Agent，工作目录只是
+     * 给模型的参考项目目录。用户说「改一下桌面那份报告」时，Office 编辑与文本编辑应给出一致
+     * 答案——此前这里硬拦项目外，而 file_writer 允许并标注，同一个需求因工具不同而结论相反。
+     * 项目外写入的可见性改由结果末尾的标注承担（见 OutsidePathNotice），不再靠拒绝。</p>
+     */
+    private Path resolvePath(String pathStr) {
         if (pathStr.isEmpty()) {
             throw new IllegalArgumentException("file_path 不能为空");
         }
         String root = ProjectRootContext.get();
         Path rootPath = Paths.get(root).normalize();
         Path target = Paths.get(pathStr);
-        target = target.isAbsolute() ? target.normalize() : rootPath.resolve(pathStr).normalize();
-        if (!target.startsWith(rootPath)) {
-            throw new IllegalArgumentException("路径超出项目范围：" + target
-                    + "\n只能编辑项目目录内的文件（项目根：" + rootPath + "）");
-        }
-        return target;
+        return target.isAbsolute() ? target.normalize() : rootPath.resolve(pathStr).normalize();
     }
 
     /** 基础校验：存在、是文件、扩展名、体积 */

@@ -2467,8 +2467,9 @@ html[data-theme="dark"] .cc-stop-btn:hover {
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 60;
-  width: 300px;
-  padding: 12px;
+  /* 320px：300px 下「立即整理上下文」被说明文字挤到折行（2026-12-06 调整） */
+  width: 320px;
+  padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--card);
@@ -2507,26 +2508,29 @@ html[data-theme="dark"] .cc-stop-btn:hover {
   margin-bottom: 6px;
 }
 .cc-ctx-panel__stat b {
-  font-size: 18px;
+  font-size: 20px;
+  letter-spacing: -0.01em;
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
 }
 .cc-ctx-bar {
-  height: 6px;
-  margin-bottom: 8px;
-  border-radius: 3px;
+  /* 8px：6px 在高分屏上几乎看不出「到底用了多少」，进度感太弱 */
+  height: 8px;
+  margin-bottom: 10px;
+  border-radius: 4px;
   background: var(--bg-2, rgba(127, 127, 127, .12));
   overflow: hidden;
 }
 .cc-ctx-bar__fill {
   height: 100%;
-  border-radius: 3px;
-  background: var(--ok);
-  transition: width .25s ease;
+  border-radius: 4px;
+  /* 左浅右深：填充末端更实，读数时眼睛有落点；warn / danger 由下方规则整体覆盖 */
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ok) 55%, transparent), var(--ok));
+  transition: width .25s ease, background .25s ease;
 }
 .cc-ctx-bar__fill.is-warn { background: var(--warn); }
 .cc-ctx-bar__fill.is-danger { background: var(--danger); }
-.cc-ctx-panel__row { margin-bottom: 8px; line-height: 1.5; }
+.cc-ctx-panel__row { margin-bottom: 10px; line-height: 1.55; }
 .cc-ctx-panel__alert {
   margin-bottom: 10px;
   padding: 8px 10px;
@@ -2538,12 +2542,21 @@ html[data-theme="dark"] .cc-stop-btn:hover {
 .cc-ctx-panel__alert-title { margin-bottom: 2px; font-weight: 600; color: var(--danger); }
 .cc-ctx-panel__foot {
   display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding-top: 10px;
+  align-items: flex-start;
+  gap: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
 }
-.cc-ctx-panel__btn { height: 28px; padding: 0 12px; font-size: var(--fs-xs); }
+/* 说明文字占满剩余宽度、按钮保持原尺寸：原来是按钮被文字挤到折行 */
+.cc-ctx-panel__foot .cc-ctx-panel__muted { flex: 1; min-width: 0; line-height: 1.5; }
+.cc-ctx-panel__btn {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
 
 /* ---- 任务中断的提示条（2026-12-05，原红色告警卡改柔和版） ----
    为什么不用红色：绝大多数失败是「Key 没配好 / 余额不足 / 网络抖动」这类
@@ -7888,6 +7901,174 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   border-radius: 50%;
   background: var(--accent);
   animation: cc-pulse 1.4s ease-in-out infinite;
+}
+
+/* ---- 智能体协作面板：与任务浮层同位置向上弹出，二者互斥（2026-12-06 补全） ----
+   此前这个面板一个样式都没有：组件渲染成裸 div，文字直接压在聊天内容上、Tab 也没有
+   选中态 —— 观感是「弹窗糊在页面上」。定位/底色/圆角/阴影全部对齐 .cc-taskpop。 */
+.cc-activity {
+  position: absolute;
+  right: max(var(--sp-6), calc((100% - var(--content-max)) / 2));
+  bottom: calc(100% + 6px);
+  z-index: 84;
+  width: 400px;
+  max-height: 480px;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.cc-activity__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 6px 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.cc-activity__title { display: inline-flex; align-items: center; gap: 6px; }
+.cc-activity__emoji { color: var(--accent); font-size: 13px; }
+.cc-activity__head .cc-icon-btn { margin-left: auto; }
+
+/* 分段式 Tab：两个开关合成一条，选中项用卡片底 + 主色字，避免「两个按钮各自为政」 */
+.cc-activity__tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  margin: 8px var(--sp-3) 0;
+  padding: 3px;
+  background: var(--bg-2, rgba(127, 127, 127, .08));
+  border-radius: var(--r-sm);
+}
+.cc-activity__tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--r-sm) - 1px);
+  background: transparent;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr);
+}
+.cc-activity__tab:hover { color: var(--text-1); }
+.cc-activity__tab.is-active {
+  background: var(--card);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+}
+.cc-activity__tab-count {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent-lt);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+.cc-activity__tab-hint { font-size: 10px; font-weight: 400; color: var(--text-4); }
+.cc-activity__tab.is-active .cc-activity__tab-hint { color: var(--text-3); }
+.cc-activity__warn {
+  flex: none;
+  margin: 8px var(--sp-3) 0;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: var(--warn-lt, rgba(230, 160, 60, .12));
+  color: var(--warn);
+  font-size: 11px;
+}
+
+/* 内容区：整个面板里唯一可滚动的一块，头部与 Tab 保持固定 */
+.cc-activity__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 6px 10px;
+}
+.cc-activity__body.is-fork { padding: 6px; }
+.cc-activity__empty {
+  padding: var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1.75;
+  color: var(--text-4);
+}
+.cc-activity__empty code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg-2, rgba(127, 127, 127, .12));
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.cc-activity__group {
+  padding: 8px var(--sp-2) 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+/* 单条委托：左侧方向箭头 + 中间「发起方 → 目标方 + 状态」+ 右侧入口 */
+.cc-activity__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  transition: background var(--tr);
+}
+.cc-activity__item:hover { background: var(--card-2); }
+.cc-activity__item.is-stale { opacity: .65; }
+.cc-activity__dir { flex: none; font-size: 12px; line-height: 1; color: var(--text-4); }
+.cc-activity__dir.is-running { color: var(--accent); }
+.cc-activity__dir.is-ok { color: var(--ok); }
+.cc-activity__dir.is-danger { color: var(--danger); }
+.cc-activity__dir.is-warn { color: var(--warn); }
+.cc-activity__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cc-activity__chain { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-2); }
+.cc-activity__agent { max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-activity__agent.is-target { color: var(--text-1); font-weight: 600; }
+.cc-activity__arrow { color: var(--text-4); }
+.cc-activity__meta { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--text-4); }
+.cc-activity__status.is-running { color: var(--accent); }
+.cc-activity__status.is-ok { color: var(--ok); }
+.cc-activity__status.is-danger { color: var(--danger); }
+.cc-activity__status.is-warn { color: var(--warn); }
+.cc-activity__timeout { color: var(--warn); }
+.cc-activity__conv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-activity__more {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: transparent;
+  font-size: 10.5px;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr), border-color var(--tr);
+}
+.cc-activity__more:hover { background: var(--accent-lt); border-color: transparent; color: var(--accent); }
+.cc-activity__hint {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: var(--bg-2, rgba(127, 127, 127, .08));
+  font-size: 10.5px;
+  color: var(--text-4);
 }
 
 /* ---- 补充需求输入条 ---- */

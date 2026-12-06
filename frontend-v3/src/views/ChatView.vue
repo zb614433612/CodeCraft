@@ -1198,6 +1198,14 @@ const contextDetailLoading = ref(false)
 /** 手动压缩进行中：本地先锁住输入，避免用户在压缩中途发新请求 */
 const manualCompacting = ref(false)
 let contextDetailTimer: ReturnType<typeof setTimeout> | undefined
+/**
+ * 组件已卸载（2026-12-06 修复）。
+ *
+ * <p>轮询的 tick 是 async：卸载时 stopContextDetailPoll 只能清掉「当时那一个」定时器，
+ * 若此刻正好有一次请求在飞，它返回后还会再挂一个新的 —— 页面已经关了，后台仍在每 2 秒
+ * 打接口，最长 5 分钟，并往已卸载组件里写数据。</p>
+ */
+let contextDetailDisposed = false
 
 /** 压缩中 = 父级轮询到的自动压缩 || 手动触发中 || 详情里读到仍在压 */
 const compactionRunning = computed(
@@ -1219,7 +1227,11 @@ async function loadContextDetail() {
   try {
     contextDetail.value = await getCompactionDetail(convId, props.conversation.providerCode)
   } catch (e) {
-    // 静默失败：面板显示「暂无详情」，不影响聊天
+    /*
+      静默失败：保留上一次读到的详情，面板不会从「有数据」退回「暂无详情」。
+      这里不弹 toast —— 切会话时会立即拉一次，失败重试很容易连成噪音；
+      用户主动点的「立即整理上下文」失败才需要明确反馈（见 onCompactNow）。
+     */
     console.warn('读取压缩详情失败:', e)
   } finally {
     contextDetailLoading.value = false
@@ -1237,6 +1249,10 @@ async function onCompactNow() {
     pollContextDetail(convId)
   } catch (e) {
     console.warn('触发压缩失败:', e)
+    // 用户主动点的操作必须有反馈：否则按钮闪一下回到原样，用户会以为点成功了
+    toast.error('触发压缩失败', {
+      description: e instanceof Error ? e.message : String(e)
+    })
     manualCompacting.value = false
   }
 }
@@ -1246,6 +1262,9 @@ function pollContextDetail(convId: number) {
   stopContextDetailPoll()
   const startedAt = Date.now()
   const tick = async () => {
+    if (contextDetailDisposed) {
+      return
+    }
     if (Number(props.conversation.id) !== convId) {
       manualCompacting.value = false
       return
@@ -1264,6 +1283,10 @@ function pollContextDetail(convId: number) {
     }
     if (Date.now() - startedAt > 5 * 60 * 1000) {
       manualCompacting.value = false
+      return
+    }
+    // 上面的 await 期间组件可能已卸载：续约前再确认一次
+    if (contextDetailDisposed) {
       return
     }
     contextDetailTimer = setTimeout(() => void tick(), 2000)
@@ -1291,7 +1314,10 @@ watch(
   }
 )
 
-onBeforeUnmount(stopContextDetailPoll)
+onBeforeUnmount(() => {
+  contextDetailDisposed = true
+  stopContextDetailPoll()
+})
 
 /** 头部工具组（文件 / Git / 终端） */
 const tools = [
@@ -1711,6 +1737,9 @@ let lastCount = 0
  */
 let prependAnchor: { scrollHeight: number; scrollTop: number } | null = null
 
+/** 上一次「流式增长贴底」的时刻（节流用，见下方 watch 回调） */
+let lastStickAtMs = 0
+
 watch(
   () => {
     const last = props.messages[props.messages.length - 1]
@@ -1758,10 +1787,27 @@ watch(
       }
       return
     }
-    // 新增消息（发消息 / 打开会话）总是贴底；
-    // 同一条消息的流式增长（正文 / 思考 / 工具）只在跟随态贴底 —— 上滑查历史时不再被拽回
-    if (newMessage) await scrollToBottom()
-    else if (grew && shouldStick()) await scrollToBottom()
+    // 新增消息（发消息 / 打开会话）总是贴底，不受节流影响
+    if (newMessage) {
+      await scrollToBottom()
+      return
+    }
+    if (!grew || !shouldStick()) return
+    /*
+      流式增长节流（2026-12-06）。
+
+      <p>模型每吐一个分片，最后一条消息的 length 就变一次，watch 因此每个分片都触发，
+      而回调里是「nextTick + 三层 rAF」的完整滚动计算。长回答叠加长思考链时，这些回调
+      会排成一队，表现为界面发涩。</p>
+
+      <p>80ms 内的重复触发直接丢掉：观感上仍是连续跟随，开销降一个数量级。丢掉的帧不需要
+      补偿 —— 下方 120ms 的兜底定时器本来就在做「跟着态且确实落后就贴底」，它的职责正是
+      兑上偶发漏帧。</p>
+     */
+    const now = Date.now()
+    if (now - lastStickAtMs < 80) return
+    lastStickAtMs = now
+    await scrollToBottom()
   }
 )
 
@@ -1805,7 +1851,17 @@ watch(
   () => props.isStreaming,
   streaming => {
     stopStickTimer()
-    if (!streaming) return
+    if (!streaming) {
+      /*
+        流式收尾补一次贴底（2026-12-06）。
+
+        <p>上面的节流会丢掉 80ms 内的重复触发，而「最后一帧」最容易落在这个窗口里；
+        而兜底定时器随流式结束一起停掉 —— 被丢掉的那一帧没有下家，表现为长回答结束时
+        停在离底部一小段的位置。</p>
+       */
+      if (shouldStick()) void scrollToBottom()
+      return
+    }
     // 低频兜底（120ms）：只在「跟随态且确实落后」时才写 scrollTop，开销可忽略。
     // 思考过程 / 工具调用组展开后的内容增长也走这条路径，保证滚动条始终在最底部。
     stickTimer = window.setInterval(() => {

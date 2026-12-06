@@ -2693,7 +2693,45 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * @param maxIterations 最大迭代次数
      * @return 流式响应Flux
      */
-    private Flux<String> handleToolCallIteration(Long conversationId, Long storageConversationId, Map<String, Object> initialApiRequest,
+    private Flux<String> handleToolCallIteration(Long conversationId, Long storageConversationId,
+                                                 Map<String, Object> initialApiRequest,
+                                                 List<Map<String, Object>> messages,
+                                                 int iteration, int maxIterations) {
+        /*
+          工具循环的统一入口：始终在弹性线程池上订阅（2026-12-06 统一）。
+
+          <p><b>为什么必须在入口统一处理，而不是给几个重入点分别加</b>：工具循环内部含同步阻塞
+          调用——循环守卫里的上下文压缩（同步 LLM 调用，超时 20~60 秒）、评委扩权判定、
+          子 Agent 汇总等待（最长 300 秒）、DB 读写。而 Flux 的重入由 concatWith 在「上一段流
+          完成」的那个线程上执行，通常正是 reactor 的 IO 线程：一旦在那里阻塞，该线程上承载的
+          所有会话的 SSE 流一起停摆，用户看到的是「回复已结束，既不吐 token 也不调工具」。</p>
+
+          <p>此前只给「截断续写」和「补充需求兜底」两处加了切换，其余十一处重入（首次进入、
+          子 Agent 汇总、补充需求主路径、评委扩容 ×2、用户选择继续、流式阶段三处、恢复事件、
+          拒绝后续跑）仍在原线程执行。漏掉的每一处都是一条独立的卡死路径，所以改为在入口统一：
+          只要走这个方法，就一定在弹性线程池上，后续新增重入点也不会再漏。</p>
+
+          <p>（原来那两处显式切换保留着，冗余但无害；不必再去补新的「第三处」，入口已经统一。）</p>
+
+          <p><b>线程切换的安全性前提（改这块前必读）</b>：ProjectRootContext 是 ThreadLocal，
+          当前依赖三条保证，缺一条就会让工具拿到错误的工作目录——
+            ① 工具执行前会显式恢复项目根（本文件 handleStreamingPhase 里 currentProjectRoot 那段）；
+            ② 上下文压缩与消息构建不读该 ThreadLocal（CompactionService / ContextBuilder 均不使用）；
+            ③ 子 Agent 在自己的线程上自行 set/clear（AgentForkManager）。
+          若将来把项目根改成主线程读取、或让压缩服务依赖 ThreadLocal，这里的切换必须先补上下文传递。</p>
+         */
+        return Flux.defer(() -> doHandleToolCallIteration(conversationId, storageConversationId,
+                        initialApiRequest, messages, iteration, maxIterations))
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * 工具循环的实际实现。
+     *
+     * <p><b>不要直接调用本方法</b>——它会把同步阻塞逻辑跑在调用线程上。
+     * 一律经 {@link #handleToolCallIteration} 进入，由它统一切到弹性线程池。</p>
+     */
+    private Flux<String> doHandleToolCallIteration(Long conversationId, Long storageConversationId, Map<String, Object> initialApiRequest,
                                                   List<Map<String, Object>> messages, int iteration, int maxIterations) {
         // ★ 关键：整个方法体包裹在 Flux.defer 中
         // 改为「Flux 被订阅时延迟执行」。原因：

@@ -38,7 +38,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
-@ToolPermission(category = OperationCategory.EXECUTE, affectsData = true, highRisk = true, description = "命令执行与服务管理")
+@ToolPermission(category = OperationCategory.EXECUTE, affectsData = true, isPathSensitive = true, highRisk = true,
+        description = "命令执行与服务管理")
 public class CommandTool implements Tool {
 
     // ============ exec 常量 ============
@@ -204,7 +205,7 @@ public class CommandTool implements Tool {
                 + "结束后返回完整输出与退出码。\n"
                 + "  start — 后台启动**持续运行**的服务（npm run dev、mvn spring-boot:run 等），返回服务 ID。\n"
                 + "  list  — 列出所有任务 / 服务及其状态（运行中 / 已结束）。\n"
-                + "  logs  — 查看任务或服务的输出（默认尾部 50 行，可用 tail 调整，tail=0 取全量）。\n"
+                + "  logs  — 查看任务或服务的输出（默认尾部 200 行，可用 tail 调整，tail=0 取全量）。\n"
                 + "  stop  — 停止任务或服务（默认强制终止整棵进程树）。\n"
                 + "【串行依赖场景：直接等到底，不要反复轮询】\n"
                 + "  如果后续步骤必须等当前命令完成才能继续（拉镜像、装依赖、构建、部署），"
@@ -272,7 +273,8 @@ public class CommandTool implements Tool {
 
         ObjectNode cwd = props.putObject("cwd");
         cwd.put("type", "string");
-        cwd.put("description", "【exec/start 可选】工作目录，默认项目根。示例：\"frontend\"（前端子目录）。");
+        cwd.put("description", "【exec/start 可选】工作目录，默认项目根。示例：\"frontend\"（前端子目录）、"
+                + "\"D:/other-repo\"（项目外目录直接用绝对路径即可，不受限制）。");
 
         // === exec/wait 专属 ===
         ObjectNode execTimeout = props.putObject("timeout");
@@ -340,8 +342,8 @@ public class CommandTool implements Tool {
 
         Path workDir = resolveWorkDir(cwdStr);
         if (workDir == null) {
-            return "【参数错误】工作目录 \"" + cwdStr + "\" 不在项目范围内。\n"
-                    + "【建议】cwd 必须是项目根目录或其子目录。使用相对路径如 \"frontend\" 或留空使用项目根目录。";
+            return "【参数错误】工作目录 \"" + cwdStr + "\" 无法解析为合法路径。\n"
+                    + "【建议】cwd 留空则使用项目根目录；也可以传绝对路径（如 D:/other-project）。";
         }
 
         if (commandStr.isEmpty()) {
@@ -357,13 +359,23 @@ public class CommandTool implements Tool {
         String checkResult = CommandUtils.checkExecutableExists(commandStr);
         if (checkResult != null) return checkResult;
 
-        // Windows 编码适配
-        String effectiveCommand = commandStr;
-        if (CommandUtils.isWindows() && !CommandUtils.isUtf8CodePage()) {
-            effectiveCommand = "chcp 65001 > nul && " + commandStr;
-        }
+        /*
+          Windows 输出编码：不在运行时切换代码页（2026-12-06 修复）。
 
-        List<String> cmdLine = CommandUtils.buildShellCommand(effectiveCommand);
+          <p>原实现在「当前代码页不是 UTF-8」时给命令加 {@code chcp 65001 > nul &&} 前缀，
+          让子进程按 UTF-8 输出；但读取端 {@link CommandUtils#getProcessOutputCharset()} 查的是
+          <b>Java 进程自己</b>的代码页（中文 Windows 默认 936 → GBK），两者方向相反：
+          输出 UTF-8、按 GBK 解码 → cmd 内建命令（dir/type/echo）的中文全部乱码。</p>
+
+          <p>根因不是「该用哪个编码」，而是「输出方与解码方用了不同的代码页」。
+          正确做法是让两者同源：<b>不碰代码页，子进程按系统代码页输出，读取端按同一个代码页解码</b>。
+          这样 cmd 内建、mvn（JDK 17 的 file.encoding 跟随系统 locale）都能正确解码。</p>
+
+          <p><b>不要把这个前缀加回来</b>：只要读取端用的是系统代码页，加 chcp 就必然制造新的乱码，
+          而不是修复乱码。真的需要统一到 UTF-8 时，必须连读取端一起改（两条路径同时生效），
+          否则只是把一个场景的乱码换成另一个场景的乱码。</p>
+         */
+        List<String> cmdLine = CommandUtils.buildShellCommand(commandStr);
 
         // ① 去重：相同工作目录 + 相同命令已在运行 → 不重复启动。
         //    否则模型不知道后台在跑，很可能再发一次，导致两个 mvn 抢 .m2 锁 / 爆内存 / 产物互相踩。
@@ -415,7 +427,14 @@ public class CommandTool implements Tool {
                     if (extended > 10) { effectiveTimeout = Math.min(extended, 60); continue; }
                 } else { idleExtensions++; }
                 if (idleExtensions >= 2) {
-                    process.destroyForcibly();
+                    /*
+                      终止整棵进程树，而不是只杀外壳（2026-12-06 修复）。
+
+                      <p>命令实际是「cmd.exe → mvn.cmd → java.exe」三层，我们只直接持有第一层。
+                      只杀它的话，真正的编译进程会变成孤儿：界面上显示「已终止」，它却还在写产物、
+                      占端口、锁 .m2 —— 用户下次构建会撞上「端口占用 / 文件被锁定」。</p>
+                     */
+                    terminateTree(process);
                     long elapsed = System.currentTimeMillis() - startTime;
                     sb.append("！命令超时（").append(elapsed / 1000).append(" 秒），已强制终止\n");
                     break;
@@ -535,7 +554,6 @@ public class CommandTool implements Tool {
                     + "先用 command(action=list) 查看现状，stop 掉不需要的任务后重试。";
         }
 
-        Charset charset = CommandUtils.getProcessOutputCharset();
         ProcessBuilder pb = new ProcessBuilder(cmdLine);
         pb.directory(workDir.toFile());
         pb.redirectErrorStream(true);
@@ -658,9 +676,29 @@ public class CommandTool implements Tool {
         StringBuilder sb = new StringBuilder();
         sb.append("执行命令：").append(info.command).append("\n");
         sb.append("工作目录：").append(info.workDir.toAbsolutePath()).append("\n");
+        /*
+          项目外执行必须标注（2026-12-06）。
+
+          <p>工作目录可以指向项目外（产品定位：项目根只是参考目录），但命令能做的事比文件
+          工具更多（删除、构建、安装）。file_writer / word_edit / excel_edit 都会在项目外
+          操作时追加提示，这里此前没有 —— 同一个「在项目外干活」的事实，换个工具就看不出来了。</p>
+         */
+        String outsideNotice = outsideProjectNotice(info.workDir);
+        if (!outsideNotice.isEmpty()) {
+            sb.append(outsideNotice);
+        }
         sb.append("────────────────────────────────────────\n");
         sb.append("退出码：").append(code).append("\n");
-        sb.append("耗时：").append(elapsed).append(" 秒\n\n");
+        sb.append("耗时：").append(elapsed).append(" 秒\n");
+        /*
+          任务 ID 恒输出（2026-12-06 修复）。
+
+          <p>此前只有「转后台」和「输出超过 1MB」两种结果里带 ID。而工具结果裁剪（默认 2 万字符）
+          比 1MB 早得多：模型看到的往往是「输出被裁剪 + 一句『用 logs(service_id=&lt;任务ID&gt;) 回看』」，
+          手里却没有那个 ID —— 照着调只会拿到「参数缺失」，白烧一轮。</p>
+         */
+        sb.append("任务 ID：").append(info.id)
+                .append("（可用 command(action=logs, service_id=").append(info.id).append(") 回看输出）\n\n");
 
         String notice = monitorBoundaryNotice(info.command);
 
@@ -674,7 +712,7 @@ public class CommandTool implements Tool {
         }
 
         if (code != 0) {
-            sb.append(formatFailureOutput(lines, info.id));
+            sb.append(formatFailureOutput(lines));
         } else {
             String body = String.join("\n", lines);
             if (body.length() > MAX_OUTPUT_SIZE) {
@@ -692,11 +730,38 @@ public class CommandTool implements Tool {
     }
 
     /**
+     * 工作目录在项目根之外时返回一行提示；在项目内或取不到根时返回空串。
+     *
+     * <p>与 {@code OutsidePathNotice} 同属「只标注不拦截」的口径：命令本来就能 cd 到任意
+     * 位置，拦截只会制造时灵时不灵的体验，而标注能让用户和模型都意识到这次改动发生在项目外。</p>
+     */
+    private static String outsideProjectNotice(Path workDir) {
+        if (workDir == null) {
+            return "";
+        }
+        try {
+            String rootStr = ProjectRootContext.get();
+            if (rootStr == null || rootStr.isBlank()) {
+                return "";
+            }
+            Path root = Path.of(rootStr).toAbsolutePath().normalize();
+            Path target = workDir.toAbsolutePath().normalize();
+            if (target.startsWith(root)) {
+                return "";
+            }
+            return "⚠️ 项目外执行：本命令的工作目录不在项目根目录内（" + target + "）\n";
+        } catch (Exception e) {
+            // 标注是附加信息，绝不影响命令结果本身
+            return "";
+        }
+    }
+
+    /**
      * 失败输出治理：先给命中的错误行，再给尾部
      * <p>为什么不能一把梭给全量：编译失败时输出常有几万行，关键 Caused by / [ERROR] 往往夹在中间，
      * 而 1MB 截断恰好会把它们切掉。这里主动抽取，让模型第一眼就看到原因。</p>
      */
-    private String formatFailureOutput(List<String> lines, int taskId) {
+    private String formatFailureOutput(List<String> lines) {
         List<String> errorLines = new ArrayList<>();
         for (String line : lines) {
             if (ERROR_LINE_PATTERN.matcher(line).find()) {
@@ -722,8 +787,8 @@ public class CommandTool implements Tool {
         sb.append("────────────────────────────────────────\n");
         sb.append(String.join("\n", tail)).append("\n");
         sb.append("────────────────────────────────────────\n");
-        sb.append("（完整输出共 ").append(lines.size()).append(" 行，可用 command(action=logs, service_id=")
-                .append(taskId).append(", tail=N) 查看）");
+        // 任务编号与 logs 指引已在结果头部给过一次，这里只报行数，避免同一句话重复两遍
+        sb.append("（完整输出共 ").append(lines.size()).append(" 行）");
         return sb.toString();
     }
 
@@ -776,9 +841,28 @@ public class CommandTool implements Tool {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(process.getInputStream(), charset))) {
                 char[] buf = new char[8192];
                 int total = 0, n;
+                boolean truncated = false;
+                /*
+                  超过上限后**继续读、只丢弃**，不能 break（2026-12-06 修复）。
+
+                  <p>进程的 stdout 是一根有限缓冲的管道：读的一头一旦停止，缓冲写满后子进程的写
+                  操作会阻塞、进程卡死，然后被上层判成「超时」并强杀。表现就是「输出多的命令莫名
+                  超时」，而且真正的报错往往在 1MB 之后，模型永远看不到。</p>
+
+                  <p>继续读并丢弃，管道保持流动，进程能正常跑完；内存占用仍然被 MAX_OUTPUT_SIZE 封顶。</p>
+                 */
                 while ((n = br.read(buf)) != -1) {
-                    if (total + n > MAX_OUTPUT_SIZE) { n = MAX_OUTPUT_SIZE - total; output.append(buf, 0, n); output.append("\n...（输出截断，超出1MB限制）"); break; }
-                    output.append(buf, 0, n); total += n;
+                    if (total >= MAX_OUTPUT_SIZE) {
+                        continue;
+                    }
+                    int room = MAX_OUTPUT_SIZE - total;
+                    int take = Math.min(n, room);
+                    output.append(buf, 0, take);
+                    total += take;
+                    if (!truncated && take < n) {
+                        output.append("\n...（输出截断，超出1MB限制；其余内容已读取并丢弃，以免阻塞进程）");
+                        truncated = true;
+                    }
                 }
             } catch (IOException e) { log.debug("命令输出流读取结束"); }
         }, "cmd-output-reader");
@@ -809,7 +893,7 @@ public class CommandTool implements Tool {
         }
 
         Path workDir = resolveWorkDir(cwdStr);
-        if (workDir == null) return "【参数错误】工作目录不在项目范围内。";
+        if (workDir == null) return "【参数错误】工作目录「" + cwdStr + "」无法解析为合法路径。";
 
         List<String> cmdLine;
         boolean useShell = needsShell(commandStr);
@@ -1087,8 +1171,7 @@ public class CommandTool implements Tool {
                 try { if (info.process.waitFor(5, TimeUnit.SECONDS)) { SERVICES.remove(sid); return "服务 #" + sid + " 已优雅停止。"; } }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-            try { info.process.descendants().forEach(ProcessHandle::destroyForcibly); } catch (Exception ignored) {}
-            info.process.destroyForcibly();
+            terminateTree(info.process);
         }
         SERVICES.remove(sid);
         return "服务 #" + sid + " 已停止" + (forceFlag ? "（强制终止）" : "（优雅终止）") + "\n" + doListRaw();
@@ -1097,6 +1180,55 @@ public class CommandTool implements Tool {
     // ================================================================
     //                      服务管理内部方法
     // ================================================================
+
+    /**
+     * 终止整棵进程树（而非只杀我们直接持有的那个外壳进程）。
+     *
+     * <p>命令实际是多层的：{@code cmd.exe → mvn.cmd → java.exe}。我们只直接持有第一层，
+     * 只杀它会让真正干活的进程变成孤儿 —— 界面显示「已终止」，它却还在写产物、占端口、
+     * 锁 .m2，用户下次构建撞上「端口占用 / 文件被锁定」却找不到原因。</p>
+     *
+     * <p>顺序：先杀子孙再杀父进程。反过来父进程一死，{@code descendants()} 就查不到
+     * 已经脱离的子进程（它们会被重新挂到 init / 系统进程下）。</p>
+     */
+    private static void terminateTree(Process process) {
+        if (process == null) {
+            return;
+        }
+        try {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (Exception e) {
+            // 进程可能已退出 / 无权限查看子进程：不影响后续杀主进程
+            log.debug("清理子进程失败（可能已退出）: {}", e.getMessage());
+        }
+        try {
+            process.destroyForcibly();
+        } catch (Exception e) {
+            log.debug("终止主进程失败: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 应用关闭：终止所有仍存活的后台进程（2026-12-06 新增）。
+     *
+     * <p>不加这个钩子，{@code npm run dev} / {@code spring-boot:run} 这类后台服务会在应用退出后
+     * 继续运行：端口一直占着、{@code .m2} / {@code node_modules} 上的文件锁还在，用户下次启动
+     * 或构建会撞上「端口占用 / 另一个进程正在使用」，而界面上已经看不到它们了。</p>
+     */
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        int alive = 0;
+        for (ServiceInfo info : SERVICES.values()) {
+            if (info.isAlive()) {
+                terminateTree(info.process);
+                alive++;
+            }
+        }
+        SERVICES.clear();
+        if (alive > 0) {
+            log.info("应用关闭：已终止 {} 个仍在运行的后台进程", alive);
+        }
+    }
 
     private void cleanupFinishedServices() {
         /*
@@ -1173,12 +1305,26 @@ public class CommandTool implements Tool {
 
     private boolean needsShell(String cmd) { return SHELL_NEEDED_PATTERN.matcher(cmd).find(); }
 
+    /**
+     * 解析工作目录（相对路径按项目根展开）。
+     *
+     * <p><b>不限制必须在项目内</b>（2026-12-06 统一）：本产品是单机通用 Agent，工作目录只是
+     * 默认值。用户说「去 D 盘那个仓库跑一下测试」时，此前这里会直接拒绝——但模型只要把切换目录
+     * 写进命令串就能绕过去，于是限制只剩下摩擦：老老实实填 cwd 的模型被拦，会误以为环境不允许，
+     * 白白多花一轮解释「我没有权限」，而它本来完全做得到。</p>
+     *
+     * <p>返回值语义：null 只表示「路径字面量无法解析成合法路径」，不再是「越界」。</p>
+     */
     private Path resolveWorkDir(String cwdStr) {
         Path root = Paths.get(ProjectRootContext.get()).normalize();
         if (cwdStr == null || cwdStr.isEmpty()) return root;
-        Path given = Paths.get(cwdStr);
-        Path dir = given.isAbsolute() ? given.normalize() : root.resolve(cwdStr).normalize();
-        return (dir.equals(root) || dir.startsWith(root)) ? dir : null;
+        try {
+            Path given = Paths.get(cwdStr);
+            return given.isAbsolute() ? given.normalize() : root.resolve(cwdStr).normalize();
+        } catch (RuntimeException e) {
+            // 含非法字符、路径过长等：交给调用方给参数错误提示，而不是让整个工具抛异常
+            return null;
+        }
     }
 
     // ================================================================

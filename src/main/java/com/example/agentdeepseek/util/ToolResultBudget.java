@@ -187,8 +187,16 @@ public class ToolResultBudget {
                     "处理建议：若已能定位到要修改的位置，请直接开始修改，不要重复读取同一文件；"
                             + "确需补充时，先用 action=\"grep\" 定位行号，"
                             + "再用 start_line/end_line 只读该小段（单次不超过 300 行）。";
+            /*
+              不要指引模型用 tail=0 取全量（2026-12-06 修复）。
+
+              <p>全量可达上万行、几十万字符，回来仍然会被本组件裁掉 ——「按指引回看 → 又被裁剪」
+              是一个能稳定复现的死循环，每次白烧一轮工具调用。改成给一个明确的分段上限，
+              并告诉它可以继续往后取。</p>
+             */
             case "command" ->
-                    "续读指引：如确需完整输出，用 command(action=\"logs\", service_id=<任务ID>, tail=0) 回看；"
+                    "续读指引：如确需更多输出，用 command(action=\"logs\", service_id=<任务ID>, tail=500) 分段回看"
+                            + "（不要用 tail=0 取全量，全量同样会超出本预算）；"
                             + "重跑命令时建议加过滤减少噪声（如 `| findstr 关键字` / `| Select-String`）。";
             case "web_fetch" ->
                     "续读指引：如确需被省略的段落，用 web_search 先定位到具体章节，"

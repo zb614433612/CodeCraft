@@ -219,8 +219,24 @@ public interface ConversationMessageMapper {
                                           @Param("beforeId") Long beforeId);
 
     /**
-     * 统计 startId 之前是否还有消息（用于计算 hasMore，决定前端是否还能继续上滑加载）
+     * 从尾部倒序取最近 {@code limit} 条消息（返回顺序为 id 降序，调用方需自行反转）。
+     *
+     * <p>用于「本页之前不足一页轮数」时的兜底：长工具循环的会话可能只有 1 条提问、
+     * 却有上千条工具消息，直接查全部会一次读入几十 MB（实测单会话曾达 3 万条 / 4400 万字符）。
+     * 用 LIMIT 从尾部取，既保证用户看到的是「最新的一屏」，又不会把整条会话读进内存。</p>
      */
+    @Select("<script>"
+            + "SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+            + "FROM conversation_message WHERE conversation_id = #{conversationId} "
+            + "<if test='beforeId != null'>AND id &lt; #{beforeId} </if>"
+            + "ORDER BY id DESC LIMIT #{limit}"
+            + "</script>")
+    @ResultMap("ConversationMessageResultMap")
+    List<ConversationMessage> selectLatest(@Param("conversationId") Long conversationId,
+                                           @Param("beforeId") Long beforeId,
+                                           @Param("limit") int limit);
+
+    /** 统计 startId 之前是否还有消息（用于计算 hasMore，决定前端是否还能继续上滑加载） */
     @Select("SELECT COUNT(1) FROM conversation_message WHERE conversation_id = #{conversationId} AND id < #{startId}")
     long countBefore(@Param("conversationId") Long conversationId, @Param("startId") Long startId);
 

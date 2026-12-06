@@ -162,7 +162,24 @@ public class UserServiceImpl implements UserService {
     @Override
     public void logout(String token) {
         tokenStore.deleteToken(token);
-        log.info("用户注销: token={}", token);
+        /*
+          只打印凭证前缀（2026-12-06）。
+
+          <p>token 等同于一份密码。而日志是本产品最常被分享出去的东西 —— 用户排障时会把
+          日志截图、粘贴到对话里、甚至直接喂给模型分析，完整凭证就这样跟着流出去了。</p>
+         */
+        log.info("用户注销: token={}", maskToken(token));
+    }
+
+    /** 凭证脱敏：保留前 6 位便于对照，其余只报长度（不泄露任何可还原的信息） */
+    private static String maskToken(String token) {
+        if (token == null || token.isEmpty()) {
+            return "(empty)";
+        }
+        if (token.length() <= 6) {
+            return "***";
+        }
+        return token.substring(0, 6) + "***(len=" + token.length() + ")";
     }
 
     @Override

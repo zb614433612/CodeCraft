@@ -859,8 +859,23 @@ public class CompactionService {
         //      重建时 applyCompactionRecords 也会原样保留它，两边口径一致。
         long startInclusive = watermark + 1;
         List<ConversationMessage> pending = new ArrayList<>();
+        /*
+          区间内最后一条消息的 id（含 SYSTEM）——它才是「水位线应该推进到哪」的答案。
+
+          <p>为什么不能用「最后一个非 SYSTEM 消息的 id」：区间尾部若紧跟一条 SYSTEM 注入块，
+          水位线就停在那条注入块之前；下一轮从 DB 重建时 {@code id <= 水位线} 判定不覆盖它，
+          注入块会被原样保留，而内存侧按位置已把它当压缩区间内丢弃 —— 同一个会话在
+          「压缩当轮」和「下一轮重建」看到的消息列表不同，前缀从该点起全部失效。</p>
+
+          <p>SYSTEM 仍不进摘要（不在 pending 里），只是被水位线覆盖：重建侧对 inject_* 的
+          处理本来就是丢弃（只保留 base_system 形态的真实系统提示词），两边口径因此一致。</p>
+         */
+        long lastIdInRange = watermark;
         for (ConversationMessage m : conversationMessageMapper.selectRange(
                 conversationId, startInclusive, boundaryExclusive)) {
+            if (m.getId() != null && m.getId() > lastIdInRange) {
+                lastIdInRange = m.getId();
+            }
             if (m.getRole() == MessageRole.SYSTEM) {
                 continue;
             }
@@ -950,6 +965,19 @@ public class CompactionService {
             progress.newWatermark = newWatermark;
             progress.updatedAt = System.currentTimeMillis();
             pendingProgress.put(conversationId, progress);
+        }
+
+        /*
+          水位线补齐区间尾部的 SYSTEM 消息（2026-12-06 修复）。
+
+          <p>{@code pending} 排除了 SYSTEM，所以批次循环给出的 newWatermark 只到「最后一个
+          非 SYSTEM 消息」。若区间尾部还有注入块，水位线没盖住它们 —— 重建侧按 id 判定会保留，
+          内存侧按位置丢弃，两态不一致（前缀整段失效）。这里把水位线补到区间内真实的最后一条。</p>
+         */
+        if (lastIdInRange > newWatermark) {
+            log.debug("水位线补齐区间尾部：{} → {}（覆盖不进摘要的 SYSTEM 注入块）, conversationId={}",
+                    newWatermark, lastIdInRange, conversationId);
+            newWatermark = lastIdInRange;
         }
 
         // 7. 落库（一次性）
@@ -1689,18 +1717,45 @@ public class CompactionService {
      * @param summary       新摘要正文
      */
     private void replaceInMemory(List<Map<String, Object>> messages, int protectRounds, String summary) {
+        replaceInMemoryCore(messages, protectRounds, summary);
+    }
+
+    /**
+     * {@link #replaceInMemory} 的纯逻辑实现（包级可见，供自检程序直接调用）。
+     *
+     * <p>抽成静态方法是为了让「压缩区间怎么切、旧摘要什么时候丢」这类判断能脱离 Spring
+     * 容器与数据库被直接验证 —— 它决定的是「这一轮模型还能看到多少历史」，出错的代价是
+     * 模型凭空失忆；而这类错误不报异常，只表现为回答质量莫名下降。</p>
+     */
+    static void replaceInMemoryCore(List<Map<String, Object>> messages, int protectRounds, String summary) {
         if (messages == null || messages.isEmpty()) {
             return;
         }
 
-        // 1. 先清掉上一版摘要（幂等：没有则无操作，避免摘要套娃 / 轮次定位偏移）
-        messages.removeIf(m -> "user".equals(m.get("role"))
-                && m.get("content") instanceof String text
-                && text.startsWith(HISTORY_SUMMARY_PREFIX.substring(0, 12)));
+        /*
+          1. 先「标记」旧摘要，而不是先删除（2026-12-06 修复）。
 
-        // 2. 按 user 轮次定位压缩上界
-        int cut = findNthUserFromTailIndex(messages, protectRounds);
+          <p>旧摘要在参与「倒数第 N 条 user」定位时必须被排除（它本身就是 user，算进去会让
+          定位点整体前移，压缩完变成两条摘要）。但这不等于要「先删再算」——旧实现先 removeIf
+          删除，再判断 cut，一旦 cut <= 0（真实历史不足保护轮次，长工具循环里很常见）就直接
+          return：<b>旧摘要已经删了，新摘要却没插进去</b>，本轮上下文里之前的全部历史背景凭空消失，
+          而数据库里的摘要还在，下一轮重建又冒出来 —— 压缩当轮与重建态不一致。</p>
+
+          <p>现在改为先标记、算出 cut 之后再决定是否跳过它们：cut <= 0 时原样返回，一条消息都不动。</p>
+         */
+        boolean[] isOldSummary = new boolean[messages.size()];
+        for (int i = 0; i < messages.size(); i++) {
+            Map<String, Object> m = messages.get(i);
+            if ("user".equals(m.get("role")) && m.get("content") instanceof String text
+                    && text.startsWith(HISTORY_SUMMARY_PREFIX.substring(0, 12))) {
+                isOldSummary[i] = true;
+            }
+        }
+
+        // 2. 按 user 轮次定位压缩上界（旧摘要不参与计数，等价于「删掉后再数」）
+        int cut = findNthUserFromTailIndex(messages, protectRounds, isOldSummary);
         if (cut <= 0) {
+            // 真实历史不足以撑起保护带：保持原样（含旧摘要），绝不半途删除
             return;
         }
 
@@ -1712,6 +1767,10 @@ public class CompactionService {
         boolean placed = false;
         for (int i = 0; i < messages.size(); i++) {
             Map<String, Object> m = messages.get(i);
+            // 旧摘要由新摘要取代：到这里才真正丢弃（cut > 0 已确认会插入新摘要）
+            if (isOldSummary[i]) {
+                continue;
+            }
             boolean isSystem = "system".equals(m.get("role"));
             /*
               压缩区间内只保留「真实系统提示词」；inject_* 注入块与旧动态块随水位线一起被覆盖。
@@ -1752,7 +1811,7 @@ public class CompactionService {
      * <p>这些块随压缩水位线被覆盖，不能像真实系统提示词一样在压缩后永久保留；
      * 本轮保护带里的注入块（i >= cut）仍会保留，下一轮也会重新注入。</p>
      */
-    private boolean isInjectedContextBlock(Map<String, Object> message) {
+    private static boolean isInjectedContextBlock(Map<String, Object> message) {
         Object messageType = message.get("_messageType");
         if (messageType instanceof String type && type.startsWith("inject_")) {
             return true;
@@ -1768,10 +1827,25 @@ public class CompactionService {
      * 因此倒数第 protectRounds 条及之后（共 protectRounds 轮）全部受保护。
      * protectRounds=0 时返回最后一条 user 的下标 —— 保住本轮提问。</p>
      */
-    private int findNthUserFromTailIndex(List<Map<String, Object>> messages, int protectRounds) {
+    private static int findNthUserFromTailIndex(List<Map<String, Object>> messages, int protectRounds) {
+        return findNthUserFromTailIndex(messages, protectRounds, null);
+    }
+
+    /**
+     * 同 {@link #findNthUserFromTailIndex(List, int)}，但可按下标跳过指定消息。
+     *
+     * <p>用于跳过「旧摘要」：它也是 role=user，若参与计数会让定位点前移。
+     * 用「跳过」而不是「先删除」的原因是：删了就回不去——一旦本次因为没有足够的真实历史
+     * 而不插新摘要，旧摘要就白白丢了。</p>
+     */
+    private static int findNthUserFromTailIndex(List<Map<String, Object>> messages, int protectRounds,
+                                          boolean[] skip) {
         int target = Math.max(1, protectRounds);
         int found = 0;
         for (int i = messages.size() - 1; i >= 0; i--) {
+            if (skip != null && i < skip.length && skip[i]) {
+                continue;
+            }
             if ("user".equals(messages.get(i).get("role"))) {
                 found++;
                 if (found == target) {

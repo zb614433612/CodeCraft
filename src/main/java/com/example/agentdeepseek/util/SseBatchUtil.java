@@ -47,6 +47,11 @@ public final class SseBatchUtil {
      * <p>取 15s 的理由：链路中间层（代理 / 防火墙 / 反代 / 连接跟踪表）的空闲判定普遍
      * 是 30~60s，15s 留足 2~4 倍安全余量；同时比实测的最长轮内静默（90~125s）短一个
      * 数量级，能可靠覆盖工具执行期。</p>
+     *
+     * <p><b>改这个值前先看前端</b>：前端 {@code frontend-v3/src/utils/sse-client.ts} 的
+     * 读取空闲超时是 90s（约 6 倍心跳间隔）。两者的比例就是「长任务不被误杀」的全部保障——
+     * 一旦本值调到 30s 以上，前端会先于下一次心跳超时，把「正在跑长构建」误判成连接已死
+     * 而提前收尾，用户看到的是回答突然结束。反过来调小只是多发几帧，无副作用。</p>
      */
     private static final Duration HEARTBEAT_QUIET = Duration.ofSeconds(15);
 
