@@ -28,6 +28,7 @@
       v-else
       v-model="content"
       :path="path"
+      :root="root"
       :original="original"
       :saving="saving"
       :reveal-line="line"
@@ -36,6 +37,7 @@
       :format-tick="formatTick"
       @save="save"
       @go-definition="onGoDefinition"
+      @open-file="onPreviewOpenFile"
     >
       <!-- 桌面端专属：用系统关联程序打开 / 在资源管理器中定位（浏览器环境不渲染） -->
       <template #actions>
@@ -102,7 +104,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue
 const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
 
 import { readProjectFile, writeProjectFile } from '../api/project'
-import { describeMissingFile, resolveFileTarget } from '../utils/file-path'
+import { absolutizePath, describeMissingFile, isPathInside, resolveFileTarget } from '../utils/file-path'
 import { loadJumpSymbols } from '../utils/jump-symbols'
 import { canOpenWithSystem, canRevealInFolder, openPathWithSystem, revealInFileManager } from '../utils/shell'
 import { toast } from '../utils/toast'
@@ -122,7 +124,24 @@ const emit = defineEmits<{
   (e: 'dirty', value: boolean): void
   /** Ctrl / ⌘ + 左键点了符号：向上要跳转（路径在这里补全成绝对路径） */
   (e: 'go-definition', payload: { symbol: string; line: number; from: string }): void
+  /** Markdown 预览里点了本地链接：交给标签容器开新标签 */
+  (e: 'open-file', path: string): void
 }>()
+
+/**
+ * Markdown 预览里点了本地链接：先确认目标在当前工作区内。
+ *
+ * <p>md 里的 `../../x` 会解析到工作区外；后端接口仍会做边界校验，
+ * 但前端先拦一层能直接给出可读提示，而不是发一个注定被拒的请求。</p>
+ */
+function onPreviewOpenFile(path: string) {
+  const root = props.root || ''
+  if (!isPathInside(root, absolutizePath(path, root))) {
+    toast.warning('链接指向当前工作区之外，已阻止打开', { description: path })
+    return
+  }
+  emit('open-file', path)
+}
 
 /**
  * 项目内可跳转符号（类型名 + 方法名），交给编辑器判断「按住 Ctrl 时给哪些词画下划线」。

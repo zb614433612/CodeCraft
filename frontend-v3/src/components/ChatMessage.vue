@@ -197,7 +197,14 @@
           </button>
           <!-- 展开态：结构化卡片（按工具类型渲染文件改动 / 终端块 / 命中列表 …） -->
           <div v-if="openTools.has(i)" class="cc-tool-card__body is-card">
-            <ToolResultCard :name="tool.name" :detail="tool.detail" />
+            <ToolResultCard
+              :name="tool.name"
+              :detail="tool.detail"
+              :action="tool.action"
+              :meta="tool.meta"
+              :state="tool.state"
+              :source="toolSourceOf(tool.name)"
+            />
           </div>
         </div>
       </div>
@@ -260,6 +267,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { renderMarkdown, renderMarkdownLight } from '../utils/markdown'
 import { isImageAvatar, avatarFallback } from '../utils/avatar'
 import { toolHeadline } from '../utils/tool-render'
+/* 工具来源（MCP / 内置）：MCP 工具名无统一前缀，渲染策略必须靠注册表给的 source 分流 */
+import { toolSourceOf } from '../utils/tool-catalog'
 /* 真实用量展示：金额 / 命中率 / token 缩写的统一口径（与底部会话统计共用） */
 import { costUnavailableReason, formatCost, formatHitRate, formatUsageTokens, isCostAvailable } from '../utils/tokenCalculator'
 import type { TaskItem } from '../utils/task-list'
@@ -288,11 +297,24 @@ export interface ProcessItem {
 }
 
 export interface ToolCallItem {
+  /** 归并键（callId 优先；旧数据为 name#序号）——同名工具连续调用不再错配 */
+  key?: string
+  callId?: string
   name: string
+  /** 归一动作（后端下发；旧数据可能为空，由策略从文本推断） */
+  action?: string
+  /** 后端展示元数据（action / target / summary …，来自 tool_result.meta） */
+  meta?: Record<string, unknown>
   summary: string
   /** 展开后的参数/结果文本 */
   detail?: string
-  state?: 'done' | 'running' | 'failed'
+  /**
+   * 五态：done=成功 / running=执行中 / failed=失败 / cancelled=已取消 / unknown=未返回结果。
+   *
+   * <p>「未返回」不能归到 failed：流结束时没等到结果（中止 / 断连 / 拒绝授权）与
+   * 工具真的报错是两回事，混在一起会让用户去排查一个并不存在的错误。</p>
+   */
+  state?: 'done' | 'running' | 'failed' | 'cancelled' | 'unknown'
 }
 
 /**
@@ -739,7 +761,17 @@ const tools = computed(() => props.message.tools ?? [])
  * 一个会话里工具可能有上百条、流式期间每帧都在重算。这里用 computed 收敛成
  * 一次数组计算（toolHeadline 内部还有 LRU 缓存，流式追加时只有新条目需要解析）。
  */
-const headlines = computed(() => tools.value.map(t => toolHeadline(t.name, t.detail)))
+const headlines = computed(() =>
+  tools.value.map(t =>
+    toolHeadline(
+      t.name,
+      t.detail,
+      t.action,
+      t.meta ?? (t.summary ? { summary: t.summary } : undefined),
+      toolSourceOf(t.name)
+    )
+  )
+)
 
 /**
  * 工具区默认折叠（无论几次调用）：
@@ -830,12 +862,16 @@ function toggleTool(index: number) {
 function stateText(state?: ToolCallItem['state']): string {
   if (state === 'failed') return '失败'
   if (state === 'running') return '执行中'
+  if (state === 'cancelled') return '已取消'
+  if (state === 'unknown') return '未返回'
   return '已完成'
 }
 
 function stateClass(state?: ToolCallItem['state']): string {
   if (state === 'failed') return 'is-failed'
   if (state === 'running') return 'is-running'
+  if (state === 'cancelled') return 'is-cancelled'
+  if (state === 'unknown') return 'is-unknown'
   return 'is-done'
 }
 </script>

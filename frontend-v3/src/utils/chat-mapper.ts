@@ -24,7 +24,7 @@ import type { ApprovalPayload } from '../views/ChatView.vue'
 import { processMessageGroups } from '../api/conversation'
 import type { MessageResponse } from '../api/conversation'
 import { renderMarkdown, renderMarkdownLight } from './markdown'
-import { clipToolDetail } from './tool-render'
+import { clipToolDetail, inferToolState, type ToolState } from './tool-render'
 
 /**
  * 历史消息正文的代码高亮上限：超过就只渲染 markdown 结构、跳过 highlight.js。
@@ -118,14 +118,20 @@ export function toChatMessages(
 
     const tools: ToolCallItem[] = toolResults
       .filter(tr => (tr.content || '').trim().length > 0)
-      .map(tr => {
+      .map((tr, index) => {
         const content = tr.content || ''
+        const name = tr.toolName || extractToolName(content) || '工具'
         return {
-          name: tr.toolName || extractToolName(content) || '工具',
+          key: `${name}#${index}`,
+          name,
           summary: summarizeTool(content),
           // 保头也保尾：尾部常带 `[TOOL_RESULT]`（增删行数）与 `---TASK_JSON---`（任务清单）
           detail: clipToolDetail(content, TOOL_DETAIL_LIMIT),
-          state: 'done' as const
+          /*
+            历史消息只有文本、没有状态列：用与后端一致的错误前缀表推断。
+            旧实现固定 'done' → 历史里失败的工具永远显示「已完成」。
+          */
+          state: toItemState(inferToolState(name, content))
         }
       })
 
@@ -211,6 +217,19 @@ export function toChatMessages(
       turnId
     }
   })
+}
+
+/**
+ * 历史工具状态推断：ToolState → ChatMessage 的展示状态。
+ *
+ * <p>success → done（成功）/ error → failed / cancelled → cancelled / unknown → unknown。
+ * 注意「unknown」不是失败（空输出或没能推断）。</p>
+ */
+function toItemState(state: ToolState): 'done' | 'failed' | 'cancelled' | 'unknown' {
+  if (state === 'error') return 'failed'
+  if (state === 'cancelled') return 'cancelled'
+  if (state === 'unknown') return 'unknown'
+  return 'done'
 }
 
 /**

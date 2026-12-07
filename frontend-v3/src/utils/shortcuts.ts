@@ -86,6 +86,18 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ]
   },
   {
+    title: 'Markdown 预览',
+    icon: 'i-book',
+    scope: '打开 .md 文件时（编辑器头部的视图按钮与它等效）',
+    items: [
+      {
+        keys: ['Ctrl', 'Alt', 'P'],
+        label: '切换 Markdown 视图',
+        note: '在「源码 → 左右对照 → 仅预览」之间循环；预览里的相对链接会用新标签打开对应文件'
+      }
+    ]
+  },
+  {
     title: '工作区与标签页',
     icon: 'i-task',
     scope: '代码视图的编辑器标签区（输入框内不触发）',

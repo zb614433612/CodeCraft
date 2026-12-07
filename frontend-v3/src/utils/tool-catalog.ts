@@ -13,9 +13,13 @@
  * 风险等级用于 UI 标记（high 用警示色），直接透传后端 `ToolPermission` 判定结果。
  */
 
-import type { ToolRegistryData } from '../api/tools'
+import { ref } from 'vue'
+import { listToolRegistry, type ToolRegistryData } from '../api/tools'
+import { setBusinessErrorPrefixes } from './tool-render/shared'
 
 export type ToolRisk = 'low' | 'medium' | 'high'
+/** 工具来源：内置 / MCP 动态注册（MCP 工具名无统一前缀，只能靠后端注册表识别） */
+export type ToolSource = 'builtin' | 'mcp'
 
 /** 单个工具选项 */
 export interface ToolOption {
@@ -57,6 +61,61 @@ export function shortToolLabel(description: string, name: string): string {
   if (!raw) return name
   const main = raw.split(/\s*[—–]\s*|\s*[（(]/)[0]?.trim() || raw
   return main.length > 14 ? `${main.slice(0, 14)}…` : main
+}
+
+/* ============================================================================
+ * 工具来源映射（渲染策略用）
+ * ========================================================================== */
+
+/**
+ * 工具名 → 来源。注册表到达后填充；MCP 工具名可由用户自定义前缀，
+ * 任何「按名字猜」都会漏，必须由后端 source 字段给事实。
+ */
+const toolSources = ref<Record<string, ToolSource>>({})
+
+/** 全局只拉一次的注册表 Promise（智能体页与聊天页共用，避免重复请求） */
+let registryPromise: Promise<ToolRegistryData | null> | null = null
+
+/** 查工具来源（未加载/未知返回 undefined，渲染层按内置名匹配兑底） */
+export function toolSourceOf(name: string): ToolSource | undefined {
+  return name ? toolSources.value[name] : undefined
+}
+
+/** 注册表数据落地：工具来源 + 后端错误前缀表（空数据静默跳过） */
+export function applyToolRegistry(data?: ToolRegistryData | null): void {
+  if (!data) return
+  const next: Record<string, ToolSource> = {}
+  for (const category of data.categories || []) {
+    for (const tool of category.tools || []) {
+      if (tool?.name) next[tool.name] = tool.source === 'mcp' ? 'mcp' : 'builtin'
+    }
+  }
+  if (Object.keys(next).length) toolSources.value = next
+  // 后端是判据权威：前缀表下发后覆盖前端本地快照（历史消息推断成败用）
+  setBusinessErrorPrefixes(data.errorPrefixes)
+}
+
+/**
+ * 拉取工具注册表（全局去重，失败静默返回 null）。
+ *
+ * <p>聊天页不展示工具列表，但渲染策略需要 source 才能把 MCP 工具路由到专属分支；
+ * 这里与智能体页共用同一个 Promise，注册表只请求一次。</p>
+ */
+export function ensureToolRegistry(): Promise<ToolRegistryData | null> {
+  if (!registryPromise) {
+    registryPromise = listToolRegistry()
+      .then(res => {
+        const data = res?.data ?? null
+        applyToolRegistry(data)
+        return data
+      })
+      .catch(() => {
+        // 失败不能缓存：否则一次网络抖动会让 MCP 路由与后端错误前缀表永久失效（只能刷新页面）
+        registryPromise = null
+        return null
+      })
+  }
+  return registryPromise
 }
 
 /** 注册表响应 → 分组选项（空/异常输入返回空数组，由调用方决定是否回退） */
@@ -121,7 +180,7 @@ export function parseToolNames(raw?: string | null): string[] {
 /**
  * 兜底分组：注册表拉取失败时使用
  *
- * <p>**必须是真实工具名**（本表是 2026-10 注册表快照）—— 假 key 存进 tool_names
+ * <p>**必须是真实工具名**（本表是 2026-12 注册表快照：24 个内置工具）—— 假 key 存进 tool_names
  * 会让 Agent 一个工具都调不出来，比「看不到选项」严重得多。</p>
  */
 export const FALLBACK_TOOL_GROUPS: ToolGroup[] = [
@@ -139,7 +198,9 @@ export const FALLBACK_TOOL_GROUPS: ToolGroup[] = [
     code: 'WRITE',
     label: '文件写入',
     options: [
-      { key: 'file_writer', label: '文件写入', description: '文件写入/编辑/删除', group: 'WRITE', risk: 'medium' }
+      { key: 'file_writer', label: '文件写入', description: '文件写入/编辑/删除', group: 'WRITE', risk: 'medium' },
+      { key: 'word_edit', label: 'Word 文档编辑', description: 'Word 文档编辑', group: 'WRITE', risk: 'medium' },
+      { key: 'excel_edit', label: 'Excel 工作簿编辑', description: 'Excel 工作簿编辑', group: 'WRITE', risk: 'medium' }
     ]
   },
   {
@@ -200,6 +261,13 @@ export const FALLBACK_TOOL_GROUPS: ToolGroup[] = [
       { key: 'mcp_server_manager', label: 'MCP服务器管理', description: '创建和管理MCP服务器配置', group: 'ADMIN', risk: 'medium' },
       { key: 'task_manager', label: '管理后台任务', description: '管理后台任务', group: 'ADMIN', risk: 'medium' },
       { key: 'schedule_task', label: '定时任务', description: '创建和管理定时任务', group: 'ADMIN', risk: 'medium' }
+    ]
+  },
+  {
+    code: 'BROWSER',
+    label: '浏览器自动化',
+    options: [
+      { key: 'browser', label: '浏览器自动化', description: '网页打开/快照/点击/输入/截图（DOM 级）', group: 'BROWSER', risk: 'high' }
     ]
   },
   {

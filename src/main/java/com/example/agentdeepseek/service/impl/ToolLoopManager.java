@@ -2,6 +2,7 @@ package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.model.SubAgentResult;
+import com.example.agentdeepseek.tool.ToolExecutor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -330,11 +331,33 @@ public class ToolLoopManager {
     }
 
     /**
-     * 创建工具调用开始的SSE事件（JSON格式，前端解析后显示加载动画）
-     * @param toolNames 工具名称列表
-     * @param operationSummaries 操作摘要列表（如 "📄 创建文件: xxx"），可为空
+     * 工具调用条目（结构化下发，替代「只给名字」）。
+     *
+     * <p>为什么必须带 action：同一个工具名承载多个动作（file_explorer 的 read/glob/grep/tree、
+     * git 的 30 个动作），动作不在结果文本里，前端靠文本猜必然错。</p>
      */
-    public String createToolCallStartEvent(List<String> toolNames, List<String> operationSummaries) {
+    public static class ToolCallInfo {
+        public final String callId;
+        public final String name;
+        public final String action;
+        public final String summary;
+
+        public ToolCallInfo(String callId, String name, String action, String summary) {
+            this.callId = callId == null ? "" : callId;
+            this.name = name == null ? "" : name;
+            this.action = action == null ? "" : action;
+            this.summary = summary;
+        }
+    }
+
+    /**
+     * 创建工具调用开始事件（带 calls[] 结构化数组）。
+     *
+     * <p>兼容策略：同时下发旧的 tools / summaries，且 <b>summaries 与 tools 严格等长</b>
+     * （无摘要填 null）。旧实现只把「能生成摘要」的工具塞进 summaries，前端按 index 取，
+     * 从第一个无摘要工具起后面全部错位。</p>
+     */
+    public String createToolCallStartEventWithCalls(List<ToolCallInfo> calls) {
         try {
             ObjectNode root = objectMapper.createObjectNode();
             root.put("event", "tool_call_start");
@@ -342,33 +365,71 @@ public class ToolLoopManager {
             root.put("created", Instant.now().getEpochSecond());
 
             ArrayNode toolsArr = objectMapper.createArrayNode();
-            for (String name : toolNames) {
-                toolsArr.add(name);
-            }
-            root.set("tools", toolsArr);
-
             ArrayNode summariesArr = objectMapper.createArrayNode();
-            if (operationSummaries != null) {
-                for (String summary : operationSummaries) {
-                    summariesArr.add(summary);
+            ArrayNode callsArr = objectMapper.createArrayNode();
+            if (calls != null) {
+                for (ToolCallInfo info : calls) {
+                    toolsArr.add(info.name);
+                    if (info.summary == null || info.summary.isBlank()) {
+                        summariesArr.addNull();
+                    } else {
+                        summariesArr.add(info.summary);
+                    }
+                    ObjectNode callNode = objectMapper.createObjectNode();
+                    callNode.put("callId", info.callId);
+                    callNode.put("name", info.name);
+                    if (!info.action.isBlank()) callNode.put("action", info.action);
+                    if (info.summary != null && !info.summary.isBlank()) callNode.put("summary", info.summary);
+                    callsArr.add(callNode);
                 }
             }
+            root.set("tools", toolsArr);
             root.set("summaries", summariesArr);
-
+            root.set("calls", callsArr);
             return objectMapper.writeValueAsString(root);
         } catch (Exception e) {
             log.error("创建工具调用开始事件失败", e);
-            // 降级为旧格式
-            String msg = toolNames.isEmpty() ? "正在调用工具..." : "调用 " + String.join(", ", toolNames);
+            List<String> names = new ArrayList<>();
+            if (calls != null) for (ToolCallInfo info : calls) names.add(info.name);
+            String msg = names.isEmpty() ? "正在调用工具..." : "调用 " + String.join(", ", names);
             return createReasoningSSEEvent(msg);
         }
     }
 
     /**
-     * 创建工具调用开始的SSE事件（无操作摘要的简化版）
+     * 结构化工具结果事件（tool_result）：前端据此更新卡片状态，不再从文本猜成败。
+     *
+     * <p>content 与 thinking 包装里的正文是同一份（同源），只是额外带了 status / action / meta。</p>
      */
-    public String createToolCallStartEvent(List<String> toolNames) {
-        return createToolCallStartEvent(toolNames, null);
+    public String createStructuredToolResultEvent(ToolExecutor.ToolCallResult result) {
+        try {
+            ObjectNode root = objectMapper.createObjectNode();
+            root.put("event", "tool_result");
+            root.put("callId", result.getToolCallId() == null ? "" : result.getToolCallId());
+            root.put("name", result.getToolName() == null ? "" : result.getToolName());
+            root.put("status", result.getStatus());
+            Map<String, Object> meta = result.getDisplayMeta();
+            if (meta != null) {
+                Object action = meta.get("action");
+                if (action != null && !String.valueOf(action).isBlank()) {
+                    root.put("action", String.valueOf(action));
+                }
+                Object summary = meta.get("summary");
+                if (summary != null && !String.valueOf(summary).isBlank()) {
+                    root.put("summary", String.valueOf(summary));
+                }
+                root.set("meta", objectMapper.valueToTree(meta));
+            }
+            if (result.getContent() == null) {
+                root.putNull("content");
+            } else {
+                root.put("content", clipForEvent(result.getContent()));
+            }
+            return objectMapper.writeValueAsString(root);
+        } catch (Exception e) {
+            log.error("创建结构化工具结果事件失败: tool={}", result != null ? result.getToolName() : "?", e);
+            return "";
+        }
     }
 
     /**
@@ -401,6 +462,22 @@ public class ToolLoopManager {
             return "\n\n" + header + "\n" + toolNameLine + "\n\n";
         }
         return "\n\n" + header + "\n" + toolNameLine + toolResult + "\n\n";
+    }
+
+    /**
+     * 事件里的 content 截断：保头也保尾（尾部常带 [TOOL_RESULT] 增删行数与 ---TASK_JSON--- 任务清单）。
+     *
+     * <p>文本包装仍发原始 content（模型上下文与历史需要）；这里只限制结构化事件体积，
+     * 避免一条大文件读取让 SSE 流量翻倍。</p>
+     */
+    private static String clipForEvent(String content) {
+        final int max = 8000;
+        if (content.length() <= max) return content;
+        int tail = 1800;
+        int head = max - tail - 40;
+        return content.substring(0, head)
+                + "\n…（中间省略 " + (content.length() - head - tail) + " 字符）…\n"
+                + content.substring(content.length() - tail);
     }
 
     /**

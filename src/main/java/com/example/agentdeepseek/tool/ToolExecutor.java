@@ -93,17 +93,74 @@ public class ToolExecutor {
     // ============================================================
 
     /**
+     * 结果文本 → 结构化状态。
+     *
+     * <p>只认两处权威信号：权限拒绝的固定文案（PermissionContext 全部含「未获批准」）
+     * 与 {@link #isBusinessError(String)} + 四类异常前缀。
+     * 注意不要用「已取消」做关键词：{@code git_submit} 的「✅ 已取消全部暂存」是成功。</p>
+     */
+    public static String deriveStatus(String content) {
+        if (content == null || content.isEmpty()) {
+            return "success";
+        }
+        if (content.contains("未获批准") || content.startsWith("⛔ 任务已取消")) {
+            return "cancelled";
+        }
+        /*
+          命令类结果：退出码是唯一权威判据（2026-12-07 审查补）。
+          构建日志里全是 error 字样、退出码 0 仍是成功；反过来退出码 1 但输出不带错误前缀，
+          只看文本前缀表会判成功。
+          ⚠ 必须认「首行是执行命令」而不是全文包含：读文件 / 看服务日志时正文里
+          恰好回显「执行命令：」和一条失败退出码，会把一次成功的读取误判成失败。
+        */
+        if (isCommandResult(content)) {
+            java.util.regex.Matcher exitMatcher = EXIT_CODE_PATTERN.matcher(content);
+            if (exitMatcher.find()) {
+                return "0".equals(exitMatcher.group(1)) ? "success" : "error";
+            }
+        }
+        if (isBusinessError(content)
+                || content.startsWith("工具调用失败:")
+                || content.startsWith("工具参数解析失败:")
+                || content.startsWith("工具执行异常:")
+                || content.startsWith("错误：未知工具")) {
+            return "error";
+        }
+        return "success";
+    }
+
+    /** 「退出码：N」——命令结果头部的唯一权威判据 */
+    private static final java.util.regex.Pattern EXIT_CODE_PATTERN =
+            java.util.regex.Pattern.compile("退出码[：:]\\s*(\\d+)");
+
+    /** 结果是否是「执行命令」类（只认首行，避免正文回显误伤） */
+    private static boolean isCommandResult(String content) {
+        int end = content.indexOf('\n');
+        String head = (end < 0 ? content : content.substring(0, end)).trim();
+        return head.startsWith("执行命令：") || head.startsWith("执行命令:");
+    }
+
+    /** 失败标题关键词（固定前缀表覆盖不到的【匹配失败】【格式不支持】等） */
+    private static final List<String> FAILURE_TITLE_WORDS = List.of(
+            "失败", "错误", "异常", "不支持", "不存在", "超限", "拦截", "冲突",
+            "未授权", "拒绝", "无法", "非法", "无效", "缺少", "过大", "为空", "未找到"
+    );
+
+    /**
      * 工具业务错误前缀：工具不抛异常、直接返回友好错误字符串（如参数缺失校验）。
      * 供 isError() 与执行后统一捕获使用；与 LessonReviewService.FRIENDLY_FAILURE_PATTERNS 保持对齐，
      * 避免「工具返回业务错误 → 成长体系漏捕获」的盲区。
+     *
+     * <p>本表只覆盖「固定前缀」；❌ / 错误： / 【标题含失败词】等判据在
+     * {@link #isBusinessError(String)} 里，两者不要拆开看。</p>
      */
-    private static final List<String> BUSINESS_ERROR_PREFIXES = List.of(
+    public static final List<String> BUSINESS_ERROR_PREFIXES = List.of(
             "【参数缺失】", "【缺少参数】", "【参数错误】", "【命令未找到】",
             "【执行异常】", "【启动失败】", "【权限不足】", "【文件不存在】",
             "【收集失败】", "【错误】");
 
     /** 工具返回的业务错误（不抛异常，直接返回友好错误字符串）判定 */
-    private static boolean isBusinessError(String content) {
+    public static boolean isBusinessError(String content) {
         if (content == null || content.isEmpty()) {
             return false;
         }
@@ -111,6 +168,36 @@ public class ToolExecutor {
             if (content.startsWith(prefix)) {
                 return true;
             }
+        }
+        // 工具实现里另一套失败前缀：❌（git / browser / mcp / agent_invoke）与「错误：」（授权拒绝）
+        if (content.startsWith("❌") || content.startsWith("错误：")) {
+            return true;
+        }
+        /*
+          固定前缀表覆盖不到的失败标题（2026-12-07 审查补）：
+          file_writer 的【匹配失败】【批量编辑失败】【安全拦截】【内容超限】、
+          excel 的【格式不支持】、project_info 的【文件未找到】……这些都不在表里，
+          以前会被当成成功（前端绿标、成长体系也不记）。
+
+          只认「标题里带失败语义」的【】块，绝不退回「以【】开头就是失败」：
+          【任务台账】【项目记录】【模块结构】【最终答复】【技能详情】等成功标题不含这些词。
+        */
+        if (content.startsWith("【")) {
+            int end = content.indexOf("】");
+            if (end > 1 && end <= 25) {
+                String title = content.substring(1, end);
+                for (String word : FAILURE_TITLE_WORDS) {
+                    if (title.contains(word)) return true;
+                }
+            }
+        }
+        /*
+          双层标题（desktop / screen_capture / execute_sql）：`【错误类型】【参数错误】…`。
+          首层只是分类，真正的错误类型在第二个括号里；只看前缀表会把它当成成功。
+          这里只认「错误类型」这个固定分类词，不会误伤以【】开头的成功输出（【任务台账】等）。
+        */
+        if (content.startsWith("【错误类型】")) {
+            return true;
         }
         return false;
     }
@@ -125,6 +212,10 @@ public class ToolExecutor {
         private final List<Long> injectUserFileAssetIds;
         /** M5：注入来源（desktop=桌面截图 / browser=网页截图），决定注入文案措辞 */
         private final String injectKind;
+        /** 结构化状态：success / error / cancelled（前端不再从文本猜成败） */
+        private final String status;
+        /** 展示元数据（action / target / summary），参数级信息；结果级信息由前端策略从内容补 */
+        private final Map<String, Object> displayMeta;
 
         public ToolCallResult(String toolCallId, String toolName, String content) {
             this(toolCallId, toolName, content, false, null, null, null);
@@ -145,6 +236,14 @@ public class ToolExecutor {
         public ToolCallResult(String toolCallId, String toolName, String content,
                               boolean restricted, String operationSummary,
                               List<Long> injectUserFileAssetIds, String injectKind) {
+            this(toolCallId, toolName, content, restricted, operationSummary,
+                    injectUserFileAssetIds, injectKind, deriveStatus(content), null);
+        }
+
+        public ToolCallResult(String toolCallId, String toolName, String content,
+                              boolean restricted, String operationSummary,
+                              List<Long> injectUserFileAssetIds, String injectKind,
+                              String status, Map<String, Object> displayMeta) {
             this.toolCallId = toolCallId;
             this.toolName = toolName;
             this.content = content;
@@ -152,6 +251,8 @@ public class ToolExecutor {
             this.operationSummary = operationSummary;
             this.injectUserFileAssetIds = injectUserFileAssetIds;
             this.injectKind = injectKind;
+            this.status = status == null ? deriveStatus(content) : status;
+            this.displayMeta = displayMeta;
         }
 
         public String getToolCallId() { return toolCallId; }
@@ -159,6 +260,8 @@ public class ToolExecutor {
         public String getContent() { return content; }
         public boolean isRestricted() { return restricted; }
         public String getOperationSummary() { return operationSummary; }
+        public String getStatus() { return status; }
+        public Map<String, Object> getDisplayMeta() { return displayMeta; }
 
         /** M5：待注入 user 消息的文件资产ID列表（可能为 null / 空） */
         public List<Long> getInjectUserFileAssetIds() { return injectUserFileAssetIds; }
@@ -419,8 +522,21 @@ public class ToolExecutor {
                 result = result + "\n" + progress.ack();
             }
 
+            /*
+              结构化展示契约（2026-12-07）：把「哪个动作 / 是否失败」从文本猜测变成显式字段。
+              displayMeta 只带参数级信息（action / target / summary）；行数、退出码等结果级信息
+              由前端策略从 content 里补——这样工具实现改了措辞，前端最多丢一个角标，不会误判成败。
+            */
+            Map<String, Object> displayMeta = null;
+            try {
+                displayMeta = detailGenerator.generateMeta(toolName, arguments);
+            } catch (RuntimeException e) {
+                // 展示元数据是「锦上添花」，生成失败不能让一次成功的工具调用变成失败
+                log.debug("生成展示元数据失败（已降级为空）: tool={}, err={}", toolName, e.getMessage());
+            }
+            String status = deriveStatus(result);
             return new ToolCallResult(toolCallId, toolName, result,
-                    isRestricted, displayArgs, injectUserFileAssetIds, injectKind);
+                    isRestricted, displayArgs, injectUserFileAssetIds, injectKind, status, displayMeta);
         } catch (Exception e) {
             // M5：工具异常时丢弃注入登记，避免污染后续工具结果
             ToolContext.clearInjectUserFileAssetIds();

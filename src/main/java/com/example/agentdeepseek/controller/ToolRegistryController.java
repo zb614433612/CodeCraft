@@ -1,7 +1,9 @@
 package com.example.agentdeepseek.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
+import com.example.agentdeepseek.mcp.client.McpToolAdapter;
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.ToolExecutor;
 import com.example.agentdeepseek.tool.ToolRegistry;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -62,8 +64,14 @@ public class ToolRegistryController {
             // 风险等级同样取自注册中心，使动态注册的 DATA / HIGH_RISK 档位能正确呈现
             String risk = meta.highRisk() ? "high" : (meta.affectsData() ? "medium" : "low");
 
+            /*
+              source 告诉前端「这是内置工具还是 MCP 动态工具」（2026-12-07）。
+              MCP 工具名 = tool_prefix + 原始工具名，前缀可自定义，没有统一前缀可识别；
+              前端工具卡片靠这个字段把 MCP 工具路由到兜底策略。
+            */
+            String source = tool instanceof McpToolAdapter ? "mcp" : "builtin";
             grouped.computeIfAbsent(category, k -> new ArrayList<>())
-                    .add(new ToolInfo(tool.getName(), description, risk));
+                    .add(new ToolInfo(tool.getName(), description, risk, source));
         }
 
         // 构建分类列表（按枚举顺序，过滤空分类）
@@ -82,6 +90,8 @@ public class ToolRegistryController {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("categories", categories);
+        // 错误前缀表下发给前端：历史消息只有文本，前端用同一份判据推断成败，避免两边手抄漂移
+        result.put("errorPrefixes", ToolExecutor.BUSINESS_ERROR_PREFIXES);
 
         return ApiResponse.success(result);
     }
@@ -115,13 +125,16 @@ public class ToolRegistryController {
         private String name;
         private String description;
         private String risk;
+        /** 工具来源：builtin（内置）/ mcp（MCP 动态注册） */
+        private String source;
 
         public ToolInfo() {}
 
-        public ToolInfo(String name, String description, String risk) {
+        public ToolInfo(String name, String description, String risk, String source) {
             this.name = name;
             this.description = description;
             this.risk = risk;
+            this.source = source;
         }
 
         public String getName() { return name; }
@@ -130,5 +143,7 @@ public class ToolRegistryController {
         public void setDescription(String description) { this.description = description; }
         public String getRisk() { return risk; }
         public void setRisk(String risk) { this.risk = risk; }
+        public String getSource() { return source; }
+        public void setSource(String source) { this.source = source; }
     }
 }

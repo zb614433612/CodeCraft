@@ -74,6 +74,48 @@ export function compareFsPath(p: string): string {
   return normalizeFsPath(p).replace(/\/+$/, '').toLowerCase()
 }
 
+/**
+ * 消除路径里的 `.` / `..`（浏览器端没有 path 模块）。
+ *
+ * <p>Windows 盘符与 UNC 的前导双斜杠必须保留；相对路径开头的 `..` 无法消解时原样保留。
+ * 用于「目标是否在某个根目录之内」这类安全校验 —— 不消解 `..` 的前缀比较会被
+ * `../../x` 直接绕过（看似在根内，实际已逃出工作区）。</p>
+ */
+export function resolveDotSegments(path: string): string {
+  const normalized = normalizeFsPath(path)
+  const drive = /^[a-zA-Z]:/.exec(normalized)
+  const prefix = drive ? drive[0] : ''
+  // UNC（`\\server\share`）规范化后是 `//server/share`，前导双斜杠必须保留
+  const unc = !prefix && normalized.startsWith('//')
+  const absolute = !!prefix || normalized.startsWith('/')
+  const body = prefix ? normalized.slice(prefix.length) : normalized
+  const parts: string[] = []
+  for (const seg of body.split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (parts.length && parts[parts.length - 1] !== '..') parts.pop()
+      else if (!absolute) parts.push('..')
+      continue
+    }
+    parts.push(seg)
+  }
+  return (prefix ? prefix : unc ? '/' : '') + '/' + parts.join('/')
+}
+
+/**
+ * 目标路径是否在指定根目录之内（大小写不敏感，比较前先消解 `..`）。
+ *
+ * <p>用于「预览里的本地链接不能打开工作区外文件」这类边界判断。根为空时返回 true
+ * （调用方没有根可依据时不做拦截）；不消解 `..` 的前缀比较会被 `../../x` 绕过。</p>
+ */
+export function isPathInside(root: string, target: string): boolean {
+  if (!root) return true
+  if (!target) return false
+  const rootNorm = compareFsPath(resolveDotSegments(root))
+  const targetNorm = compareFsPath(resolveDotSegments(target))
+  return targetNorm === rootNorm || targetNorm.startsWith(`${rootNorm}/`)
+}
+
 /* ============================ 路径清洗 ============================ */
 
 /**

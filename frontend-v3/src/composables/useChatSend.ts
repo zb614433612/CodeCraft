@@ -222,14 +222,15 @@ export function useChatSend(deps: ChatSendDeps) {
         此时条目永久停在「执行中」，转圈动画一直转。
 
         流已结束（finally 必定执行），此刻仍未 done 的工具一定不会再有结果了，
-        统一改成 'failed' 并写明原因，让卡片停止转圈并明确「未返回结果」。
-        用 'failed' 而不是 'done'：避免把「没结果」伪装成成功。
+        统一改成 'unknown' 并写明原因，让卡片停止转圈并明确「未返回结果」。
+        ★ 不能用 'failed'（2026-12-07 修）：工具可能已经正常执行完，只是结果没送达
+        （中止 / 断连 / 拒绝授权），把「没结果」渲染成失败会让用户排查一个不存在的错误。
       */
       const unsettled = (assistant.tools ?? []).filter(t => t.state === 'running')
       if (unsettled.length) {
         for (const t of unsettled) {
-          t.state = 'failed'
-          if (!t.summary) t.summary = '未返回结果（任务在本步骤结束：可能被中止、授权未通过或执行异常）'
+          t.state = 'unknown'
+          if (!t.summary) t.summary = '未返回结果（任务在本步骤结束：可能被中止、授权未通过或连接断开）'
         }
       }
       // 本轮正文 / 思考 / 工具返回都已落定，重算上下文估算（流式期间刻意不逐帧算）

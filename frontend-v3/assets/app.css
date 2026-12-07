@@ -1440,7 +1440,10 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   display: none;
   margin-top: var(--sp-1);
   padding: var(--sp-2) var(--sp-4);
-  border-left: 2px solid var(--border);
+  /* 左侧用主色弱光圈：思考区与正文区分开，但不抢眼 */
+  border-left: 2px solid var(--accent-ring);
+  background: color-mix(in srgb, var(--card-2) 35%, transparent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
   font-size: var(--fs-sm);
   line-height: var(--lh-loose);
   color: var(--text-2);
@@ -6567,18 +6570,18 @@ html:not([data-theme="dark"]) .cc-shell.has-bg .cc-page-scroll {
 }
 .cc-md a:hover { border-bottom-color: var(--accent); }
 .cc-md img { max-width: 100%; border-radius: var(--r-sm); border: 1px solid var(--border); }
+/*
+  引用块 = 「计划行」：模型思考里常写 `> 执行命令` / `> 创建文件` 来表达下一步。
+  实线 + 灰底会像报错提示，改成虚线 + 无底色 —— 读作「计划中」，不是「出错了」。
+*/
 .cc-md blockquote {
-  margin: var(--sp-3) 0;
-  padding: var(--sp-2) var(--sp-4);
-  /*
-    竖线改用主色的半透明混合：原来用 --border-strong，在深色底上几乎看不见，
-    引用块只剩一块略深的底 —— 经典版是实色主色竖线，引用一眼可辨。
-    55% 主色 + 45% 描边，既有存在感又不至于比正文还抢眼。
-  */
-  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-  background: var(--card-2);
+  margin: var(--sp-2) 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px dashed var(--border-strong);
+  border-radius: 0;
+  background: none;
   color: var(--text-2);
+  font-size: 12.5px;
 }
 .cc-md blockquote p:last-child { margin-bottom: 0; }
 /* 引用块内加粗同样是「重点」：跟随标题提亮，避免整块一律灰掉 */
@@ -6598,6 +6601,8 @@ html:not([data-theme="dark"]) .cc-shell.has-bg .cc-page-scroll {
   background: var(--card-2);
   border: none;
   color: var(--accent-dk);
+  /* 长路径 / 长参数不撑破容器（思考区里尤其多） */
+  word-break: break-all;
 }
 html[data-theme="dark"] .cc-md code {
   background: var(--border-strong);
@@ -6612,6 +6617,9 @@ html[data-theme="dark"] .cc-md code {
   font-size: var(--fs-sm);
   display: block;
   overflow-x: auto;
+  /* 右侧渐隐：提示「还有内容」，而不是让人以为表格被裁掉了 */
+  mask-image: linear-gradient(to right, #000 92%, transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 92%, transparent);
 }
 .cc-md .cc-md-table th,
 .cc-md .cc-md-table td {
@@ -6642,21 +6650,62 @@ html[data-theme="dark"] .cc-md code {
   background: var(--card-2);
   overflow: hidden;
 }
+/* 头部：语言 + 行数 + 复制/收起。以前语言标签绝对定位、代码区横向滚动，长命令没有任何操作入口 */
+.cc-code__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 30px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--card) 60%, transparent);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+/* 头部：语言/行数可压缩并省略，复制/收起不压缩（窄容器下按钮不能被挤没） */
 .cc-code__lang {
-  position: absolute;
-  top: 6px;
-  right: 10px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: .3px;
+  color: var(--text-3);
+  user-select: none;
+}
+.cc-code__lines {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
   color: var(--text-4);
   user-select: none;
-  pointer-events: none;
 }
+.cc-code__copy,
+.cc-code__fold {
+  flex: none;
+  white-space: nowrap;
+  border: none;
+  background: none;
+  padding: 2px 8px;
+  border-radius: var(--r-xs);
+  font-size: 11.5px;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr);
+}
+.cc-code__copy:hover,
+.cc-code__fold:hover { background: var(--accent-lt); color: var(--accent); }
+.cc-code__copy.is-copied { color: var(--ok); }
+/* 代码区：换行而不是横向滚动（长命令在窄容器里横向拖动几乎不可读） */
 .cc-code__pre {
   margin: 0;
-  padding: var(--sp-3) var(--sp-4);
-  overflow-x: auto;
+  padding: 10px 12px;
+  overflow-x: hidden;
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.65;
@@ -6670,7 +6719,91 @@ html[data-theme="dark"] .cc-md code {
   color: var(--text-1);
   font-family: inherit;
   font-size: inherit;
-  white-space: pre;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+/*
+  暗色主题的 `html[data-theme="dark"] .cc-md code`（0,2,1）会盖过上面的 .cc-code__pre code（0,1,1），
+  让代码块内未高亮的文本变成紫色 + 深灰底。这里用同特异性、更靠后的规则盖回去。
+*/
+.cc-md .cc-code__pre code {
+  background: none;
+  color: var(--text-1);
+}
+/* 折叠：默认展开，点「收起」才收（流式重渲染不引入状态闪烁） */
+.cc-code.is-folded .cc-code__pre {
+  max-height: calc(8 * 1.65em);
+  overflow: hidden;
+}
+.cc-code.is-folded::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  height: 32px;
+  background: linear-gradient(transparent, var(--card-2));
+  border-radius: 0 0 var(--r-md) var(--r-md);
+  pointer-events: none;
+}
+
+/* ---- 命令条（单行命令：bash / sh / powershell …） ---- */
+.cc-cmdline {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--card-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.cc-cmdline__prompt {
+  flex: none;
+  color: var(--text-4);
+  user-select: none;
+}
+.cc-cmdline__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/*
+  命令条里的 <code> 会命中 .cc-md code 的「行内代码」样式（底色 + 内边距 + 紫色）。
+  选择器必须带元素 + 两个类（0,2,1）：要压过暗色主题的 `html[data-theme="dark"] .cc-md code`，
+  否则暗色下命令条文字会变成紫色、带一层深灰底。
+*/
+.cc-md code.cc-cmdline__text {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--text-1);
+  font-size: inherit;
+  word-break: break-all;
+}
+.cc-cmdline__copy {
+  flex: none;
+  white-space: nowrap;
+  border: none;
+  background: none;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--tr), color var(--tr);
+}
+.cc-cmdline:hover .cc-cmdline__copy { opacity: 1; }
+.cc-cmdline__copy:hover { color: var(--accent); }
+.cc-cmdline__copy.is-copied { color: var(--ok); }
+@media (hover: none) {
+  .cc-cmdline__copy { opacity: 1; }
 }
 
 /* diff 行级底色：hljs 的 diff 语法会把整行包进 addition / deletion */
@@ -6885,6 +7018,9 @@ a.cc-filelist__path:hover { color: var(--accent); text-decoration: underline; }
 .cc-tools__body.is-open { display: flex; }
 .cc-tool-card__state.is-failed { color: var(--danger); }
 .cc-tool-card__state.is-running { color: var(--warn); }
+/* 「未返回」与「已取消」不是失败：分别用弱化色与警示色，避免误导读成错误 */
+.cc-tool-card__state.is-cancelled { color: var(--warn); }
+.cc-tool-card__state.is-unknown { color: var(--text-4); }
 
 /* 思考区外层：只做「回到最新思考」按钮的定位基准（高度由内部滚动容器决定） */
 .cc-proc__wrap { position: relative; }
@@ -8448,6 +8584,9 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
 .cc-tr__hitfile { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .cc-tr__hitline { flex: none; color: var(--accent); }
 .cc-tr__hittext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+/* 列表项色调（console 报错 / 文件状态） */
+.cc-tr__hit.is-danger .cc-tr__hittext { color: var(--danger); }
+.cc-tr__hit.is-warn .cc-tr__hittext { color: var(--warn); }
 
 /* 网页结果 */
 .cc-tr__web {
@@ -8551,6 +8690,23 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   max-height: 240px;
   overflow: auto;
 }
+
+/* 通用正文 / 原始输出：不加左边色条，与终端块区分 */
+.cc-tr__pre.is-text, .cc-tr__pre.is-raw { background: var(--card-2); }
+
+/* 表格（SQL 结果 / 服务列表）：表头吸顶 + 横向滚动 */
+.cc-tr__tablewrap { display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow: auto; }
+.cc-tr__tablecap { font-size: var(--fs-xs); color: var(--text-3); }
+.cc-tr__table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: var(--fs-xs); }
+.cc-tr__table th, .cc-tr__table td { padding: 3px var(--sp-2); border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.cc-tr__table th { position: sticky; top: 0; background: var(--card-2); color: var(--text-3); font-weight: 500; }
+.cc-tr__table td { color: var(--text-2); }
+
+/* 截图（browser / desktop） */
+.cc-tr__image { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--border); border-radius: var(--r-sm); }
+
+/* 错误建议行 */
+.cc-tr__errhint { font-size: var(--fs-xs); color: var(--text-3); }
 
 .cc-tr__empty { font-size: var(--fs-xs); color: var(--text-4); }
 .cc-tr__raw > summary {
@@ -8924,6 +9080,34 @@ body.cc-lb-lock { overflow: hidden; }
 .cc-code-ed__limit { background: var(--danger-lt); color: var(--danger); }
 .cc-code-ed__spacer { flex: 1; }
 
+/*
+ * Markdown 视图切换按钮（预览 / 对照）。
+ *
+ * 与右侧的「自动 / 手动」补全模式用同一套胶囊语言：未开启是中性底，
+ * 开启后染主色 —— 这样头部两枚状态按钮（补全模式、预览模式）看起来是一家的。
+ */
+.cc-code-ed__mdv {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px 2px 5px;
+  border: none;
+  border-radius: var(--r-xs);
+  background: var(--card-2);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr);
+}
+.cc-code-ed__mdv:hover { background: var(--accent); color: #fff; }
+.cc-code-ed__mdv.is-on { background: var(--accent-lt); color: var(--accent); }
+.cc-code-ed__mdv.is-on:hover { background: var(--accent); color: #fff; }
+.cc-code-ed__mdv .cc-i { width: 12px; height: 12px; }
+
 /* 查找条 */
 .cc-code-ed__find {
   display: flex;
@@ -9087,6 +9271,195 @@ body.cc-lb-lock { overflow: hidden; }
   color: var(--text-4);
 }
 .cc-code-ed.is-readonly .cc-code-ed__area { caret-color: transparent; }
+
+/* --------------------------------------------------------------------------
+ * 46.1 Markdown 对照预览（编辑器内嵌）
+ * --------------------------------------------------------------------------
+ * 视觉上延续编辑器的「一条头带」：预览头部与 .cc-code-ed__head 同高（30px）、
+ * 同底色（--bg）、同一条下边框，看起来像同一块工作区的两个面板，而不是两块拼图。
+ * 正文沿用第 38 节的 .cc-md 排版（标题 / 列表 / 表格 / 引用 / 代码块全部复用），
+ * 这里只补阅读场景的宽度与间距，不复制任何排版规则。
+ */
+.cc-code-ed__source {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 「仅预览」时源码只是隐藏，不销毁：CM6 实例还挂在上面 */
+.cc-code-ed__body.is-md-only .cc-code-ed__source { display: none; }
+
+/* 分隔条：6px，与工作区分屏条（.cc-split__bar）同口径 */
+.cc-code-ed__mdbar {
+  flex: none;
+  width: 6px;
+  background: var(--border);
+  cursor: col-resize;
+  transition: background var(--tr);
+}
+.cc-code-ed__mdbar:hover { background: var(--accent); }
+
+/* 对照：预览按设置的比例占右侧；仅预览：占满 */
+.cc-code-ed__body.is-md-split .cc-code-ed__mdpv {
+  flex: 0 0 var(--cc-mdv-ratio, 50%);
+  min-width: 0;
+  border-left: 1px solid var(--border);
+}
+.cc-code-ed__body.is-md-only .cc-code-ed__mdpv { flex: 1 1 auto; min-width: 0; }
+
+.cc-mdpv {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--card);
+}
+
+/* 头部：与编辑器头部逐像素对齐，形成一条连续的头带 */
+.cc-mdpv__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.cc-mdpv__icon { flex: none; color: var(--text-4); }
+.cc-mdpv__title {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: .2px;
+  color: var(--text-2);
+}
+.cc-mdpv__badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-full);
+  background: var(--card-2);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-4);
+}
+.cc-mdpv__spacer { flex: 1; }
+
+/* 「仅预览 / 对照」胶囊：与头部其他按钮同一套视觉语言 */
+.cc-mdpv__act {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr);
+}
+.cc-mdpv__act:hover { background: var(--accent-lt); color: var(--accent); }
+
+/* 正文滚动区：独立滚动，滚到底不带动外层面板 */
+.cc-mdpv__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* 文档排版：宽度上限保证长行可读；左右留白用百分比 clamp 自适应面板宽度 */
+.cc-mdpv__doc {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px clamp(18px, 6%, 40px) 56px;
+  font-size: 14.5px;
+  line-height: 1.8;
+}
+/* 预览比聊天正文大一档，标题同步上调，避免「大字号正文配小标题」 */
+.cc-mdpv__doc h1 { font-size: 22px; }
+.cc-mdpv__doc h2 { font-size: 19px; }
+.cc-mdpv__doc h3 { font-size: 16.5px; }
+/* 锚点跳转后的短暂高亮：告诉用户「落在这」 */
+.cc-mdpv__doc .is-anchor-flash {
+  animation: cc-mdv-flash 1s ease;
+  border-radius: var(--r-xs);
+}
+@keyframes cc-mdv-flash {
+  0% { background: var(--accent-lt); }
+  100% { background: transparent; }
+}
+
+/* 图片：加载中是虚线占位，失败保留 alt，不让布局跳动 */
+.cc-md .cc-mdpv__img {
+  display: block;
+  max-width: 100%;
+  margin: var(--sp-3) auto;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+}
+.cc-md .cc-mdpv__img.is-pending {
+  min-width: 120px;
+  min-height: 72px;
+  background: var(--card-2);
+  border-style: dashed;
+}
+.cc-md .cc-mdpv__img.is-broken {
+  min-height: 40px;
+  padding: 12px;
+  background: var(--card-2);
+  border-style: dashed;
+  color: var(--text-4);
+  font-size: var(--fs-xs);
+}
+.cc-mdpv__img-alt { color: var(--text-4); font-size: var(--fs-xs); }
+
+/* 预览内的本地链接：不输出 href，默认样式失效，这里补回可点击的样子 */
+.cc-md .cc-mdpv__a--local {
+  color: var(--accent);
+  border-bottom: 1px dashed color-mix(in srgb, var(--accent) 35%, transparent);
+  cursor: pointer;
+}
+.cc-md .cc-mdpv__a--local:hover { border-bottom-style: solid; }
+
+/* 缩进代码块（四个空格）：外观对齐 .cc-code，内部 code 不受 .cc-md code 影响 */
+.cc-mdpv__pre {
+  margin: var(--sp-3) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card-2);
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-1);
+}
+.cc-mdpv__pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* 空态 / 大文档提示 */
+.cc-mdpv__state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  text-align: center;
+}
+.cc-mdpv__state-title { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.cc-mdpv__state-desc { margin: 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-3); }
 
 /* ============================ 47. 差异查看器（F09 / F10） ============================ */
 /*

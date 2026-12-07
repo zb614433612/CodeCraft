@@ -835,6 +835,10 @@ import { formatDuration, isDelegateStale, subAgentStats } from '../utils/agent-e
 import { useTailWindow } from '../utils/virtual-list'
 import { readProjectFile, getProjectFileBlobUrl } from '../api/project'
 import { describeMissingFile, resolveFileTarget, type ResolvedFileTarget } from '../utils/file-path'
+/* 工具注册表：工具来源（MCP/内置）与后端错误前缀表都来自它，聊天页必须提前拉一次 */
+import { ensureToolRegistry } from '../utils/tool-catalog'
+/* 代码块折叠状态按内容指纹记忆：v-html 重渲染会重建 DOM，不记就等于点完立刻弹回 */
+import { setCodeFoldState } from '../utils/markdown'
 /* AI 浏览器标签：状态来自 /api/browser/sessions（后端实时问 Electron bridge） */
 import type { BrowserTab } from '../api/browser'
 /* 上下文用量面板：压缩详情（阈值 / 窗口上限 / 熔断与失败原因）+ 手动触发压缩 */
@@ -2280,8 +2284,95 @@ async function openFilePreview(target: string | ResolvedFileTarget, kind: 'file'
  * 进程 user.dir 拼路径（Electron 下是 jar 目录）→ 表现为「点了没反应 / 打不开」。
  * 旧版（frontend/CodeAssistantView.vue）能点开相对路径靠的就是「先拼绝对路径再读」。</p>
  */
+/**
+ * 复制代码块 / 命令条的正文。
+ *
+ * <p>v-html 里不能绑 Vue 事件，统一用 `data-cc-copy` + 点击委托（与 `data-cc-path` 同一套机制）。
+ * 优先 Clipboard API（Electron 渲染进程可用）；失败回退 execCommand —— 不能只写成功路径，
+ * 否则权限被拒时按钮毫无反应。</p>
+ */
+async function copyFromBlock(btn: HTMLElement) {
+  const root = btn.closest('.cc-code, .cc-cmdline')
+  const code = root?.querySelector('code') as HTMLElement | null
+  const text = code?.textContent ?? ''
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+  const original = btn.dataset.ccCopyLabel || btn.textContent || '复制'
+  btn.dataset.ccCopyLabel = original
+  btn.textContent = '已复制'
+  btn.classList.add('is-copied')
+  window.setTimeout(() => {
+    btn.textContent = original
+    btn.classList.remove('is-copied')
+  }, 1600)
+}
+
+/** 代码块收起 / 展开（默认展开，点「收起」才折叠成 8 行） */
+function toggleCodeFold(foldBtn: HTMLElement) {
+  const root = foldBtn.closest('.cc-code') as HTMLElement | null
+  if (!root) return
+  const folded = root.classList.toggle('is-folded')
+  // 按指纹记入模块级集合：下一次 v-html 重建时 markdown 渲染器会直接输出 is-folded
+  setCodeFoldState(root.dataset.codeKey || '', folded)
+  foldBtn.textContent = folded ? '展开' : '收起'
+}
+
+/**
+ * 全局代码块操作兜底（复制 / 折叠）。
+ *
+ * <p>为什么不能只挂在消息流上：代码块渲染器是共用的，文档预览（MarkdownPreview）
+ * 与历史搜索预览里也有 `data-cc-copy` / `data-cc-fold`，但那些容器不在 `.cc-stream` 里——
+ * 只靠消息流的点击委托，它们的按钮点上去毫无反应。
+ * 消息流内的点击已由 onStreamClick 处理并 preventDefault，这里跳过，避免折叠两次。</p>
+ */
+function onDocumentCodeAction(event: MouseEvent) {
+  if (event.defaultPrevented) return
+  const target = event.target as Element | null
+  const copyBtn = target?.closest('[data-cc-copy]') as HTMLElement | null
+  if (copyBtn) {
+    event.preventDefault()
+    void copyFromBlock(copyBtn)
+    return
+  }
+  const foldBtn = target?.closest('[data-cc-fold]') as HTMLElement | null
+  if (foldBtn) {
+    event.preventDefault()
+    toggleCodeFold(foldBtn)
+  }
+}
+
 async function onStreamClick(event: MouseEvent) {
   const target = event.target as Element | null
+
+  // 1) 代码块 / 命令条：复制（v-html 里不能绑 Vue 事件，统一走 data 属性 + 委托）
+  const copyBtn = target?.closest('[data-cc-copy]') as HTMLElement | null
+  if (copyBtn) {
+    event.preventDefault()
+    event.stopPropagation()
+    await copyFromBlock(copyBtn)
+    return
+  }
+
+  // 2) 代码块：收起 / 展开（默认展开，流式重渲染不重建状态）
+  const foldBtn = target?.closest('[data-cc-fold]') as HTMLElement | null
+  if (foldBtn) {
+    event.preventDefault()
+    event.stopPropagation()
+    toggleCodeFold(foldBtn)
+    return
+  }
+
   const anchor = target?.closest('[data-cc-path]') as HTMLElement | null
   if (!anchor) return
   event.preventDefault()
@@ -2307,6 +2398,7 @@ async function onStreamClick(event: MouseEvent) {
 }
 
 onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentCodeAction)
   releasePreviewUrl()
 })
 
@@ -2336,5 +2428,11 @@ defineExpose({
  * 「进入页面才拉数据」的触发点（原 App.vue 的 PAGE_LOADERS 已下沉至此）
  * 父级通过 props.load 注入具体加载函数，组件只负责在最合适的时机调用它。
  */
-onMounted(() => props.load?.())
+onMounted(() => {
+  // 文档预览等非消息流区域的代码块按钮靠这层全局委托生效（消息流内由 onStreamClick 先处理）
+  document.addEventListener('click', onDocumentCodeAction)
+  // 静默拉一次工具注册表：渲染策略靠它识别 MCP 工具，历史消息靠它拿后端错误前缀表
+  void ensureToolRegistry()
+  props.load?.()
+})
 </script>

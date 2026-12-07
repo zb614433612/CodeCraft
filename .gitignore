@@ -93,15 +93,24 @@ compile-verify.txt
 *.orig
 *.tmp
 
+### 工具渲染回归的临时编译目录（npm run check:tool-render 自动生成）###
+.tmp-tool-check/
+.tmp-status-check/
+
 ### Local AI tool config (keep local, not in repo) ###
 # .claude/ 是 Claude Code 的本地会话/配置目录，不进版本库；
 # 但 CLAUDE.md 已从排除清单里移出 —— CodeCraft 支持把它作为「项目说明书」读取
 # （见 AgentsDocService），排除掉会让这个能力在本仓库里直接失效。
 .claude/
+# AGENTS.md：按使用者要求改为「本地文件、不进版本库」（2026-12-07）。
+# 注意：它是 CodeCraft 项目说明书来源之一（AgentsDocService），
+# 不提交意味着新克隆 / 其他机器上读不到这份约定。
+# 只忽略仓库根目录这一份：子目录里将来若有团队约定的 AGENTS.md 仍应进库。
+/AGENTS.md
 
 ### 本地任务台账（.codecraft/，不进版本库） ###
 # 里面装的是本机任务记忆：tasks/<domain>/{task_plan,progress,findings}.md，
 # 以及每个域的 .session 归属标记。换台机器任务进度本来就该重来，
 # 提交进 Git 只会让每个人看到别人的任务列表，纯噪音。
-# 需要团队共享的约定请写 AGENTS.md（人写、可评审、跨工具通用）。
+# 需要团队共享的约定请另建可评审的文档（AGENTS.md 当前按本机要求不进版本库）。
 .codecraft/

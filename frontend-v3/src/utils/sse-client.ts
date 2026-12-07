@@ -12,10 +12,43 @@ export interface SkillMatchInfo {
   description: string
 }
 
+/**
+ * 单个工具调用条目（tool_call_start.calls[]，2026-12-07）。
+ *
+ * <p>callId 是归并键（结果按它回填，不再按工具名猜）；action 只有后端知道
+ * （结果文本里通常不写动作），前端靠它选择渲染策略。</p>
+ */
+export interface ToolCallInfo {
+  callId: string
+  name: string
+  action?: string
+  summary?: string
+}
+
 /** 工具调用开始事件数据（后端 tool_call_start JSON事件） */
 export interface ToolCallStartData {
+  /** 旧字段：工具名列表（保留向后兼容） */
   tools: string[]
-  summaries: string[]
+  /** 旧字段：与 tools 等长的摘要列表（无摘要为 null） */
+  summaries: Array<string | null>
+  /** 新字段：结构化调用列表（权威数据） */
+  calls?: ToolCallInfo[]
+}
+
+/**
+ * 结构化工具结果（tool_result 事件，2026-12-07）。
+ *
+ * <p>status 由后端 {@code ToolCallResult.isError()} 等权威判据给出，
+ * 前端不再用「首行是不是【…】」猜成败。</p>
+ */
+export interface ToolResultData {
+  callId: string
+  name: string
+  action?: string
+  status: 'success' | 'error' | 'cancelled'
+  summary?: string
+  content: string
+  meta?: Record<string, unknown>
 }
 
 /** 委托进度心跳事件数据（后端 delegate_progress JSON事件，2026-09-21）：
@@ -82,6 +115,10 @@ export type StreamChatEvent = {
 } | {
   type: 'tool_call_start'
   data: ToolCallStartData
+  sessionId?: number
+} | {
+  type: 'tool_result'
+  data: ToolResultData
   sessionId?: number
 } | {
   type: 'delegate_progress'
@@ -155,7 +192,27 @@ export class SseParser {
       if (parsed.event === 'tool_call_start') {
         return {
           type: 'tool_call_start',
-          data: { tools: parsed.tools || [], summaries: parsed.summaries || [] },
+          data: {
+            tools: parsed.tools || [],
+            summaries: parsed.summaries || [],
+            calls: Array.isArray(parsed.calls) ? parsed.calls : undefined
+          },
+          sessionId: this.sessionId
+        }
+      }
+      // 处理 tool_result 事件（结构化结果：成败 / 动作 / 元数据，2026-12-07）
+      if (parsed.event === 'tool_result') {
+        return {
+          type: 'tool_result',
+          data: {
+            callId: parsed.callId || '',
+            name: parsed.name || '',
+            action: parsed.action,
+            status: parsed.status === 'error' || parsed.status === 'cancelled' ? parsed.status : 'success',
+            summary: parsed.summary,
+            content: typeof parsed.content === 'string' ? parsed.content : '',
+            meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : undefined
+          },
           sessionId: this.sessionId
         }
       }

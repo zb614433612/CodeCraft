@@ -20,7 +20,7 @@
     emit('close')
 -->
 <template>
-  <div class="cc-code-ed" :class="{ 'is-readonly': effectiveReadonly }">
+  <div ref="rootEl" class="cc-code-ed" :class="{ 'is-readonly': effectiveReadonly }">
     <!-- 头部：路径 / 语言 / 未保存 / 只读原因 / 操作 -->
     <div class="cc-code-ed__head">
       <span class="cc-code-ed__path" :title="path">
@@ -39,6 +39,21 @@
       <span v-if="dirty && !effectiveReadonly" class="cc-code-ed__dirty">未保存</span>
       <span v-if="sizeVerdict.tooLarge" class="cc-code-ed__limit" :title="sizeVerdict.reason">只读</span>
       <span class="cc-code-ed__spacer" />
+      <!--
+        Markdown 视图切换：只在 .md 文件出现。
+        和右侧的编辑操作（格式化 / 还原 / 打开）分属两组：这是「换个看法」，不是「改内容」。
+      -->
+      <button
+        v-if="isMarkdown"
+        type="button"
+        class="cc-code-ed__mdv"
+        :class="{ 'is-on': mdView !== 'source' }"
+        :title="mdViewTitle"
+        @click="cycleMarkdownView"
+      >
+        <svg class="cc-i cc-i--sm"><use :href="mdView === 'source' ? '#i-eye' : '#i-book'" /></svg>
+        <span class="cc-code-ed__mdv-label">{{ mdViewLabel }}</span>
+      </button>
       <slot name="actions" />
       <!--
         补全模式切换。放在编辑器头部而不是设置页：
@@ -73,13 +88,52 @@
       </button>
     </div>
 
-    <!-- CM6 挂载点 -->
-    <div ref="hostRef" class="cc-code-ed__cm" />
+    <!--
+      主体：源码 / 对照 / 仅预览
+      ----------------------------------------------------------------------------
+      ★ 源码容器**始终存在**，只是「仅预览」时 display:none。
+      原因是 CodeMirror 实例绑定在 .cc-code-ed__cm 这个 DOM 上，一旦被 v-if 销毁重建，
+      编辑器就抓不回新节点了（表现为切回源码后一片空白）。宽度比例走 CSS 变量，
+      不在 JS 里改结构。
+    -->
+    <div
+      ref="bodyRef"
+      class="cc-code-ed__body"
+      :class="{ 'is-md-split': showSplit, 'is-md-only': showPreviewOnly }"
+      :style="mdBodyStyle"
+    >
+      <div class="cc-code-ed__source">
+        <!-- CM6 挂载点 -->
+        <div ref="hostRef" class="cc-code-ed__cm" />
+      </div>
+
+      <div
+        v-if="showSplit"
+        class="cc-code-ed__mdbar"
+        title="拖动调整源码与预览的宽度，双击恢复 1:1"
+        @pointerdown="onMdResizeStart"
+        @dblclick="resetMdRatio"
+      />
+
+      <MarkdownPreview
+        v-if="showPreview"
+        class="cc-code-ed__mdpv"
+        :content="modelValue ?? ''"
+        :path="path"
+        :root="root"
+        :scroll-line="mdScrollLine"
+        :only="showPreviewOnly"
+        @close="setMarkdownView('source')"
+        @toggle-only="toggleMarkdownOnly"
+        @open-file="emit('open-file', $event)"
+        @scroll-to-line="onPreviewScrollLine"
+      />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension, type Range } from '@codemirror/state'
 import {
   Decoration,
@@ -108,6 +162,8 @@ import { requestCompletion } from '../api/code'
 import { useSettingsStore } from '../store/settings'
 import { toast } from '../utils/toast'
 import { formatCode } from '../utils/format'
+/* Markdown 三态视图 / 分隔条拖拽 / 双向滚动联动（自带监听与持久化边界） */
+import { useMarkdownView } from '../composables/useMarkdownView'
 
 /** 补全模式（auto / manual）就存在 settings store 里，随 persist 记住 */
 const settings = useSettingsStore()
@@ -147,6 +203,11 @@ const props = withDefaults(
   defineProps<{
     /** 文件路径（用于语言推断与头部展示） */
     path?: string
+    /**
+     * 当前 Agent 工作目录：预览解析 Markdown 里的相对图片 / 链接时作基准。
+     * 不传也能打开文件，只是相对路径解析不出来。
+     */
+    root?: string
     /** 当前内容（v-model） */
     modelValue?: string
     /** 磁盘上的原始内容：与 modelValue 不同即视为未保存 */
@@ -182,6 +243,7 @@ const props = withDefaults(
   }>(),
   {
     path: '',
+    root: '',
     modelValue: '',
     original: '',
     readonly: false,
@@ -211,6 +273,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   /** Ctrl / ⌘ + 左键点了某个标识符：交给父级去查定义并跳转 */
   (e: 'go-definition', payload: { symbol: string; line: number }): void
+  /** Markdown 预览里点了本地链接：交给父级打开（工作区开标签 / 文件树切换文件） */
+  (e: 'open-file', path: string): void
 }>()
 
 /* ---------------- 派生状态 ---------------- */
@@ -226,10 +290,56 @@ const sizeVerdict = computed(() => checkFileSize(props.modelValue ?? ''))
 const effectiveReadonly = computed(() => props.readonly || sizeVerdict.value.tooLarge)
 const dirty = computed(() => normalize(props.modelValue ?? '') !== normalize(props.original ?? ''))
 
-/* ---------------- CM6 实例 ---------------- */
+/* ---------------- Markdown 视图（源码 / 左右对照 / 仅预览） ---------------- */
 
+/**
+ * 预览组件异步加载：预览只在 .md 文件里用到，
+ * 静态引入会让所有打开文本文件的人都多下载一份渲染代码。
+ */
+const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
+
+const isMarkdown = computed(() => language.value === 'markdown')
+
+/**
+ * 容器宽度：太窄时分栏会把两边都压成一条缝（文件树内嵌编辑器尤其明显）。
+ * 具体阈值与三态切换在 useMarkdownView 里（500px = 每边至少 240px 正文）。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+const containerWidth = ref(0)
+
+/* ---------------- CM6 实例 ---------------- */
+/* 声明放在 composable 之前：getter 虽是惰性调用，但不依赖声明顺序更稳（避免以后加 immediate 时踩 TDZ） */
 const hostRef = ref<HTMLElement | null>(null)
+const bodyRef = ref<HTMLElement | null>(null)
 let view: EditorView | null = null
+let widthObserver: ResizeObserver | null = null
+
+/**
+ * Markdown 视图状态机下沉到 composable：三态切换、分隔条拖拽、双向滚动联动
+ * 各自都有 window 监听 / rAF / 持久化边界，留在组件里既难清理也难复用。
+ */
+const {
+  mdView,
+  mdScrollLine,
+  showSplit,
+  showPreviewOnly,
+  showPreview,
+  mdBodyStyle,
+  mdViewTitle,
+  mdViewLabel,
+  setMarkdownView,
+  cycleMarkdownView,
+  toggleMarkdownOnly,
+  resetMdRatio,
+  onMdResizeStart,
+  onSourceScroll,
+  onPreviewScrollLine
+} = useMarkdownView({
+  isMarkdown: () => isMarkdown.value,
+  containerWidth: () => containerWidth.value,
+  body: () => bodyRef.value,
+  view: () => view
+})
 
 /**
  * 可重配置槽位：语言、只读状态会随文件变化，用 Compartment 单独换掉，
@@ -237,6 +347,12 @@ let view: EditorView | null = null
  */
 const langSlot = new Compartment()
 const readonlySlot = new Compartment()
+/**
+ * 自动折行：只对 Markdown 生效。
+ * 分栏后源码侧只有几百像素，长段落横向滚动会完全没法边改边看；
+ * 其他语言保持不折行（缩进与对齐是代码语义的一部分）。
+ */
+const wrapSlot = new Compartment()
 
 /** 按 detectLanguage 的结果挑语言扩展；不认识的返回空数组（纯文本） */
 function languageExtension() {
@@ -305,6 +421,11 @@ function languageExtension() {
 /** 只读配置：两种都要设——readOnly 拦住修改，editable 让光标不再显示 */
 function readonlyExtension(readonly: boolean) {
   return [EditorState.readOnly.of(readonly), EditorView.editable.of(!readonly)]
+}
+
+/** Markdown 折行，其余语言不折行 */
+function wrapExtension() {
+  return language.value === 'markdown' ? EditorView.lineWrapping : []
 }
 
 /* ---------------- Ghost text（FIM 灰字补全） ---------------- */
@@ -753,6 +874,21 @@ const saveKeymap = keymap.of([
       doFormat()
       return true
     }
+  },
+  {
+    /*
+     * Markdown 视图切换：Ctrl / ⌘ + Alt + P（P = preview）。
+     *
+     * 刻意避开 Ctrl+Shift+V：那个键在 Chromium 里是「粘贴为纯文本」，
+     * 占掉它会让用户在 .md 里丢掉一个常用编辑动作，代价不值。
+     * 非 Markdown 文件返回 false，不拦截，原行为保留。
+     */
+    key: 'Mod-Alt-p',
+    run: () => {
+      if (!isMarkdown.value) return false
+      cycleMarkdownView()
+      return true
+    }
   }
 ])
 
@@ -792,6 +928,7 @@ function buildState(doc: string) {
         scheduleCompletion()
       }),
       langSlot.of(languageExtension()),
+      wrapSlot.of(wrapExtension()),
       readonlySlot.of(readonlyExtension(effectiveReadonly.value))
     ]
   })
@@ -800,6 +937,19 @@ function buildState(doc: string) {
 onMounted(() => {
   if (!hostRef.value) return
   view = new EditorView({ state: buildState(normalize(props.modelValue)), parent: hostRef.value })
+  // 源码滚动 → 预览跟随（passive：滚动回调绝不阻塞渲染线程）
+  view.scrollDOM.addEventListener('scroll', onSourceScroll, { passive: true })
+  // 容器宽度：低于阈值时不允许分栏（文件树内嵌编辑器只有两三百像素）
+  const el = rootEl.value
+  if (el) {
+    containerWidth.value = el.clientWidth
+    if (typeof ResizeObserver !== 'undefined') {
+      widthObserver = new ResizeObserver(() => {
+        containerWidth.value = rootEl.value?.clientWidth || 0
+      })
+      widthObserver.observe(el)
+    }
+  }
   /*
    * 新建标签往往带着「跳转目标行」一起挂载 —— 那时 props.revealLine 在 watch 建立前
    * 就已经是终值，watch 不会再触发，所以这里主动补一次。
@@ -912,6 +1062,11 @@ onBeforeUnmount(() => {
   window.clearTimeout(completionTimer)
   // 让在途请求的结果回来后被丢弃
   completionSeq++
+  // 滚动监听挂在 CM6 的滚动容器上：先解绑再销毁，否则销毁过程中还可能触发一次回调
+  // （拖拽监听与滚动 rAF 已随 useMarkdownView 的 scope 一起释放，这里不再重复清理）
+  view?.scrollDOM.removeEventListener('scroll', onSourceScroll)
+  widthObserver?.disconnect()
+  widthObserver = null
   view?.destroy()
   view = null
 })
@@ -949,11 +1104,15 @@ watch(
 watch(
   () => props.path,
   () => {
+    // 换文件后预览从文档顶部开始，旧行号对新文件没有意义
+    mdScrollLine.value = 0
     if (!view) return
     view.dispatch({
       effects: [
         setGhost.of(null),
         langSlot.reconfigure(languageExtension()),
+        // 换文件要同步换折行策略（Markdown 折行、代码不折行）
+        wrapSlot.reconfigure(wrapExtension()),
         EditorView.scrollIntoView(0, { y: 'start' })
       ]
     })

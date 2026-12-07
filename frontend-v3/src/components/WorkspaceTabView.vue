@@ -29,8 +29,9 @@
       :root="root"
       :line="tab.payload.line || 0"
       :reveal-at="tab.payload.revealAt || 0"
-      @dirty="$emit('dirty', { id: tab.id, dirty: $event })"
-      @go-definition="$emit('go-definition', $event)"
+      @dirty="emit('dirty', { id: tab.id, dirty: $event })"
+      @go-definition="emit('go-definition', $event)"
+      @open-file="emit('open-file', $event)"
     />
 
     <WorkspaceDiffView

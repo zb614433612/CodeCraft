@@ -4347,25 +4347,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     /**
-     * 创建工具调用开始的SSE事件
-     * @param toolNames 工具名称列表
-     * @return SSE格式字符串
-     */
-    private String createToolCallStartEvent(List<String> toolNames) {
-        return toolLoopManager.createToolCallStartEvent(toolNames);
-    }
-
-    /**
-     * 创建工具调用开始的SSE事件（含操作摘要）
-     * @param toolNames 工具名称列表
-     * @param operationSummaries 操作摘要列表
-     * @return SSE格式字符串（JSON事件）
-     */
-    private String createToolCallStartEvent(List<String> toolNames, List<String> operationSummaries) {
-        return toolLoopManager.createToolCallStartEvent(toolNames, operationSummaries);
-    }
-
-    /**
      * 生成「技能命中」操作摘要（skill action=load 专用）。
      * 技能目录已改为「全量简介注入」，前端不再展示全量「技能匹配」列表；
      * 本摘要仅在 LLM 真正加载执行某项技能时生成，供前端在「思考过程」横栏动态展示「命中技能」。
@@ -4410,6 +4391,24 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      */
     private String createToolResultEvent(String toolName, String toolResult) {
         return toolLoopManager.createToolResultEvent(toolName, toolResult);
+    }
+
+    /**
+     * 结构化工具结果事件（tool_result）：前端据此把卡片状态置为 success / error / cancelled。
+     *
+     * <p>与文本包装同源（同一个 ToolCallResult.content），只是额外带了 status / action / meta ——
+     * 前端不再需要从「【参数缺失】」这类首行文本里猜成败。</p>
+     */
+    private String createStructuredToolResultEvent(ToolExecutor.ToolCallResult result) {
+        return toolLoopManager.createStructuredToolResultEvent(result);
+    }
+
+    /** 追加结构化结果事件（空串不写入：SSE 里空 data 会变成一条无意义帧） */
+    private void addStructuredResultEvent(List<String> events, ToolExecutor.ToolCallResult result) {
+        String event = createStructuredToolResultEvent(result);
+        if (event != null && !event.isEmpty()) {
+            events.add(event);
+        }
     }
 
     /**
@@ -4726,18 +4725,27 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                 reasoning != null ? reasoning.length() : 0);
                                     }
 
-                                    // 从工具调用参数生成操作摘要
+                                    /*
+                                      工具调用开始事件（2026-12-07）：新增 calls[] 结构化数组。
+                                      ★ 关键修复：summaries 必须与 tools **等长**（没有摘要填 null）。
+                                      旧实现只把「能生成摘要」的工具塞进 summaries，前端按 index 取 →
+                                      从第一个无摘要工具起，后面所有工具的摘要全部错位。
+                                    */
                                     List<String> invokingToolNames = extractToolNames(completeToolCalls);
-                                    List<String> operationSummaries = new ArrayList<>();
+                                    List<ToolLoopManager.ToolCallInfo> toolCallInfos = new ArrayList<>();
                                     List<String> operationSummaryEvents = new ArrayList<>();
                                     for (int i = 0; i < completeToolCalls.size(); i++) {
                                         JsonNode tc = completeToolCalls.get(i);
                                         String tcToolName = tc.path("function").path("name").asText();
+                                        String tcCallId = tc.path("id").asText("");
                                         String argsStr = tc.path("function").path("arguments").asText();
+                                        String tcAction = "";
+                                        String summary = null;
                                         if (!argsStr.isEmpty() && !"null".equals(argsStr)) {
                                             try {
                                                 JsonNode args = objectMapper.readTree(argsStr);
-                                                String summary = detailGenerator.generate(tcToolName, args);
+                                                tcAction = args.path("action").asText("");
+                                                summary = detailGenerator.generate(tcToolName, args);
                                                 // ★ 技能加载（skill action=load）→ 生成「命中技能」摘要：
                                                 //   技能目录已改为「全量简介注入」，前端不再展示全量匹配列表；
                                                 //   仅当 LLM 真正加载执行技能时才动态展示「命中技能」。
@@ -4745,18 +4753,18 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                     summary = buildSkillHitSummary(args);
                                                 }
                                                 if (summary != null) {
-                                                    operationSummaries.add(summary);
                                                     operationSummaryEvents.add(createReasoningSSEEvent(summary));
                                                 }
                                             } catch (Exception e) {
                                                 log.debug("生成操作摘要失败: {}", e.getMessage());
                                             }
                                         }
+                                        toolCallInfos.add(new ToolLoopManager.ToolCallInfo(tcCallId, tcToolName, tcAction, summary));
                                     }
 
-                                    // 发送工具调用开始事件（JSON格式，包含操作摘要，前端渲染加载动画）
-                                    String toolCallStartEvent = createToolCallStartEvent(invokingToolNames, operationSummaries);
-                                    log.debug("发送工具调用开始事件: {}，摘要数: {}", invokingToolNames, operationSummaries.size());
+                                    // 发送工具调用开始事件（calls[] 为权威数据；tools/summaries 保留给旧前端）
+                                    String toolCallStartEvent = toolLoopManager.createToolCallStartEventWithCalls(toolCallInfos);
+                                    log.debug("发送工具调用开始事件: {}，结构化调用数: {}", invokingToolNames, toolCallInfos.size());
 
                                     // 提取执行上下文
                                     String currentProjectRoot = (String) apiRequest.get("_projectRoot");
@@ -5069,6 +5077,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                             List<String> resultEvents = new ArrayList<>();
                                                             resultEvents.add(createResumeEvent());
                                                             for (ToolExecutor.ToolCallResult tr : innerResults) {
+                                                                // 先发结构化状态（前端据此转 success/error/cancelled），再发文本包装（模型上下文/历史）
+                                                                addStructuredResultEvent(resultEvents, tr);
                                                                 resultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
                                                             }
 
@@ -5137,6 +5147,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                             // 然后再发送 ask_user 问题让用户确认
                                             List<String> allResultEvents = new ArrayList<>();
                                             for (ToolExecutor.ToolCallResult tr : toolResults) {
+                                                addStructuredResultEvent(allResultEvents, tr);
                                                 allResultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
                                             }
                                             return Flux.fromIterable(allResultEvents)
@@ -5162,6 +5173,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                         // 创建工具结果事件流
                                         List<String> toolResultEvents = new ArrayList<>();
                                         for (ToolExecutor.ToolCallResult toolResult : toolResults) {
+                                            addStructuredResultEvent(toolResultEvents, toolResult);
                                             String toolResultEvent = createToolResultEvent(toolResult.getToolName(), toolResult.getContent());
                                             toolResultEvents.add(toolResultEvent);
                                             log.debug("创建工具结果事件，内容长度: {}", toolResult.getContent() != null ? toolResult.getContent().length() : 0);

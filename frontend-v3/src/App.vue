@@ -213,9 +213,8 @@ import {
 import type { AgentConfig } from './api/agent-config'
 import type { AgentProviderOption } from './components/AgentEditDrawer.vue'
 /* ---- P2 / F18：工具注册表（智能体「工具集」的真实数据源，替代写死的假 key） ---- */
-import { listToolRegistry } from './api/tools'
 /* ---- AI 浏览器：窗口状态已拆到 composables/useSubAgentTracking.ts（2026-12-05） ---- */
-import { parseToolNames, toToolGroups } from './utils/tool-catalog'
+import { ensureToolRegistry, parseToolNames, toToolGroups } from './utils/tool-catalog'
 import type { ToolGroup } from './utils/tool-catalog'
 /* ---- L4 逐页接线：聊天页（SSE 流式 + 审批回执 + 会话管理） ---- */
 import {
@@ -1871,11 +1870,17 @@ async function loadToolGroups() {
   toolGroupsLoading.value = true
   toolGroupsError.value = ''
   try {
-    const res = await listToolRegistry()
-    toolGroups.value = toToolGroups(res.data)
+    /*
+      与聊天页共用同一个 Promise：注册表里同时带「工具来源（内置 / MCP）」与后端错误前缀表，
+      聊天页渲染 MCP 工具、历史消息推断成败都依赖它，不能只在本页按需拉。
+    */
+    const data = await ensureToolRegistry()
+    if (!data) {
+      toolGroupsError.value = '工具注册表加载失败'
+      return
+    }
+    toolGroups.value = toToolGroups(data)
     if (!toolGroups.value.length) toolGroupsError.value = '工具注册表为空'
-  } catch (err) {
-    toolGroupsError.value = readErrorMessage(err, '工具注册表加载失败')
   } finally {
     toolGroupsLoading.value = false
   }

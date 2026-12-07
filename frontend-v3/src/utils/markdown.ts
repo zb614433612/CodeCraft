@@ -85,11 +85,11 @@ const BASE_OPTIONS = {
   breaks: true
 } as const
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function escapeAttr(text: string): string {
+export function escapeAttr(text: string): string {
   return escapeHtml(text).replace(/"/g, '&quot;')
 }
 
@@ -182,7 +182,7 @@ function renderCmdBlock(content: string): string {
  * 高亮一段代码，返回 `<code>` 内部的 HTML（不含 code 标签本身）。
  * 未知语言 / 高亮异常时回退为转义后的纯文本，保证内容不丢。
  */
-function highlightToHtml(code: string, lang: string): string {
+export function highlightToHtml(code: string, lang: string): string {
   const language = (lang || '').trim().split(/\s+/)[0].toLowerCase()
   if (language && hljs.getLanguage(language)) {
     try {
@@ -200,21 +200,133 @@ function highlightToHtml(code: string, lang: string): string {
  * 返回结构：`<div class="cc-code" data-lang="java"><pre><code class="hljs language-java">…</code></pre></div>`
  * 语言名通过 `::before` 展示，diff 的行级底色由 CSS 的 `.hljs-addition/.hljs-deletion` 提供。
  */
-function applyFence(md: MarkdownIt, highlight: boolean): void {
+/**
+ * 块级行号锚点：只有文档预览渲染器会给 token 写 `data-line`，聊天侧没有该属性，
+ * 因此输出与改造前完全一致（不会凭空多出属性）。
+ */
+function lineAttrOf(token: { attrGet?: (name: string) => string | null }): string {
+  const line = token.attrGet ? token.attrGet('data-line') : null
+  return line ? ` data-line="${escapeAttr(line)}"` : ''
+}
+
+/** 自定义块（filelist / cmd）在文档预览里也要能被滚动同步找到：只在有锚点时包一层 */
+function withLineAnchor(html: string, attr: string): string {
+  return attr ? `<div class="cc-md-block"${attr}>${html}</div>` : html
+}
+
+/* ============================ 代码块：头部 / 折叠 / 命令条 ============================ */
+
+/**
+ * 代码块稳定 key：内容 hash（不含行号锚点）。
+ *
+ * <p>折叠状态按这个 key 记录，v-html 重建后还能找回；用「第几个代码块」不行——
+ * 流式增量会让编号漂移。hash 用 djb2，只取语言 + 长度 + 前 120 字，够区分且便宜。</p>
+ */
+function codeKey(lang: string, content: string): string {
+  const sample = `${lang}\u0000${content.length}\u0000${content.slice(0, 120)}`
+  let hash = 5381
+  for (let i = 0; i < sample.length; i += 1) {
+    hash = ((hash << 5) + hash + sample.charCodeAt(i)) | 0
+  }
+  return `c${(hash >>> 0).toString(36)}`
+}
+
+/**
+ * 用户折叠过的代码块指纹集合（模块级）。
+ *
+ * <p>聊天正文用 v-html 渲染，流式期间会反复重建 DOM；折叠状态只写在 DOM 类名上
+ * 会被下一次重渲染抹掉（表现为「点收起，下一秒又展开」）。这里按内容指纹记住，
+ * 渲染时直接输出 is-folded，重建后状态自然保持。</p>
+ */
+const FOLDED_CODE_KEYS = new Set<string>()
+/** 上限保护：长会话可能渲染上千个代码块，超出就整体清空（折叠偏好不是关键数据） */
+const MAX_FOLDED_KEYS = 1000
+
+/** 该代码块是否被用户收起（渲染器读取） */
+export function isCodeFolded(key: string): boolean {
+  return key ? FOLDED_CODE_KEYS.has(key) : false
+}
+
+/** 记录 / 取消折叠（ChatView 的点击委托写入） */
+export function setCodeFoldState(key: string, folded: boolean): void {
+  if (!key) return
+  if (folded) FOLDED_CODE_KEYS.add(key)
+  else FOLDED_CODE_KEYS.delete(key)
+  if (FOLDED_CODE_KEYS.size > MAX_FOLDED_KEYS) FOLDED_CODE_KEYS.clear()
+}
+
+/** 命令条识别：shell 系语言 + ≤3 行 + 首行像一条命令（不是脚本/注释） */
+const CMD_LANGS = new Set(['bash', 'sh', 'shell', 'zsh', 'powershell', 'ps1', 'cmd', 'bat'])
+const CMD_PREFIX_RE =
+  /^(?:sudo\s+)?(?:npm|pnpm|yarn|bun|mvn|gradle|gradlew|git|cd|ls|dir|node|npx|tsc|java|javac|python|python3|pip|pip3|docker|curl|wget|ssh|scp|cat|grep|rg|find|sed|awk|tar|zip|unzip|rm|mkdir|cp|mv|chmod|choco|winget|scoop|code)\b/
+
+function isCommandLineBlock(lang: string, content: string): boolean {
+  if (!CMD_LANGS.has(lang)) return false
+  const lines = content
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter(line => line.trim())
+  if (!lines.length || lines.length > 3) return false
+  const first = lines[0].trim().replace(/^\$\s*/, '')
+  if (first.startsWith('#') || first.startsWith('//')) return false
+  return CMD_PREFIX_RE.test(first)
+}
+
+/** 命令条：单行命令不再用代码块，换行 + 一键复制，避免横向滚动 */
+function renderCmdline(content: string): string {
+  const text = content
+    .replace(/\r\n/g, '\n')
+    .replace(/^\$\s*/, '')
+    .trim()
+  return (
+    `<div class="cc-cmdline" data-code-key="${codeKey('cmdline', text)}">` +
+    `<span class="cc-cmdline__prompt">$</span>` +
+    `<code class="cc-cmdline__text">${escapeHtml(text)}</code>` +
+    `<button class="cc-cmdline__copy" type="button" data-cc-copy title="复制命令">复制</button>` +
+    `</div>`
+  )
+}
+
+function renderCodeBar(lang: string, lineCount: number, foldable: boolean, folded: boolean): string {
+  const langLabel = lang ? `<span class="cc-code__lang">${escapeHtml(lang)}</span>` : ''
+  const lines = lineCount > 0 ? `<span class="cc-code__lines">${lineCount} 行</span>` : ''
+  const fold = foldable
+    ? `<button class="cc-code__fold" type="button" data-cc-fold title="收起/展开">${folded ? '展开' : '收起'}</button>`
+    : ''
+  return (
+    `<div class="cc-code__bar">${langLabel}${lines}` +
+    `<button class="cc-code__copy" type="button" data-cc-copy title="复制代码">复制</button>${fold}</div>`
+  )
+}
+
+export function applyFence(md: MarkdownIt, highlight: boolean): void {
   md.renderer.rules.fence = (tokens, idx) => {
     const token = tokens[idx]
     const info = (token.info || '').trim()
     const lang = info.split(/\s+/)[0].toLowerCase()
     const content = token.content
+    const lineAttr = lineAttrOf(token)
 
-    if (lang === 'filelist') return renderFileList(content)
-    if (lang === 'cmd' || lang === 'terminal' || lang === 'shell-session') return renderCmdBlock(content)
+    if (lang === 'filelist') return withLineAnchor(renderFileList(content), lineAttr)
+    if (lang === 'cmd' || lang === 'terminal' || lang === 'shell-session') {
+      return withLineAnchor(renderCmdBlock(content), lineAttr)
+    }
+    // 单行命令：命令条（正文与思考区共用，同一套样式）
+    if (isCommandLineBlock(lang, content)) {
+      return withLineAnchor(renderCmdline(content), lineAttr)
+    }
 
     const inner = highlight ? highlightToHtml(content, lang) : escapeHtml(content)
-    const langLabel = lang ? `<span class="cc-code__lang">${escapeHtml(lang)}</span>` : ''
     const codeClass = `hljs${lang ? ` language-${escapeAttr(lang)}` : ''}`
+    const lineCount = content.replace(/\n$/, '').split('\n').length
+    const foldable = lineCount > 16 || content.length > 1200
+    const key = codeKey(lang, content)
+    const folded = foldable && isCodeFolded(key)
+    const langAttr = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
     return (
-      `<div class="cc-code">${langLabel}` +
+      `<div class="cc-code${foldable ? ' is-foldable' : ''}${folded ? ' is-folded' : ''}"${langAttr} ` +
+      `data-code-key="${key}"${lineAttr}>` +
+      renderCodeBar(lang, lineCount, foldable, folded) +
       `<pre class="cc-code__pre"><code class="${codeClass}">${inner}</code></pre>` +
       `</div>`
     )
@@ -514,7 +626,8 @@ const CONTAINERS: Array<[string, string]> = [
   ['danger', 'is-danger']
 ]
 
-function applySharedPlugins(md: MarkdownIt): void {
+/** 提示容器 + 表格类：聊天与文档预览共用 */
+export function applyContainers(md: MarkdownIt): void {
   // 提示容器 ::: warning / info / tip / danger
   for (const [name, cls] of CONTAINERS) {
     md.use(container, name, {
@@ -530,8 +643,15 @@ function applySharedPlugins(md: MarkdownIt): void {
 
   // 表格加类，便于统一滚动与描边
   md.renderer.rules.table_open = () => '<table class="cc-md-table">\n'
+}
 
-  // 外链统一新窗口打开，并阻断 opener 引用
+/**
+ * 外链统一新窗口打开，并阻断 opener 引用。
+ *
+ * <p>文档预览也必须走这一条：Markdown 里贴的网址在 Electron 里若直接导航，
+ * 整个应用会被替换成那个网页，只能重启。</p>
+ */
+export function applyExternalLinks(md: MarkdownIt): void {
   const defaultLinkOpen = md.renderer.rules.link_open
   md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     const href = tokens[idx].attrGet('href') || ''
@@ -543,7 +663,11 @@ function applySharedPlugins(md: MarkdownIt): void {
       ? defaultLinkOpen(tokens, idx, options, env, self)
       : self.renderToken(tokens, idx, options)
   }
+}
 
+function applySharedPlugins(md: MarkdownIt): void {
+  applyContainers(md)
+  applyExternalLinks(md)
   // 本地文件 / 图片路径链接化（必须在外链规则之后挂载：
   // 它会把当前 link_open 保存为 defaultLinkOpen，本地路径走自己的分支，其余交回外链规则）
   applyLocalPathLinks(md)

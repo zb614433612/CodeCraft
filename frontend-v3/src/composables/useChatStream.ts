@@ -218,24 +218,38 @@ export function useChatStream(deps: ChatStreamDeps) {
             const toolContent = lineEnd !== -1 ? data.slice(lineEnd + 1).trim() : ''
             if (toolContent) {
               const name = toolContent.match(/^>\s*\*\*(.+?)\*\*/)?.[1]?.trim() || '工具'
-              const summaryLine =
-                toolContent
-                  .split('\n')
-                  .map(line => line.trim())
-                  .find(line => line && !line.startsWith('>')) || ''
-              const pending = tools.find(t => t.state === 'running' && t.name === name)
-              if (pending) {
-                pending.summary = abbreviate(summaryLine, 80)
-                // 保头也保尾：尾部常带 [TOOL_RESULT]（增删行数）与 ---TASK_JSON---（任务清单）
-                pending.detail = clipToolDetail(toolContent, 4000)
-                pending.state = 'done'
-              } else {
-                tools.push({
-                  name,
-                  summary: abbreviate(summaryLine, 80),
-                  detail: clipToolDetail(toolContent, 4000),
-                  state: 'done'
-                })
+              const detail = clipToolDetail(toolContent, 4000)
+              /*
+                结构化 tool_result 已先处理过这条（后端先发 tool_result 再发文本包装）：
+                同一份 content 不再重复建卡，也不要覆盖状态（结果可能是 failed / cancelled）。
+                旧后端没有 tool_result，settled 永远为空，走下面的原逻辑。
+              */
+              // 比较时 trim：结构化事件的 content 与包装正文只差首尾空白，不 trim 会误判成两条
+              const normalized = detail.trim()
+              const settled = tools.find(t =>
+                t.name === name && t.state !== 'running' && !!t.detail &&
+                (t.detail.trim() === normalized || t.detail.trim().slice(0, 200) === normalized.slice(0, 200)))
+              if (!settled) {
+                const summaryLine =
+                  toolContent
+                    .split('\n')
+                    .map(line => line.trim())
+                    .find(line => line && !line.startsWith('>')) || ''
+                const pending = tools.find(t => t.state === 'running' && t.name === name)
+                if (pending) {
+                  pending.summary = abbreviate(summaryLine, 80)
+                  // 保头也保尾：尾部常带 [TOOL_RESULT]（增删行数）与 ---TASK_JSON---（任务清单）
+                  pending.detail = detail
+                  pending.state = 'done'
+                } else {
+                  tools.push({
+                    key: `${name}#${tools.length}`,
+                    name,
+                    summary: abbreviate(summaryLine, 80),
+                    detail,
+                    state: 'done'
+                  })
+                }
               }
               // 工具输出不再写入 process：思考区与工具调用区彻底分离
               // task_manager 输出尾部附带结构化任务清单（按会话隔离写入）
@@ -286,12 +300,51 @@ export function useChatStream(deps: ChatStreamDeps) {
         }
 
         if (event.type === 'tool_call_start') {
-          const payload = event.data as { tools?: string[]; summaries?: string[] }
-          const names = payload.tools ?? []
-          const summaries = payload.summaries ?? []
-          names.forEach((name, index) => {
-            tools.push({ name, summary: summaries[index] || '', state: 'running' })
-          })
+          const payload = event.data as {
+            tools?: string[]
+            summaries?: Array<string | null>
+            calls?: Array<{ callId: string; name: string; action?: string; summary?: string }>
+          }
+          const calls = payload.calls ?? []
+          const names: string[] = []
+          if (calls.length) {
+            /*
+              calls[] 是权威数据：按 callId 归并（同名工具连续调用不会错配），
+              并带上 action（前端据此选渲染策略——结果文本里通常没有动作名）。
+            */
+            for (const call of calls) {
+              names.push(call.name)
+              const entryKey = call.callId || `${call.name}#${tools.length}`
+              const existing = tools.find(t => t.key === entryKey)
+              if (existing) {
+                existing.action = call.action || existing.action
+                if (call.summary) existing.summary = call.summary
+                continue
+              }
+              tools.push({
+                key: entryKey,
+                callId: call.callId || undefined,
+                name: call.name,
+                action: call.action || undefined,
+                summary: call.summary || '',
+                state: 'running'
+              })
+            }
+          } else {
+            // 旧后端兼容：只有 tools / summaries（按 index 取，仍可能错位，仅作降级）
+            const legacyNames = payload.tools ?? []
+            const summaries = payload.summaries ?? []
+            legacyNames.forEach((name, index) => {
+              names.push(name)
+              tools.push({
+                key: `${name}#${tools.length}`,
+                name,
+                summary: summaries[index] || '',
+                state: 'running'
+              })
+            })
+          }
+          const summaries = (payload.summaries ?? []).filter((s): s is string => !!s)
           /*
             技能命中（主通道）：后端在 `skill(action=load)` 时生成「🎯 命中技能：xxx」摘要，
             随 tool_call_start.summaries 一起下发 —— 到这里才代表 LLM 真的选中并执行了该技能。
@@ -314,6 +367,54 @@ export function useChatStream(deps: ChatStreamDeps) {
            * 而不是等最多 4 秒才发现 AI 在操作网页。
            */
           deps.refreshBrowserOnToolCall(names)
+          refreshLabel()
+          continue
+        }
+
+        /*
+          结构化工具结果（2026-12-07）：成败 / 动作 / meta 都由后端给，前端不再从文本猜。
+          它与后面到达的 thinking 文本包装同源（content 相同），文本分支会跳过已处理的条目。
+        */
+        if (event.type === 'tool_result') {
+          const result = event.data
+          const detail = clipToolDetail(result.content || '', 4000)
+          let entry = result.callId
+            ? tools.find(t => t.key === result.callId || t.callId === result.callId)
+            : undefined
+          if (!entry) entry = tools.find(t => t.state === 'running' && t.name === result.name)
+          if (!entry) {
+            entry = {
+              key: result.callId || `${result.name}#${tools.length}`,
+              name: result.name,
+              summary: '',
+              state: 'running'
+            }
+            tools.push(entry)
+          }
+          entry.callId = result.callId || entry.callId
+          entry.action = result.action || entry.action
+          // 后端展示元数据（target / method …）必须落到条目上，否则卡片拿不到路径/URL
+          if (result.meta) entry.meta = result.meta
+          if (result.summary) entry.summary = result.summary
+          if (!entry.summary && detail) {
+            const line =
+              detail
+                .split('\n')
+                .map(s => s.trim())
+                .find(s => s && !s.startsWith('>')) || ''
+            entry.summary = abbreviate(line, 80)
+          }
+          entry.detail = detail
+          entry.state =
+            result.status === 'error' ? 'failed' : result.status === 'cancelled' ? 'cancelled' : 'done'
+
+          // 任务清单 / 技能命中：与文本路径同一套解析（content 与包装里的正文同源）
+          const taskItems = parseTaskManagerOutput(detail)
+          if (taskItems) deps.setSessionTasks(taskItems, key)
+          if (result.name === 'skill') {
+            const skillHit = parseSkillHitFromToolOutput(detail)
+            if (skillHit) deps.appendSkillHits(assistant, [skillHit])
+          }
           refreshLabel()
           continue
         }

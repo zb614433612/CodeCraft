@@ -215,11 +215,13 @@
           v-else
           v-model="fileContent"
           :path="activeFile"
+          :root="root"
           :original="fileOriginal"
           :saving="saving"
           show-close
           @save="save"
           @close="tryCloseEditor"
+          @open-file="onPreviewOpenFile"
         />
       </div>
     </template>
@@ -322,7 +324,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getDirChildren, type DirectoryEntry } from '../api/project'
-import { absolutizePath, baseNameOf, compareFsPath, isAbsoluteFsPath, parentDirOf } from '../utils/file-path'
+import {
+  absolutizePath,
+  baseNameOf,
+  compareFsPath,
+  isAbsoluteFsPath,
+  isPathInside,
+  parentDirOf
+} from '../utils/file-path'
 /* 2026-12-05：删除→撤销栈下沉到 useFileTrash（P1-12 步骤 2） */
 import { useFileTrash } from '../composables/useFileTrash'
 /* 2026-12-05：剪贴板（复制/剪切/粘贴）下沉到 useFileClipboard（P1-12 步骤 2） */
@@ -1260,15 +1269,44 @@ const wsActivePath = computed(() => {
  */
 const highlightPath = computed(() => activeFile.value || wsActivePath.value)
 
+/** 树根：树里 row.path 的相对基准 */
+const treeRoot = computed(() => localRoot.value || props.root || '')
+
 /**
- * 路径归一化：**只用于比较**，绝不回传后端。
+ * 高亮 / 定位比较用的归一化。
  *
- * <p>workspace 标签的 payload.path 来自聊天里的文件链接时是正斜杠（E:/a/b），
- * 而树里的 row.path 由后端拼成反斜杠（E:\a\b）。直接 === 会把同一个文件判成两个，
- * 表现为「从聊天打开的文件在树里不高亮 / 不显示未保存小点」。</p>
+ * <p>树里的 `row.path` 是**相对树根**的，而 activeFile / workspace payload 可能是绝对路径
+ * （预览里点相对链接、搜索跳转都会把绝对路径写进 activeFile）。只做分隔符与大小写归一化
+ * 时，绝对和相对永远对不上 —— 表现就是「跳转到其他文件后，树上不高亮」。</p>
+ *
+ * <p>这里先按树根补成绝对路径，再走统一的比较口径；已是绝对路径的只做规范化。</p>
  */
-/* 路径归一化统一走 utils 的 compareFsPath（2026-12-05 收敛；仅用于比较，不回传后端） */
-const normPath = compareFsPath
+function treeNormPath(path: string): string {
+  /*
+    ★ 必须先读一次树根：缓存命中时不会再访问 treeRoot，而调用方（activeNormPath / dirtyNormSet）
+    靠这个函数建立对树根的依赖。少了这一句，切换 Agent / 手动切目录后 computed 不会重算，
+    表现为「树已经换了，高亮和未保存小点还按旧根算」。
+  */
+  void treeRoot.value
+  if (!path) return ''
+  const cached = normCache.get(path)
+  if (cached !== undefined) return cached
+  const normalized = compareFsPath(absolutizePath(path, treeRoot.value))
+  // 上限保护：同一目录反复重命名/删除会残留旧 path 条目，超出后整体清空（重算很便宜）
+  if (normCache.size > 5000) normCache.clear()
+  normCache.set(path, normalized)
+  return normalized
+}
+
+/**
+ * 归一化缓存：模板里每行要查 2~3 次（高亮 / 未保存点 / 根目录行），
+ * 上千行的目录逐次「拼绝对路径 + 小写比较」会明显拖慢渲染。
+ * 缓存值依赖树根，换 Agent / 手动切目录时整体清空。
+ */
+const normCache = new Map<string, string>()
+watch(treeRoot, () => normCache.clear())
+
+const normPath = treeNormPath
 
 /** 当前高亮文件（归一化），模板里的逐行比较统一走它 */
 const activeNormPath = computed(() => (highlightPath.value ? normPath(highlightPath.value) : ''))
@@ -1351,7 +1389,9 @@ async function revealActiveFile() {
     } catch {
       break
     }
-    const found = children.find(entry => entry.directory && normPath(entry.name) === normPath(part))
+    const found = children.find(
+      entry => entry.directory && compareFsPath(entry.name) === compareFsPath(part)
+    )
     if (!found) break
     next.add(found.path)
     current = found.path
@@ -1486,6 +1526,25 @@ async function onRowDblClick(row: TreeRow) {
     return
   }
   await openFile(row.path)
+}
+
+/**
+ * Markdown 预览里点了本地链接：沿用本面板自己的打开链路。
+ *
+ * <p>外部打开模式交回父级开标签；就地编辑模式走 useFileEditor（含未保存确认）。
+ * 不能直接把路径塞进 activeFile —— 那样会跳过一次「放弃未保存修改？」的确认。</p>
+ */
+async function onPreviewOpenFile(path: string) {
+  // md 里的 ../../x 会解析到工作区外：前端先拦一层（后端仍会做安全边界校验）
+  if (!isPathInside(treeRoot.value, absolutizePath(path, treeRoot.value))) {
+    toast.warning('链接指向当前工作区之外，已阻止打开', { description: path })
+    return
+  }
+  if (props.externalOpen) {
+    emit('open-file', path)
+    return
+  }
+  await openFile(path)
 }
 
 /* 打开 / 关闭 / 保存已下沉 useFileEditor（2026-12-05）；下面只剩换 Agent 时的整树重置 */

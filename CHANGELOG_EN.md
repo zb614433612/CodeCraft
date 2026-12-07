@@ -5,6 +5,89 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.6.3] - 2026-12-07
+
+> **Tool status & document preview release**: tool cards now take success/failure from structured state
+> instead of guessing from text, with rendering strategies for all 24 built-in tools and a proper
+> history replay path; the editor gains an inline three-mode Markdown preview (source / split / preview).
+> Also fixes collapse state being wiped by streaming re-renders, batch edits mislabelled as writes,
+> and file-tree highlighting not recomputing after switching workspaces.
+
+### 🧩 Tool cards: status comes from the backend
+
+- **No more guessing from the first line**: the backend now derives a structured status
+  (success / error / cancelled) from fixed error prefixes, the `❌` and `错误：` tool-specific prefixes,
+  failure words inside bracket titles (match failed, format unsupported, blocked by safety check),
+  double-layer titles (error type + real reason), and command exit codes.
+- **Exit codes only count when the first line is the command header**: reading a file or a service log
+  that happens to echo a failed command no longer turns a successful read into an error, while a command
+  with a non-zero exit code and no error prefix is now correctly reported as failed.
+- **New structured result event**: tool results carry call id, status, action and display metadata;
+  the frontend merges by call id, so consecutive calls of the same tool no longer mismatch.
+  The tool-call-start event gained a structured call array, fixing the old bug where a summary list
+  shorter than the tool list shifted every later summary.
+- **Five states**: success / running / failed / cancelled / no-result. Items still running when the stream
+  ends show as no-result instead of red failure — the tool may have finished fine and only the delivery
+  was lost (abort / disconnect / denied approval).
+
+### 🗂 Strategy-based tool rendering
+
+- Tool rendering is split into a domain model, shared helpers, a strategy registry and 9 strategy files,
+  covering 24 built-in tools plus an MCP fallback; cards render by model (diff / terminal / list / table /
+  task list / error card / image).
+- **History replay**: old messages only have text, so success/failure is inferred with the same prefix table
+  as the backend. This fixes task lists, module structure and final answers being painted red simply because
+  they start with a bracketed title; cancelled results now show as cancelled instead of completed.
+- **Tool source from the registry**: MCP tool names can use any user-defined prefix, so name guessing always
+  misses; the registry now provides the source so MCP tools use their dedicated strategy. The registry also
+  ships the error prefix table; the frontend copy is only a fallback when loading fails.
+
+### 📄 Markdown preview
+
+- Inline three modes in the editor: source / split / preview, cycled with Ctrl+Alt+P and remembered in settings.
+- **Narrow panels only degrade display, never the preference**: below 500px, split temporarily becomes
+  preview-only with a hint, and it returns automatically once the panel is widened.
+- **Document renderer**: top-level blocks carry source line numbers for two-way scroll sync; frontmatter is
+  folded with blank-line placeholders so line numbers stay exact; local images are fetched through the
+  authenticated API and shown as blobs; external links open in a new window; local links become data
+  attributes handled by the component so Electron never navigates the whole app away.
+- **Link boundary check**: before opening, the path is normalized (`..` resolved) and verified to stay inside
+  the workspace; escaping links such as `../../x` are blocked.
+
+### 🎛 Code blocks and command lines
+
+- Code blocks gained a header (language / line count / copy / collapse) and collapse when longer than
+  16 lines or 1200 characters; the collapsed state is remembered by content fingerprint, so streaming
+  re-renders no longer pop a collapsed block back open.
+- Single-line shell commands render as a command line with one-click copy instead of horizontal scrolling.
+
+### 🐛 Other fixes
+
+- **File tree highlighting after switching workspaces**: the normalization cache dropped the workspace-root
+  dependency, so highlights and dirty markers were computed against the old root; cache hits now still
+  establish the dependency and the cache is cleared when the root changes.
+- **Splitter listeners leaked**: closing a tab mid-drag left global listeners that kept writing settings;
+  listeners are now cleaned up on unmount, with pointer capture so dragging outside the window also ends.
+- **Batch edits mislabelled as writes**: metadata generation only recognised the single-edit parameter;
+  the `edits` array is now detected as an edit.
+- Removed two unused legacy event builders (about 60 lines) and fixed misplace comments.
+
+### 🔢 Version sync
+
+- `pom.xml`, `frontend-v3/package.json` and its lock file, `electron/package.json` and its lock file,
+  both README badges, the MCP server version constant, nine documentation headers and build-command
+  examples, and the FAQ version sample.
+- **Also catches up on earlier omissions**: the MCP server constant and the Electron jar reference
+  (still 4.6.1), and documentation headers (still 4.6.0).
+
+### ⬆️ Upgrade notes
+
+- Backend changes are included (tool status rules, display metadata): **restart the backend**.
+  The frontend bundle has been rebuilt (`v3-static`).
+- No database schema changes; overwrite installation is enough.
+
+---
+
 ## [4.6.2] - 2026-12-06
 
 > **Security hardening and scheduler enhancement release**: closes three privilege-escalation paths in the

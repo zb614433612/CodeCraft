@@ -68,6 +68,14 @@ export type UiDensity = 'comfortable' | 'compact'
  */
 export type LayoutMode = 'chat' | 'code'
 
+/**
+ * Markdown 视图模式（编辑器里的 .md 文件）
+ *
+ * <p>source = 只看源码；split = 左源码右预览；preview = 只看排版后的文档。
+ * 这是「我怎么读文档」的偏好，随设备记忆，切文件 / 刷新都不丢。</p>
+ */
+export type MarkdownViewMode = 'source' | 'split' | 'preview'
+
 export const useSettingsStore = defineStore('settings', () => {
   // 各助手的执行模式，默认 manual
   const executionModes = ref<ExecutionModes>({
@@ -157,6 +165,28 @@ export const useSettingsStore = defineStore('settings', () => {
     fimMode.value = value
   }
 
+  /**
+   * Markdown 默认视图：默认「对照」。
+   *
+   * <p>之所以默认就分栏而不是保持现状：这个能力本身就是「原文 + 排版对照」，
+   * 打开 .md 还要再点一次才看到效果，等于把入口藏起来了。不喜欢的用户点一下「源码」即可，
+   * 选择会被记住。</p>
+   */
+  const markdownView = ref<MarkdownViewMode>('split')
+
+  /** 对照模式下预览的宽度占比（0.25~0.75），分隔条拖拽后写回 */
+  const markdownSplitRatio = ref(0.5)
+
+  function setMarkdownView(value: MarkdownViewMode) {
+    markdownView.value = value
+  }
+
+  function setMarkdownSplitRatio(value: number) {
+    const ratio = Number.isFinite(value) ? value : 0.5
+    // 下限 25%：再窄预览就没法读了；上限 75%：源码侧同理
+    markdownSplitRatio.value = Math.min(0.75, Math.max(0.25, ratio))
+  }
+
   // 获取指定助手的执行模式
   function getMode(agentType: string): ExecutionMode {
     const key = agentType as keyof ExecutionModes
@@ -237,6 +267,8 @@ export const useSettingsStore = defineStore('settings', () => {
     workspaceMode,
     layoutMode,
     fimMode,
+    markdownView,
+    markdownSplitRatio,
     uiDensity,
     // 外观
     bgImageUrl,
@@ -255,6 +287,8 @@ export const useSettingsStore = defineStore('settings', () => {
     setWorkspaceMode,
     setLayoutMode,
     setFimMode,
+    setMarkdownView,
+    setMarkdownSplitRatio,
     resetAppearance
   }
 }, {
