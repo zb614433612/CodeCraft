@@ -5,6 +5,45 @@
 
 ---
 
+## [4.7.2] - 2026-12-07
+
+> **命令工具健壮性与成本口径修正**：这一版把 Windows 命令执行链路上几类「预检说能跑、执行却报错」
+> 的边界一次收干净——相对路径按命令 cwd 解析、显式 cmd /c 直通、单独 & 命令链降级、批处理脚本参数
+> 与裸脚本路由；同时修正成本面板把「有 usage 的请求数」叫作「轮」的误导文案。无数据库结构变更。
+
+### 🛠 修复：Windows 命令执行的多处边界
+
+- **显式 `cmd /c` 直通**：此前会被再包一层 PowerShell，PowerShell 5.1 二次解析引号（`\"` 被吞、`&` 被当运算符），SSH / kubectl 这类多层引号命令直接失败。现在检测到 `cmd /c` / `cmd.exe /C` 就把命令体原样交给 cmd，不再二次包装。
+- **单独 `&` 命令链**：PowerShell 里 `&` 是调用运算符，`echo A & echo B` 会被解析成「调用 echo A，再执行 echo B」。现在识别「前后空白 + 前一个非空白字符不是 `; | ( { =`」的单独 `&` 并降级 cmd；`&&` / `||` 仍降级，引号内 `&&`、URL `?a=1&b=2`、`& "C:/App/app.exe"` 不误伤。
+- **相对路径预检按命令 cwd 解析**：此前 `target/xxx.bat` 用 JVM 当前目录（桌面端是 CodeCraft runtime）解析，明明在项目根却报「文件不存在」。现在按命令自己的 `cwd` 解析；Windows 裸文件名会补 `.bat/.cmd/.exe` 检查；引号包裹的路径保留原始反斜杠，`"C:\Program Files\foo.bat"` 不再被 tokenize 吞掉 `\`。
+- **批处理脚本路由**：`mvn.cmd` 等批处理带 `-Dkey=value` 时直通 cmd，避开 PowerShell 把 `-Dexec.mainClass=abc` 拆成 `-Dexec` + `.mainClass=abc` 的坑；裸 `bare.bat` / `mvnw` 也直通 cmd（PowerShell 不搜 cwd，会报 CommandNotFoundException）；显式路径（`sub/foo.bat`）保持原 Shell，避免 cmd 把正斜杠当开关。
+- **cmd 路径归一化**：cmd 路由时只把首 token（以 `.bat/.cmd` 结尾）的 `/` 转成 `\`，不动引号和参数；`sub/mvnw.bat -Dfoo=bar` 可正常执行。
+- **环境卡同步**：命令环境说明改为「PowerShell 5.1 不支持命令链（&&、||、单独 &）」「PowerShell 7 单独 & 是调用运算符」，避免模型再写出必然降级的命令。
+- **回归**：`CommandUtilsShellCommandTest` 51/51（含真实进程断言）、`CommandToolRelativePathTest` 8/8、`CommandNeverEndingTest` 26/26、`CommandToolBackgroundTest` 13/13。
+
+### 📊 修正：成本面板的请求次数口径
+
+- **问题**：聊天页底部把 `requestCount` 显示成「84 轮」，悬浮说明写「工具循环共发起 84 次请求」；但它的真实含义是 **有 usage 的模型请求数**——一轮用户提问可能发起 88 次请求，其中 4 次没拿到 usage 帧，按设计不落库，于是显示 84。
+- **改法**：徽标从「84 轮」改为「84 次请求」；悬浮说明改为「本轮 84 次模型请求计入成本统计（未返回 usage 的请求不计入）」；输入框会话级说明同步；类型与 VO 注释同步为「有 usage 的请求次数」。
+- **为什么不能直接补成 88**：`persistTokenUsageSafely` 在 `snapshot == null` 时只做 token 估算校准、不落库，避免估算值污染真实账单；要显示 88 需要另做请求级计数或补一条 usage_missing 记录，属于后续数据口径改造。
+- **影响**：只改文案与注释，不改统计和金额；成本金额仍是「有 usage 请求」的估算，未取到 usage 的请求金额未计入。
+
+### 🔢 版本号同步
+
+- 代码侧 6 个文件 9 处：`pom.xml` 第 13 行、`frontend-v3/package.json` 与 `package-lock.json`（头部 2 处）、
+  `electron/package.json`（版本 + `code-craft-4.7.2.jar`）与 `package-lock.json`（头部 2 处）、
+  `CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 22 个文件 30 处：README 中英徽章、说明书文档头（架构 / 上下文 / DeepSeek 服务 / Provider /
+  工具 / P2P / 快照 / MCP / FAQ）、DEV_QUICKREF 与 RELEASE_CHECKLIST 打包示例。
+- 已排除的误伤点：`pom.xml` 第三方依赖版本、两个 lockfile 的依赖版本（含 `pinia-plugin-persistedstate 4.7.1`）、历史 CHANGELOG 条目，均未改动。
+
+### ⬆️ 升级说明
+
+- 本次包含后端与前端改动，**无数据库结构变更**；前端产物已重建到 `v3-static`。
+- 覆盖安装或重启后端生效；命令工具行为变化：显式路径保持原 Shell，裸批处理脚本与批处理 `-Dk=v` 走 cmd。
+
+---
+
 ## [4.7.1] - 2026-12-07
 
 > **工具卡片去重与目录选择修复**：上一版对「同一次工具调用显示两次」只补了认领逻辑，

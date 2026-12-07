@@ -18,7 +18,7 @@ public class TokenUsageGroupVO {
     /** 分组显示名（按会话时由服务层填充会话名，按模型时与 groupKey 相同） */
     private String groupName;
 
-    /** 请求次数 */
+    /** 有 usage 的请求次数（未返回 usage 的请求不计入） */
     private long requestCount;
 
     /** 输入 token 总数 */

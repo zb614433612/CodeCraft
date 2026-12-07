@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.service;
 
+import com.example.agentdeepseek.util.CommandUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -21,8 +22,8 @@ import java.util.Locale;
  * <p>
  * <b>兼容性说明：</b>
  * <ul>
- *   <li>PowerShell 7 (pwsh.exe) 完整支持 && / || 命令链</li>
- *   <li>PowerShell 5.1 (powershell.exe) 不支持 && / ||，检测到命令链时自动降级为 cmd</li>
+ *   <li>PowerShell 7 (pwsh.exe) 支持 && / ||，但单独 & 是调用运算符，需降级 cmd</li>
+ *   <li>PowerShell 5.1 (powershell.exe) 不支持命令链（&& / || / 单独 &），自动降级为 cmd</li>
  *   <li>Bash/Zsh 不使用 -l (login shell)，避免加载用户配置文件带来的性能开销</li>
  * </ul>
  */
@@ -152,13 +153,6 @@ public class ShellDiscoveryService {
     }
 
     /**
-     * 检测命令是否包含 Shell 命令链操作符（&& 或 ||）
-     */
-    private static boolean containsShellChain(String cmd) {
-        return cmd.contains("&&") || cmd.contains("||");
-    }
-
-    /**
      * 转义字符串使其安全嵌入 Bash/Zsh 双引号字符串。
      * 在双引号内需要转义的字符：\、"、$、`
      */
@@ -202,7 +196,7 @@ public class ShellDiscoveryService {
          * 按 Shell 类型生成命令列表。
          * <ul>
          *   <li>PWSH / POWERSHELL_LEGACY: -NoLogo -NoProfile -NonInteractive -Command "..."</li>
-         *   <li>POWERSHELL_LEGACY + &&/||: 自动降级为 cmd /c</li>
+         *   <li>POWERSHELL_LEGACY + 命令链（&& / || / 单独 &）: 自动降级为 cmd /c</li>
          *   <li>BASH / ZSH: -c "cd DIR && cmd"</li>
          *   <li>CMD: /c "cd /d DIR && cmd"（UNC 路径自动用 pushd）</li>
          * </ul>
@@ -211,8 +205,28 @@ public class ShellDiscoveryService {
         List<String> buildCommand(String cmd, String workDir) {
             String dir = (workDir != null && !workDir.isEmpty()) ? workDir : "";
 
+            // 显式 cmd /c：直接交 cmd.exe，避免 PowerShell 二次解析引号
+            if (CommandUtils.isWindows()) {
+                String cmdPayload = CommandUtils.explicitCmdPayload(cmd);
+                if (cmdPayload != null) {
+                    return CommandUtils.buildCmdCommand(cmdPayload, dir);
+                }
+                // 裸批处理脚本（bare.bat / mvnw）：PowerShell 不搜 cwd，直接走 cmd
+                if (CommandUtils.isBareLocalBatchScript(cmd, dir)) {
+                    return CommandUtils.buildCmdCommand(cmd, dir);
+                }
+                // 批处理脚本 + -Dk=v：PowerShell 会拆参数，直接走 cmd
+                if (CommandUtils.requiresCmdForBatchArgs(cmd, dir)) {
+                    return CommandUtils.buildCmdCommand(cmd, dir);
+                }
+            }
+
             return switch (type) {
                 case PWSH -> {
+                    // PowerShell 的 & 是调用运算符；单独 & 作为命令链时降级 cmd
+                    if (CommandUtils.containsSingleAmpersandChain(cmd)) {
+                        yield CommandUtils.buildCmdCommand(cmd, dir);
+                    }
                     if (!dir.isEmpty()) {
                         // 转义单引号（PowerShell 中 ' → ''）
                         String safeDir = dir.replace("'", "''");
@@ -222,17 +236,10 @@ public class ShellDiscoveryService {
                     yield List.of(path, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd);
                 }
                 case POWERSHELL_LEGACY -> {
-                    // PowerShell 5.1 不支持 && / ||，检测到命令链则降级为 cmd
-                    if (containsShellChain(cmd)) {
-                        log.debug("PowerShell 5.1 不支持 &&/||，降级为 cmd 执行: {}", cmd);
-                        if (!dir.isEmpty()) {
-                            String safeDir = dir.replace("\"", "\"\"");
-                            if (safeDir.startsWith("\\\\")) {
-                                yield List.of("cmd.exe", "/c", "pushd \"" + safeDir + "\" && " + cmd);
-                            }
-                            yield List.of("cmd.exe", "/c", "cd /d \"" + safeDir + "\" && " + cmd);
-                        }
-                        yield List.of("cmd.exe", "/c", cmd);
+                    // PowerShell 5.1 不支持命令链（&& / || / 单独 &），命中则降级为 cmd
+                    if (CommandUtils.containsShellChain(cmd)) {
+                        log.debug("PowerShell 5.1 不支持命令链，降级为 cmd 执行: {}", cmd);
+                        yield CommandUtils.buildCmdCommand(cmd, dir);
                     }
                     // 无命令链，正常用 PowerShell 执行
                     if (!dir.isEmpty()) {
@@ -251,15 +258,7 @@ public class ShellDiscoveryService {
                     yield List.of(path, "-c", cmd);
                 }
                 case CMD -> {
-                    if (!dir.isEmpty()) {
-                        String safeDir = dir.replace("\"", "\"\"");
-                        // UNC 路径（\\server\share）不支持 cd /d，使用 pushd
-                        if (safeDir.startsWith("\\\\")) {
-                            yield List.of(path, "/c", "pushd \"" + safeDir + "\" && " + cmd);
-                        }
-                        yield List.of(path, "/c", "cd /d \"" + safeDir + "\" && " + cmd);
-                    }
-                    yield List.of(path, "/c", cmd);
+                    yield CommandUtils.buildCmdCommand(cmd, dir);
                 }
                 case SH -> {
                     if (!dir.isEmpty()) {

@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 FAQ](./FAQ.md)
 # Frequently Asked Questions (FAQ)
 
-> Version: v4.7.1 | Last Updated: 2026-12-07 | For: All Users
+> Version: v4.7.2 | Last Updated: 2026-12-07 | For: All Users
 >
 > ⚠️ **Coverage notice**: This English FAQ covers the most common issues (Q1–Q5).
 > The [Chinese version](./FAQ.md) is the primary and most complete FAQ (20+ entries, updated 2026-12-04),

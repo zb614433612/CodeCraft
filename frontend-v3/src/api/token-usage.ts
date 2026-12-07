@@ -9,7 +9,7 @@ import { request } from '@/utils/http-client'
 
 /** 用量汇总 */
 export interface TokenUsageSummary {
-  /** 请求次数（≈ 工具循环总轮次 + 独立请求数） */
+  /** 有 usage 的请求次数（未返回 usage 的请求不计入） */
   requestCount: number
   /** 输入 token（命中 + 未命中） */
   promptTokens: number
@@ -101,7 +101,7 @@ export interface TokenUsageDetail {
 /** 单轮对话用量（一次用户提问，含其工具循环内的多次请求） */
 export interface TokenUsageTurn {
   turnId: string
-  /** 本轮发起过几次 API 请求（工具循环轮次） */
+  /** 本轮有 usage 的 API 请求次数（未返回 usage 的请求不计入） */
   requestCount: number
   promptTokens: number
   completionTokens: number

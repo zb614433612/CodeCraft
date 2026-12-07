@@ -5,6 +5,70 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.7.2] - 2026-12-07
+
+> **Command-tool robustness and cost wording**: this release closes several Windows command-execution
+> edges where preflight said runnable but execution failed — cwd-based relative-path checks, explicit
+> cmd /c passthrough, single-& chain fallback, batch-script args and bare-script routing; it also fixes
+> the misleading rounds wording for usage-recorded requests. No database schema change.
+
+### 🛠 Fixed: multiple Windows command-execution edges
+
+- **Explicit `cmd /c` passthrough**: previously wrapped in PowerShell again; PowerShell 5.1 re-parsed quotes
+  (`\"` swallowed, `&` treated as an operator), breaking multi-quoted SSH / kubectl commands. Now `cmd /c` /
+  `cmd.exe /C` payloads go straight to cmd without a second wrapper.
+- **Single `&` chain**: PowerShell treats `&` as the call operator, so `echo A & echo B` becomes
+  call echo A then run echo B. Standalone `&` (whitespace on both sides, previous non-space not `; | ( { =`)
+  now falls back to cmd; `&&` / `||` still fall back; quoted `&&`, URL `?a=1&b=2`, and
+  `& "C:/App/app.exe"` are not misdetected.
+- **Relative-path precheck uses the command cwd**: previously `target/xxx.bat` resolved against the JVM cwd
+  (the CodeCraft runtime on desktop), so a project-root file was reported missing. It now resolves against
+  the command's cwd; Windows bare names also check `.bat/.cmd/.exe`; quoted paths keep their original
+  backslashes, so `"C:\Program Files\foo.bat"` is no longer mangled by tokenize.
+- **Batch-script routing**: `mvn.cmd` with `-Dkey=value` goes to cmd, avoiding PowerShell splitting
+  `-Dexec.mainClass=abc` into `-Dexec` + `.mainClass=abc`; bare `bare.bat` / `mvnw` also go to cmd
+  (PowerShell does not search cwd and throws CommandNotFoundException); explicit paths (`sub/foo.bat`) keep
+  the original shell because cmd treats forward slashes as switches.
+- **cmd path normalization**: when routing to cmd, only the first token ending in `.bat/.cmd` has `/`
+  converted to `\`; quotes and arguments are untouched, so `sub/mvnw.bat -Dfoo=bar` runs.
+- **Environment card**: updated to say PowerShell 5.1 does not support chains (`&&`, `||`, single `&`) and
+  PowerShell 7 treats single `&` as the call operator.
+- **Regression**: `CommandUtilsShellCommandTest` 51/51 (with real-process assertions),
+  `CommandToolRelativePathTest` 8/8, `CommandNeverEndingTest` 26/26, `CommandToolBackgroundTest` 13/13.
+
+### 📊 Fixed: request-count wording in the cost panel
+
+- **Problem**: the chat footer rendered `requestCount` as "84 rounds" and the tooltip said the tool loop made
+  84 requests; the real meaning is **requests that returned usage** — one user turn may make 88 requests,
+  4 of which lost the usage frame and are intentionally not persisted, so the panel shows 84.
+- **Change**: badge "84 rounds" → "84 requests"; tooltip → "This turn: 84 model requests counted for cost
+  (requests without usage are excluded)"; session-level tooltip and type/VO comments aligned to
+  "requests with usage".
+- **Why not just show 88**: `persistTokenUsageSafely` only calibrates token estimation when `snapshot == null`
+  and does not persist a row, keeping estimated values out of real billing; showing 88 needs a separate
+  request counter or a usage_missing row, a later data-model change.
+- **Impact**: wording and comments only; statistics and amounts unchanged; the cost figure remains an
+  estimate for requests that returned usage.
+
+### 🔢 Version sync
+
+- Code: 6 files / 9 spots — `pom.xml` line 13, `frontend-v3/package.json` plus lockfile (2 in header),
+  `electron/package.json` (version + `code-craft-4.7.2.jar`) plus lockfile (2 in header),
+  `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs: 22 files / 30 spots — README badges (CN/EN), spec headers (architecture / context / DeepSeek service /
+  provider / tools / P2P / snapshot / MCP / FAQ), DEV_QUICKREF and RELEASE_CHECKLIST examples.
+- Excluded on purpose: third-party dependency versions in `pom.xml`, dependency versions in both lockfiles
+  (including `pinia-plugin-persistedstate 4.7.1`), and historical CHANGELOG entries — none touched.
+
+### ⬆️ Upgrade notes
+
+- Includes backend and frontend changes; **no database schema change**; frontend assets rebuilt into
+  `v3-static`.
+- Overwrite-install or restart the backend. Command-tool behavior changes: explicit paths keep the original
+  shell; bare batch scripts and batch `-Dk=v` go to cmd.
+
+---
+
 ## [4.7.1] - 2026-12-07
 
 > **Tool-card dedup and directory-picker fix**: the previous release only added a claim step for

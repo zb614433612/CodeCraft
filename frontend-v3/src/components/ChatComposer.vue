@@ -273,7 +273,7 @@ export interface Attachment {
  * 组件不该因为统计接口加字段而被动改动。</p>
  */
 export interface SessionUsage {
-  /** 请求次数（≈ 工具循环总轮次 + 独立请求数） */
+  /** 有 usage 的请求次数（未返回 usage 的请求不计入） */
   requestCount?: number
   promptTokens?: number
   completionTokens?: number
@@ -646,7 +646,7 @@ const usageTitle = computed(() => {
     `缓存命中率 ${formatHitRate(u.cacheHitRate)}`
   ]
   if (u.requestCount) {
-    parts.push(`共 ${u.requestCount} 次模型请求（含工具循环内每一轮）`)
+    parts.push(`共 ${u.requestCount} 次模型请求计入成本统计（未返回 usage 的请求不计入）`)
   }
   parts.push('完整明细见「成本看板」页面')
   return parts.join('\n')

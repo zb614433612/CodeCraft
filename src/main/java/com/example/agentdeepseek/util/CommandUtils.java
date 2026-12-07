@@ -57,18 +57,36 @@ public class CommandUtils {
      */
     public static List<String> buildShellCommand(String command, String workingDirectory) {
         if (isWindows()) {
-            // 1) pwsh.exe — PowerShell 7+（完整支持 && ||）
+            /*
+              显式 cmd /c 直通（2026-12-07 修）：
+              以前 cmd /c "..." 会被再包一层 PowerShell，PowerShell 5.1 会二次解析引号
+              （\" 被吞、& 被当运算符），SSH / kubectl 这类多层引号命令直接失败。
+              既然作者已显式指定 cmd，就直接交给 cmd.exe，保持原始字符串不做任何改写。
+             */
+            String cmdPayload = explicitCmdPayload(command);
+            if (cmdPayload != null) {
+                log.debug("显式 cmd /c，直通 cmd.exe: {}", command);
+                return buildCmdCommand(cmdPayload, workingDirectory);
+            }
+            // 1) pwsh.exe — PowerShell 7+（支持 && / ||，但单独 & 仍是调用运算符）
+            if (requiresCmdForBatchArgs(command, workingDirectory)) {
+                log.debug("批处理脚本含 -Dk=v 参数，直通 cmd 执行: {}", command);
+                return buildCmdCommand(command, workingDirectory);
+            }
             String pwsh = findShellInPath("pwsh.exe");
             if (pwsh != null) {
+                if (containsSingleAmpersandChain(command)) {
+                    log.debug("PowerShell 不支持单独 & 作为命令链，降级 cmd 执行: {}", command);
+                    return buildCmdCommand(command, workingDirectory);
+                }
                 return psWrap(pwsh, command, workingDirectory);
             }
-            // 2) powershell.exe — Windows PowerShell 5.1（不支持 && ||）
+            // 2) powershell.exe — Windows PowerShell 5.1（不支持 && / || / 单独 &）
             String powershell = findShellInPath("powershell.exe");
             if (powershell != null) {
-                // PowerShell 5.1 不支持 &&/||，检测到命令链则降级为 cmd
                 if (containsShellChain(command)) {
-                    log.debug("PowerShell 5.1 不支持 &&/||，降级 cmd 执行: {}", command);
-                    return cmdWrap(command, workingDirectory);
+                    log.debug("PowerShell 5.1 不支持命令链，降级 cmd 执行: {}", command);
+                    return buildCmdCommand(command, workingDirectory);
                 }
                 return psWrap(powershell, command, workingDirectory);
             }
@@ -78,7 +96,7 @@ public class CommandUtils {
                 return bashWrap(bash, command, workingDirectory);
             }
             // 4) 兜底 cmd
-            return cmdWrap(command, workingDirectory);
+            return buildCmdCommand(command, workingDirectory);
         } else {
             // Unix: $SHELL → zsh → bash → sh
             String shellEnv = System.getenv("SHELL");
@@ -149,15 +167,48 @@ public class CommandUtils {
      *   <li>路径中的双引号 `"` 转义为 `""`（CMD 语法）</li>
      * </ul>
      */
-    private static List<String> cmdWrap(String cmd, String dir) {
+    public static List<String> buildCmdCommand(String cmd, String dir) {
+        String normalized = normalizeFirstBatchPath(cmd);
         if (dir != null && !dir.isEmpty()) {
             String d = dir.replace("\"", "\"\"");
             if (d.startsWith("\\\\")) {
-                return List.of("cmd.exe", "/c", "pushd \"" + d + "\" && " + cmd);
+                return List.of("cmd.exe", "/c", "pushd \"" + d + "\" && " + normalized);
             }
-            return List.of("cmd.exe", "/c", "cd /d \"" + d + "\" && " + cmd);
+            return List.of("cmd.exe", "/c", "cd /d \"" + d + "\" && " + normalized);
         }
-        return List.of("cmd.exe", "/c", cmd);
+        return List.of("cmd.exe", "/c", normalized);
+    }
+
+    /**
+     * 首个 token 是批处理路径时，把正斜杠统一成反斜杠。
+     *
+     * <p>cmd 对 {@code sub/foo.bat} 这种正斜杠相对路径解析不可靠（实测会被当成
+     * {@code sub} 命令 + {@code /foo.bat} 开关），但 PowerShell / Git Bash 用户
+     * 习惯写正斜杠。这里只改首 token、只改以 .bat/.cmd 结尾的路径，不动参数与引号。</p>
+     */
+    private static String normalizeFirstBatchPath(String command) {
+        if (command == null || command.isEmpty()) return command;
+        int start = 0;
+        while (start < command.length() && Character.isWhitespace(command.charAt(start))) start++;
+        if (start >= command.length()) return command;
+
+        boolean quoted = command.charAt(start) == '"';
+        int tokenStart = quoted ? start + 1 : start;
+        int tokenEnd;
+        if (quoted) {
+            tokenEnd = command.indexOf('"', tokenStart);
+            if (tokenEnd < 0) return command;
+        } else {
+            tokenEnd = tokenStart;
+            while (tokenEnd < command.length() && !Character.isWhitespace(command.charAt(tokenEnd))) tokenEnd++;
+        }
+
+        String token = command.substring(tokenStart, tokenEnd);
+        String lower = token.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".bat") && !lower.endsWith(".cmd")) return command;
+        if (!token.contains("/")) return command;
+
+        return command.substring(0, tokenStart) + token.replace('/', '\\') + command.substring(tokenEnd);
     }
 
     // ===== Shell 发现辅助 =====
@@ -198,12 +249,186 @@ public class CommandUtils {
 
     // ===== 转义辅助 =====
 
+    /** 显式 cmd /c 前缀：cmd 或 cmd.exe + /c + 命令体 */
+    private static final Pattern EXPLICIT_CMD_PATTERN =
+            Pattern.compile("^\\s*cmd(?:\\.exe)?\\s+/[cC](?:\\s+([\\s\\S]+))?\\s*$",
+                    Pattern.CASE_INSENSITIVE);
+
     /**
-     * 检测命令是否包含 Shell 命令链操作符（&& 或 ||）。
-     * PowerShell 5.1 不支持这些操作符，需降级为 cmd 执行。
+     * 提取显式 {@code cmd /c} 命令体；不是显式 cmd 调用时返回 null。
+     *
+     * <p>命中后不要再包 PowerShell：PowerShell 5.1 会对命令体里的 {@code \"} 与 {@code &}
+     * 做二次解析，多层引号的 SSH / kubectl 命令会被拆坏。</p>
      */
-    private static boolean containsShellChain(String cmd) {
-        return cmd.contains("&&") || cmd.contains("||");
+    public static String explicitCmdPayload(String command) {
+        if (command == null) return null;
+        Matcher matcher = EXPLICIT_CMD_PATTERN.matcher(command);
+        if (!matcher.matches()) return null;
+        String payload = matcher.group(1);
+        if (payload == null) return null;
+        payload = payload.trim();
+        return payload.isEmpty() ? null : payload;
+    }
+
+    /**
+     * 检测命令是否包含 cmd 的命令链（&&、|| 或单独的 &）。
+     * PowerShell 5.1 不支持这些操作符，命中时必须降级为 cmd 执行。
+     *
+     * <p>与旧实现「全文 contains」不同：这里跳过引号内的内容，
+     * 并且只把<b>前后都有空白的单独 &</b>当作命令链 —— 避免把
+     * {@code curl "https://x?a=1&b=2"}、{@code echo "a && b"} 误判成命令链。</p>
+     */
+    public static boolean containsShellChain(String command) {
+        if (command == null || command.isEmpty()) return false;
+        return scanUnquoted(command, (text, i) -> {
+            char c = text.charAt(i);
+            if (c == '|') return i + 1 < text.length() && text.charAt(i + 1) == '|';
+            if (c == '&') {
+                if (i + 1 < text.length() && text.charAt(i + 1) == '&') return true;
+                return isStandaloneAmpersand(text, i);
+            }
+            return false;
+        });
+    }
+
+    /**
+     * 只检测「单独的 &」命令链（不含 && / ||）。
+     * PowerShell 7 虽支持 && / ||，但单独 & 是调用运算符，同样需要降级 cmd。
+     */
+    public static boolean containsSingleAmpersandChain(String command) {
+        if (command == null || command.isEmpty()) return false;
+        return scanUnquoted(command, (text, i) ->
+                text.charAt(i) == '&'
+                        && !(i + 1 < text.length() && text.charAt(i + 1) == '&')
+                        && isStandaloneAmpersand(text, i));
+    }
+
+    /** 跳过单/双引号内容扫描，命中 predicate 即返回 true */
+    private static boolean scanUnquoted(String text, java.util.function.BiPredicate<String, Integer> predicate) {
+        boolean inSingleQuote = false;
+        boolean inDoubleQuote = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\'' && !inDoubleQuote) {
+                inSingleQuote = !inSingleQuote;
+                continue;
+            }
+            if (c == '"' && !inSingleQuote) {
+                inDoubleQuote = !inDoubleQuote;
+                continue;
+            }
+            if (inSingleQuote || inDoubleQuote) continue;
+            if (predicate.test(text, i)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 单独 & 是否是 cmd 的顺序链分隔符：
+     * <ul>
+     *   <li>{@code cmd1 & cmd2} → 是（前后空白，前一个非空白字符是普通 token 结尾）</li>
+     *   <li>{@code & "C:/App/app.exe"} / {@code ; & "C:/App/app.exe"} → 否（PowerShell 调用运算符）</li>
+     *   <li>{@code echo A&B} → 否（保守处理；没有空白包围，可能是 URL 参数）</li>
+     * </ul>
+     */
+    private static boolean isStandaloneAmpersand(String text, int index) {
+        if (index <= 0 || index >= text.length() - 1) return false;
+        if (!Character.isWhitespace(text.charAt(index - 1)) || !Character.isWhitespace(text.charAt(index + 1))) {
+            return false;
+        }
+        int prev = index - 1;
+        while (prev >= 0 && Character.isWhitespace(text.charAt(prev))) prev--;
+        if (prev < 0) return false;
+        char p = text.charAt(prev);
+        return p != ';' && p != '|' && p != '(' && p != '{' && p != '=';
+    }
+
+    /** 批处理脚本里的 -Dkey=value / -Pkey=value 参数（PowerShell 调 .cmd/.bat 会拆开） */
+    private static final Pattern BATCH_PROPERTY_ARG =
+            Pattern.compile("^-[A-Za-z][A-Za-z0-9_.-]*=.*$");
+
+    /**
+     * 批处理脚本 + {@code -Dkey=value} 参数必须走 cmd。
+     *
+     * <p>PowerShell 5.1 调用 {@code .cmd/.bat} 时会把 {@code -Dexec.mainClass=abc}
+     * 拆成 {@code -Dexec} 和 {@code .mainClass=abc}（参数探针 {@code %*} 实测），
+     * Maven 因此把后半截当成 lifecycle phase；原生 exe（如 {@code java -Dfoo=bar}）不受影响。
+     * 这里只针对「首个 token 是批处理脚本且后续参数含 -Xk=v」的窄场景，避免把
+     * npm 等批处理包装命令整体切到 cmd 而破坏 PowerShell 语法。</p>
+     */
+    public static boolean requiresCmdForBatchArgs(String command, String workingDirectory) {
+        if (!isWindows() || command == null || command.isBlank()) return false;
+        List<String> tokens = tokenize(command);
+        if (tokens.isEmpty() || !isBatchScript(tokens.get(0), workingDirectory)) return false;
+        for (int i = 1; i < tokens.size(); i++) {
+            if (BATCH_PROPERTY_ARG.matcher(tokens.get(i)).matches()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 首个 token 是否是「工作目录下的裸批处理脚本」（不含路径分隔符）。
+     *
+     * <p>PowerShell 不会从 cwd 直接执行裸脚本名（实测 {@code powershell -Command "bare.bat"}
+     * 报 CommandNotFoundException，必须写 {@code .\bare.bat}），而 cmd 会按 cwd + PATHEXT 查找。
+     * 这类裸命令直接走 cmd；显式路径（{@code sub/foo.bat}、{@code .\foo.bat}）PowerShell 能执行，
+     * 保持原 Shell 不动。</p>
+     */
+    public static boolean isBareLocalBatchScript(String command, String workingDirectory) {
+        if (!isWindows() || command == null || command.isBlank()) return false;
+        List<String> tokens = tokenize(command);
+        if (tokens.isEmpty()) return false;
+        String first = tokens.get(0);
+        if (first.contains("/") || first.contains("\\")) return false;
+        Path resolved = resolveLocalBatchPath(first, workingDirectory);
+        if (resolved == null) return false;
+        String resolvedLower = resolved.getFileName().toString().toLowerCase(Locale.ROOT);
+        return resolvedLower.endsWith(".bat") || resolvedLower.endsWith(".cmd");
+    }
+
+    /**
+     * 在命令工作目录下解析裸脚本：先查同名文件，再按 Windows 的 PATHEXT 习惯补
+     * .bat/.cmd（如 mvnw → mvnw.bat）。
+     */
+    private static Path resolveLocalBatchPath(String token, String workingDirectory) {
+        if (workingDirectory == null || workingDirectory.isEmpty()) return null;
+        try {
+            Path dir = Paths.get(workingDirectory);
+            for (String ext : List.of(".bat", ".cmd")) {
+                Path p = dir.resolve(token + ext);
+                if (Files.isRegularFile(p)) return p;
+            }
+            Path direct = dir.resolve(token);
+            if (Files.isRegularFile(direct)) return direct;
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 首个 token 是否指向 .bat/.cmd（含 PATH 中的 mvn.cmd、项目根下的 mvnw.cmd 等） */
+    private static boolean isBatchScript(String token, String workingDirectory) {
+        if (token == null || token.isEmpty()) return false;
+        String lower = token.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".bat") || lower.endsWith(".cmd")) return true;
+        if (token.contains("/") || token.contains("\\")) return false;
+
+        String resolved = findExecutableInPath(token);
+        if (resolved != null) {
+            String resolvedLower = resolved.toLowerCase(Locale.ROOT);
+            if (resolvedLower.endsWith(".bat") || resolvedLower.endsWith(".cmd")) return true;
+        }
+        if (workingDirectory != null && !workingDirectory.isEmpty()) {
+            try {
+                Path dir = Paths.get(workingDirectory);
+                for (String ext : List.of(".bat", ".cmd")) {
+                    if (Files.exists(dir.resolve(token + ext))) return true;
+                }
+            } catch (RuntimeException ignored) {
+                // 工作目录非法时交给后续执行阶段报错，这里只做能力判断
+            }
+        }
+        return false;
     }
 
     /**
@@ -231,20 +456,36 @@ public class CommandUtils {
      * @return 如果可执行文件未找到，返回友好的错误描述；找到则返回 null
      */
     public static String checkExecutableExists(String command) {
+        return checkExecutableExists(command, null);
+    }
+
+    /**
+     * 检查命令是否可以执行（相对路径按命令工作目录解析）。
+     *
+     * <p>2026-12-07 修：以前相对路径直接用 {@code Paths.get(...).toAbsolutePath()}，
+     * 基准是 JVM 的工作目录（桌面端是 CodeCraft 的 runtime 目录），不是命令的 cwd。
+     * 结果 {@code target/xxx.bat} 明明在项目根下，却报「文件不存在」。
+     * 现在优先按 {@code workDir} 解析，未传 workDir 时才退回 JVM 当前目录。</p>
+     *
+     * @param command 命令字符串
+     * @param workDir 命令的工作目录（可为 null）
+     * @return 如果可执行文件未找到，返回友好的错误描述；找到则返回 null
+     */
+    public static String checkExecutableExists(String command, Path workDir) {
         if (command == null || command.isBlank()) return null;
 
         // 提取第一个 token（可执行文件名）
         String trimmed = command.trim();
-        String firstToken = tokenize(trimmed).stream().findFirst().orElse(null);
+        String firstToken = firstTokenForExecutableCheck(trimmed);
         if (firstToken == null) return null;
 
         // 路径形式（包含 / 或 \）→ 检查文件是否存在
         if (firstToken.contains("/") || firstToken.contains("\\")) {
-            Path execPath = Paths.get(firstToken);
+            Path execPath = resolveExecutablePath(firstToken, workDir);
             if (!Files.exists(execPath)) {
-                return "【文件不存在】指定的可执行文件未找到：" + execPath.toAbsolutePath() + "\n"
+                return "【文件不存在】指定的可执行文件未找到：" + execPath + "\n"
                         + "【建议】1. 确认文件路径拼写正确（区分大小写）。\n"
-                        + "  2. 确认文件确实存在于该位置：ls -la " + execPath.toAbsolutePath() + "\n"
+                        + "  2. 确认文件确实存在于该位置：ls -la " + execPath + "\n"
                         + "  3. 如果在子目录中，使用正确的相对路径，如 \"./subdir/tool\"。";
             }
             return null;
@@ -252,6 +493,13 @@ public class CommandUtils {
 
         // 内置命令或别名 → 跳过检查（由 Shell 处理）
         if (isBuiltinCommand(firstToken)) return null;
+
+        // 裸文件名：Windows 会先搜 cwd；workDir 下存在同名文件（含 PATHEXT 常见后缀）就直接放行
+        if (isWindows() && workDir != null) {
+            for (String candidate : List.of(firstToken, firstToken + ".bat", firstToken + ".cmd", firstToken + ".exe")) {
+                if (Files.isRegularFile(workDir.resolve(candidate))) return null;
+            }
+        }
 
         // 在 PATH 中搜索
         String fullPath = findExecutableInPath(firstToken);
@@ -264,6 +512,30 @@ public class CommandUtils {
         return null;
     }
 
+    /**
+     * 取首个 token 用于可执行文件检查：引号包裹的路径保留原始反斜杠。
+     *
+     * <p>{@link #tokenize} 在双引号内会按 shell 转义规则吞掉 {@code \}，
+     * 导致 {@code "C:\Program Files\foo.bat"} 被解析成 {@code C:Program Filesfoo.bat}，
+     * 预检误报文件不存在。这里直接取引号内的原文（Windows 路径不含需要转义的引号）。</p>
+     */
+    private static String firstTokenForExecutableCheck(String command) {
+        if (command == null || command.isEmpty()) return null;
+        char first = command.charAt(0);
+        if (first == '"' || first == '\'') {
+            int end = command.indexOf(first, 1);
+            if (end > 1) return command.substring(1, end);
+        }
+        return tokenize(command).stream().findFirst().orElse(null);
+    }
+
+    /** 相对路径按命令工作目录解析；绝对路径原样归一化 */
+    private static Path resolveExecutablePath(String token, Path workDir) {
+        Path path = Paths.get(token);
+        if (path.isAbsolute()) return path.normalize();
+        if (workDir != null) return workDir.resolve(path).normalize();
+        return path.toAbsolutePath().normalize();
+    }
     /**
      * 在 PATH 中搜索可执行文件
      *
@@ -341,7 +613,7 @@ public class CommandUtils {
 
     /**
      * 通过 chcp.com 查询 Windows 当前活动代码页。
-     * 使用 {@link ProcessBuilder} 配合 cmdWrap 统一 Shell 包装逻辑，
+     * 使用 {@link ProcessBuilder} 配合 buildCmdCommand 统一 Shell 包装逻辑，
      * 而非直接 Runtime.exec()，避免潜在的编码/环境不一致问题。
      */
     private static synchronized Charset detectWindowsCodePage() {
@@ -351,8 +623,8 @@ public class CommandUtils {
             return detectedOutputCharset;
         }
         try {
-            // 使用 cmdWrap 包装，与其他命令执行走统一的 Shell 逻辑
-            ProcessBuilder pb = new ProcessBuilder(cmdWrap("chcp.com", null));
+            // 使用 buildCmdCommand 包装，与其他命令执行走统一的 Shell 逻辑
+            ProcessBuilder pb = new ProcessBuilder(buildCmdCommand("chcp.com", null));
             Process process = pb.start();
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {

@@ -20,7 +20,7 @@ public class TokenUsageTurnVO {
     /** 轮次 ID（前端生成的 turnId，与消息上的 turnId 一致） */
     private String turnId;
 
-    /** 本轮请求次数（工具循环发起过几次 API 调用） */
+    /** 本轮有 usage 的请求次数（对 LLM API 的调用；未返回 usage 的请求不计入） */
     private long requestCount;
 
     /** 输入 token 总数（命中 + 未命中） */

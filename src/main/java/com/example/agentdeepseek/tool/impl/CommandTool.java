@@ -361,8 +361,8 @@ public class CommandTool implements Tool {
         String neverEndingHint = checkNeverEnding(commandStr);
         if (neverEndingHint != null) return neverEndingHint;
 
-        // 预检②：命令是否存在
-        String checkResult = CommandUtils.checkExecutableExists(commandStr);
+        // 预检②：命令是否存在（相对路径按命令 cwd 解析，不能用 JVM 当前目录）
+        String checkResult = CommandUtils.checkExecutableExists(commandStr, workDir);
         if (checkResult != null) return checkResult;
 
         /*
@@ -382,6 +382,11 @@ public class CommandTool implements Tool {
           否则只是把一个场景的乱码换成另一个场景的乱码。</p>
          */
         List<String> cmdLine = CommandUtils.buildShellCommand(commandStr);
+        // 裸批处理脚本（bare.bat / mvnw）直通 cmd：PowerShell 不搜 cwd，
+        // 预检通过后仍会报 CommandNotFoundException；cmd 会按 cwd + PATHEXT 查找
+        if (CommandUtils.isBareLocalBatchScript(commandStr, workDir.toString())) {
+            cmdLine = CommandUtils.buildCmdCommand(commandStr, workDir.toString());
+        }
 
         // ① 去重：相同工作目录 + 相同命令已在运行 → 不重复启动。
         //    否则模型不知道后台在跑，很可能再发一次，导致两个 mvn 抢 .m2 锁 / 爆内存 / 产物互相踩。

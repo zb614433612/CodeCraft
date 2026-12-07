@@ -11,7 +11,7 @@ import lombok.Data;
 @Data
 public class TokenUsageSummaryVO {
 
-    /** 请求次数（= 工具循环总轮次 + 独立请求数） */
+    /** 有 usage 的请求次数（未返回 usage 的请求不计入） */
     private long requestCount;
 
     /** 输入 token 总数（命中 + 未命中） */

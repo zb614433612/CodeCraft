@@ -233,7 +233,7 @@
         <span class="cc-msg-ai__usage-dot" />
         <span class="cc-msg-ai__usage-item"><b>{{ usageTokens }}</b> tokens</span>
         <span v-if="message.usage.requestCount && message.usage.requestCount > 1" class="cc-msg-ai__usage-rounds">
-          {{ message.usage.requestCount }} 轮
+          {{ message.usage.requestCount }} 次请求
         </span>
       </span>
 
@@ -407,7 +407,7 @@ export interface ChatMessageModel {
  */
 export interface TurnUsage {
   turnId?: string
-  /** 本轮发起过几次 API 请求（工具循环轮次） */
+  /** 本轮有 usage 的 API 请求次数（未返回 usage 的请求不计入） */
   requestCount?: number
   promptTokens: number
   completionTokens: number
@@ -514,7 +514,7 @@ const usageTitle = computed(() => {
     `缓存命中率 ${formatHitRate(u.cacheHitRate)}`
   ]
   if (u.requestCount && u.requestCount > 1) {
-    parts.push(`工具循环共发起 ${u.requestCount} 次请求，已合并计入本轮`)
+    parts.push(`本轮 ${u.requestCount} 次模型请求计入成本统计（未返回 usage 的请求不计入）`)
   }
   return parts.join('\n')
 })

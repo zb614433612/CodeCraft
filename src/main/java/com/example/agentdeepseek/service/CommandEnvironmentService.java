@@ -104,8 +104,8 @@ public class CommandEnvironmentService {
 
     private static String chainRule(ShellType type) {
         return switch (type) {
-            case PWSH -> "支持 && 和 ||；管道按 PowerShell 语义";
-            case POWERSHELL_LEGACY -> "不支持 && 和 ||（工具会自动降级到 cmd，语义会变，不要依赖）；管道按 PowerShell 语义";
+            case PWSH -> "支持 && 和 ||；单独 & 是调用运算符，会被当作命令链降级到 cmd；管道按 PowerShell 语义";
+            case POWERSHELL_LEGACY -> "不支持命令链（&&、||、单独 &），工具会自动降级到 cmd（语义会变，不要依赖）；管道按 PowerShell 语义";
             case CMD -> "支持 && 和 ||；管道按 cmd 语义";
             case BASH, ZSH, SH -> "支持 &&、||、管道";
         };
