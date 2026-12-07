@@ -189,11 +189,21 @@ function buildCrumbs(path: string): Array<{ name: string; path: string }> {
   const unix = p.startsWith('/')
   const segs = p.split('/').filter(Boolean)
   const out: Array<{ name: string; path: string }> = []
-  let acc = ''
-  for (let i = 0; i < segs.length; i++) {
-    if (unix) acc = acc + '/' + segs[i]
-    else acc = i === 0 ? segs[i] + '/' : acc + segs[i]
-    out.push({ name: segs[i], path: acc })
+  const parts: string[] = []
+  for (const seg of segs) {
+    parts.push(seg)
+    /*
+      逐段 join 后再补前缀，不在循环里手写分隔符 ——
+      旧实现 `acc + segs[i]` 会拼成 `C:/workIdeaProjects`（少斜杠），
+      而「盘符已带尾斜杠 + 再加一个」又会拼成 `C://work`（双斜杠）。
+      join 天然不会出这两种错。
+      ⚠ Windows 盘符段必须带尾斜杠（`C:` → `C:/`），否则后端当成相对路径。
+    */
+    const joined = parts.join('/')
+    out.push({
+      name: seg,
+      path: unix ? '/' + joined : parts.length === 1 ? joined + '/' : joined
+    })
   }
   return out
 }

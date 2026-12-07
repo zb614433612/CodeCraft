@@ -5,7 +5,7 @@ import type { StreamChatEvent } from '../utils/sse-client'
 import type { AskUserEventData } from '../utils/chat-mapper'
 import type { ApprovalPayload } from '../views/ChatView.vue'
 import { renderMarkdown, renderMarkdownLight } from '../utils/markdown'
-import { clipToolDetail } from '../utils/tool-render'
+import { clipToolDetail, splitToolWrapper } from '../utils/tool-render'
 import { abbreviate, parseTaskManagerOutput, toApprovalPayload } from '../utils/chat-mapper'
 import { parseSkillHitFromToolOutput, parseSkillHitsFromSummaries } from '../utils/skill-hit'
 import { mayForkSubAgent } from '../utils/agent-event'
@@ -217,8 +217,15 @@ export function useChatStream(deps: ChatStreamDeps) {
             const lineEnd = data.indexOf('\n', markerIdx)
             const toolContent = lineEnd !== -1 ? data.slice(lineEnd + 1).trim() : ''
             if (toolContent) {
-              const name = toolContent.match(/^>\s*\*\*(.+?)\*\*/)?.[1]?.trim() || '工具'
-              const detail = clipToolDetail(toolContent, 4000)
+              /*
+                剥离包装里的 `> **工具名**` 标题行再取 detail。
+                结构化 tool_result 的 content 是干净正文，而这里的包装正文多一行名字；
+                带着名字比「内容指纹」前缀永远对不上 → 同一次调用被建成两张卡片
+                （用户看到的就是「一个工具显示两次调用」）。
+              */
+              const wrapper = splitToolWrapper(toolContent)
+              const name = wrapper.name || '工具'
+              const detail = clipToolDetail(wrapper.body, 4000)
               /*
                 结构化 tool_result 已先处理过这条（后端先发 tool_result 再发文本包装）：
                 同一份 content 不再重复建卡，也不要覆盖状态（结果可能是 failed / cancelled）。
@@ -226,9 +233,12 @@ export function useChatStream(deps: ChatStreamDeps) {
               */
               // 比较时 trim：结构化事件的 content 与包装正文只差首尾空白，不 trim 会误判成两条
               const normalized = detail.trim()
-              const settled = tools.find(t =>
-                t.name === name && t.state !== 'running' && !!t.detail &&
-                (t.detail.trim() === normalized || t.detail.trim().slice(0, 200) === normalized.slice(0, 200)))
+              const settled = tools.find(t => {
+                if (t.name !== name || t.state === 'running' || !t.detail) return false
+                // 候选卡可能来自旧路径（detail 带 `> **工具名**` 标题行），剥掉再比才能对上
+                const body = splitToolWrapper(t.detail).body.trim()
+                return body === normalized || body.slice(0, 200) === normalized.slice(0, 200)
+              })
               if (!settled) {
                 const summaryLine =
                   toolContent
@@ -393,8 +403,9 @@ export function useChatStream(deps: ChatStreamDeps) {
               // 从后往前找最近一条：同名同内容可能在历史里出现过多次，认领最早的会覆盖旧卡片
               for (let i = tools.length - 1; i >= 0; i -= 1) {
                 const candidate = tools[i]
+                // 候选卡可能来自文本包装（detail 带 `> **工具名**` 标题行），剥掉再比才能对上
                 if (candidate.name === result.name && !!candidate.detail &&
-                  candidate.detail.trim().slice(0, 200) === fingerprint) {
+                  splitToolWrapper(candidate.detail).body.trim().slice(0, 200) === fingerprint) {
                   entry = candidate
                   break
                 }

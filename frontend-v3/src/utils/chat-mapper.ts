@@ -24,7 +24,7 @@ import type { ApprovalPayload } from '../views/ChatView.vue'
 import { processMessageGroups } from '../api/conversation'
 import type { MessageResponse } from '../api/conversation'
 import { renderMarkdown, renderMarkdownLight } from './markdown'
-import { clipToolDetail, inferToolState, type ToolState } from './tool-render'
+import { clipToolDetail, inferToolState, splitToolWrapper, type ToolState } from './tool-render'
 
 /**
  * 历史消息正文的代码高亮上限：超过就只渲染 markdown 结构、跳过 highlight.js。
@@ -56,12 +56,6 @@ export function abbreviate(text: string, max: number): string {
   const flat = text.replace(/\r\n/g, '\n').trim()
   if (flat.length <= max) return flat
   return `${flat.slice(0, max)}…`
-}
-
-/** 从工具结果文本提取工具名：旧格式首行形如 `> **file_writer**` */
-function extractToolName(text: string): string {
-  const m = text.match(/^>\s*\*\*(.+?)\*\*/)
-  return m ? m[1].trim() : ''
 }
 
 /**
@@ -119,8 +113,14 @@ export function toChatMessages(
     const tools: ToolCallItem[] = toolResults
       .filter(tr => (tr.content || '').trim().length > 0)
       .map((tr, index) => {
-        const content = tr.content || ''
-        const name = tr.toolName || extractToolName(content) || '工具'
+        /*
+          先剥离展示包装的 `> **工具名**` 标题行：detail 只留正文。
+          否则历史卡片的详情会重复一遍工具名，且与实时流（结构化结果的干净正文）
+          不是同一份内容，同一个工具在同一个会话里两种形态会来回变。
+        */
+        const wrapper = splitToolWrapper(tr.content || '')
+        const name = tr.toolName || wrapper.name || '工具'
+        const content = wrapper.body
         return {
           key: `${name}#${index}`,
           name,

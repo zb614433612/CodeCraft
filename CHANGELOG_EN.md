@@ -5,6 +5,59 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.7.1] - 2026-12-07
+
+> **Tool-card dedup and directory-picker fix**: the previous release only added a claim step for
+> "one tool call shown twice"; this time the real shape mismatch is fixed — the two payloads of one call
+> had different prefixes, so the fingerprint could never match. The directory-picker breadcrumb no longer
+> loses its path separators. Frontend-only change.
+
+### 🧩 Fixed: the same tool call still rendered as two cards (not fully fixed in 4.7.0)
+
+- **Why the previous fix missed**: the backend sends two payloads per call — the structured result holds
+  the clean body, while the text wrapper prepends a `> **tool name**` line. 4.7.0 only added fingerprint
+  claiming on the result side; the first 200 characters of the two texts never match, so claiming always
+  failed and each payload built its own card. Measured: one turn made 6 tool calls, the UI reported
+  "12 tool calls", in adjacent pairs.
+- **How it was verified**: the database was checked first — that turn stored exactly 6 tool results, so the
+  duplication happened in the rendering layer, not by executing tools twice.
+- **Approach**: a single wrapper-splitting helper strips the `> **tool name**` line and keeps only the body;
+  the live text-wrapper branch, the structured-result fingerprint claim, and the history mapper all strip
+  before comparing / storing.
+- **Two related issues fixed**: history card details no longer repeat the tool name as the first line, and
+  historical failure detection is no longer blocked by that name line (the error prefix never matched before).
+- **Regression**: 4 new assertions (including a reverse lock: without stripping, fingerprints must differ);
+  the tool-render suite passes 43/43.
+
+### 📁 Fixed: clicking a parent folder in the directory-picker breadcrumb errored
+
+- **Root cause**: the breadcrumb appended segments without a separator after the first one — `C:/work` and
+  `IdeaProjects` were concatenated into `C:/workIdeaProjects`, so clicking a parent requested a nonexistent path.
+- **Approach**: build each level by joining collected segments and then adding the prefix, never
+  hand-writing slashes in the loop. The first attempt also produced a double slash after the drive segment
+  (`C://work`); the join form avoids both the missing and the doubled separator. The drive segment keeps its
+  trailing slash, otherwise the backend treats it as a relative path.
+- **Verification**: 12 path assertions pass (Windows / Unix / drive root / deep path / trailing slash / empty).
+
+### 🔢 Version sync
+
+- Backend/build side, 6 files / 9 spots: `pom.xml` line 13, `frontend-v3/package.json` plus lockfile
+  (2 in header), `electron/package.json` (version + `code-craft-4.7.1.jar`) plus lockfile (2 in header),
+  and `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs, 23 files / 31 spots: README badges (CN/EN), spec headers (architecture / context / DeepSeek service /
+  provider / tools / P2P / snapshot / MCP), FAQ version sample, DEV_QUICKREF and RELEASE_CHECKLIST examples.
+- Excluded on purpose: third-party dependency versions in `pom.xml`, dependency versions in both lockfiles,
+  and historical CHANGELOG entries — none touched.
+
+### ⬆️ Upgrade notes
+
+- **Frontend-only** change: no backend code and no database schema change; the built assets are rebuilt into
+  `v3-static`.
+- Overwrite-install or restart the app; already-rendered duplicate cards return to the correct count after a
+  page reload.
+
+---
+
 ## [4.7.0] - 2026-12-07
 
 > **Command-environment awareness release**: the model no longer has to guess which shell dialect this

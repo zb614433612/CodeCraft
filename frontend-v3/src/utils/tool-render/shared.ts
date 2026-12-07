@@ -162,6 +162,25 @@ export function clipToolDetail(text: string, max = 4000): string {
   return `${raw.slice(0, headLen)}\n…（中间省略 ${omitted} 字符）…\n${raw.slice(-tailLen)}`
 }
 
+/**
+ * 拆开工具结果的「展示包装」：`> **工具名**` 标题行 + 正文。
+ *
+ * <p><b>为什么必须统一剥掉这行</b>：后端为同一次工具调用发两份数据 ——
+ * 结构化结果（content 就是干净正文）与文本包装（thinking 通道的
+ * `----工具调用:----` 段，正文前多一行 `> **工具名**`）。前端靠「正文前 200 字符」
+ * 判断两份是不是同一条，带着这行名字去比对永远对不上，于是每条调用被建成两张卡片，
+ * 用户看到的就是「同一次工具调用显示两次」。</p>
+ *
+ * <p>因此凡是拿正文做比对 / 存储 / 渲染的地方，都要先过这个函数，
+ * 保证文本包装与结构化结果产出同一份 body（同类问题只保留这一种写法）。</p>
+ */
+export function splitToolWrapper(text: string): { name: string; body: string } {
+  const raw = String(text || '')
+  const m = raw.match(/^\s*>\s*\*\*(.+?)\*\*[^\n]*\n?/)
+  if (!m) return { name: '', body: raw.trim() }
+  return { name: m[1].trim(), body: raw.slice(m[0].length).trim() }
+}
+
 /* ============================================================================
  * 错误判定
  * ========================================================================== */

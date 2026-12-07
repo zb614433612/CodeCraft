@@ -10,11 +10,13 @@
  * 运行方式见 scripts/run-tool-render-check.cjs（tsc 编译后 node 执行）。
  */
 import {
+  clipToolDetail,
   extractErrorTitle,
   inferToolState,
   isCancelledText,
   isErrorText,
   renderToolModel,
+  splitToolWrapper,
   toolHeadline
 } from '../src/utils/tool-render/index'
 
@@ -184,6 +186,40 @@ check('cancelled 徽章已取消', cancelledModel.badge === '已取消', cancell
 const fallbackModel = renderToolModel('some_new_tool', S.unknownToolJson)
 check('未知工具 JSON 走 json 形态', fallbackModel.kind === 'json', fallbackModel.kind)
 check('未知工具不判失败', fallbackModel.failed === false)
+
+/* ======================= 5. 同一次工具调用只出一张卡 ======================= */
+
+/*
+  真实链路：后端把同一次调用的结果发两遍 ——
+    ① 结构化 tool_result：content = 干净正文；
+    ② thinking 文本包装：虚线头 + `> **工具名**` + 同一份正文。
+  前端靠「正文前 200 字符」认领，若不剥离名字行，两边前缀永远不同 → 建两张卡
+  （用户看到的就是「一个工具显示两次调用」）。
+*/
+const thinkingData = `\n\n${
+  '-'.repeat(48)
+}工具调用:${
+  '-'.repeat(48)
+}\n> **file_explorer**\n${S.readFile}\n\n`
+const markerIdx = thinkingData.indexOf('----工具调用:----')
+const lineEnd = thinkingData.indexOf('\n', markerIdx)
+const toolContent = lineEnd !== -1 ? thinkingData.slice(lineEnd + 1).trim() : ''
+
+const wrapperSplit = splitToolWrapper(toolContent)
+const structuredDetail = clipToolDetail(S.readFile, 4000).trim()
+const wrappedDetail = clipToolDetail(wrapperSplit.body, 4000).trim()
+
+check('包装解析出工具名', wrapperSplit.name === 'file_explorer', wrapperSplit.name)
+check('包装正文与结构化结果同源', wrapperSplit.body === S.readFile.trim(), wrapperSplit.body.slice(0, 30))
+check(
+  '两路内容指纹一致（同一次调用只建一张卡）',
+  wrappedDetail.slice(0, 200) === structuredDetail.slice(0, 200)
+)
+// 反向锁：不剥离时前缀必然不同。这正是「一个工具显示两次」的根因，禁止删掉剥离逻辑。
+check(
+  '不剥离则指纹不同（防回退）',
+  clipToolDetail(toolContent, 4000).trim().slice(0, 200) !== structuredDetail.slice(0, 200)
+)
 
 /* ============================ 汇总 ============================ */
 
