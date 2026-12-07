@@ -341,7 +341,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             CaptureContext markCtx = conversationId == null ? null : captureContextRegistry.get(conversationId);
             if (markCtx == null) {
                 return "【错误类型】【缺少坐标基准】使用 " + (multiMarkMode ? "marks" : "mark")
-                        + " 前请先无参调用一次 screen_capture 截取整屏"
+                        + " 前请先无参调用一次 desktop(action=capture) 截取整屏"
                         + "（准星坐标为 0~1000 归一化值，基于最近一次截图的坐标空间）。";
             }
             for (int[] norm : markNorms) {
@@ -538,7 +538,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         }
         CaptureContext ctx = captureContextRegistry == null ? null : captureContextRegistry.get(conversationId);
         if (ctx == null) {
-            return "缺少坐标基准，请先调用 screen_capture 截取整屏建立基准";
+            return "缺少坐标基准，请先调用 desktop(action=capture) 截取整屏建立基准";
         }
 
         // 2. 重截基准区域（物理区域一致，保证坐标语义不变）
@@ -645,7 +645,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         if (hasRegion) {
             CaptureContext ctx = conversationId == null ? null : captureContextRegistry.get(conversationId);
             if (ctx == null) {
-                throw new IllegalArgumentException("【错误类型】【缺少坐标基准】使用 region 前请先无参调用一次 screen_capture 截取整屏"
+                throw new IllegalArgumentException("【错误类型】【缺少坐标基准】使用 region 前请先无参调用一次 desktop(action=capture) 截取整屏"
                         + "（region 坐标为 0~1000 归一化值，读最近截图的网格刻度）。");
             }
             int rx = region.path("x").asInt(0);
@@ -1477,7 +1477,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         if (markNote != null && !markNote.isEmpty()) {
             sb.append("\n").append(markNote);
         }
-        sb.append("\n如需放大查看局部细节，可再次调用 screen_capture 并传入基于本图归一化坐标（0~1000）的 region；"
+        sb.append("\n如需放大查看局部细节，可再次调用 desktop(action=capture) 并传入基于本图归一化坐标（0~1000）的 region；"
                 + "执行点击/拖拽前建议先用 mark={x,y} 校验目标坐标（准星居中再执行），"
                 + "拿不准点位时也可用 marks=[{x,y},…] 一次对比 2~5 个候选准星（各带画中画放大窗）。");
         return sb.toString();

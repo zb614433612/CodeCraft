@@ -36,6 +36,26 @@ public class ScheduleTaskServiceImpl implements ScheduleTaskService {
 
     @Override
     public void updateTask(ScheduleTask task) {
+        /*
+          部分更新语义（2026-12-07 修复）：UPDATE 语句对所有字段无条件覆盖，
+          请求体没带的字段会被写成 NULL。最典型的是 execute_time —— 只改名字/指令时
+          传 null 会让任务变成「已到期」（到期判定正是 execute_time IS NULL OR <= NOW()），
+          下一轮扫描立刻额外执行一次。这里用库里原值回填所有未传字段。
+         */
+        if (task.getId() != null) {
+            ScheduleTask existing = taskMapper.selectById(task.getId());
+            if (existing != null) {
+                if (task.getName() == null) task.setName(existing.getName());
+                if (task.getAgentType() == null) task.setAgentType(existing.getAgentType());
+                if (task.getAgentConfigId() == null) task.setAgentConfigId(existing.getAgentConfigId());
+                if (task.getInstruction() == null) task.setInstruction(existing.getInstruction());
+                if (task.getCronExpression() == null) task.setCronExpression(existing.getCronExpression());
+                if (task.getExecuteTime() == null) task.setExecuteTime(existing.getExecuteTime());
+                if (task.getStatus() == null) task.setStatus(existing.getStatus());
+                if (task.getMaxExecuteCount() == null) task.setMaxExecuteCount(existing.getMaxExecuteCount());
+                if (task.getReuseConversation() == null) task.setReuseConversation(existing.getReuseConversation());
+            }
+        }
         taskMapper.update(task);
         log.info("更新定时任务: id={}", task.getId());
     }

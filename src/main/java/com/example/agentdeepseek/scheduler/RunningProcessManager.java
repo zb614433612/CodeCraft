@@ -52,13 +52,22 @@ public class RunningProcessManager {
             startTime = System.currentTimeMillis();
             this.projectRoot = workingDir;
             running = true;
+            /*
+              局部快照（2026-12-07 修复）。
+
+              读线程此前引用的是字段 runningProcess / pid：stop() 后再 start() 时，
+              旧线程会读到新进程的输入流（输出串到新会话），或在旧进程结束后
+              把新进程误标为「已退出」。
+             */
+            final Process startedProcess = runningProcess;
+            final long startedPid = pid;
 
             log.info("进程已启动: command={}, pid={}, dir={}", command, pid, workingDir);
 
             // 启动读取线程，持续读取输出
             Thread readerThread = new Thread(() -> {
                 try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(runningProcess.getInputStream(), CommandUtils.getProcessOutputCharset()))) {
+                        new InputStreamReader(startedProcess.getInputStream(), CommandUtils.getProcessOutputCharset()))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         synchronized (outputBuffer) {
@@ -71,10 +80,13 @@ public class RunningProcessManager {
                 } catch (Exception e) {
                     log.warn("读取进程输出异常: {}", e.getMessage());
                 } finally {
-                    running = false;
-                    log.info("进程已退出: pid={}", pid);
+                    // 只有「当前仍是启动时那个进程」才置 false，否则会把重启后的新进程误标为已退出
+                    if (runningProcess == startedProcess) {
+                        running = false;
+                    }
+                    log.info("进程已退出: pid={}", startedPid);
                 }
-            }, "process-reader-" + pid);
+            }, "process-reader-" + startedPid);
             readerThread.setDaemon(true);
             readerThread.start();
 
@@ -95,11 +107,20 @@ public class RunningProcessManager {
      * 此时 taskkill /T 找不到进程树，端口依然被占用。
      */
     public synchronized void stop() {
-        if (runningProcess != null && runningProcess.isAlive()) {
-            long oldPid = pid;
-            // 第一步：先用系统工具杀死整棵进程树（cmd.exe + mvn + java）
+        long oldPid = pid;
+        /*
+          外壳进程已退出但子孙进程仍存活时，isAlive() 为 false。
+          旧实现把整段清理包在 if 里，真正持有端口的 java 进程会成为永久孤儿，
+          stop() 返回「已停止」但端口仍被占用。
+
+          <p><b>但杀树必须限定「本次确实启动过进程」</b>：重复 stop 时 pid 仍留着旧值，
+          若该 PID 已被系统复用给其他进程，无条件 kill 会误杀无关进程。
+          只有 runningProcess 非空（本次会话确实持有进程对象）时才执行。</p>
+         */
+        if (runningProcess != null && oldPid > 0) {
             killProcessTree(oldPid);
-            // 第二步：再强制终止 Java Process 对象（兜底）
+        }
+        if (runningProcess != null && runningProcess.isAlive()) {
             runningProcess.destroyForcibly();
             try {
                 runningProcess.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
@@ -108,7 +129,20 @@ public class RunningProcessManager {
             log.info("进程已强制终止: pid={}", oldPid);
         }
         runningProcess = null;
+        // pid 清零：避免下一次 stop() 对一个早已结束（甚至已被复用）的 PID 再执行一次 kill
+        pid = 0;
         running = false;
+    }
+
+    /**
+     * 应用关闭时终止仍在运行的后台进程（2026-12-07 补）。
+     *
+     * <p>不加这个钩子，{@code npm run dev} / {@code spring-boot:run} 这类进程会在应用退出后
+     * 继续持有端口，下次启动撞「端口已被占用」，用户只能手动 taskkill。</p>
+     */
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        stop();
     }
 
     /**

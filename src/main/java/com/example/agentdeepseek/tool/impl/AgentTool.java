@@ -94,7 +94,7 @@ public class AgentTool implements Tool {
         // === fork 参数 ===
         ObjectNode agentId = props.putObject("agent_id");
         agentId.put("type", "string");
-        agentId.put("description", "【fork/collect 时必填，inspect 可选】子Agent唯一标识（fork 出的分身，不是 agent_config 智能体），如 sub-dal-1。后续通过此ID收集和查看。");
+        agentId.put("description", "【fork/collect/inspect 时必填】子Agent唯一标识（fork 出的分身，不是 agent_config 智能体），如 sub-dal-1。后续通过此ID收集和查看。");
 
         // === batch_collect 参数 ===
         ObjectNode agentIds = props.putObject("agent_ids");
@@ -146,7 +146,7 @@ public class AgentTool implements Tool {
         // === inspect 参数 ===
         ObjectNode scope = props.putObject("scope");
         scope.put("type", "string");
-        scope.put("description", "【inspect 时必填】查看范围。summary=完整执行结果摘要（含文件变更/编译结果）；diff=文件变更JSON；thinking=思考过程；calls=工具调用历史；full_log=完整执行日志。");
+        scope.put("description", "【inspect 可选，默认 summary】查看范围。summary=完整执行结果摘要（含文件变更/编译结果）；diff=文件变更JSON；thinking=思考过程；calls=工具调用历史；full_log=完整执行日志。");
         ArrayNode scopeEnum = scope.putArray("enum");
         scopeEnum.add("summary");
         scopeEnum.add("diff");

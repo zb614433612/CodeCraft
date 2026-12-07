@@ -45,6 +45,14 @@ public class CommandToolBackgroundTest {
         check("短命令：带退出码 0", shortResult.contains("退出码：0"));
         check("短命令：不出现「已转后台」", !shortResult.contains("已转后台"));
 
+        // 竞态回归：秒退的多段命令，首次返回也必须带完整输出
+        // （2026-12-07 修复前：进程先退出、读取线程还没读完管道，首次返回是「（无输出）」）
+        if (isWindows()) {
+            String burstResult = tool.execute(execArgs(mapper, "echo burst-a & echo burst-b"));
+            check("秒退多段命令：首次返回包含第一行", burstResult.contains("burst-a"));
+            check("秒退多段命令：首次返回包含第二行", burstResult.contains("burst-b"));
+        }
+
         // ==================== 2. 长命令：转后台 ====================
         String longCmd = buildLongCommand();
         String longResult = tool.execute(execArgs(mapper, longCmd));

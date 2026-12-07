@@ -187,24 +187,34 @@ export function toChatMessages(
     const turnId = isUser ? group.turnId || undefined : group.turnId || lastUserTurnId
     if (isUser) lastUserTurnId = turnId
 
+    /*
+      notice 必须原样透传（2026-12-07 修复）。
+
+      分组阶段把项目说明书提示转成了 role=notice 的轻提示，但这里旧逻辑把所有非 user
+      一律写成 assistant —— 刷新 / 切回会话后，那行「已读取项目说明书」会变成一条
+      带模型标签和 Agent 头像的 AI 回复气泡。消息模型的 role 联合类型与组件
+      本就支持 notice（ChatMessage.vue 有专门渲染），只是这里没透传出去。
+     */
+    const isNotice = group.role === 'notice'
+
     return {
       id: String(group.id),
-      role: isUser ? 'user' : 'assistant',
+      role: isUser ? 'user' : isNotice ? 'notice' : 'assistant',
       content,
       /*
         历史消息一次性渲染 markdown；用户消息保持纯文本气泡。
         超过 2 万字改走轻量版（跳过代码高亮）：完整版是同步秒级开销，
         几条超长回复叠加会让「切会话」明显卡顿。
       */
-      contentHtml: isUser
+      contentHtml: isUser || isNotice
         ? undefined
         : content.length > HISTORY_HIGHLIGHT_LIMIT
           ? renderMarkdownLight(content)
           : renderMarkdown(content),
-      model: isUser ? undefined : model,
+      model: isUser || isNotice ? undefined : model,
       // Agent 身份落到消息上：否则刷新/切回会话后，消息头会从「圆圆」退化成兜底的「编码助手」
-      agentName: isUser ? undefined : agent?.name || undefined,
-      agentAvatar: isUser ? undefined : agent?.avatar || undefined,
+      agentName: isUser || isNotice ? undefined : agent?.name || undefined,
+      agentAvatar: isUser || isNotice ? undefined : agent?.avatar || undefined,
       process: process.length ? process : undefined,
       processLabel: thinking ? `思考 ${thinking.length} 字` : undefined,
       // 技能命中（回放）：ChatMessage 在思考区横栏显示「🎯 xxx」

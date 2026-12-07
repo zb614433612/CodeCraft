@@ -204,8 +204,8 @@ public class CommandTool implements Tool {
                 + "⚠️ 调用示例：{\"action\":\"exec\",\"command\":\"mvn clean compile\"} | "
                 + "{\"action\":\"wait\",\"service_id\":7} | {\"action\":\"start\",\"command\":\"npm run dev\"}\n"
                 + "【action 说明】\n"
-                + "  exec  — 执行命令。**长耗时命令不会失败、也不会被杀**：前台最多等 "
-                + getBackgroundWindowHint() + " 秒，超时自动转为后台任务继续跑，并返回「任务 ID + 当前输出尾部」。\n"
+                + "  exec  — 执行命令。**长耗时命令不会失败、也不会被杀**：前台"
+                + getBackgroundWindowHint() + "，超时自动转为后台任务继续跑，并返回「任务 ID + 当前输出尾部」。\n"
                 + "  wait  — 等待任务结束。**窗口到点但任务仍在产出时会自动延长**（单次最长约 30 分钟），"
                 + "结束后返回完整输出与退出码。\n"
                 + "  start — 后台启动**持续运行**的服务（npm run dev、mvn spring-boot:run 等），返回服务 ID。\n"
@@ -254,7 +254,11 @@ public class CommandTool implements Tool {
         if (backgroundAfterSeconds <= 0) {
             return "（当前已关闭后台化，按超时终止）";
         }
-        return String.valueOf(backgroundAfterSeconds);
+        int buildSeconds = backgroundAfterBuildSeconds > 0 ? backgroundAfterBuildSeconds : backgroundAfterSeconds;
+        if (buildSeconds == backgroundAfterSeconds) {
+            return "最多等 " + backgroundAfterSeconds + " 秒";
+        }
+        return "最多等 " + backgroundAfterSeconds + " 秒（编译/依赖类命令 " + buildSeconds + " 秒）";
     }
 
     @Override
@@ -302,7 +306,7 @@ public class CommandTool implements Tool {
         // === logs 专属 ===
         ObjectNode tail = props.putObject("tail");
         tail.put("type", "integer");
-        tail.put("description", "【logs 可选】只显示最后N行日志。示例：20（最后20行）。");
+        tail.put("description", "【logs 可选】只显示最后 N 行日志。不传默认 200 行；传 0 取全量。示例：20（最后 20 行）。");
 
         // === stop 专属 ===
         ObjectNode force = props.putObject("force");
@@ -605,15 +609,46 @@ public class CommandTool implements Tool {
     private boolean waitForTask(ServiceInfo info, int seconds) {
         long deadline = System.currentTimeMillis() + Math.max(1, seconds) * 1000L;
         while (System.currentTimeMillis() < deadline) {
-            if (!info.isAlive()) return true;
+            if (!info.isAlive()) {
+                awaitReaderDrain(info);
+                return true;
+            }
             try {
                 Thread.sleep(200);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                awaitReaderDrain(info);
                 return !info.isAlive();
             }
         }
-        return !info.isAlive();
+        if (!info.isAlive()) {
+            awaitReaderDrain(info);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 进程退出后等输出读取线程收尾（最多 1 秒），避免「秒退命令首次返回无输出」。
+     *
+     * <p>竞态复现（2026-12-07）：{@code echo a & echo b} 这类命令进程先退出，
+     * {@link ServiceInfo#isAlive()} 立刻变 false，但读取线程可能还没从管道里读完剩余两行；
+     * 此时 {@link #formatCompletedResult} 读到的行数是 0，模型看到「（无输出）」，
+     * 而稍后 logs 却能拿到完整输出——模型会据此误判命令没产出，甚至白重跑一遍。</p>
+     *
+     * <p>判定依据用 {@link ServiceInfo#finished}（读取线程结束才置位），并设 1 秒上限：
+     * 读线程万一卡住也不能把工具调用永久挂住。</p>
+     */
+    private void awaitReaderDrain(ServiceInfo info) {
+        long deadline = System.currentTimeMillis() + 1000;
+        while (!info.finished && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /** 任务已完成：返回完整输出（失败时优先关键错误行） */
@@ -1055,8 +1090,9 @@ public class CommandTool implements Tool {
                     + " · 要停下：command(action=stop, service_id=" + sid + ")";
         }
 
-        // 已经结束：直接返回完整结果
+        // 已经结束：直接返回完整结果（先等读取线程收尾，否则刚结束时可能读到不完整输出）
         if (!info.isAlive()) {
+            awaitReaderDrain(info);
             return formatCompletedResult(info);
         }
 

@@ -442,6 +442,33 @@ public class ConversationServiceImpl implements ConversationService {
             return 0;
         }
         int deleted = conversationMessageMapper.deleteFromId(conversationId, fromId);
+        /*
+          压缩水位线与子Agent日志的级联处理（2026-12-07 补）。
+
+          <p><b>水位线</b>：ContextBuilder 重建上下文时只取 {@code id > watermark}。
+          重生成某一轮会把该轮及之后的消全删掉，若水位线落在被删区间内，
+          它会大于剩余消息的最大 id → 模型只能拿到系统提示，整段历史消失（用户侧「AI 忘了一切」）。
+          水位线 >= 删除起点时把该会话的压缩记录整条清掉，回到「未压缩」状态重建。</p>
+
+          <p><b>子Agent日志</b>：删掉的那轮对应的子Agent执行记录不清理，
+          会在子Agent面板留下永远打不开的幽灵条目。</p>
+         */
+        try {
+            CompactionRecord latest = compactionMapper.selectLatestActive(conversationId);
+            if (latest != null && latest.getEndMessageId() != null && latest.getEndMessageId() >= fromId) {
+                compactionMapper.deleteByConversationId(conversationId);
+                log.info("删除轮次后压缩水位线失效，已清理压缩记录：conversationId={}, turnId={}, watermark={}, fromId={}",
+                        conversationId, turnId, latest.getEndMessageId(), fromId);
+            }
+        } catch (Exception e) {
+            log.warn("清理失效压缩记录失败（不影响消息删除）: conversationId={}, err={}", conversationId, e.getMessage());
+        }
+        try {
+            subAgentLogMapper.deleteByParentTurnId(turnId);
+        } catch (Exception e) {
+            log.warn("清理轮次子Agent日志失败（不影响消息删除）: conversationId={}, turnId={}, err={}",
+                    conversationId, turnId, e.getMessage());
+        }
         log.info("从轮次删除消息完成：conversationId={}, turnId={}, fromId={}, 删除={}条",
                 conversationId, turnId, fromId, deleted);
         return deleted;

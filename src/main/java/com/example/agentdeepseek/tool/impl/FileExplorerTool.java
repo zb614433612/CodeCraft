@@ -39,11 +39,18 @@ import java.util.stream.Stream;
 public class FileExplorerTool implements Tool {
 
     // ============ 通用常量 ============
+    /*
+      遍历时整目录跳过的名称集合（精确匹配目录名，任意层级生效）。
+
+      snapshots 于 2026-12-07 补入：快照备份就建在应用工作目录下，内容是源码副本，
+      不排除的话 grep/glob 会把同一段代码搜出两份（一份现役、一份历史备份），
+      AI 可能引用过期内容。项目根与子目录里叫 snapshots 的一并跳过。
+     */
     private static final Set<String> EXCLUDED_DIRS = Set.of(
             ".git", "node_modules", "target", ".mvn", "dist",
             "build", ".idea", ".vscode", ".settings", ".classpath",
             ".project", "__pycache__", "venv", ".env", "coverage",
-            ".gitlab", ".svn", "nbproject"
+            ".gitlab", ".svn", "nbproject", "snapshots"
     );
     private static final Set<String> BINARY_EXTENSIONS = Set.of(
             ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg",
@@ -95,7 +102,7 @@ public class FileExplorerTool implements Tool {
                 + "{\"action\":\"tree\"}\n"
                 + "【action 说明】\n"
                 + "  read — 读取文件内容或列出目录（支持多符号 / 多区段 / 行范围 / 分页）\n"
-                + "  glob — 按文件名模式搜索文件（如 **/*.java）\n"
+                + "  glob — 按文件名模式搜索文件（如 **/*.java），最多返回 200 个文件（超出截断）\n"
                 + "  grep — 按文件内容搜索文本或正则表达式\n"
                 + "  tree — 查看项目目录树结构及文件类型统计\n"
                 + "【read 的四种读法，按轮次成本从低到高】\n"
@@ -192,7 +199,7 @@ public class FileExplorerTool implements Tool {
 
         ObjectNode maxResults = props.putObject("max_results");
         maxResults.put("type", "integer");
-        maxResults.put("description", "【grep 可选】最大返回匹配行数，默认50。超过限制时结果截断。");
+        maxResults.put("description", "【grep 可选】最大返回匹配行数，默认 100，上限 500。超过限制时结果截断。");
 
         ObjectNode ignoreCase = props.putObject("ignore_case");
         ignoreCase.put("type", "boolean");

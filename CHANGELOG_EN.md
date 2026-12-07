@@ -5,6 +5,159 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.7.3] - 2026-12-07
+
+> **Tooling robustness and state consistency**: this release closes a class of "UI/result does not match
+> reality" issues — empty output on the first return of fast-exiting commands, empty snapshots left behind
+> by failed tools, rollback reporting success when files were not restored, cancelled tasks still executable
+> after an "approve", scheduled tasks still shown as enabled after hitting their run limit, and system notices
+> turning into AI bubbles after a refresh. It also adds coordinate-free semantic actions to the desktop tool.
+> No database schema change.
+
+### 🛠 Fixed: command-tool output race and wording
+
+- **Fast-exiting commands returning "（no output）"**: for `echo a & echo b`, the process exits before the
+  reader thread drains the pipe, so the first return saw 0 lines while `logs` later had the full output.
+  The tool now waits for the reader to drain after process exit (using the `finished` flag that is only set
+  when the reader ends, capped at 1 second), so the model no longer reruns a command that actually succeeded.
+- **Consistent wording**: the background hint now reports a per-command-type window (build/dependency commands
+  get their own) instead of a fixed "wait at most N seconds"; the backgrounded return keeps 15→50 tail lines,
+  failure output appends 30→100 tail lines after the key-error extraction, and `logs` defaults to 50→200 tail
+  lines (`tail=0` for everything). Tool descriptions and docs are aligned.
+
+### 🧰 Fixed: tool-call failure handling and snapshot consistency
+
+- **`tool_calls` missing `function.name`**: previously returned null and was skipped, so the model got a
+  "task interrupted before the tool returned" placeholder that misread a structural error as a network
+  interruption and retried the same malformed call. It now returns an explicit error (the tool-call id is
+  already validated and can be paired back correctly).
+- **Empty snapshots in the rollback list**: a snapshot must be created before execution, but a tool may fail
+  without touching a byte (bad arguments / edit text not matched / permission denied); such a snapshot showed
+  up as "this file changed this turn" with no diff. On a business failure or exception the tool executor now
+  discards a snapshot whose current content is byte-identical to the backup; when an earlier change in the
+  same turn already modified the file, contents differ and the snapshot is kept.
+- **Rollback reporting success on partial failure**: the old code unconditionally marked the snapshot as
+  rolled back and returned true even when files were not restored (backup missing / target unresolvable),
+  hiding the problem from the user. Failures are now counted and returned as false with explicit logging.
+- **Missing-argument repair hint counted as success**: the hint started with "🔧", which the status derivation
+  did not recognize as a failure prefix, so a "nothing was executed" hint rendered green and skipped growth
+  tracking. It now starts with "【参数缺失】".
+- **Desktop / Git action inference**: the merged `desktop` tool with an `actions` array was treated as missing
+  `action`, and parameterless capture was blocked; the inference table only knew the old `desktop_control`
+  name. Both names are now recognized and a parameterless `desktop` call means capture. The `git` tool gained
+  action inference limited to side-effect-free reads (status / show / log / diff); writes are left to the hint.
+
+### 🔐 Fixed: task cancellation and approval waits
+
+- **Cancelled tasks could still be approved**: cancellation only marked the task cancelled while the waiting
+  future stayed in the pending-question store; a later "approve" let the cancelled task keep executing
+  restricted tools. Cancellation now clears all pending questions of the conversation, and the `agent_task`
+  pending columns are cleared as well.
+- **Uuid-precise clearing**: the old clearing logic located "the latest running task", so when an old task
+  timed out it could wipe the question a new task had just written (the user then missed an approval dialog
+  after refreshing). A uuid-matched clearing method was added and all three approval / iteration wait exits in
+  the tool loop now use it.
+- **Sub-agent atomic placeholder**: the containsKey check at the entry is outside the lock, so concurrent
+  calls (model retry / parallel tool_calls) could both pass and the later put overwrote the earlier future,
+  leaving the first caller waiting forever. Switched to putIfAbsent; duplicate ids now fail fast.
+- **Sub-agent interrupted while awaiting approval**: the InterruptedException was swallowed by the generic
+  catch without restoring the interrupt flag, so the next `isInterrupted` check missed and cancellation became
+  a no-op while the orphan thread kept burning a full tool loop. It is now caught separately, the flag is
+  restored, and an explicit result is returned.
+
+### 🧠 Fixed: context compaction and history consistency
+
+- **Manual compaction stuck in "compacting" forever**: when the executor rejected the submission, the rejection
+  was thrown from the submit point while the lock release lived inside the task lambda, so it never ran — the
+  conversation showed "compacting" forever and both manual and automatic compaction were blocked until restart.
+  The rejection is now caught and the lock released (the async pre-compaction path had already been fixed;
+  this method was missed).
+- **Compaction point vs DB watermark mismatch**: the in-memory "Nth user from the tail" search only checked the
+  role, counting system-injected blocks (desktop_inject / supplement_inject / inject_summary) as real questions,
+  while the DB query already excluded them. The in-memory side now applies the same exclusion list, and the
+  sub-agent summary injection is tagged inject_summary (stripped before sending).
+- **Watermark invalidated after deleting a turn**: regenerating a turn deletes that turn and everything after;
+  if the compaction watermark fell inside the deleted range it ended up greater than the largest remaining id,
+  so the model only received the system prompt ("the AI forgot everything"). The conversation's compaction
+  records are now cleared when the watermark is at or after the deletion start, returning to uncompacted state;
+  the sub-agent logs of that turn are cleaned as well, avoiding ghost entries in the sub-agent panel.
+- **Paging basis**: `inject_summary`-style system user messages no longer count as turn starts (previously
+  they consumed an offset, so each page showed one fewer real QA pair).
+
+### ⏱ Fixed: scheduled tasks
+
+- **Auto-disable at the run limit**: the edit drawer promises "the task is disabled automatically when the
+  limit is reached", but the old code relied on query filtering only and kept the status ENABLED — the task
+  never ran again and the page gave no clue. Both scheduled triggers and manual runs now check the limit and
+  set the task to DISABLED.
+- **Update endpoint overwriting unset fields**: the UPDATE overwrote every column, so editing only the name
+  or instruction with null fields wrote execute_time = NULL, which makes the task "due" and triggers an extra
+  run on the next scan. Unset fields are now backfilled from the stored row (partial-update semantics).
+- **Cron accepts 6 fields only**: the scheduler does not support 7 fields (with year); the old validator let
+  them through, so the task was created successfully, then silently disabled when parsing failed at run time,
+  and with an empty execute_time it first burned one AI run.
+
+### 🖥 Fixed: process management and MCP
+
+- **Interleaved output / new process marked exited**: the reader thread referenced the `runningProcess` / `pid`
+  fields, so after stop-then-start the old thread read the new process's input stream (output leaking into the
+  new session) or, after the old process ended, marked the new process as exited. The reader now captures
+  locals at start and only affects the process it was started for.
+- **stop leaving orphan processes**: when the shell process had exited but children were still alive,
+  `isAlive()` was false and the cleanup was inside that if-branch, so the java process actually holding the
+  port became a permanent orphan. Kill-tree now runs whenever a process was really started this session;
+  an application shutdown hook was added (previously `npm run dev` etc. kept holding ports after exit); and
+  the pid is reset after use so a repeated stop cannot kill an unrelated process that reused the pid.
+- **MCP refresh losing all tools**: refresh is "unregister old tools, then reconnect and register", so a failed
+  reconnect made all of that server's tools disappear. A retry is now attempted once, and a clear error is
+  logged if it still fails (so users do not think "refresh succeeded but tools are gone").
+
+### 🎨 Fixed: frontend display
+
+- **Task board stuck on an old version**: the structured-result channel parsed the task list from the
+  truncated display copy; when the task JSON exceeded the tail-retention window the marker was cut off and
+  parsing failed, leaving the board stale (reachable with eight or nine tasks). It now parses the untruncated
+  original, matching the text channel and history replay.
+- **System notice turning into an AI bubble after refresh**: the grouping stage converts the project-guide
+  notice into the notice role, but the mapper wrote every non-user message as assistant — after a refresh or
+  conversation switch, "project guide loaded" became an AI reply with a model tag and agent avatar. The notice
+  role is now passed through (the component already renders it).
+
+### ✨ Added: coordinate-free semantic actions for the desktop tool
+
+- `desktop` gained `hover` / `click_element` / `set_value` / `focus_element`: element ids come from the
+  【element list】 in the latest capture, with name-based fallback and control-type filtering; `hover` supports
+  a wait in milliseconds (auto-captures after the tooltip appears) and an auto-capture toggle. The action enum
+  and parameters are reflected in the tool schema and prompt.
+
+### 📝 Docs and prompt sync
+
+- `docs/TOOL_SYSTEM` (CN/EN): backgrounded tail lines, `logs` default, failure-output governance.
+- `code_agent_prompt.txt`: command-chain rules (a lone `&` falls back to cmd), `logs` default 200 lines,
+  the full git action set, fork context inheritance, desktop semantic actions, execute_sql LIMIT wording.
+- Command environment probe: the Windows chain rule now states that a lone `&` falls back to cmd execution
+  (commands must be cmd-compatible), matching real behavior.
+- 14 tool classes: parameter descriptions unified as required/optional.
+
+### 🔢 Version sync
+
+- Code: 6 files / 9 spots — `pom.xml`, `frontend-v3/package.json` plus lockfile (2 in header),
+  `electron/package.json` (version + `code-craft-4.7.3.jar`) plus lockfile (2 in header),
+  `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs: 24 files / 37 spots — README badges (CN/EN), BUILD_AND_RUN build examples (CN/EN), spec headers
+  (architecture / context / DeepSeek service / provider / tools / P2P / snapshot / MCP / FAQ), DEV_QUICKREF
+  and RELEASE_CHECKLIST examples.
+- Excluded on purpose: third-party dependency versions in `pom.xml`, dependency versions in both lockfiles
+  (including `pinia-plugin-persistedstate 4.7.1`), and historical CHANGELOG entries — none touched.
+
+### ⬆️ Upgrade notes
+
+- Includes backend and frontend changes; **no database schema change**.
+- Overwrite-install or restart the backend; stale approval dialogs from cancelled tasks no longer appear after
+  a refresh.
+
+---
+
 ## [4.7.2] - 2026-12-07
 
 > **Command-tool robustness and cost wording**: this release closes several Windows command-execution

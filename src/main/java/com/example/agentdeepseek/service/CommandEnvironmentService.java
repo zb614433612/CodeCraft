@@ -76,7 +76,7 @@ public class CommandEnvironmentService {
         if (windows) {
             sb.append("- 本地命令：").append(availableCommands(true)).append('\n');
             sb.append("- 路径：含空格或中文必须单独加引号\n");
-            sb.append("- 多段命令（含 ; & | 或引号嵌套）：先写成 .ps1/.bat 脚本文件再执行，不要内联\n");
+            sb.append("- 多段命令：用单独的 & 串联会被识别并降级到 cmd 顺序执行（命令需 cmd 兼容）；含 ; 或引号嵌套复杂时，先写成 .ps1/.bat 脚本文件再执行，不要内联\n");
         } else {
             sb.append("- 本地命令：").append(availableCommands(false)).append('\n');
             sb.append("- 路径：含空格或中文必须单独加引号\n");
@@ -104,8 +104,8 @@ public class CommandEnvironmentService {
 
     private static String chainRule(ShellType type) {
         return switch (type) {
-            case PWSH -> "支持 && 和 ||；单独 & 是调用运算符，会被当作命令链降级到 cmd；管道按 PowerShell 语义";
-            case POWERSHELL_LEGACY -> "不支持命令链（&&、||、单独 &），工具会自动降级到 cmd（语义会变，不要依赖）；管道按 PowerShell 语义";
+            case PWSH -> "支持 && 和 ||；单独 & 是调用运算符，会作为命令链降级到 cmd 执行；管道按 PowerShell 语义";
+            case POWERSHELL_LEGACY -> "不支持 &&、||（单独 & 是调用运算符）；这三种会自动降级到 cmd 执行（cmd 语义，可以依赖，但命令里别混用 PowerShell 专有语法）；管道按 PowerShell 语义";
             case CMD -> "支持 && 和 ||；管道按 cmd 语义";
             case BASH, ZSH, SH -> "支持 &&、||、管道";
         };

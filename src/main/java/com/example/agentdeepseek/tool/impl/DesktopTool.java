@@ -54,7 +54,7 @@ public class DesktopTool implements Tool {
                 + "【action 说明】\n"
                 + "  · capture：截屏。可选 region={x,y,width,height} 局部放大、mark={x,y} 单点校验、marks=[{x,y}...] 多点对比、screen=显示器序号。\n"
                 + "  · mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size：键鼠动作，配合 x/y/button/clicks/fromX/fromY/toX/toY/amount/key/modifiers/text 使用。\n"
-                + "  · 也可用 actions 数组一次批量执行 1~20 个动作（按序执行，减少往返）。\n"
+                + "  · 也可用 actions 数组一次批量执行（最多 20 个动作，实际上限由配置项控制；按序执行，减少往返）。\n"
                 + "【何时不要用】① 目标在网页里 → 用 browser（DOM 级更稳更省）；② 能用 API/命令完成的 → 用对应工具（command/file_writer 等）；"
                 + "③ 输入密码、支付确认、验证码等敏感操作禁止自动化。\n"
                 + "【注意事项】UAC 提权窗口、锁屏界面不可操控；DirectX 全屏场景可能受限；Wayland 下可能不可用。"
@@ -71,10 +71,10 @@ public class DesktopTool implements Tool {
         // ===== 共用：action =====
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
-        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸。");
+        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸。hover/click_element/set_value/focus_element 为免坐标语义动作，参数见对应字段。");
         ArrayNode actionEnum = action.putArray("enum");
         for (String a : new String[]{"capture", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll",
-                "key", "type", "screen_size"}) {
+                "key", "type", "screen_size", "hover", "click_element", "set_value", "focus_element"}) {
             actionEnum.add(a);
         }
         properties.set("action", action);
@@ -137,10 +137,26 @@ public class DesktopTool implements Tool {
         properties.set("modifiers", modifiers);
         properties.set("text", strNode("【type 必填】要键入的文本（支持中文/任意字符，经剪贴板粘贴）"));
 
+        // ===== hover 悬停探测参数 =====
+        ObjectNode waitMs = objectMapper.createObjectNode();
+        waitMs.put("type", "integer");
+        waitMs.put("description", "【可选，仅 hover】悬停等待毫秒数（默认 800，0~3000——等待 tooltip 出现后再自动截图）");
+        properties.set("waitMs", waitMs);
+        ObjectNode hoverCapture = objectMapper.createObjectNode();
+        hoverCapture.put("type", "boolean");
+        hoverCapture.put("description", "【可选，仅 hover】悬停后是否自动截图生成校验图（默认 true）");
+        properties.set("capture", hoverCapture);
+
+        // ===== 免坐标语义动作参数（click_element / set_value / focus_element） =====
+        properties.set("element", strNode("【click_element / set_value / focus_element 用】元素编号，取自最近一次 capture 的【元素清单】，如 \"3\" 或 \"#3\"；优先于 name"));
+        properties.set("name", strNode("【click_element / set_value / focus_element 用】元素名称（element 未提供时按名称查找，如 \"保存\"）"));
+        properties.set("elementType", strNode("【可选，语义动作】控件类型过滤（如 Button / MenuItem），用于缩小同名元素范围"));
+        properties.set("value", strNode("【set_value 必填】要写入的文本（传空字符串表示清空输入框）"));
+
         // ===== 批量模式 =====
         ObjectNode actions = objectMapper.createObjectNode();
         actions.put("type", "array");
-        actions.put("description", "【可选，批量模式】一次执行 1~20 个动作（按序执行，减少往返），每个元素形如 {\"action\":\"mouse_click\",\"x\":500,\"y\":500}。与顶层 action 二选一。");
+        actions.put("description", "【可选，批量模式】一次执行最多 20 个动作（实际上限由配置项控制；按序执行，减少往返），每个元素形如 {\"action\":\"mouse_click\",\"x\":500,\"y\":500}。与顶层 action 二选一。");
         ObjectNode actionsItems = objectMapper.createObjectNode();
         actionsItems.put("type", "object");
         actionsItems.set("required", objectMapper.createArrayNode().add("action"));

@@ -138,7 +138,7 @@ public class BrowserTool implements Tool, SideEffectFreePreflight {
                 + "★ 与其它网页类工具的分工：\n"
                 + "  - web_fetch / web_search：只要正文文字，不能交互 → 优先用它，最省\n"
                 + "  - browser（本工具）：要点击/输入/等异步加载 → DOM 级，稳且省 token\n"
-                + "  - screen_capture / desktop_control：目标不是网页（原生软件、画布、验证码）→ 像素级兜底\n"
+                + "  - desktop（capture 截图 / 键鼠动作）：目标不是网页（原生软件、画布、验证码）→ 像素级兜底\n"
                 + "【标准流程】open（或 navigate）→ snapshot（看有哪些元素）→ click / fill → snapshot（验证结果）\n"
                 + "  每个动作后建议 snapshot 一次，因为你无法假定上一步真的生效了。\n"
                 + "【ref 机制（关键）】snapshot 会给每个可交互元素分配 e1、e2… 的编号，"
@@ -251,7 +251,7 @@ public class BrowserTool implements Tool, SideEffectFreePreflight {
 
         ObjectNode ref = objectMapper.createObjectNode();
         ref.put("type", "string");
-        ref.put("description", "【click / fill / select / hover 必填，scroll 可选】元素编号，来自最近一次 snapshot（形如 e12）。"
+        ref.put("description", "【click / fill / select / hover 必填，scroll 可选，press 可选（先聚焦再按键）】元素编号，来自最近一次 snapshot（形如 e12）。"
                 + "select 用它指定操作哪个下拉框，hover 用它指定悬停目标；scroll 传它表示滚该元素内部而非整页。"
                 + "每次 snapshot 都会重建编号，旧编号立即失效，失效后重新 snapshot 即可。");
         properties.set("ref", ref);

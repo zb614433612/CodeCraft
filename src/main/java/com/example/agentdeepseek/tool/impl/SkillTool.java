@@ -95,7 +95,7 @@ public class SkillTool implements Tool {
         // === skill_id（update/delete/report 时必填） ===
         ObjectNode skillId = objectMapper.createObjectNode();
         skillId.put("type", "number");
-        skillId.put("description", "【update/delete/report 时必填，create/list 时忽略】技能 ID（数字）。"
+        skillId.put("description", "【update/delete/load/assets/report 时必填，create/list 时忽略】技能 ID（数字）。"
                 + "从 create 返回结果中获取，或先 action=list 查看已有技能列表从中找到目标技能的 ID。");
         properties.set("skill_id", skillId);
 

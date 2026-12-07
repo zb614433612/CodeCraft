@@ -253,7 +253,15 @@ public class AgentForkManager {
 
         // 3. 创建结果Future和上下文
         CompletableFuture<SubAgentResult> future = new CompletableFuture<>();
-        agentFutures.put(agentId, future);
+        /*
+          原子占位（2026-12-07 修复）：入口处的 containsKey 检查在锁外，两个并发请求
+          （模型重试 / 并行 tool_calls）可能同时通过；旧实现直接 put 会让后写覆盖前写，
+          第一个 future 再无任何引用可完成，先调用方只能等到超时。
+         */
+        CompletableFuture<SubAgentResult> existingFuture = agentFutures.putIfAbsent(agentId, future);
+        if (existingFuture != null) {
+            throw new IllegalArgumentException("agent_id '" + agentId + "' 已存在，请使用唯一ID");
+        }
 
         SubAgentContext context = new SubAgentContext();
         context.setAgentId(agentId);
@@ -1023,6 +1031,23 @@ public class AgentForkManager {
                         } catch (java.util.concurrent.TimeoutException e) {
                             log.warn("子Agent {} 等待用户授权超时(120s)，继续执行", context.getAgentId());
                             pendingQuestionStore.remove(uuid);
+                        } catch (InterruptedException ie) {
+                            /*
+                              收集超时/取消会对执行线程 interrupt()，get() 抛出的 InterruptedException
+                              会清除中断标志（2026-12-07 修复）。
+
+                              旧实现被下面通用的 catch (Exception) 吞掉且不复位标志，下一轮的
+                              isInterrupted() 检查不再命中——取消形同虚设，孤儿线程继续跑完整工具循环烧 token。
+                             */
+                            Thread.currentThread().interrupt();
+                            pendingQuestionStore.remove(uuid);
+                            log.warn("子Agent {} 等待用户授权被中断（任务已取消或收集超时），停止执行",
+                                    context.getAgentId());
+                            SubAgentResult interrupted = SubAgentResult.timeout(context.getAgentId(), 0);
+                            interrupted.setSummary("等待用户授权时被主Agent中断（收集超时或取消）");
+                            interrupted.setErrorMessage("子Agent被中断，已迭代 " + (iteration + 1) + " 次");
+                            interrupted.setIterationsUsed(iteration + 1);
+                            return interrupted;
                         } catch (Exception e) {
                             log.warn("子Agent {} 等待用户授权异常: {}", context.getAgentId(), e.getMessage());
                             pendingQuestionStore.remove(uuid);

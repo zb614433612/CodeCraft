@@ -100,7 +100,8 @@ public class FileWriterTool implements Tool {
                 + "  edit:  单处 file_path + old_text（new_text 可选，省略=删除）；**多处 file_path + edits=[{old_text,new_text}, ...]，此时无需 old_text/new_text**\n"
                 + "         ⚠️ 同一文件要改 2 处以上必须用 edits 一次改完，不要改一处调一次"
                 + "（实测一个文件被改 22 次，每次都要重发整个上下文）\n"
-                + "  delete: 传入 path，删除文件或目录。项目内直接删除；项目外移入系统回收站（可恢复）\n"
+                + "  delete: 传入 path，删除文件或目录。项目内直接删除；项目外移入系统回收站（可恢复）；"
+                + "若回收站被配置关闭或系统不支持，项目外删除会被拒绝\n"
                 + "【注意事项】\n"
                 + "  1) edit 的 old_text 建议先从 file_explorer(action=read) 复制（至少 3~5 行）\n"
                 + "  2) 批量 edits 是原子的：任一处未匹配 / 匹配到多处 / 区间重叠，整批不写入，不会留下改了一半的文件\n"
@@ -134,7 +135,7 @@ public class FileWriterTool implements Tool {
         // === write 专属 ===
         ObjectNode content = props.putObject("content");
         content.put("type", "string");
-        content.put("description", "【write 时必填】文件的完整内容（非增量补丁）。新建文件时写完整代码；覆盖已有文件时提供替换后的全部内容。上限 50MB。");
+        content.put("description", "【write 时必填】文件的完整内容（非增量补丁）。新建文件时写完整代码；覆盖已有文件时提供替换后的全部内容。上限 52428800 字符（按字符计数，中文同样占 1 个字符）。");
 
         ObjectNode force = props.putObject("force");
         force.put("type", "boolean");
@@ -938,6 +939,9 @@ public class FileWriterTool implements Tool {
         return "✅ 文件已删除：" + rel + "（" + formatSize(size) + "）";
     }
 
+    /** 目录删除不生成快照（快照只处理普通文件），删后无法回滚——必须随结果告知用户 */
+    private static final String DELETE_DIR_NO_ROLLBACK = "\n⚠️ 目录删除不生成快照，无法通过「回滚」恢复。";
+
     private String deleteDirectory(Path dir, Path root) throws IOException {
         AtomicInteger totalCount = new AtomicInteger(0), fileCount = new AtomicInteger(0);
         List<String> failures = new ArrayList<>();
@@ -953,13 +957,15 @@ public class FileWriterTool implements Tool {
         }
         String rel = toRelativePath(dir, root);
         if (Files.exists(dir)) {
-            return "【部分失败】目录 " + rel + " 删除未完全成功。";
+            return "【部分失败】目录 " + rel + " 删除未完全成功。" + DELETE_DIR_NO_ROLLBACK;
         }
         if (!failures.isEmpty()) {
-            return "目录已删除（部分文件失败）：" + rel + "（" + fileCount.get() + " 个文件，" + totalCount.get() + " 个条目，失败：" + failures.size() + " 个）";
+            return "目录已删除（部分文件失败）：" + rel + "（" + fileCount.get() + " 个文件，" + totalCount.get() + " 个条目，失败：" + failures.size() + " 个）"
+                    + DELETE_DIR_NO_ROLLBACK;
         }
         log.info("删除目录: {} ({} 个文件，{} 个条目)", rel, fileCount.get(), totalCount.get());
-        return "✅ 目录已删除：" + rel + "（" + fileCount.get() + " 个文件，" + totalCount.get() + " 个条目）";
+        return "✅ 目录已删除：" + rel + "（" + fileCount.get() + " 个文件，" + totalCount.get() + " 个条目）"
+                + DELETE_DIR_NO_ROLLBACK;
     }
 
     // ================================================================

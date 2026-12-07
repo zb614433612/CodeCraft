@@ -402,7 +402,17 @@ public class ToolExecutor {
             lessonRecorder.recordAsync("unknown",
                     functionNode.path("arguments").asText(""),
                     "工具调用function.name字段无效: " + toolCallNode);
-            return null;
+            /*
+              返回明确错误结果而不是 null（2026-12-07 修复）。
+
+              旧行为返回 null 被 executeToolCalls 直接跳过，最终会给模型补一条
+              「工具未执行：任务在该工具返回前被中断」的占位——真实原因是模型输出的
+              tool_calls 结构缺 function.name，占位文案会把它误导成网络中断，
+              模型会重试同样的错误结构。toolCallId 此时已经校验有效，可以正常配对回传。
+             */
+            return new ToolCallResult(toolCallId, "unknown",
+                    "【参数缺失】工具调用缺少 function.name（工具名），本次调用未执行。"
+                            + "请检查 tool_calls 结构：function.name 必须是非空字符串。");
         }
 
         JsonNode arguments;
@@ -477,11 +487,12 @@ public class ToolExecutor {
             return new ToolCallResult(toolCallId, toolName, missingParamError);
         }
 
+        String filePathStr = null;
         try {
             String displayArgs = detailGenerator.generate(toolName, arguments);
             boolean isRestricted = permissionRegistry.requiresDataApproval(toolName);
 
-            String filePathStr = resolveFilePath(toolName, arguments);
+            filePathStr = resolveFilePath(toolName, arguments);
 
             // 文件修改类工具：创建代码快照
             if (isFileModifyingTool(tool) && filePathStr != null) {
@@ -513,7 +524,23 @@ public class ToolExecutor {
             // 工具执行后：计算文件改动统计
             if (isFileModifyingTool(tool) && filePathStr != null) {
                 String turnId = ToolContext.getTurnId();
-                snapshotService.computeDiffStats(turnId, filePathStr);
+                /*
+                  工具失败时先尝试丢弃空快照（2026-12-07 补）。
+
+                  快照必须在执行前创建（保存原内容），但工具可能一个字节都没改就失败
+                  （参数错误 / edit 原文未匹配 / 权限被拒），这种快照会以「本轮改了这个文件」
+                  出现在回滚列表里却没有 diff。
+
+                  discardSnapshotIfUnchanged 只在「当前内容与备份完全一致」时才丢弃；
+                  同轮前面已有成功修改时内容不等，会返回 false → 照常统计 diff。
+                 */
+                if (isBusinessError(result)) {
+                    if (!snapshotService.discardSnapshotIfUnchanged(turnId, filePathStr)) {
+                        snapshotService.computeDiffStats(turnId, filePathStr);
+                    }
+                } else {
+                    snapshotService.computeDiffStats(turnId, filePathStr);
+                }
             }
 
             // 搭车进度回显：放在结果末尾（在业务错误识别与 diff 统计之后），
@@ -540,6 +567,14 @@ public class ToolExecutor {
         } catch (Exception e) {
             // M5：工具异常时丢弃注入登记，避免污染后续工具结果
             ToolContext.clearInjectUserFileAssetIds();
+            // 工具抛异常时文件通常未改：尝试丢弃空快照（内容已变则内部会拒绝并保留）
+            if (filePathStr != null && isFileModifyingTool(tool)) {
+                try {
+                    snapshotService.discardSnapshotIfUnchanged(ToolContext.getTurnId(), filePathStr);
+                } catch (Exception ignore) {
+                    // 清理失败不影响异常返回
+                }
+            }
             log.error("工具执行异常: tool={}, arguments={}", toolName, arguments, e);
             // 📝 成长体系：异步捕获失败经验（执行期异常，最有价值的踩坑来源）
             lessonRecorder.recordAsync(toolName, arguments.toString(),
@@ -792,8 +827,13 @@ public class ToolExecutor {
             return null;
         }
 
-        // desktop_control 批量形态特判：顶层 actions 数组存在即视为已提供动作（无需顶层 action）
-        if ("desktop_control".equals(toolName)
+        // 桌面工具批量形态特判：顶层 actions 数组存在即视为已提供动作（无需顶层 action）
+        //
+        // 2026-12-07 修复：此前只认旧名 desktop_control，合并后的 desktop 传 actions 数组
+        // 会被误判为「缺 action」直接拦下（schema 里 desktop 一个必填项都没有，
+        // 无参截图和 actions 批量都是合法调用）。
+        boolean isDesktopTool = "desktop".equals(toolName) || "desktop_control".equals(toolName);
+        if (isDesktopTool
                 && arguments.path("actions").isArray() && !arguments.path("actions").isEmpty()) {
             return null;
         }
@@ -808,6 +848,10 @@ public class ToolExecutor {
             String reason = buildInferReason(toolName, arguments, inferred);
             return new ActionFixResult(true, inferred, reason, fixedArgs, null);
         } else {
+            // 桌面工具无任何动作特征 = 截图（与 DesktopTool 对空 action 的兼容约定一致），不算缺参
+            if ("desktop".equals(toolName) && arguments.isEmpty()) {
+                return null;
+            }
             // 无法推断，返回精确的修复指导
             String guidance = buildActionGuidance(toolName, arguments);
             return new ActionFixResult(false, null, null, null, guidance);
@@ -958,6 +1002,10 @@ public class ToolExecutor {
             case "chat_attachment" -> inferChatAttachmentAction(args);
             case "schedule_task" -> inferScheduleTaskAction(args);
             case "desktop_control" -> inferDesktopControlAction(args);
+            // 合并后的新名（2026-12-07 修复：此前推断表只有旧名，新名漏 action 一律落到「未知」）
+            case "desktop" -> inferDesktopControlAction(args);
+            // git 合并后 30 个动作：只推断无副作用的读操作，写操作交给提示纠正
+            case "git" -> inferGitAction(args);
             default -> null;
         };
     }
@@ -1135,6 +1183,29 @@ public class ToolExecutor {
         return null;
     }
 
+    /**
+     * git 合并后的动作推断（2026-12-07 补）。
+     *
+     * <p>git 工具有 30 个动作，只对<b>无副作用</b>的读操作做自动推断；
+     * 任何写操作（add / commit / push / reset / stash 等）一律返回 null，
+     * 交给修复提示让模型明确指定——误推断成写操作会真的改仓库。</p>
+     *
+     * <p>无任何参数时推断 status（最安全）；有 ref 推断 show；有 graph/max_count
+     * 推断 log；有 file 推断 diff。</p>
+     */
+    private String inferGitAction(JsonNode args) {
+        boolean hasWriteHint = isNonEmpty(args, "path") || isNonEmpty(args, "message")
+                || isNonEmpty(args, "remote") || isNonEmpty(args, "name")
+                || isNonEmpty(args, "branch") || isNonEmpty(args, "url");
+        if (hasWriteHint) return null;
+
+        if (isNonEmpty(args, "ref")) return "show";
+        if (args.has("graph") || args.has("max_count")) return "log";
+        if (isNonEmpty(args, "file")) return "diff";
+        if (args.isEmpty()) return "status";
+        return null;
+    }
+
     private boolean isNonEmpty(JsonNode node, String key) {
         if (!node.has(key) || node.get(key).isNull()) return false;
         return !node.path(key).asText("").isEmpty();
@@ -1160,7 +1231,12 @@ public class ToolExecutor {
         String argsJson = args.toString();
         if (argsJson.length() > 300) argsJson = argsJson.substring(0, 300) + "...";
 
-        return "🔧【自动修复提示】工具 '" + toolName + "' 缺少必填参数 'action'。\n"
+        /*
+          必须以「【参数缺失】」开头（2026-12-07 修复）：
+          deriveStatus / isBusinessError 只认固定失败前缀，旧文案以「🔧」开头，
+          这条「什么都没执行」的提示会被判成功（前端绿标、成长体系漏记）。
+         */
+        return "【参数缺失】🔧 自动修复提示：工具 '" + toolName + "' 缺少必填参数 'action'。\n"
                 + "你的参数: " + argsJson + "\n"
                 + "可选的 action 值: " + actionOptions + "\n\n"
                 + "请根据你的意图选择一个 action 并重新调用。正确示例：\n"
@@ -1184,6 +1260,13 @@ public class ToolExecutor {
             case "schedule_task" -> "create / list / update / delete / toggle";
             case "desktop_control" -> "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / hover / screen_size"
                     + "（多动作用 actions 数组）";
+            case "desktop" -> "capture / mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / hover / screen_size"
+                    + "（无参 = 截图；多动作用 actions 数组）";
+            case "git" -> "status / diff / log / show / add / commit / push / pull / fetch / unstage / restore / reset / revert"
+                    + " / branch_list / branch_create / branch_switch / branch_merge / branch_delete"
+                    + " / stash_save / stash_list / stash_pop / stash_drop"
+                    + " / tag_list / tag_create / tag_delete / tag_push"
+                    + " / remote_list / remote_add / remote_set_url / remote_remove";
             default -> "（未知）";
         };
     }
@@ -1202,6 +1285,8 @@ public class ToolExecutor {
             case "chat_attachment" -> "read_by_path";
             case "schedule_task" -> "list";
             case "desktop_control" -> "screen_size";
+            case "desktop" -> "capture";
+            case "git" -> "status";
             default -> "";
         };
     }
@@ -1222,6 +1307,11 @@ public class ToolExecutor {
             case "desktop_control" -> "{ \"actions\": [{\"action\": \"mouse_click\", \"x\": 640, \"y\": 360}] }"
                     + " 或单动作 { \"action\": \"mouse_click\", \"x\": 640, \"y\": 360 }"
                     + " 或悬停探测 { \"action\": \"hover\", \"x\": 640, \"y\": 360, \"waitMs\": 800 }";
+            case "desktop" -> "{ \"action\": \"capture\" }（或完全无参 = 截图）"
+                    + " 或单动作 { \"action\": \"mouse_click\", \"x\": 640, \"y\": 360 }"
+                    + " 或批量 { \"actions\": [{\"action\": \"mouse_click\", \"x\": 640, \"y\": 360}] }";
+            case "git" -> "{ \"action\": \"status\" }"
+                    + " 或 { \"action\": \"show\", \"ref\": \"HEAD~1\", \"stat\": true }";
             default -> "{ \"action\": \"...\" }";
         };
     }

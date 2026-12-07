@@ -129,7 +129,14 @@ public class CronHelper {
     public static boolean validate(String cron) {
         if (cron == null || cron.trim().isEmpty()) return false;
         String[] parts = cron.trim().split("\\s+");
-        if (parts.length != 6 && parts.length != 7) return false;
+        /*
+          只接受 6 位（2026-12-07 修复）。
+
+          调度端用的是 Spring CronExpression.parse（秒 分 时 日 月 周），不支持 7 位（含年）。
+          旧实现放行 7 位，结果任务创建成功、到点执行时解析失败被静默置为 DISABLED，
+          且因为 execute_time 为空会先白跑一次 AI。
+         */
+        if (parts.length != 6) return false;
 
         // 🟡6: 范围校验 — 每个字段尝试 parseInt，成功则做范围校验
         int[][] ranges = {
@@ -149,16 +156,6 @@ public class CronHelper {
                 }
             } catch (NumberFormatException e) {
                 // 含特殊字符（* / ? L W # 等），跳过范围校验
-            }
-        }
-
-        // 第7位（年）可选校验
-        if (parts.length == 7) {
-            try {
-                int year = Integer.parseInt(parts[6]);
-                if (year < 1970 || year > 2099) return false;
-            } catch (NumberFormatException e) {
-                // 含特殊字符，跳过
             }
         }
 

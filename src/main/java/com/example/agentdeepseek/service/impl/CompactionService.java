@@ -1355,21 +1355,35 @@ public class CompactionService {
         failureCircuitUntil.remove(conversationId);
         consecutiveFailures.remove(conversationId);
         markCompacting(conversationId, "manual");
-        CompletableFuture.runAsync(() -> {
-            try {
-                CompactionRecord record = doCompact(conversationId, providerCode, true);
-                log.info("手动压缩结束：conversationId={}, {}", conversationId,
-                        record != null
-                                ? "成功，摘要 " + (record.getSummary() != null ? record.getSummary().length() : 0) + " 字符"
-                                : "跳过或失败（详见上方日志）");
-            } catch (Exception e) {
-                log.warn("手动压缩异常: conversationId={}, error={}", conversationId, e.getMessage());
-                recordCompactionFailure(conversationId, "手动压缩异常：" + e.getMessage());
-            } finally {
-                precompressingConversations.remove(conversationId);
-                clearCompacting(conversationId);
-            }
-        }, precompressExecutor);
+        try {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    CompactionRecord record = doCompact(conversationId, providerCode, true);
+                    log.info("手动压缩结束：conversationId={}, {}", conversationId,
+                            record != null
+                                    ? "成功，摘要 " + (record.getSummary() != null ? record.getSummary().length() : 0) + " 字符"
+                                    : "跳过或失败（详见上方日志）");
+                } catch (Exception e) {
+                    log.warn("手动压缩异常: conversationId={}, error={}", conversationId, e.getMessage());
+                    recordCompactionFailure(conversationId, "手动压缩异常：" + e.getMessage());
+                } finally {
+                    precompressingConversations.remove(conversationId);
+                    clearCompacting(conversationId);
+                }
+            }, precompressExecutor);
+        } catch (RejectedExecutionException ree) {
+            /*
+              提交被拒时必须释放会话锁（2026-12-07 修复）。
+
+              <p>拒绝异常从提交点抛出，而锁与「压缩中」标记都在 lambda 里释放——任务根本没进池子，
+              finally 永远不会执行。该会话此后永久显示「压缩中」，手动与自动压缩全部被挡，只能重启。
+              异步预压缩路径（asyncPrecompress）早已修过同一处，本方法当时漏了。</p>
+             */
+            precompressingConversations.remove(conversationId);
+            clearCompacting(conversationId);
+            log.warn("手动压缩提交被拒绝（线程池繁忙），已释放会话锁: conversationId={}", conversationId);
+            return false;
+        }
         return true;
     }
 
@@ -1848,6 +1862,23 @@ public class CompactionService {
     }
 
     /**
+     * 是否为「系统注入的 user 消息」（不是用户真实提问）。
+     *
+     * <p>与 {@code ConversationMessageMapper.selectNthUserMessageIdFromTail} 的排除清单保持一致：
+     * desktop_inject / supplement_inject / inject_summary。不排除它们会让内存侧的压缩点
+     * 与 DB 水位线错位（2026-12-07 修复）。</p>
+     */
+    private static boolean isInjectedUserMessage(Map<String, Object> message) {
+        Object typeObj = message.get("_messageType");
+        if (!(typeObj instanceof String type) || type.isBlank()) {
+            return false;
+        }
+        return "desktop_inject".equals(type)
+                || "supplement_inject".equals(type)
+                || type.startsWith("inject_");
+    }
+
+    /**
      * 返回「倒数第 protectRounds 条 user 消息」的下标；不足则返回 -1。
      *
      * <p>与 DB 侧 boundary 口径严格一致：压缩区间是 {@code [0, 返回值)}，
@@ -1873,7 +1904,13 @@ public class CompactionService {
             if (skip != null && i < skip.length && skip[i]) {
                 continue;
             }
-            if ("user".equals(messages.get(i).get("role"))) {
+            /*
+              与 DB 侧口径对齐（2026-12-07 修复）：
+              selectNthUserMessageIdFromTail 排除了 desktop_inject / supplement_inject / inject_summary，
+              而注入块在内存里也是 role=user。只判 role 会把它们算进轮次，
+              导致内存侧压缩点比 DB 水位线更靠前，当轮多丢一轮真实对话、且前后两轮前缀不一致。
+             */
+            if ("user".equals(messages.get(i).get("role")) && !isInjectedUserMessage(messages.get(i))) {
                 found++;
                 if (found == target) {
                     return i;

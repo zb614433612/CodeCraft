@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 TOOL_SYSTEM](./TOOL_SYSTEM.md)
 # Tool System Deep Dive: How to Add a New AI Tool
 
-> Version: v4.7.2 | Updated: 2026-12-07 | Audience: Developers / AI Collaborators
+> Version: v4.7.3 | Updated: 2026-12-07 | Audience: Developers / AI Collaborators
 > This document covers the complete architecture of the tool system, execution chain, and a step-by-step checklist for adding a new Tool.
 
 ---
@@ -381,7 +381,7 @@ LLM fails again        → F3 marks "ineffective" → demoted/hidden (HIDDEN)
 |--------|----------------------|---------------------|
 | Foreground wait | until `timeout` (default 120s) | at most 20s (10s for build/dependency commands) |
 | On timeout | `destroyForcibly()` kills the process | **moved to a background task and keeps running** |
-| Response | output so far + "terminated" | task ID + elapsed time + last 15 lines + next-step guidance |
+| Response | output so far + "terminated" | task ID + elapsed time + last 50 lines + next-step guidance |
 | Control | held until timeout | returned immediately; the model can do other work |
 | Follow-up | none (only re-run) | `wait` to block / `logs` for progress / `stop` to abort |
 | Agent stalls | yes | no |
@@ -394,7 +394,7 @@ exec ──start──> [running] ──finishes within N s──> full output +
                    └──exceeds N s──> "backgrounded" + task ID
                                         │
                                         ├─ wait   → block (default 300s, can wait again)
-                                        ├─ logs   → last N lines (default 50, tail=0 for all)
+                                        ├─ logs   → last N lines (default 200, tail=0 for all)
                                         └─ stop   → kill the whole process tree
 ```
 
@@ -406,7 +406,7 @@ exec ──start──> [running] ──finishes within N s──> full output +
 | De-duplication | `findRunningTask(workDir, command)` — same cwd + same command + still running → return "already running (task #N)" | Otherwise the model re-issues it: two mvn processes fight over the `.m2` lock, blow up memory, overwrite each other's artifacts |
 | Separate pools | one-shot long tasks capped at 10 (`isTask()` count) / long-lived services capped at 5 | A 20-minute mvn must not consume the slot needed by `npm run dev` |
 | Output retention | kept for 30 minutes after completion (`TASK_RETAIN_MS`); `cleanupFinishedServices()` now does TTL cleanup instead of deleting immediately | So `logs` can still explain a failure — immediate deletion means "just finished, already gone" |
-| Failure output governance | `ERROR_LINE_PATTERN` extracts key lines (`[ERROR]` / `Caused by` / `BUILD FAILURE` / `npm ERR` / `at Xxx.java:N`) then appends the last 30 lines | A 1MB truncation tends to cut out exactly the error buried in the middle |
+| Failure output governance | `ERROR_LINE_PATTERN` extracts key lines (`[ERROR]` / `Caused by` / `BUILD FAILURE` / `npm ERR` / `at Xxx.java:N`) then appends the last 100 lines | A 1MB truncation tends to cut out exactly the error buried in the middle |
 
 **Configuration and rollback**
 

@@ -91,8 +91,9 @@ public class HttpRequestTool implements Tool {
     public String getDescription() {
         return "【适用场景】调用 REST API 获取 JSON 数据、测试 API 接口、发送 POST/PUT 请求提交数据。适合获取结构化数据而非人类可读网页。"
                 + "【与 web_fetch 的区别】web_fetch 抓取网页 HTML 并提取纯文本（适合阅读文章），http_request 发送原始 HTTP 请求并返回响应体（适合调用 API 获取 JSON/XML 数据）。"
-                + "【限制】超时 " + (config.getHttpRequestReadTimeout() / 1000) + " 秒，响应体上限 "
-                + (config.getHttpRequestMaxResponseBytes() / 1024) + "KB，支持方法：" + String.join("/", config.getHttpRequestAllowedMethods()) + "。";
+                + "【限制】连接超时 " + (config.getHttpRequestConnectTimeout() / 1000) + " 秒 / 读取超时 "
+                + (config.getHttpRequestReadTimeout() / 1000) + " 秒，响应体上限 "
+                + config.getHttpRequestMaxResponseBytes() + " 字符，支持方法：" + String.join("/", config.getHttpRequestAllowedMethods()) + "。";
     }
 
     @Override

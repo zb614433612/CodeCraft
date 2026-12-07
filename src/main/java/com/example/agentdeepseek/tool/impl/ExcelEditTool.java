@@ -106,7 +106,7 @@ public class ExcelEditTool implements Tool {
         ObjectNode value = props.putObject("value");
         value.put("type", "string");
         value.put("description", "【set_cell 必填】单元格值。纯数字会自动写为数值类型；"
-                + "需要保留前导零或作为文本时，请在 Excel 里预设单元格为文本格式。");
+                + "前导零串（如 00123）会自动写入为文本；0.5 这类小数仍写为数值。");
 
         ObjectNode formula = props.putObject("formula");
         formula.put("type", "string");
@@ -188,6 +188,9 @@ public class ExcelEditTool implements Tool {
         String cell = args.path("cell").asText("").trim();
         if (cell.isEmpty()) {
             return "【参数缺失】set_cell 需要 cell 参数（A1 坐标，如 B3）。";
+        }
+        if (!args.has("value")) {
+            return "【参数缺失】action=set_cell 需要 value 参数（传空串表示清空该单元格）。";
         }
         String value = args.path("value").asText("");
         ExcelDocService.setCell(path, sheetName, cell, value);

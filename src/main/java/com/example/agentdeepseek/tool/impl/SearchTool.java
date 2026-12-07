@@ -112,6 +112,11 @@ public class SearchTool implements Tool {
 
     @Override
     public String getDescription() {
+        int cacheTtl = config.getSearchCacheTtlSeconds();
+        String cacheNote = cacheTtl <= 0
+                ? "缓存已禁用（重复同一 query 仍会真实发起搜索，白花一轮）"
+                : "工具带 " + (cacheTtl % 60 == 0 ? (cacheTtl / 60) + " 分钟" : cacheTtl + " 秒")
+                        + "缓存，短时间内重复会返回完全相同的结果，白花一轮";
         return "【适用场景】获取最新新闻、实时数据、百科知识、技术问题解决方案等需要搜索引擎聚合的信息。"
                 + "【与 web_fetch 的区别】web_search 返回多个结果的标题+摘要+链接（概览），web_fetch 读取某一个 URL 的完整页面内容（深入）。"
                 + "【使用建议】"
@@ -125,8 +130,7 @@ public class SearchTool implements Tool {
                 + "7) 当前会话使用 DeepSeek 官方 API 时自动改用 DeepSeek 官方网页搜索接口；使用火山方舟并配置了联网搜索 Key 时改用火山联网搜索；"
                 + "使用 MiniMax 并配置了 Coding Plan Key 时改用 MiniMax 官方搜索（均为结构化结果），失败会自动回退站点抓取，无需手动指定。"
                 + "搜索源为 DeepSeek 官方搜索 / 火山联网搜索 / MiniMax 搜索 / Bing / DuckDuckGo / 百度（多源聚合 + 排名融合），无需额外配置。"
-                + "【注意】结果不理想时请换关键词重搜，不要重复同一 query——工具带 5 分钟缓存，"
-                + "短时间内重复会返回完全相同的结果，白花一轮。";
+                + "【注意】结果不理想时请换关键词重搜，不要重复同一 query——" + cacheNote + "。";
     }
 
     @Override

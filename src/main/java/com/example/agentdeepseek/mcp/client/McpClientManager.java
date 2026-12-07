@@ -240,8 +240,22 @@ public class McpClientManager implements ApplicationRunner {
             log.warn("刷新 MCP 工具失败: 服务器配置不存在 id={}", serverId);
             return;
         }
+        /*
+          刷新是「先注销旧工具、再重连注册」（2026-12-07 修复）。
+
+          重连失败会让该服务器的工具全部消失，比刷新前更差。失败时补一次重试：
+          服务刚重启、网络抖动是最常见的两类原因，通常第二次就能成功；仍然失败时
+          打一条明确日志，避免用户以为「刷新成功但工具没了」。
+         */
         disconnect(serverId);
-        connectAndRegister(config);
+        McpConnection conn = connectAndRegister(config);
+        if (conn != null && conn.getStatus() != McpConnection.Status.CONNECTED) {
+            log.warn("MCP 工具刷新首次失败，重试一次: 服务器={}, 原因={}", config.getName(), conn.getErrorMessage());
+            conn = connectAndRegister(config);
+        }
+        if (conn == null || conn.getStatus() != McpConnection.Status.CONNECTED) {
+            log.error("MCP 工具刷新失败：服务器={} 的工具已全部注销，请检查服务状态后再次刷新", config.getName());
+        }
     }
 
     // ==================== 状态查询 ====================

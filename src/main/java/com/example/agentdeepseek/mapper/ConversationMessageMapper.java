@@ -159,8 +159,11 @@ public interface ConversationMessageMapper {
      *
      * <p>分页口径（2026-10-17 聊天记录懒加载改造）：</p>
      * <ul>
-     *   <li>只有 role=USER 且 message_type 不是 desktop_inject 的消息才算「一轮」的起点；</li>
+     *   <li>只有 role=USER 且 message_type 不是 desktop_inject / supplement_inject / inject_summary 的消息才算「一轮」的起点；</li>
      *   <li>desktop_inject 是桌面截图自动注入的辅助消息（前端不渲染成用户气泡），不能单独占一轮；</li>
+     *   <li>inject_summary 是「子Agent已全部完成，请输出汇总」这类系统拼装的 user 消息，
+     *       前端按 inject_ 前缀整条跳过，也不能算作一轮（2026-12-07 补）——
+     *       未排除时它会占掉一个 offset，导致页起点错位、每页可见的真实问答少一轮；</li>
      *   <li>beforeId 为上一页返回的 nextBeforeId（首页传 null），用 COALESCE 规避 H2 中 id &lt; NULL 恒为 false 的问题；</li>
      *   <li>OFFSET 用 ${offset} 字面量拼接（而非 #{offset} 预编译参数）：H2 对参数化 OFFSET 的兼容性不稳定，
      *       而 offset 由 Service 层限定为 0~49 的整数，不存在注入风险。</li>
@@ -173,7 +176,7 @@ public interface ConversationMessageMapper {
      */
     @Select("SELECT id FROM conversation_message "
             + "WHERE conversation_id = #{conversationId} AND role = 'USER' "
-            + "AND (message_type IS NULL OR message_type NOT IN ('desktop_inject', 'supplement_inject')) "
+            + "AND (message_type IS NULL OR message_type NOT IN ('desktop_inject', 'supplement_inject', 'inject_summary')) "
             + "AND id < COALESCE(#{beforeId}, 9223372036854775807) "
             + "ORDER BY id DESC LIMIT 1 OFFSET ${offset}")
     Long selectNthUserMessageIdFromTail(@Param("conversationId") Long conversationId,

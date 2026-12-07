@@ -84,7 +84,9 @@ public class ToolLoopManager {
             // 本方法调用时点早于新任务 INSERT，不会误标新任务）。
             // 注：全量 UPDATE 的 WHERE 为 conversation_id + status（无 ORDER BY/LIMIT 子句），H2 与 MySQL 均兼容。
             jdbcTemplate.update(
-                    "UPDATE agent_task SET status = 'cancelled', updated_at = NOW() WHERE conversation_id = ? AND status = 'running'",
+                    "UPDATE agent_task SET status = 'cancelled', pending_question_uuid = NULL, "
+                            + "pending_question_text = NULL, updated_at = NOW() "
+                            + "WHERE conversation_id = ? AND status = 'running'",
                     conversationId);
         } catch (Exception e) {
             log.debug("取消任务记录失败: {}", e.getMessage());
@@ -111,6 +113,27 @@ public class ToolLoopManager {
             }
         } catch (Exception e) {
             log.debug("更新待审批问题失败: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 按 uuid 精确清除待审批问题（2026-12-07 补）。
+     *
+     * <p>旧实现清除时走「按最新 running 任务定位」：旧任务超时清理时，若新任务已启动，
+     * 会把新任务刚写入的待确认问题清掉，用户刷新后看不到本该弹出的审批框。
+     * 这里按 uuid 精确匹配，只清自己设置的那条。</p>
+     */
+    public void clearPendingQuestionByUuid(Long conversationId, String uuid) {
+        if (conversationId == null || uuid == null) {
+            return;
+        }
+        try {
+            jdbcTemplate.update(
+                    "UPDATE agent_task SET pending_question_uuid = NULL, pending_question_text = NULL, updated_at = NOW() "
+                            + "WHERE conversation_id = ? AND pending_question_uuid = ?",
+                    conversationId, uuid);
+        } catch (Exception e) {
+            log.debug("按 uuid 清除待审批问题失败: {}", e.getMessage());
         }
     }
 

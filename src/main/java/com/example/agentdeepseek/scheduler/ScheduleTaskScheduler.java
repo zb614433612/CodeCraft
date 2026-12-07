@@ -123,6 +123,16 @@ public class ScheduleTaskScheduler {
             log.info("定时任务已触发: taskId={}, name={}, conversationId={}", task.getId(), task.getName(), cid);
 
             // 3. 执行后处理：防止下次扫描重复触发
+            //
+            //    次数上限优先判断（2026-12-07 修复）：前端编辑抽屉明确承诺「达到上限后任
+            //    务自动停用」，旧实现只靠 selectDueTasks 的查询条件过滤，status 一直停在
+            //    ENABLED —— 任务永远不再执行，页面却显示「已启用」，用户看不出原因。
+            if (reachedExecuteLimit(task)) {
+                taskMapper.updateStatus(task.getId(), "DISABLED");
+                log.info("定时任务已达执行次数上限，已停用: taskId={}, count={}/{}",
+                        task.getId(), executeCountAfter(task), task.getMaxExecuteCount());
+                return cid;
+            }
             String cronExpr = task.getCronExpression();
             if (cronExpr != null && !cronExpr.isEmpty()) {
                 // cron 任务：计算下次执行时间
@@ -156,12 +166,31 @@ public class ScheduleTaskScheduler {
     }
 
     /**
+     * 本次执行后是否达到次数上限（0 或 null = 不限）。
+     *
+     * <p>task 是执行前查出的快照，executeCount 还是累加前的值，所以目标值要 +1。</p>
+     */
+    private boolean reachedExecuteLimit(ScheduleTask task) {
+        int max = task.getMaxExecuteCount() != null ? task.getMaxExecuteCount() : 0;
+        if (max <= 0) return false;
+        return executeCountAfter(task) >= max;
+    }
+
+    /** 本次执行后的累计次数（task 为执行前快照，未回写计数） */
+    private int executeCountAfter(ScheduleTask task) {
+        return (task.getExecuteCount() != null ? task.getExecuteCount() : 0) + 1;
+    }
+
+    /**
      * 手动「立即执行一次」。
      * <p>
-     * 与定时触发共用「建会话 → 异步跑指令」的流程，但**不改** {@code status} 与 {@code execute_time}：
+     * 与定时触发共用「建会话 → 异步跑指令」的流程，但默认**不改** {@code status} 与 {@code execute_time}：
      * 手动执行属于用户临时插队，不应打乱既有调度计划（否则 cron 任务会因手动执行被算成一次到期，
      * 一次性任务会被直接禁用）。执行统计（execute_count / last_execute_time / last_conversation_id）
      * 照常累加，页面上的「已执行 N 次」与「查看会话」因此同样可用。
+     *
+     * <p>唯一例外：累计次数达到任务上限时置为停用（2026-12-07 补）—— 手动执行同样累加计数，
+     * 达到上限后任务不会再被调度，状态却仍显示「已启用」，与页面提示相矛盾。</p>
      *
      * @param taskId 任务 id
      * @return 新建会话 id；任务不存在时返回 {@code null}
@@ -178,6 +207,12 @@ public class ScheduleTaskScheduler {
         Long conversationId = transactionTemplate.execute(status -> {
             Long cid = resolveConversationId(task);
             taskMapper.updateExecuteInfo(taskId, cid);
+            // 手动执行也累加计数：达到上限一并停用，避免「计数满了但状态还是启用」
+            if (reachedExecuteLimit(task)) {
+                taskMapper.updateStatus(taskId, "DISABLED");
+                log.info("定时任务手动执行后达到次数上限，已停用: taskId={}, count={}/{}",
+                        taskId, executeCountAfter(task), task.getMaxExecuteCount());
+            }
             return cid;
         });
         log.info("定时任务手动执行: taskId={}, name={}, conversationId={}", taskId, name, conversationId);

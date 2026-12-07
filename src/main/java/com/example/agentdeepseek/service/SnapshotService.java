@@ -459,12 +459,14 @@ public class SnapshotService {
 
         int restoreCount = 0;
         int deleteCount = 0;
+        int failedCount = 0;
 
         for (FileEntry fe : meta.getFiles()) {
             // 目标位置以快照记录的绝对路径为准（旧快照回退 projectRoot + relativePath），
             // 这样即使文件原本在项目根之外（跨盘）也能回滚到正确位置
             Path targetPath = resolveTargetPath(meta, fe);
             if (targetPath == null) {
+                failedCount++;
                 log.warn("回滚跳过（无法定位目标）: {}", fe.getRelativePath());
                 continue;
             }
@@ -474,6 +476,7 @@ public class SnapshotService {
                     Files.deleteIfExists(targetPath);
                     deleteCount++;
                     log.info("回滚删除文件: {}", fe.getRelativePath());
+                    fe.setRolledBack(true);
                 } else {
                     // 恢复原始文件
                     Path sourcePath = resolveBackupPath(snapshotId, meta, fe);
@@ -482,14 +485,28 @@ public class SnapshotService {
                         Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING);
                         restoreCount++;
                         log.info("回滚恢复文件: {}", fe.getRelativePath());
+                        fe.setRolledBack(true);
                     } else {
-                        log.warn("快照中文件丢失，跳过: {}", sourcePath);
+                        // 备份丢失：文件实际未恢复，不能标记已回滚（否则前端显示成功、内容还是坏的）
+                        failedCount++;
+                        log.warn("快照中文件丢失，未恢复: {}", sourcePath);
                     }
                 }
-                fe.setRolledBack(true);
             } catch (IOException e) {
+                failedCount++;
                 log.error("回滚文件失败: {}", fe.getRelativePath(), e);
             }
+        }
+
+        if (failedCount > 0) {
+            /*
+              有文件没恢复成功时不能把整份快照标成「已回滚」（2026-12-07 修复）。
+              原实现无条件 setRolledBack(true) 并返回 true，前端提示回滚成功，
+              实际内容还是改坏的版本，用户失去察觉机会。
+             */
+            log.error("回滚未完全成功: snapshotId={}, restore={}, delete={}, failed={}",
+                    snapshotId, restoreCount, deleteCount, failedCount);
+            return false;
         }
 
         // 标记快照为已回滚
@@ -690,6 +707,104 @@ public class SnapshotService {
             log.debug("diff 统计已更新: {} +{} -{}", relativePath, entry.getLinesAdded(), entry.getLinesDeleted());
         } catch (IOException e) {
             log.error("computeDiffStats 失败: file={}", absoluteFilePath, e);
+        }
+    }
+
+    /**
+     * 丢弃「本轮针对该文件的空快照」——工具执行失败且文件一个字节都没改时调用（2026-12-07 补）。
+     *
+     * <p>背景：快照必须在执行前创建（保存原内容），但工具可能直接失败（参数错误 /
+     * edit 原文未匹配 / 权限被拒）。这种快照会以「本轮改了这个文件」出现在回滚列表里，
+     * 实际没有任何 diff，用户会以为改过。</p>
+     *
+     * <p><b>安全边界</b>：只在「当前内容与备份完全一致」时才丢弃。同一轮前面已有成功修改时
+     * 内容不等，返回 false，调用方照常统计 diff——不会误删真实的回滚点。</p>
+     *
+     * @return true 表示已丢弃；false 表示无可丢弃项或文件确有改动
+     */
+    public synchronized boolean discardSnapshotIfUnchanged(String turnId, String absoluteFilePath) {
+        if (turnId == null || absoluteFilePath == null) return false;
+        String snapshotId = turnIdToSnapshotId.get(turnId);
+        if (snapshotId == null) return false;
+
+        SnapshotMetadata meta = readMetadata(snapshotId);
+        if (meta == null) return false;
+
+        Path absPath = Path.of(absoluteFilePath).normalize().toAbsolutePath();
+        FileEntry entry = meta.getFiles().stream()
+                .filter(f -> {
+                    String a = f.getAbsolutePath();
+                    return a != null && !a.isEmpty() && Path.of(a).normalize().equals(absPath);
+                })
+                .findFirst().orElse(null);
+        if (entry == null) return false;
+
+        // 判断文件是否真的没动过
+        try {
+            if (entry.isWasNewFile()) {
+                if (Files.exists(absPath)) return false;   // 新文件已创建 → 有改动
+            } else {
+                Path backupPath = resolveBackupPath(snapshotId, meta, entry);
+                if (!Files.isRegularFile(backupPath) || !Files.isRegularFile(absPath)) {
+                    return false;   // 备份丢失或文件被删 → 不是「未改动」场景，保留
+                }
+                if (Files.mismatch(backupPath, absPath) != -1L) {
+                    return false;   // 内容不同 → 有改动
+                }
+            }
+        } catch (IOException e) {
+            log.warn("判断快照是否为空失败，保留快照: file={}, err={}", absoluteFilePath, e.getMessage());
+            return false;
+        }
+
+        // 移除条目与备份文件
+        meta.getFiles().remove(entry);
+        try {
+            if (!entry.isWasNewFile()) {
+                Files.deleteIfExists(resolveBackupPath(snapshotId, meta, entry));
+            }
+        } catch (IOException e) {
+            log.warn("删除空快照备份失败: {}", absoluteFilePath, e.getMessage());
+        }
+
+        try {
+            if (meta.getFiles().isEmpty()) {
+                // 整轮没有任何真实改动 → 删除整个快照并从索引移除
+                Files.deleteIfExists(getMetadataFile(snapshotId));
+                deleteDirectoryQuietly(getSnapshotDir(snapshotId));
+                SnapshotIndex index = readIndex();
+                index.getSnapshots().removeIf(e -> e.getSnapshotId().equals(snapshotId));
+                saveIndex(index);
+                turnIdToSnapshotId.remove(turnId);
+                log.info("丢弃空快照（工具未产生实际改动）: turnId={}, file={}", turnId, absoluteFilePath);
+            } else {
+                objectMapper.writeValue(getMetadataFile(snapshotId).toFile(), meta);
+                long totalSize = meta.getFiles().stream().mapToLong(FileEntry::getOriginalSize).sum();
+                updateIndex(snapshotId, meta.getTurnId(), meta.getSessionId(), meta.getTimestamp(),
+                        meta.getFiles().size(), totalSize);
+                log.info("丢弃单个空快照条目（工具未产生实际改动）: turnId={}, file={}", turnId, absoluteFilePath);
+            }
+        } catch (IOException e) {
+            log.error("更新快照元数据失败: snapshotId={}, err={}", snapshotId, e.getMessage());
+        }
+        return true;
+    }
+
+    /** 删除目录树（失败只记日志，用于清理空快照目录） */
+    private void deleteDirectoryQuietly(Path dir) {
+        try {
+            if (!Files.exists(dir)) return;
+            try (var stream = Files.walk(dir)) {
+                stream.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignore) {
+                        // 单文件删除失败不影响其余清理
+                    }
+                });
+            }
+        } catch (IOException e) {
+            log.warn("删除空快照目录失败: {}", dir, e);
         }
     }
 

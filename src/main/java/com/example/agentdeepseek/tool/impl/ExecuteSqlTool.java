@@ -62,7 +62,7 @@ public class ExecuteSqlTool implements Tool {
                 + "【适用场景】查询数据库表结构、验证数据是否写入成功、排查数据异常、执行必要的增删改操作\n"
                 + "【指定连接（可选）】connection 参数=「数据库连接」管理页配置的外部业务库名称或 id（如 订单库），"
                 + "不传则连 CodeCraft 自身系统库。连接外部库前先确认用户已配置该连接，查表结构可先 SHOW TABLES / SELECT * FROM information_schema.tables\n"
-                + "【使用方式】SELECT 查询：直接传入 SQL（自动追加 LIMIT " + SqlExecutor.DEFAULT_MAX_SELECT_ROWS + " 防止全表返回）。手动模式下所有 SQL 操作均需用户授权；自动模式下高危操作（DDL/DROP 等）仍需授权\n"
+                + "【使用方式】SELECT 查询：直接传入 SQL（未带 LIMIT 时会自动追加，结果最多返回 " + SqlExecutor.DEFAULT_MAX_SELECT_ROWS + " 行，超出会标注可能不完整）。手动模式下所有 SQL 操作均需用户授权；自动模式下高危操作（DDL/DROP 等）仍需授权\n"
                 + "【注意】不支持多语句（以分号分隔的多条 SQL），每次只执行一条；SQL 最大 " + SqlExecutor.MAX_SQL_LENGTH + " 字符；SELECT 建议加 WHERE 条件避免全表扫描";
     }
 

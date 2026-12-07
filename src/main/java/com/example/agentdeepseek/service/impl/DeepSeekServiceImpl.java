@@ -2033,6 +2033,21 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             }
         }
         toolLoopManager.cancelRunningTask(conversationId, taskSubscriptions, judgeGrantedIterations);
+        /*
+          清理该会话残留的待确认问题（2026-12-07 补）。
+
+          只把任务标记 cancelled 不够：等待授权的 future 仍在 PendingQuestionStore 里，
+          用户之后点「批准」会把已取消的任务重新激活并执行受限工具；
+          agent_task 的 pending 字段也会让页面刷新后再次弹出失效的确认框。
+         */
+        try {
+            int cleared = pendingQuestionStore.removeByConversation(conversationId);
+            if (cleared > 0) {
+                log.info("取消任务时清理待确认问题: conversationId={}, count={}", conversationId, cleared);
+            }
+        } catch (Exception e) {
+            log.warn("清理待确认问题失败: conversationId={}, err={}", conversationId, e.getMessage());
+        }
         // Phase 19 智能体互调：级联取消该会话委托给其他智能体的任务（任务级精确：只取消本轮被取消任务发起的委托）
         if (agentInvokeService != null && !cancelledTaskIds.isEmpty()) {
             try {
@@ -2461,6 +2476,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         toolLoopManager.updatePendingQuestion(conversationId, uuid, text);
     }
 
+    /** 按 uuid 精确清除待审批问题（避免误清同一会话里新任务刚写入的那条，2026-12-07 补） */
+    private void clearPendingQuestionByUuid(Long conversationId, String uuid) {
+        toolLoopManager.clearPendingQuestionByUuid(conversationId, uuid);
+    }
+
     /**
      * 执行半流式工具调用循环
      * 实现"半流式"架构：
@@ -2618,6 +2638,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         String summaryInput = buildSubAgentSummaryInput(subResults);
                         Map<String, Object> summaryUserMsg = new HashMap<>();
                         summaryUserMsg.put("role", "user");
+                        /*
+                          标记为 inject_summary（2026-12-07 审查补）：
+                          内存压缩定位「倒数第 N 条 user」时靠 _messageType 排除系统注入块
+                          （与 DB 侧排除清单对齐）。这条是运行时拼的裸 Map，漏标记的话
+                          压缩会把它当成真实用户提问多算一轮，与重建态再次错位。
+                          出站前由 OutboundMessageNormalizer 统一剥除，不会发给模型。
+                         */
+                        summaryUserMsg.put("_messageType", MessagePersister.TYPE_INJECT_SUMMARY);
                         summaryUserMsg.put("content", "所有子Agent任务已执行完毕。请综合以下各子Agent的结果输出最终汇总报告：\n\n" + summaryInput
                                 + "\n\n请输出最终汇总报告，包括：总体完成情况、各子任务结果、所有文件变更清单、编译验证结果、使用说明或注意事项。");
                         /*
@@ -2973,6 +3001,25 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         if (needContinue) {
                             apiRequest.remove("_finishReason");
                             boolean emptyCase = "empty".equals(finishMarker);
+                            /*
+                              空回合计数跨轮回写（2026-12-07 修复）。
+
+                              handleStreamingPhase 拿到的只是本轮副本，续写重入传的是
+                              initialApiRequest —— 不回写的话下一轮读到的永远是空，
+                              emptyRounds 恒为 1，MAX_EMPTY_ROUNDS 防死循环保护形同虚设。
+
+                              反向也要处理：length 续写说明本轮有正文产出，连续空回合已中断，
+                              计数必须清掉——否则同一会话里隔了几轮的第二次空回合
+                              会接着上次的数字往上加，提前触顶。
+                             */
+                            if (emptyCase) {
+                                Object emptyRoundsObj = apiRequest.get("_emptyRounds");
+                                if (emptyRoundsObj instanceof Number n) {
+                                    initialApiRequest.put("_emptyRounds", n.intValue());
+                                }
+                            } else {
+                                initialApiRequest.remove("_emptyRounds");
+                            }
                             Map<String, Object> continueMsg = new HashMap<>();
                             continueMsg.put("role", "user");
                             continueMsg.put("content", emptyCase
@@ -3934,7 +3981,12 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     }
 
                     if ("extend".equals(result.judgment)) {
-                        int additional = Math.min(result.additionalIterations, 30); // 单次最多 30
+                        /*
+                          下界必须是 1（2026-12-07 修复）：additional=0 时新上限不增长，重入后
+                          iteration >= maxIterations 立刻再次成立 → 反复调用评委；且累计扩容
+                          merge(0) 不增长，MAX_JUDGE_GRANTED_ITERATIONS 兜底永不触发，任务不收敛。
+                         */
+                        int additional = Math.max(1, Math.min(result.additionalIterations, 30)); // 单次 1~30
                         int newMaxIterations = maxIterations + additional;
                         // 累计已批准的扩展次数
                         int newTotalGranted = judgeGrantedIterations.merge(conversationId, additional, Integer::sum);
@@ -4076,12 +4128,12 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             log.warn("等待用户迭代确认超时/异常: conversationId={}, title={}, err={}",
                                     conversationId, title, e.getMessage());
                             pendingQuestionStore.remove(uuid);
-                            updatePendingQuestion(conversationId, null, null);
+                            clearPendingQuestionByUuid(conversationId, uuid);
                             return Mono.just("__ITERATION_TIMEOUT__");
                         })
                         .flatMapMany(rawAnswer -> {
                             pendingQuestionStore.remove(uuid);
-                            updatePendingQuestion(conversationId, null, null);
+                            clearPendingQuestionByUuid(conversationId, uuid);
 
                             boolean keepGoing = false;
                             int additional = 0;
@@ -4901,7 +4953,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                         // 不再被误报为"等待用户授权超时 / 处理用户授权时出错"（实测 DNS 失败被误报为授权错误）。
                                                         .onErrorResume(e -> {
                                                             pendingQuestionStore.remove(uuid);
-                                                            updatePendingQuestion(conversationId, null, null);
+                                                            clearPendingQuestionByUuid(conversationId, uuid);
                                                             if (e instanceof java.util.concurrent.TimeoutException) {
                                                                 log.warn("等待用户授权超时: uuid={}", uuid, e);
                                                                 return Mono.just("__AUTH_WAIT_TIMEOUT__");
@@ -4918,7 +4970,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                                 return Flux.just(createReasoningSSEEvent("处理用户授权时出错，请重新发送消息。"));
                                                             }
                                                             pendingQuestionStore.remove(uuid);
-                                                            updatePendingQuestion(conversationId, null, null);
+                                                            clearPendingQuestionByUuid(conversationId, uuid);
 
                                                             // P4：授权等待超时（TTL 通知）——emit 提示事件 + 跳过该操作继续循环
                                                             if ("__AUTH_TIMEOUT__".equals(answer)) {
@@ -5008,6 +5060,19 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
                                                             // approve 或 approve_all：执行工具
                                                             boolean approveAll = "approve_all".equals(action);
+
+                                                            /*
+                                                              授权等待期间任务可能已被用户停止（2026-12-07 补）。
+
+                                                              取消检查点只在每轮迭代开头；等待授权是长阻塞，期间用户点「停止」
+                                                              无法中断它。不在这里补一次检查的话，残留审批弹窗被批准时，
+                                                              已取消的任务会继续执行受限工具（取消形同虚设）。
+                                                             */
+                                                            TaskContext authCtx = (TaskContext) apiRequest.get("_taskContext");
+                                                            if (authCtx != null && authCtx.isCancelled()) {
+                                                                log.info("任务已取消，跳过授权后的工具执行: conversationId={}", conversationId);
+                                                                return Flux.just(createReasoningSSEEvent("【任务已取消】"));
+                                                            }
 
                                                             // 设置工具执行上下文
                                                             if (currentProjectRoot != null && !currentProjectRoot.isEmpty()) {
@@ -5253,6 +5318,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         }
                         messagePersister.saveAssistantMessage(storageConversationId, messageContent, null);
                         log.info("已保存中断的工具调用累积内容: len={}", partialContent.length());
+                        /*
+                          中断出口到此为止（2026-12-07 修复）。
+
+                          <p>此处 shouldContinue 仍为 true（工具调用没收集完整，从未置 false），
+                          继续往下会进入「最终回复」分支，把同一份 content 再落一条 assistant 消息
+                          —— 同一条回复在库里出现两次，且本条只落库不进内存，下一轮重建前缀错位。</p>
+                         */
+                        return;
                     }
 
                     // 只有在没有检测到工具调用（shouldContinue为true）且流正常完成时才保存助手消息
@@ -5440,11 +5513,54 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     clearLessonTracking(storageConversationId);
                 })
                 // 成本可观测：流终止（正常完成 / 取消 / 异常）统一落库，保证每次请求一条记录
-                .doFinally(signalType -> persistTokenUsageSafely(
-                        conversationId, (String) apiRequest.get("_turnId"), iteration,
-                        usageProvider, usageModel, usageRef.get(),
-                        readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
-                        requestStartedAt));
+                .doFinally(signalType -> {
+                    /*
+                      取消/异常出口补落正文（2026-12-07 修复）。
+
+                      工具循环的正文落库只在 doOnComplete（正常完成）里。用户点「停止」时
+                      该回调不执行，已流式输出的正文只留在前端内存，刷新/切会话即消失——
+                      与无工具路径（doFinally 统一出口）的口径不一致。
+
+                      只在非正常完成信号下调用：正常完成由 doOnComplete 统一落库，不重复写。
+                     */
+                    if (signalType != reactor.core.publisher.SignalType.ON_COMPLETE) {
+                        persistPartialReplyOnInterrupt(storageConversationId, contentCollector, responseBuilder);
+                    }
+                    // 成本可观测：流终止（正常完成 / 取消 / 异常）统一落库，保证每次请求一条记录
+                    persistTokenUsageSafely(
+                            conversationId, (String) apiRequest.get("_turnId"), iteration,
+                            usageProvider, usageModel, usageRef.get(),
+                            readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
+                            requestStartedAt);
+                });
+    }
+
+    /**
+     * 取消/异常出口保存已生成正文（工具循环路径，2026-12-07 补）。
+     *
+     * <p>与无工具路径的 {@link #persistAssistantReplySafely} 同一口径：
+     * 只要屏幕上已经出现正文，数据库里就要有一份，否则刷新/切会话后回答消失。</p>
+     *
+     * <p>只在非正常完成信号下调用；正常完成由 doOnComplete 统一落库，避免双写。</p>
+     */
+    private void persistPartialReplyOnInterrupt(Long storageConversationId,
+                                                StringBuilder contentCollector,
+                                                StringBuilder responseBuilder) {
+        try {
+            String partial = contentCollector == null ? "" : contentCollector.toString();
+            if (partial.isBlank() && responseBuilder != null) {
+                partial = contextBuilder.extractContentAndReasoningFromStreamResponse(responseBuilder.toString())
+                        .get("content");
+            }
+            if (partial == null || partial.isBlank()) {
+                return;
+            }
+            messagePersister.saveAssistantMessage(storageConversationId,
+                    partial + "\n\n⚠️ [回答被中断，以上为已生成的部分]", null);
+            log.info("取消/异常出口已保存已生成正文: len={}", partial.length());
+        } catch (Exception e) {
+            log.warn("取消/异常出口保存正文失败: {}", e.getMessage());
+        }
     }
 
     /**
@@ -5818,7 +5934,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         // 由任务级错误处理上报真实原因，不再被误报为"等待用户回答超时 / 处理用户回答时出错"。
                         .onErrorResume(e -> {
                             pendingQuestionStore.remove(uuid);
-                            updatePendingQuestion(conversationId, null, null);
+                            clearPendingQuestionByUuid(conversationId, uuid);
                             if (e instanceof java.util.concurrent.TimeoutException) {
                                 log.warn("等待用户回答超时: uuid={}", uuid, e);
                                 return Mono.just("__ASK_WAIT_TIMEOUT__");

@@ -39,6 +39,23 @@ public class PendingQuestionStore {
         store.remove(uuid);
     }
 
+    /**
+     * 移除某会话的全部待处理问题（任务被取消时调用，2026-12-07 补）。
+     *
+     * <p>不清理的话，已取消的任务仍会阻塞在等待 future 上；用户之后点「批准」，
+     * 该任务会在取消检查点之外继续执行受限工具（取消形同虚设）。</p>
+     *
+     * @return 被移除的问题数
+     */
+    public int removeByConversation(Long conversationId) {
+        if (conversationId == null) {
+            return 0;
+        }
+        int before = store.size();
+        store.values().removeIf(pq -> conversationId.equals(pq.getConversationId()));
+        return before - store.size();
+    }
+
     /** 清理所有超时问题 */
     public void cleanup() {
         long now = System.currentTimeMillis();

@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 SNAPSHOT_SYSTEM](./SNAPSHOT_SYSTEM.md)
 # Snapshot System Deep Dive: Code Backup, Rollback & Diff Statistics
 
-> Version: v4.7.2 | Updated: 2026-12-07 | Audience: Developers / AI Collaborators
+> Version: v4.7.3 | Updated: 2026-12-07 | Audience: Developers / AI Collaborators
 > This document dissects the storage layout, core flows, quota management, and data structures of SnapshotService.
 > **Re-verified 2026-12-05**: snapshot create/rollback/diff flow unchanged; `snapshots/` still stores per-tool-call backups and `.snapshots_index.json`.
 > Note: desktop app data lives under `<userData>/snapshots/`, while dev runs use `<project root>/snapshots/`.

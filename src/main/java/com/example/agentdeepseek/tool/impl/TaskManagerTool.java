@@ -264,7 +264,7 @@ public class TaskManagerTool implements Tool {
 
         String action = arguments.path("action").asText();
         if (action.isEmpty()) {
-            return buildError("【缺少参数】action 字段缺失或为空。请设置 action 为 create/batch_complete/batch_reopen/list 之一");
+            return buildError("【缺少参数】action 字段缺失或为空。请设置 action 为 create / complete / batch_complete / batch_reopen / list / ledger / note 之一");
         }
 
         ReadWriteLock lock = progressStore.lockFor(sessionId);

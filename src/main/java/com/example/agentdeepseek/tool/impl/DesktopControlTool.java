@@ -142,16 +142,16 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
 
     @Override
     public String getDescription() {
-        return "桌面键鼠控制工具（Computer Use 之'手'）：对屏幕执行鼠标/键盘操作，配合 screen_capture 完成 GUI 自动化任务。"
-                + "\n【使用流程】① 先调用 screen_capture 截图（图上叠加 10×10 网格与 0~1000 刻度）；"
+        return "桌面键鼠控制工具（Computer Use 之'手'）：对屏幕执行鼠标/键盘操作，配合 desktop(action=capture) 截图完成 GUI 自动化任务。"
+                + "\n【使用流程】① 先调用 desktop(action=capture) 截图（图上叠加 10×10 网格与 0~1000 刻度）；"
                 + "② 读取目标位置对应的网格刻度，以 0~1000 归一化坐标调用本工具执行动作（可批量）；"
-                + "③ 点击/拖拽前建议先用 screen_capture(mark={x,y}) 校验坐标（准星正中目标再执行）；"
+                + "③ 点击/拖拽前建议先用 desktop(action=capture, mark={x,y}) 校验坐标（准星正中目标再执行）；"
                 + "④ 操作后建议再截图验证结果，失败则修正后重试。"
                 + "\n【坐标协议】所有坐标使用 0~1000 归一化值（相对最近一次截图）：x 横向（0=最左、1000=最右）、"
                 + "y 纵向（0=最上、1000=最下）；系统自动换算为屏幕物理坐标，与图片缩放/分辨率无关，无需你折算像素。"
-                + "目标较小时可先用 screen_capture 的 region 局部放大截图，再读格以提高定位精度。"
+                + "目标较小时可先用 desktop(action=capture) 的 region 局部放大截图，再读格以提高定位精度。"
                 + "\n【预检机制】mouse_click / mouse_drag 的坐标执行前需通过准星校验：未校验时系统会先返回一张带准星的校验图（本批动作不执行），"
-                + "你确认准星落在目标上后再次调用即可执行；修正坐标后会自动重新预检。已用 screen_capture(mark) 主动校验过的坐标（3 分钟内）直接执行。"
+                + "你确认准星落在目标上后再次调用即可执行；修正坐标后会自动重新预检。已用 desktop(action=capture, mark) 主动校验过的坐标（3 分钟内）直接执行。"
                 + "\n【批量多动作】使用 actions 数组一次执行 1~" + config.getControl().getMaxActionsPerCall()
                 + " 个动作（按序执行，减少往返）；也支持单动作形态（顶层直接传 action 与动作参数）。"
                 + "\n【动作集】mouse_move(x,y) / mouse_click(x,y,button,clicks) / mouse_drag(fromX,fromY,toX,toY) / "
@@ -191,7 +191,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         actions.put("type", "array");
         actions.put("description", "【推荐】按序执行的动作列表（1~" + config.getControl().getMaxActionsPerCall()
                 + " 个）。每个元素形如 {\"action\":\"mouse_click\",\"x\":500,\"y\":500}。坐标为 0~1000 归一化值，"
-                + "基于最近一次 screen_capture 截图（读图上的网格刻度）。");
+                + "基于最近一次 desktop(action=capture) 截图（读图上的网格刻度）。");
         ObjectNode items = objectMapper.createObjectNode();
         items.put("type", "object");
         ObjectNode itemProps = objectMapper.createObjectNode();
@@ -220,7 +220,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         itemProps.set("waitMs", intNode("悬停等待毫秒数（hover 用，可选；默认 800，0~3000——等待 tooltip 出现后再截图）"));
         itemProps.set("capture", boolNode("悬停后是否自动截图生成校验图（hover 用，可选；默认 true）"));
         itemProps.set("element", strNode("元素编号（click_element / set_value / focus_element 用；"
-                + "取自最近一次 screen_capture 的【元素清单】，如 \"3\" 或 \"#3\"；优先于 name）"));
+                + "取自最近一次 desktop(action=capture) 的【元素清单】，如 \"3\" 或 \"#3\"；优先于 name）"));
         itemProps.set("name", strNode("元素名称（语义动作用；element 未提供时按名称查找，如 \"保存\"）"));
         itemProps.set("elementType", strNode("控件类型过滤（语义动作用，可选；如 Button / MenuItem，"
                 + "用于缩小同名元素范围）"));
@@ -232,7 +232,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
 
         // 单动作兼容：顶层字段
         properties.set("action", enumNode("单动作兼容模式：直接传一个动作类型 + 对应参数（等价于 actions 数组只含一个元素）",
-                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size"
+                "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover"
                         + " / click_element / set_value / focus_element"));
         properties.set("x", intNode("单动作模式：X 归一化坐标（0~1000）"));
         properties.set("y", intNode("单动作模式：Y 归一化坐标（0~1000）"));
@@ -309,8 +309,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             }
         }
         if (needsBase && captureContext == null) {
-            return "【错误类型】【缺少坐标基准】使用坐标类动作（鼠标移动/点击/拖拽/滚轮）前，请先无参调用一次 "
-                    + "screen_capture 截取整屏建立坐标基准（本工具坐标使用 0~1000 归一化值，读最近截图的网格刻度，"
+            return "【错误类型】【缺少坐标基准】使用坐标类动作（鼠标移动/点击/拖拽/滚轮）前，请先调用一次 "
+                    + "desktop(action=capture) 截取整屏建立坐标基准（本工具坐标使用 0~1000 归一化值，读最近截图的网格刻度，"
                     + "系统自动换算为屏幕物理坐标）。";
         }
 
@@ -324,7 +324,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                         conversationId, ToolContext.getUserId(), pending);
                 if (renderError != null) {
                     return "【错误类型】【预检失败】无法生成坐标校验图：" + renderError
-                            + "。可先手动调用 screen_capture(mark={x,y}) 校验坐标后重试。";
+                            + "。可先手动调用 desktop(action=capture, mark={x,y}) 校验坐标后重试。";
                 }
                 // 校验图已注入（模型下一轮可见）→ 登记记录：模型确认后重发同坐标即放行执行
                 for (int[] p : pending) {
@@ -527,7 +527,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 int normX = requireNormCoordinate(act, "x");
                 int normY = requireNormCoordinate(act, "y");
                 if (ctx == null) {
-                    throw new ActionFailedException("缺少坐标基准，请先调用 screen_capture 截图（坐标使用 0~1000 归一化值）");
+                    throw new ActionFailedException("缺少坐标基准，请先调用 desktop(action=capture) 截图（坐标使用 0~1000 归一化值）");
                 }
                 robot.mouseMove(ctx.normToScreenX(normX), ctx.normToScreenY(normY));
                 int waitMs = resolveHoverWaitMs(act);
@@ -548,7 +548,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                         }
                         note = "已悬停并生成校验图；如 tooltip 未出现可增大 waitMs 重试";
                     } else {
-                        note = "已悬停，但校验图生成失败：" + renderError + "；可手动调用 screen_capture 截图确认";
+                        note = "已悬停，但校验图生成失败：" + renderError + "；可手动调用 desktop(action=capture) 截图确认";
                     }
                 }
             }
@@ -643,7 +643,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             if (element == null) {
                 throw new ActionFailedException("找不到元素 #" + number
                         + "：最近一次截图的元素清单里没有这个编号（可能已过期，或编号超出范围）。"
-                        + "请先重新调用 screen_capture，再按新清单的编号调用；也可以改用坐标点击。");
+                        + "请先重新调用 desktop(action=capture)，再按新清单的编号调用；也可以改用坐标点击。");
             }
             return new ElementRef(element, "");
         }
@@ -693,7 +693,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         if (result.isNotFound()) {
             sb.append("没找到要操作的控件").append(describeElement(actual))
                     .append("（界面可能已变化，或该名称/编号已失效）。\n")
-                    .append("下一步：重新 screen_capture 取最新【元素清单】后按新编号调用；或改用 mouse_click 点击坐标。");
+                    .append("下一步：重新 desktop(action=capture) 取最新【元素清单】后按新编号调用；或改用 mouse_click 点击坐标。");
             return sb.toString();
         }
         if (result.isNoPattern()) {
@@ -768,14 +768,14 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
 
     private int toScreenX(CaptureContext ctx, JsonNode act, String field) throws ActionFailedException {
         if (ctx == null) {
-            throw new ActionFailedException("缺少坐标基准，请先调用 screen_capture 截图（坐标使用 0~1000 归一化值）");
+            throw new ActionFailedException("缺少坐标基准，请先调用 desktop(action=capture) 截图（坐标使用 0~1000 归一化值）");
         }
         return ctx.normToScreenX(requireNormCoordinate(act, field));
     }
 
     private int toScreenY(CaptureContext ctx, JsonNode act, String field) throws ActionFailedException {
         if (ctx == null) {
-            throw new ActionFailedException("缺少坐标基准，请先调用 screen_capture 截图（坐标使用 0~1000 归一化值）");
+            throw new ActionFailedException("缺少坐标基准，请先调用 desktop(action=capture) 截图（坐标使用 0~1000 归一化值）");
         }
         return ctx.normToScreenY(requireNormCoordinate(act, field));
     }
@@ -1070,7 +1070,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         for (int i = 0; i < doneSummaries.size(); i++) {
             sb.append(i + 1).append(". ").append(doneSummaries.get(i)).append("\n");
         }
-        sb.append("\n建议调用 screen_capture 截图验证操作结果；如需继续操作，可基于最新截图给出下一批动作。");
+        sb.append("\n建议调用 desktop(action=capture) 截图验证操作结果；如需继续操作，可基于最新截图给出下一批动作。");
         List<String> notes = platformAdapter.getPermissionNotes();
         if (!notes.isEmpty() && "macos".equals(platformAdapter.getPlatform())) {
             // macOS 仅在首用体验中提示（避免日志噪音）：不附加到每次返回

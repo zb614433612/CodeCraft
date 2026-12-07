@@ -71,7 +71,7 @@ public class ProjectInfoTool implements Tool {
 
         ObjectNode filter = objectMapper.createObjectNode();
         filter.put("type", "string");
-        filter.put("description", "【可选】依赖范围过滤，仅在 scope 为 dependencies 或 all 时生效。Maven 项目按 scope 过滤：compile（默认/编译期）、test（测试）、provided（已提供）、runtime（运行时）、system（系统）。npm 项目按类型过滤：prod（生产依赖）、dev（开发依赖）、peer（对等依赖）。不填则显示全部类型的依赖。示例：filter='test' 只显示测试依赖。");
+        filter.put("description", "【dependencies/all 可选】按 pom 中声明的 scope 名精确匹配（不区分大小写），常见取值 compile（默认）/test/provided/runtime/system；npm 项目取 prod/dev/peer。不填则显示全部。");
         properties.set("filter", filter);
 
         parameters.set("properties", properties);

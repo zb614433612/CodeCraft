@@ -103,7 +103,8 @@ public class WebFetchTool implements Tool {
                 + "【失败时怎么办】通道内部已做降级与重试，**不要用相同 URL 反复调用本工具**（结果不会变）；"
                 + "按返回的诊断换路：需要执行 JS / 点击 / 登录后才有内容 → 改用 browser；目标是 JSON 接口 → 改用 http_request；"
                 + "页面失效或结果不相关 → 回到 web_search 换结果。"
-                + "【限制】内容上限 " + (config.getFetchMaxContentLength() / 1024) + "KB，超出部分截断。";
+                + "【限制】内容上限 " + config.getFetchMaxContentLength() + " 字符（约 "
+                + (config.getFetchMaxContentLength() / 1024) + "K 英文文本），超出部分截断。";
     }
 
     @Override

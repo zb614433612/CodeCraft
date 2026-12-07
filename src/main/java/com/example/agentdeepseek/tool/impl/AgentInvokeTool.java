@@ -150,7 +150,7 @@ public class AgentInvokeTool implements Tool {
 
         ObjectNode scope = props.putObject("scope");
         scope.put("type", "string");
-        scope.put("description", "【poll/wait 可选，默认 summary】summary=最终答复+工具轨迹摘要；full=完整轨迹；final=仅最终答复（省 token）");
+        scope.put("description", "【invoke/poll/wait 可选，默认 summary】summary=最终答复+工具轨迹摘要；full=完整轨迹；final=仅最终答复（省 token）");
         ArrayNode scopeEnum = scope.putArray("enum");
         scopeEnum.add("summary").add("full").add("final");
 

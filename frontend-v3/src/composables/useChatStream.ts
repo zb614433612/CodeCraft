@@ -438,8 +438,14 @@ export function useChatStream(deps: ChatStreamDeps) {
           entry.state =
             result.status === 'error' ? 'failed' : result.status === 'cancelled' ? 'cancelled' : 'done'
 
-          // 任务清单 / 技能命中：与文本路径同一套解析（content 与包装里的正文同源）
-          const taskItems = parseTaskManagerOutput(detail)
+          /*
+            任务清单用「未截断原文」解析（2026-12-07 修复）。
+
+            detail 是展示用截断副本（保头 2800 + 保尾 1200 字符）：任务 JSON 超过尾部保留区
+            时会被切断，---TASK_JSON--- 标记也可能落在中间省略区 —— 解析失败后看板会停在
+            旧版本（八九个任务就能撞上）。文本通道与历史回放都用的原文，这里与它们对齐。
+           */
+          const taskItems = parseTaskManagerOutput(result.content || '')
           if (taskItems) deps.setSessionTasks(taskItems, key)
           if (result.name === 'skill') {
             const skillHit = parseSkillHitFromToolOutput(detail)

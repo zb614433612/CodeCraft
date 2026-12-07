@@ -115,7 +115,7 @@ public class GitTool implements Tool {
     @Override
     public String getDescription() {
         return "【适用场景】一切 Git 操作：查询状态/差异/历史、提交与同步、分支、储藏、标签、远程仓库管理。\n"
-                + "【何时使用】需要读取或修改 Git 仓库时（status/diff/log/commit/push/branch/merge/tag 等）。\n"
+                + "【何时使用】需要读取或修改 Git 仓库时（status/diff/log/commit/push/branch/branch_merge/tag 等）。\n"
                 + "【何时不要用】不要用 command 执行 git 命令——command 不做 Git 权限分类、输出无结构化处理，且违反项目规则。\n"
                 + "【与 command 的区别】command 只用于运行非 git 的程序（构建、测试、脚本、依赖安装）。\n"
                 + "【与 git 相关的所有动作都走本工具，不要拆成多个工具尝试】\n"
@@ -154,7 +154,7 @@ public class GitTool implements Tool {
 
         ObjectNode message = properties.putObject("message");
         message.put("type", "string");
-        message.put("description", "【可选，commit/stash_save/tag_create/branch_merge 时使用】commit/stash 的说明文字，或附注标签/合并提交信息。建议 commit 用 conventional commits 格式：'feat: xxx'、'fix: xxx'。");
+        message.put("description", "【commit 时必填；stash_save/tag_create/branch_merge 时可选】commit/stash 的说明文字，或附注标签/合并提交信息。建议 commit 用 conventional commits 格式：'feat: xxx'、'fix: xxx'。");
 
         ObjectNode file = properties.putObject("file");
         file.put("type", "string");
@@ -226,7 +226,7 @@ public class GitTool implements Tool {
 
         ObjectNode target = properties.putObject("target");
         target.put("type", "string");
-        target.put("description", "【可选，reset 时必填】回退目标。示例：'HEAD~1' 撤销最近一次提交。");
+        target.put("description", "【reset 时必填】回退目标。示例：'HEAD~1' 撤销最近一次提交。");
 
         ObjectNode confirm = properties.putObject("confirm");
         confirm.put("type", "boolean");
