@@ -71,6 +71,11 @@ This document records all important version changes of the CodeCraft project.
 - **Batch edits mislabelled as writes**: metadata generation only recognised the single-edit parameter;
   the `edits` array is now detected as an edit.
 - Removed two unused legacy event builders (about 60 lines) and fixed misplace comments.
+- **Command exit code could become -1 on macOS**: the exit code is captured when the output stream hits EOF,
+  but on macOS the pipe closes before the system hands the exit code back to the JVM. A failed lookup was
+  cached as -1, so even a quick `echo` reported exit code -1, which made the macOS arm64 CI fail every time
+  (T1.1 asserts exit code 0). It now waits briefly for the real exit and leaves the value empty instead of
+  freezing -1; Linux/Windows timing never exposed this.
 
 ### 🔢 Version sync
 

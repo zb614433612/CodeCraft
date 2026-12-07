@@ -1384,7 +1384,18 @@ public class CommandTool implements Tool {
         void markFinished() {
             finished = true;
             finishTime = System.currentTimeMillis();
-            try { exitCode = process.exitValue(); } catch (IllegalThreadStateException e) { exitCode = -1; }
+            /*
+              退出码可能晚于输出流 EOF 就绪（macOS 上稳定复现，2026-12-07）。
+
+              <p>读取线程读到 EOF 时调用本方法，但 macOS 上「管道关闭」会早于 JDK 采集到
+              子进程退出码；此时 exitValue() 抛 IllegalThreadStateException。旧实现直接把它
+              catch 成 -1 并永久缓存，于是 echo 这种秒退命令也会报「退出码：-1」
+              （macOS arm64 CI 的 ToolTest T1.1 因此必然失败；Linux/Windows 时序不同不触发）。</p>
+
+              <p>正确做法：取不到就限时等一次真实退出；仍取不到时留空（null），
+              由 exitValue() 在读结果时再试，绝不把「还没取到」固化成 -1。</p>
+             */
+            exitCode = resolveExitCodeQuietly(process);
             /*
               延迟清理：结束后保留 TASK_RETAIN_MS（30 分钟）再移除。
               为什么从 5 分钟延长到 30 分钟：长任务（编译 / 下载依赖）跑完后，模型往往还要
@@ -1398,6 +1409,31 @@ public class CommandTool implements Tool {
             cleanupThread.setDaemon(true);
             cleanupThread.start();
         }
-        int exitValue() { if (exitCode != null) return exitCode; try { return process.exitValue(); } catch (IllegalThreadStateException e) { return -1; } }
+        int exitValue() {
+            if (exitCode != null) return exitCode;
+            Integer resolved = resolveExitCodeQuietly(process);
+            return resolved == null ? -1 : resolved;
+        }
+
+        /**
+         * 取子进程退出码：已退出立即取；未就绪时限时等一次（最多 2 秒），仍取不到返回 null。
+         *
+         * <p>返回 null 而不是 -1：-1 是合法退出码的语义空白，把「还没取到」与「真失败」
+         * 混在一起会让上层误判（macOS 的 EOF 竞态就是这么把成功命令判成失败的）。</p>
+         */
+        private static Integer resolveExitCodeQuietly(Process target) {
+            try {
+                return target.exitValue();
+            } catch (IllegalThreadStateException e) {
+                try {
+                    return target.waitFor(2, TimeUnit.SECONDS) ? target.exitValue() : null;
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                } catch (IllegalThreadStateException still) {
+                    return null;
+                }
+            }
+        }
     }
 }
