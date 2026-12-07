@@ -3,6 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
+import com.example.agentdeepseek.service.CommandEnvironmentService;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -184,8 +185,12 @@ public class CommandTool implements Tool {
 
     private final ObjectMapper objectMapper;
 
-    public CommandTool(ObjectMapper objectMapper) {
+    /** 环境卡提供者：把当前 shell 语义拼进工具描述，让模型写命令前就知道环境限制 */
+    private final CommandEnvironmentService environmentService;
+
+    public CommandTool(ObjectMapper objectMapper, CommandEnvironmentService environmentService) {
         this.objectMapper = objectMapper;
+        this.environmentService = environmentService;
     }
 
     // ==================== Tool 接口 ====================
@@ -240,7 +245,8 @@ public class CommandTool implements Tool {
                 + "  长期服务：start → list 确认运行 → logs 查看日志 → stop 停止服务\n"
                 + "【注意事项】action 必填；同一工作目录 + 同一命令重复调用会被去重拦截；"
                 + "长任务最多同时 " + MAX_TASKS + " 个、长期服务最多 " + MAX_CONCURRENT + " 个；"
-                + "任务结束后输出保留 30 分钟供 logs 回看。";
+                + "任务结束后输出保留 30 分钟供 logs 回看。\n"
+                + environmentService.getCard();
     }
 
     /** 描述里的前台等待窗口提示（编译类命令更短，分档说明） */
@@ -268,7 +274,7 @@ public class CommandTool implements Tool {
         // === exec/start 共用 ===
         ObjectNode cmd = props.putObject("command");
         cmd.put("type", "string");
-        cmd.put("description", "【exec/start 时必填】要执行的命令字符串。支持管道|、重定向>、环境变量$VAR、命令链&& ||。"
+        cmd.put("description", "【exec/start 时必填】要执行的命令字符串。按工具描述末尾【当前执行环境】的 shell 语义编写。"
                 + "示例：\"mvn clean compile -DskipTests\"、\"npm run dev\"、\"node server.js\"");
 
         ObjectNode cwd = props.putObject("cwd");

@@ -102,7 +102,10 @@ export function valueOf(lines: string[], ...keys: string[]): string | undefined 
 /** 数字抽取（`185` / `1,234`） */
 export function toNumber(text?: string | null): number | undefined {
   if (text == null) return undefined
-  const n = Number(String(text).replace(/[^\d.-]/g, ''))
+  const raw = String(text).replace(/[^\d.-]/g, '')
+  // 空串不当作 0：否则缺少 additions/deletions 的工具会显示成「+0 -0」
+  if (!raw) return undefined
+  const n = Number(raw)
   return Number.isFinite(n) ? n : undefined
 }
 

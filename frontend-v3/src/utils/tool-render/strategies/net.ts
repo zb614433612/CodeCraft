@@ -129,13 +129,24 @@ export const httpStrategy: ToolStrategy = {
 
 function parseNetworkCheck(text: string): ToolModel {
   const lines = text.split('\n')
-  const reachable = (text.match(/可达|✓|通/g) || []).length
-  const total = (text.match(/^\s*[-*]\s+\S+/gm) || []).length
+  /*
+    站点行格式（后端 CheckResult#toString）：
+      `  ✅ 可达 https://... (123ms)`
+      `  ❌ 不可达 https://... (10000ms) - error`
+
+    ★ 不能用「包含 可达」计数——"不可达" 里也含 "可达"，会把失败站点算成成功；
+    ★ 也不能用 markdown 列表符统计总数——实际输出是两空格缩进的 emoji 行，不是 `- ` 列表。
+  */
+  const siteLines = lines.filter(l => /^\s*(?:✅|❌)\s*(?:可达|不可达)\s+\S+/.test(l))
+  const total = siteLines.length
+  const reachable = siteLines.filter(l => /✅\s*可达/.test(l) && !/不可达/.test(l)).length
+  // 单目标检测没有站点列表，用「状态: ✅ 可达」兜底
+  const singleStatus = valueOf(lines, '状态')
   return {
     kind: 'text',
     label: '网络检测',
-    target: valueOf(lines, '目标') || undefined,
-    badge: total ? `${reachable}/${total} 可达` : undefined,
+    target: valueOf(lines, '检测目标', '目标') || undefined,
+    badge: total ? `${reachable}/${total} 可达` : singleStatus || undefined,
     tone: 'accent',
     failed: false,
     meta: [],

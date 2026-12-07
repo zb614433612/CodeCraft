@@ -456,6 +456,19 @@ public class FileWriterTool implements Tool {
             if (agentsNotice != null) {
                 sb.append(agentsNotice);
             }
+            // 结构化增删行数：前端卡片徽章与「改动统计」都依赖它（edit 路径此前缺失 → 恒显示 +0 -0）。
+            // ★ 只对替换片段做 diff：整文件 LCS 是 O(n*m)，大文件（万行级）会吃几百 MB 内存甚至 OOM。
+            int addedLines = 0;
+            int deletedLines = 0;
+            for (EditPair pair : pairs) {
+                DiffUtil.DiffResult part = DiffUtil.diff(
+                        normalizeLineEndings(pair.oldText()), normalizeLineEndings(pair.newText()));
+                addedLines += part.additions();
+                deletedLines += part.deletions();
+            }
+            sb.append("\n").append(DiffUtil.toJsonSnippet(
+                    new DiffUtil.DiffResult(addedLines, deletedLines, ""),
+                    filePath.toAbsolutePath().toString(), Files.size(filePath)));
             log.info("批量编辑成功: {} 共 {} 处", filePath.toAbsolutePath(), spans.size());
             return appendOutsideNotice(sb.toString(), filePath);
         } catch (IOException e) {
@@ -573,6 +586,11 @@ public class FileWriterTool implements Tool {
         // 项目说明书留痕：允许用户要求改，但要在结果里看得见
         String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
         if (agentsNotice != null) sb.append(agentsNotice);
+        // 结构化增删行数：前端卡片徽章与「改动统计」都依赖它（edit 路径此前缺失 → 恒显示 +0 -0）。
+        // ★ 只 diff 替换片段：整文件 LCS 是 O(n*m)，大文件会 OOM。
+        sb.append("\n").append(DiffUtil.toJsonSnippet(
+                DiffUtil.diff(normalizedOld, normalizedNew),
+                filePath.toAbsolutePath().toString(), Files.size(filePath)));
         log.info("编辑文件成功: {} (第{}~{}行, {}行→{}行)", filePath.toAbsolutePath(), startLine, endLine, oldLineCount, newLineCount);
         return appendOutsideNotice(sb.toString(), filePath);
     }
@@ -714,6 +732,11 @@ public class FileWriterTool implements Tool {
             // 项目说明书留痕：允许用户要求改，但要在结果里看得见
             String agentsNotice = projectContextProvider.agentsDocWriteNotice(filePath.toAbsolutePath().toString());
             if (agentsNotice != null) sb.append(agentsNotice);
+            // 结构化增删行数：前端卡片徽章与「改动统计」都依赖它（edit 路径此前缺失 → 恒显示 +0 -0）。
+            // ★ 只 diff 替换片段：整文件 LCS 是 O(n*m)，大文件会 OOM。
+            sb.append("\n").append(DiffUtil.toJsonSnippet(
+                    DiffUtil.diff(actualOld, normalizedNew),
+                    filePath.toAbsolutePath().toString(), Files.size(filePath)));
             log.info("编辑文件成功(宽松匹配): {} ({}行→{}行, {})", filePath.toAbsolutePath(), oldLineCount, newLineCount, relaxNote);
             return appendOutsideNotice(sb.toString(), filePath);
         } catch (IOException e) {

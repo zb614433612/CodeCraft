@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.tool;
 
+import com.example.agentdeepseek.service.CommandEnvironmentService;
 import com.example.agentdeepseek.tool.impl.CommandTool;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +33,7 @@ public class CommandToolBackgroundTest {
 
     public static void main(String[] args) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
-        CommandTool tool = new CommandTool(mapper);
+        CommandTool tool = new CommandTool(mapper, CommandEnvironmentService.createStandalone());
         setField(tool, "backgroundAfterSeconds", TEST_WINDOW_SECONDS);
         setField(tool, "backgroundAfterBuildSeconds", TEST_WINDOW_SECONDS);
 

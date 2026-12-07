@@ -383,6 +383,25 @@ export function useChatStream(deps: ChatStreamDeps) {
             : undefined
           if (!entry) entry = tools.find(t => t.state === 'running' && t.name === result.name)
           if (!entry) {
+            /*
+              兜底认领：文本包装可能先于结构化结果到达（或 callId 缺失），
+              此时已按 thinking 分支建过卡。按「工具名 + 内容指纹」认领，
+              避免同一份结果再建一张，表现为同一条工具调用显示两次。
+            */
+            const fingerprint = detail.trim().slice(0, 200)
+            if (fingerprint) {
+              // 从后往前找最近一条：同名同内容可能在历史里出现过多次，认领最早的会覆盖旧卡片
+              for (let i = tools.length - 1; i >= 0; i -= 1) {
+                const candidate = tools[i]
+                if (candidate.name === result.name && !!candidate.detail &&
+                  candidate.detail.trim().slice(0, 200) === fingerprint) {
+                  entry = candidate
+                  break
+                }
+              }
+            }
+          }
+          if (!entry) {
             entry = {
               key: result.callId || `${result.name}#${tools.length}`,
               name: result.name,

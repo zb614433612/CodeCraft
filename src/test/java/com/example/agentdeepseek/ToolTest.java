@@ -1,5 +1,6 @@
 package com.example.agentdeepseek;
 
+import com.example.agentdeepseek.service.CommandEnvironmentService;
 import com.example.agentdeepseek.tool.impl.CommandTool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -11,7 +12,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public class ToolTest {
 
     static final ObjectMapper mapper = new ObjectMapper();
-    static final CommandTool command = new CommandTool(mapper);
+    static final CommandTool command = new CommandTool(mapper, CommandEnvironmentService.createStandalone());
 
     static int passed = 0;
     static int failed = 0;

@@ -103,15 +103,19 @@ public class ShellDiscoveryService {
     // ===== 辅助 =====
 
     private static boolean isWindows() {
-        return System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
+        // 用 startsWith 而非 contains：避免 "Darwin"（macOS 的 JVM 实现可能上报）被误判为 Windows
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     /**
      * 在 PATH 中搜索可执行文件。
      * Windows 上 {@link Files#isExecutable(Path)} 行为不可靠（几乎总是返回 true），
      * 因此 Windows 下仅检查文件是否存在。
+     *
+     * <p>公开为静态工具方法：命令环境卡需要复用同一套 PATH 探测逻辑，
+     * 避免在别处再写一份不一致的实现。</p>
      */
-    private static String findInPath(String executable) {
+    public static String findInPath(String executable) {
         String pathEnv = System.getenv("PATH");
         if (pathEnv == null) return null;
         String[] dirs = pathEnv.split(isWindows() ? ";" : ":");

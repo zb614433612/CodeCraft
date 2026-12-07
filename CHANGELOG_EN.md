@@ -5,6 +5,83 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.7.0] - 2026-12-07
+
+> **Command-environment awareness release**: the model no longer has to guess which shell dialect this
+> machine speaks. One probe at startup (interpreter, chain support, variable syntax, available Unix
+> commands) is compressed into a fixed block appended to the command tool description while keeping the
+> tools prefix cache stable; four tool-card display bugs are fixed along the way (one call shown twice,
+> failed sites counted as reachable, edits always showing +0 -0, missing fields read as zero).
+
+### 🖥 New: command environment card
+
+- **Problem**: the model could not tell whether it was talking to PowerShell 5.1 (no `&&`), Git Bash or
+  cmd, and had to guess between `$env:NAME`, `%NAME%` and `$NAME`. A wrong guess costs one failed run
+  plus one retry.
+- **Approach**: a new service probes once at startup — OS name and version, interpreter, whether `&&`
+  and `||` work, variable syntax, whether grep / head / awk / sed exist, path quoting rules, and advice
+  for multi-part and remote commands — and turns it into a fixed ~600-character block appended to the
+  command tool description.
+- **Why it is generated once at startup**: tool descriptions are sent with every request and form a
+  stable prompt prefix. Any change (timestamp, random order, live value) invalidates the whole tools
+  prefix and forces a full-price recompute each turn, so the card never contains dynamic content.
+- **Why in the tool description rather than the system prompt**: the information only matters at the
+  moment of writing a command; keeping it next to that decision point also avoids adding unrelated
+  tokens to every other tool's turn.
+- **Reusing the same PATH probe**: the shell service's private lookup became public so the card reuses
+  it instead of growing a second, diverging implementation; the Windows check now uses `startsWith`
+  instead of `contains` (some JVMs report `Darwin`, which contains win).
+- The command parameter description now points at the environment block; three self-check classes were
+  adapted to the new constructor and a new environment-card self-check was added.
+
+### 🧩 Fix: the same tool call rendered twice
+
+- **Root cause**: when a structured result arrives the card is found by call id first, then by tool name
+  plus running state. A text wrapper can arrive earlier (or without a call id), so a card was already
+  created by another branch; the fallback no longer matched and a second card was created.
+- **Fix**: an extra claim step matches on tool name plus a content fingerprint (first 200 characters),
+  scanning backwards so older cards with the same content are not overwritten.
+
+### 🔍 Fix: network check counted failed sites as reachable
+
+- **Root cause**: reachability was counted by containing 可达, but 不可达 (unreachable) contains it too,
+  so failed sites counted as reachable; the total relied on markdown list markers while the actual output
+  uses two-space-indented emoji lines, so the total was always zero and the badge never showed.
+- **Fix**: site lines are recognised by ✅ / ❌ plus 可达 / 不可达 plus a URL; reachable counts only ✅ lines
+  without 不可达; single-target checks fall back to the status line; the target key accepts both names.
+
+### 🔢 Fix: edits always showed +0 -0
+
+- **Two root causes**: ① the number extractor fed an empty string to Number, producing 0, so any tool
+  without addition/deletion counts showed +0 -0; ② the three edit paths (batch / exact / relaxed match)
+  did not emit structured diff output, so the frontend had no counts to display.
+- **Fix**: an empty string now yields no value instead of 0; all three edit paths emit structured diff,
+  and the diff is computed on the replaced fragment only — a whole-file LCS is O(n×m) and would use
+  hundreds of MB on files with ten thousand lines.
+
+### 🔢 Version sync
+
+- Code, 6 files / 9 occurrences: `pom.xml`, `frontend-v3/package.json` plus lockfile (2 in header),
+  `electron/package.json` (version + `code-craft-4.7.0.jar`) plus lockfile (2 in header), and
+  `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs, 24 files / 31 occurrences: README badges, 9 document headers, DEV_QUICKREF and RELEASE_CHECKLIST
+  packaging examples, and the FAQ version sample.
+- **Historical gaps closed**: BUILD_AND_RUN_EN, FAQ_EN, MCP_SYSTEM, P2P_SYSTEM (both languages) and
+  SNAPSHOT_SYSTEM (both languages) were still pinned to 4.6.3 or older; they are aligned to 4.7.0 with
+  refreshed review dates.
+- Deliberately untouched: third-party versions in `pom.xml`, dependency versions in both lockfiles, and
+  historical CHANGELOG entries.
+
+### ⬆️ Upgrade notes
+
+- Backend changes (new environment service, command tool description and constructor), **restart required**;
+  frontend assets are rebuilt into `v3-static`.
+- No database schema changes; installing over the previous version is enough.
+- **Cache cost**: the command tool description grew, so active conversations rebuild the tools prefix on
+  the first request after upgrading. That single request costs more, then it stabilises again.
+
+---
+
 ## [4.6.3] - 2026-12-07
 
 > **Tool status & document preview release**: tool cards now take success/failure from structured state

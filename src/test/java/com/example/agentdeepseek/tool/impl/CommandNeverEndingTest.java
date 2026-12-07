@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.service.CommandEnvironmentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
@@ -28,7 +29,7 @@ public class CommandNeverEndingTest {
     static int failed = 0;
 
     public static void main(String[] args) {
-        CommandTool tool = new CommandTool(new ObjectMapper());
+        CommandTool tool = new CommandTool(new ObjectMapper(), CommandEnvironmentService.createStandalone());
 
         System.out.println("=== 永不结束命令识别 回归测试 ===\n");
         System.out.println("-- 应拦截（会无限运行）--");

@@ -1,15 +1,15 @@
 > 🌐 中文版：[🇨🇳 RELEASE_CHECKLIST](./RELEASE_CHECKLIST.md)
 # Build & Release Checklist
 
-> Complete release workflow from code to users. Applicable version: v4.6.3+
+> Complete release workflow from code to users. Applicable version: v4.7.0+
 
 ---
 
 ## Pre-Release Checks
 
 > 🚀 **Recommended**: Use one-click build scripts to automatically complete Steps 1-3:
-> - Windows: `scripts\build.bat v4.6.3`
-> - Mac/Linux: `./scripts/build.sh v4.6.3`
+> - Windows: `scripts\build.bat v4.7.0`
+> - Mac/Linux: `./scripts/build.sh v4.7.0`
 >
 > Below are manual steps for scenarios requiring fine-grained control.
 
