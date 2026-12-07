@@ -105,9 +105,13 @@ export function toChatMessages(
   let lastUserTurnId: string | undefined
 
   return groups.map(group => {
-    const toolResults: Array<{ content?: string; toolName?: string }> = Array.isArray(group.toolResults)
-      ? group.toolResults
-      : []
+    const toolResults: Array<{
+      content?: string
+      toolName?: string
+      /** 后端落库的结构化状态（null = 本次改造前的历史数据，回退文本推断） */
+      status?: string | null
+      errorCode?: string | null
+    }> = Array.isArray(group.toolResults) ? group.toolResults : []
     const thinking: string = typeof group.thinking === 'string' ? group.thinking : ''
 
     const tools: ToolCallItem[] = toolResults
@@ -128,10 +132,11 @@ export function toChatMessages(
           // 保头也保尾：尾部常带 `[TOOL_RESULT]`（增删行数）与 `---TASK_JSON---`（任务清单）
           detail: clipToolDetail(content, TOOL_DETAIL_LIMIT),
           /*
-            历史消息只有文本、没有状态列：用与后端一致的错误前缀表推断。
+            状态优先用后端落库的真实值（tool_status）；为 null（本次改造前的历史数据）
+            才回退文本推断（与后端一致的错误前缀表）。
             旧实现固定 'done' → 历史里失败的工具永远显示「已完成」。
           */
-          state: toItemState(inferToolState(name, content))
+          state: toItemState(toToolState(tr.status) ?? inferToolState(name, content))
         }
       })
 
@@ -227,6 +232,19 @@ export function toChatMessages(
       turnId
     }
   })
+}
+
+/**
+ * 后端 tool_status → 前端 ToolState（只接受已知值）。
+ *
+ * <p>为什么白名单而不是直接强转：后端将来新增状态值时，前端应该<b>回退文本推断</b>
+ * 而不是把未知值当成成功展示——后者会把「状态未知」静默变成「成功」。</p>
+ */
+function toToolState(raw?: string | null): ToolState | null {
+  if (raw === 'success') return 'success'
+  if (raw === 'error') return 'error'
+  if (raw === 'cancelled') return 'cancelled'
+  return null
 }
 
 /**

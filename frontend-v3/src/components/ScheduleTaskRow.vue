@@ -24,6 +24,7 @@
       <div class="cc-sched-row__title">
         <span class="cc-sched-name">{{ task.name }}</span>
         <span class="cc-tag" :class="typeTagClass">{{ typeLabel }}</span>
+        <span class="cc-tag" :class="permissionTagClass" :title="permissionHint">{{ permissionLabel }}</span>
         <span class="cc-status" :class="{ 'is-connected': enabled }">
           <span class="cc-status__dot" />{{ enabled ? '启用中' : '已禁用' }}
         </span>
@@ -115,6 +116,10 @@ export interface ScheduleTaskItem {
   lastConversationId?: string | number
   /** 周期任务是否复用上次会话（true=接着上次那个会话继续；false/缺省=每次新建） */
   reuseConversation?: boolean
+  /** 权限档位：read=只读 / workspace=工作区可写 / full=允许高危（缺省按 workspace） */
+  permissionLevel?: 'read' | 'workspace' | 'full' | string
+  /** 工具轮次预算（默认 100，上限 200） */
+  maxIterations?: number
 }
 
 const props = withDefaults(
@@ -152,6 +157,27 @@ const typeLabel = computed(() => {
 })
 
 const typeTagClass = computed(() => (scheduleType.value === 'cron' ? 'cc-tag--accent' : ''))
+
+/** 权限档位（2026-12-08）：定时任务无人值守，执行前就定好边界；缺省按 workspace */
+const permissionLevel = computed(() => props.task.permissionLevel || 'workspace')
+
+const permissionLabel = computed(() => {
+  switch (permissionLevel.value) {
+    case 'read': return '只读'
+    case 'full': return '允许高危'
+    default: return '工作区可写'
+  }
+})
+
+const permissionTagClass = computed(() => (permissionLevel.value === 'full' ? 'cc-tag--accent' : ''))
+
+const permissionHint = computed(() => {
+  switch (permissionLevel.value) {
+    case 'read': return '只读档：只允许查看与检索，任何会改数据或高危的操作都会被拒绝'
+    case 'full': return '允许高危档：命令、数据库、浏览器等操作全部放行（请确认任务可信）'
+    default: return '工作区可写档：可修改项目内文件；命令、数据库等操作仍被拒绝'
+  }
+})
 
 const agentName = computed(() => props.task.agentName || '默认 Agent')
 

@@ -5,6 +5,78 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.0] - 2026-12-08
+
+> **Unattended scheduled tasks + tool status consistency**: this release lets scheduled tasks finish
+> the job while nobody is watching — the permission level is pre-selected at creation, hitting the
+> iteration cap no longer pops a confirmation nobody will answer, and model questions fall back to
+> self-decision; tool results now carry structured status and error codes (history replay and the
+> live stream share one source of truth), and the prefix-cache monitor recognizes "user switched
+> context mode" as a legitimate change. Four new database columns (2 tool-status + 2 schedule-task);
+> old databases are migrated automatically on startup.
+
+### ✨ Added: Scheduled task permission level & unattended mode
+
+- **Permission level (read-only / workspace-writable / high-risk allowed)**: pick the execution boundary when creating a task. Scheduled tasks used to run in auto mode, so command, database and browser tools were rejected outright — the task "ran but did nothing" with no visible reason. Now:
+  - read-only: rejects every data-modifying or high-risk tool;
+  - workspace-writable (default): may modify files inside the workspace, path-sensitive tools are rejected on boundary violations;
+  - high-risk allowed: all three permission layers are bypassed (choose only for trusted tasks).
+- **Level wins over session-wide "allow all"**: when reusing a previous conversation, an earlier "allow all" grant cannot tear down the level boundary — the level is the contract made at task creation.
+- **Child agents inherit the level and unattended flag**: child agents run on separate threads and previously could not see the level (a read-only task could fork a child agent to write files). Now the level is captured at fork time and propagated.
+- **Iteration budget**: default 100 (chat default is 50), configurable 10–200.
+- **Unattended iteration cap**: reaching the cap no longer shows a "continue?" dialog (which used to wait 5 minutes and stall). Instead: recent successful tool calls → auto-extend by 10 iterations; no progress or extension budget exhausted → finish explicitly with the reason.
+- **Ask-user short-circuit**: when the model asks a question in a scheduled task, the tool returns "unattended, decide on your own" instead of leaving an unanswered confirmation.
+
+### ✨ Added: Structured tool result status
+
+- **Status persisted with the message**: `conversation_message` gains `tool_status` (success/error/cancelled) and `tool_error_code`. History replay prefers the real status; only NULL (pre-migration) rows fall back to text-prefix inference — wording changes no longer flip historical cards.
+- **Single normalization exit for exceptions**: new `ToolException` and `describeFailure` turn any execution-time exception into "model-visible text + structured error code" (BUSINESS_ERROR / INTERNAL / NOT_EXECUTED).
+- **Frontend parity**: both the live stream and history replay render unknown statuses as "unknown" (shown as "not returned") instead of silently treating them as success.
+
+### ✨ Added: Context cache observability
+
+- **Context mode switch detection**: switching context mode (full / balanced / compact) changes both the system prompt and message shapes — a user action, not a fault. It is now recognized: baselines are cleared and the round is skipped, eliminating the two false alarms ("system prompt changed" + "message prefix broken"). Two rounds of observation blind spot after a switch, same as compaction.
+- **Prefix break archive**: on a rewrite-type break, both full contexts (previous + current) are dumped for later analysis; at most 10 files, oldest evicted by modification time.
+
+### ✨ Added: Conversation outline
+
+- A floating navigation panel on the right of the chat page lists every user turn, jumps on click (expanding the render window automatically) and highlights the current turn; hidden on narrow screens.
+
+### 🛠 Fixed
+
+- **Self-check script scanned JUnit classes**: the script collected every test file and ran them as main-based self-checks, producing batch "main class not found" failures (CI red). It now filters by "has a main method".
+- **Outer exception fallback lacked error codes**: the inner catch was normalized but the outer one still used the old form (could print "tool call failed: null" with no error code). Unified.
+- **Startup migration missed the new columns**: the two tool-status columns were only added by the schema script; if that statement is swallowed, tool-message inserts reference a missing column. Added the same ALTER statements to the startup fallback.
+- **Git tool null exception messages**: now falls back to the exception class name.
+- **Failure word list missed "限制"**: `【并发限制】` (concurrency limit rejection) matched no failure keyword and was judged successful. Added.
+- **Repeated-call signatures**: after tools were merged/renamed, sequences of different actions (e.g. git stage → commit → push) were misjudged as "stuck in a loop" and terminated early. Now signed by action + key parameters (git / desktop / browser / Office / delegation / task / skill / schedule / attachment).
+- **Empty-value whitelist**: legitimate calls such as writing an empty file or clearing a cell were rejected by required-parameter checks. Now allowed per tool:action:param.
+- **Action inference tables**: filled in for `agent_invoke` / `browser` / `excel_edit` / `lesson` / `mcp_server_manager` / `word_edit`.
+- **Outline highlight on entry**: the current turn was only computed on scroll; now also refreshed when the render window changes.
+
+### 📝 Docs
+
+- Version headers and example commands updated in paired Chinese/English documents.
+
+### 🔢 Version sync
+
+- Code side: 6 files, 9 places — `pom.xml`, `frontend-v3/package.json` and lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.0.jar`) and lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side: 24 files, 37 places — README badges (zh/en), BUILD_AND_RUN (4 zh / 3 en), 15 docs version headers (paired), DEV_QUICKREF (2 each), RELEASE_CHECKLIST (3 each), FAQ.md example.
+- Excluded from rewriting: dependency versions in `pom.xml` (e.g. netty `4.1.107.Final`), dependency versions inside lockfiles, historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+- `conversation_message` adds `tool_status` / `tool_error_code` (NULL for historical rows, no backfill).
+- `schedule_task` adds `permission_level` / `max_iterations` (defaults: workspace / 100).
+- Old databases are migrated automatically on startup; no manual steps.
+
+### ⬆️ Upgrade notes
+
+- Install over the previous version; database columns are added automatically.
+- Existing scheduled tasks run as "workspace-writable" by default (matching 4.7.x behavior). Tasks that need commands or database access should switch to "high-risk allowed" in the task settings.
+
+---
+
 ## [4.7.3] - 2026-12-07
 
 > **Tooling robustness and state consistency**: this release closes a class of "UI/result does not match

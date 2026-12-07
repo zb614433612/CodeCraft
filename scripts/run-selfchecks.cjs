@@ -40,8 +40,21 @@ function walk(dir) {
 }
 walk(path.join(ROOT, 'src/test/java'))
 
+/*
+  只跑「有 main 方法」的自检类（2026-12-08 修复误扫）。
+
+  项目里现在混着两类测试：老的 main() 自检（System.exit 报结果，Maven 不执行）
+  与 JUnit @Test 类（由 mvn test 驱动）。旧实现按文件名全收，把 JUnit 类也当 main
+  程序跑，表现为批量「找不到或无法加载主类 / 需要一个 main 方法」的假失败。
+  以源码里是否有 `static void main(String` 为准，比按类名后缀猜更可靠。
+ */
 const targets = files
-  .map(f => path.relative(path.join(ROOT, 'src/test/java'), f).replace(/\.java$/, '').replace(/[\\/]/g, '.'))
+  .map(f => {
+    const source = fs.readFileSync(f, 'utf8')
+    if (!/static\s+void\s+main\s*\(\s*String/.test(source)) return null
+    return path.relative(path.join(ROOT, 'src/test/java'), f).replace(/\.java$/, '').replace(/[\\/]/g, '.')
+  })
+  .filter(Boolean)
   // SelfCheckSuiteTest 是 JUnit 入口（没有 main），由 mvn test 驱动，不进本脚本
   .filter(cls => !cls.endsWith('SelfCheckSuiteTest'))
   .filter(cls => !filter || cls.toLowerCase().includes(filter.toLowerCase()))

@@ -3,6 +3,7 @@ package com.example.agentdeepseek.service.impl;
 import com.example.agentdeepseek.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.tool.ToolException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -260,7 +261,55 @@ public class MessagePersister {
      * @param content 工具调用结果内容（将存储到reasoning字段）
      */
     public void saveToolMessage(Long conversationId, String content) {
-        saveConversationMessage(conversationId, MessageRole.TOOL, null, content, null);
+        saveToolMessage(conversationId, content, null, null);
+    }
+
+    /**
+     * 保存工具调用消息（带结构化状态）。
+     *
+     * <p><b>为什么状态要跟着消息一起落库</b>：前端历史回放过去只能拿正文前缀「猜」成败，
+     * 工具一改措辞就误判（已有「正常完成显示失败」与「真的失败显示成功」两类事故）。
+     * 状态落库后，历史卡片与实时卡片读同一份事实，不再依赖文本判据。</p>
+     *
+     * <p>存量消息该字段为 {@code NULL}，前端自动回退旧前缀表，<b>不需要回填迁移</b>。</p>
+     *
+     * @param conversationId 会话ID
+     * @param content        工具调用结果内容（仍存储到 reasoning 字段，与旧行为一致——
+     *                       正文是模型上下文与前端展示的唯一来源，本次改造<b>一个字都不改它</b>）
+     * @param toolStatus     结构化状态（success / error / cancelled；null=未知 / 旧调用方）
+     * @param toolErrorCode  结构化错误码（仅失败时有值；null 表示非失败或未声明）
+     */
+    public void saveToolMessage(Long conversationId, String content, String toolStatus, String toolErrorCode) {
+        ConversationMessage message = new ConversationMessage(conversationId, MessageRole.TOOL, null, content, null);
+        message.setToolStatus(clipToColumn(toolStatus, TOOL_STATUS_MAX));
+        message.setToolErrorCode(clipToColumn(toolErrorCode, TOOL_ERROR_CODE_MAX));
+        conversationMessageMapper.insert(message);
+        log.debug("保存TOOL消息: conversationId={}, status={}, errorCode={}, contentLength={}",
+                conversationId, toolStatus, toolErrorCode, content != null ? content.length() : 0);
+    }
+
+    /** tool_status 列宽（VARCHAR(16)，实际取值 success/error/cancelled） */
+    private static final int TOOL_STATUS_MAX = 16;
+
+    /** tool_error_code 列宽（VARCHAR(64)），与 {@link ToolException#MAX_CODE_LENGTH} 保持一致 */
+    private static final int TOOL_ERROR_CODE_MAX = ToolException.MAX_CODE_LENGTH;
+
+    /**
+     * 列宽保护（<b>落库前的最后一道防线</b>）。
+     *
+     * <p>为什么必须截断而不能依赖数据库报错：工具消息落库失败会让
+     * {@code assistant.tool_calls} 与 tool 消息出现配对缺口，接口直接 400，
+     * 且会永久污染该会话上下文（表现为「中断后继续聊，整个会话再也发不出消息」）。
+     * 相比之下「错误码被截断」只是一个诊断信息短一点，代价完全不成比例。</p>
+     *
+     * <p>源头（{@link ToolException#normalizeCode}）已有一道截断，这里是第二道，
+     * 用于拦住未来其它路径直接传入超长值。</p>
+     */
+    private static String clipToColumn(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     /**

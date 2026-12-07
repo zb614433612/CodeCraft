@@ -435,8 +435,12 @@ export function useChatStream(deps: ChatStreamDeps) {
             entry.summary = abbreviate(line, 80)
           }
           entry.detail = detail
+          // unknown 必须单独一档（2026-12-08 审查修复）：落到 'done' 会把「不认识的状态」当成成功
           entry.state =
-            result.status === 'error' ? 'failed' : result.status === 'cancelled' ? 'cancelled' : 'done'
+            result.status === 'error' ? 'failed'
+              : result.status === 'cancelled' ? 'cancelled'
+                : result.status === 'unknown' ? 'unknown'
+                  : 'done'
 
           /*
             任务清单用「未截断原文」解析（2026-12-07 修复）。

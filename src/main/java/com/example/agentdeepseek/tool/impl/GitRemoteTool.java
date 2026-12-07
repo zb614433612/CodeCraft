@@ -87,7 +87,7 @@ public class GitRemoteTool implements InternalTool {
     private String doList(String projectRoot) {
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "remote", "-v");
         if (!result.success()) {
-            return "git remote 失败：" + result.output();
+            return "❌ git remote 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {

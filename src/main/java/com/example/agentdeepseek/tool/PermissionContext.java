@@ -31,6 +31,9 @@ public class PermissionContext {
 
     private static final ThreadLocal<PermissionRequestor> holder = new ThreadLocal<>();
 
+    /** 定时任务权限档位（read / workspace / full）；普通会话为 null */
+    private static final ThreadLocal<String> taskPermissionLevel = new ThreadLocal<>();
+
     /** 已获得「全部同意」授权的会话ID集合 */
     private static final Set<Long> sessionApprovedConversations = ConcurrentHashMap.newKeySet();
 
@@ -125,11 +128,33 @@ public class PermissionContext {
         return "高危操作未获批准，已取消。工具 " + toolName + " 即使在自动模式下也需要用户授权。";
     }
 
+    // ======================== 定时任务权限档位（无人值守） ========================
+
+    /**
+     * 设置当前批次的权限档位（定时任务专用，2026-12-08）。
+     *
+     * <p>read=只读（拒绝会改数据/高危的工具）/ workspace=工作区可写（路径敏感工具限制在项目根内，越界直接拒绝）/
+     * full=允许高危（建立上下文时直接 setApproved）。普通会话不设置，保持 null 走原有三层逻辑。</p>
+     */
+    public static void setTaskPermissionLevel(String level) {
+        if (level == null || level.isBlank()) {
+            taskPermissionLevel.remove();
+        } else {
+            taskPermissionLevel.set(level);
+        }
+    }
+
+    /** 当前批次的权限档位；普通会话为 null */
+    public static String getTaskPermissionLevel() {
+        return taskPermissionLevel.get();
+    }
+
     /**
      * 清理当前请求的上下文
      */
     public static void clear() {
         holder.remove();
+        taskPermissionLevel.remove();
     }
 
     // ======================== 会话级别自动批准 ========================

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS conversation_message (
   turn_id VARCHAR(50) COMMENT '前端生成的turnId，用于匹配回滚快照',
   message_type VARCHAR(32) DEFAULT NULL COMMENT '消息类型：NULL=普通消息，desktop_inject=桌面截图自动注入（前端不渲染为用户气泡）',
   latest_reminder LONGTEXT COMMENT 'DeepSeek latest_reminder 内容（每轮用户消息一条）',
+  tool_status VARCHAR(16) DEFAULT NULL COMMENT '工具结果结构化状态：success/error/cancelled；NULL=历史数据（前端按文本兜底推断）',
+  tool_error_code VARCHAR(64) DEFAULT NULL COMMENT '工具结果结构化错误码（INVALID_ARGS/NOT_FOUND/TIMEOUT/BUSINESS_ERROR/INTERNAL 等）；NULL=非失败或历史数据',
   created_at DATETIME NOT NULL COMMENT '创建时间',
   FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
 );
@@ -624,6 +626,17 @@ ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS message_type VARCHAR(3
 -- 老库由下方 ALTER 迁移（新库 CREATE 定义已同步；重复执行由 continue-on-error 容忍）。
 -- ============================================================
 ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS latest_reminder LONGTEXT COMMENT 'DeepSeek latest_reminder 内容（每轮用户消息一条）';
+
+-- ============================================================
+-- 工具结果结构化状态落库（2026-12-07）
+-- 原因：工具卡片/成长体系/台账过去只能从正文前缀「猜」成败，工具一改措辞就误判；
+-- 状态随消息落库后，历史会话回放与实时流走同一份事实（前端优先读 tool_status，
+-- 为 NULL 时才回退旧前缀表，存量数据无需回填）。
+-- tool_error_code 只记粗类别（失败类别而非失败清单），新增编码的唯一理由是「要跑不同处理逻辑」。
+-- 老库由下方 ALTER 迁移（新库 CREATE 定义已同步；重复执行由 continue-on-error 容忍）。
+-- ============================================================
+ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_status VARCHAR(16) DEFAULT NULL COMMENT '工具结果结构化状态：success/error/cancelled；NULL=历史数据';
+ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_error_code VARCHAR(64) DEFAULT NULL COMMENT '工具结果结构化错误码；NULL=非失败或历史数据';
 
 -- ============================================================
 -- 侧边栏菜单结构整理（2026-09-23）：分组(menu_type)/排序(sort_order)/命名优化

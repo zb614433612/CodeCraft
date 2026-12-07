@@ -36,12 +36,12 @@
     刻意不做成可点击卡片、不加展开按钮——它的作用是「让用户知道功能生效了」，
     而不是让人去读一遍文件（文件本身用户随时能打开）。
   -->
-  <div v-if="message.role === 'notice'" class="cc-msg-notice">
+  <div v-if="message.role === 'notice'" class="cc-msg-notice" :data-msg-id="message.id">
     <span class="cc-msg-notice__icon">📄</span>
     <span class="cc-msg-notice__text">{{ message.content }}</span>
   </div>
 
-  <div v-else-if="message.role === 'user'" class="cc-msg-me">
+  <div v-else-if="message.role === 'user'" class="cc-msg-me" :data-msg-id="message.id">
     <div class="cc-msg-me__col">
       <div v-if="message.fileAssets?.length" class="cc-msg-me__files">
         <template v-for="asset in message.fileAssets" :key="`${asset.kind}-${asset.id || asset.filename}`">
@@ -77,7 +77,7 @@
   </div>
 
   <!-- 助手消息 -->
-  <div v-else class="cc-msg-ai">
+  <div v-else class="cc-msg-ai" :data-msg-id="message.id">
     <div class="cc-msg-ai__head">
       <span class="cc-msg-ai__avatar" :title="message.agentName || '编码助手'">
         <img v-if="aiAvatarIsImage" :src="aiAvatarRaw" :alt="message.agentName || 'AI'" />

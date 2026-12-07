@@ -25,6 +25,21 @@ public class ScheduleTask {
      * 一次性任务忽略此字段（执行完就停用，没有「下次」）。</p>
      */
     private Boolean reuseConversation;
+    /**
+     * 权限档位（2026-12-08）：read=只读 / workspace=工作区可写（默认）/ full=允许高危。
+     *
+     * <p>空值按 workspace 处理，与历史行为一致（普通工具放行、高危工具拒绝）。
+     * read 档只放行只读工具；full 档跳过三层权限检查——无人值守场景下
+     * 只有用户显式选择该档位才会放行高危操作。</p>
+     */
+    private String permissionLevel;
+    /**
+     * 工具轮次预算（2026-12-08）：空值按默认 100 处理，服务端硬上限 200。
+     *
+     * <p>到达上限后不向用户弹确认框（无人值守没人回答），改为：
+     * 有进展自动续轮，无进展明确结束并写明原因。</p>
+     */
+    private Integer maxIterations;
     private Integer executeCount;
     private Integer maxExecuteCount;
     private Long userId;

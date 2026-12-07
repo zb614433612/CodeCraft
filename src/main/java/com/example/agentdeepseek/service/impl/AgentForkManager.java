@@ -276,6 +276,16 @@ public class AgentForkManager {
         context.setTemperature(request.getTemperature());
         context.setProviderCode(request.getProviderCode());
         /*
+          定时任务链路继承（2026-12-08）：子 Agent 必须跟随主 Agent 的权限档位与无人值守标记。
+
+          ToolContext / PermissionContext 都是 ThreadLocal，子 Agent 在独立线程上执行，
+          不显式传递的话读到的是空值 —— read 档的定时任务可以 fork 一个子 Agent 绕过档位去写文件，
+          且子 Agent 调用询问用户时仍会挂起等一个不会来的回答。
+          这里在 fork 发起的线程（主 Agent 工具执行线程）上取值，再带到子 Agent 线程。
+         */
+        context.setPermissionLevel(PermissionContext.getTaskPermissionLevel());
+        context.setUnattended(ToolContext.isUnattended());
+        /*
           原子占位（2026-12-05）：检查与注册放在同一把锁内。
           入口处的检查距这里隔着提示词/消息/future/日志的构建（几十行），多个请求可能
           同时看到「19 个」而一起通过；在锁内再判一次，超限立即清理并拒绝。
@@ -329,6 +339,9 @@ public class AgentForkManager {
                 // 子 Agent 跟随主 Agent 的 Provider：
                 // 供 web_search / web_fetch 判断是否使用 DeepSeek 官方工具 API（官方 Provider 才启用）
                 ToolContext.setProviderCode(context.getProviderCode());
+                // 定时任务链路继承（2026-12-08）：档位与无人值守标记必须跟着子 Agent 线程走
+                PermissionContext.setTaskPermissionLevel(context.getPermissionLevel());
+                ToolContext.setUnattended(context.isUnattended());
                 PermissionContext.set(pendingQuestionStore, objectMapper);
                 // 继承父Agent的项目工作目录
                 ProjectRootContext.set(parentProjectRoot);
@@ -1695,4 +1708,8 @@ class SubAgentContext {
     private Long conversationId;
     private Double temperature;
     private String providerCode;
+    /** 权限档位（定时任务链路继承）：read / workspace / full；普通会话为 null */
+    private String permissionLevel;
+    /** 无人值守标记（定时任务链路继承）：子 Agent 同样不弹确认框 */
+    private boolean unattended;
 }

@@ -100,7 +100,7 @@ public class GitStashTool implements InternalTool {
 
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, cmdArgs.toArray(new String[0]));
         if (!result.success()) {
-            return "git stash 失败：" + result.output();
+            return "❌ git stash 失败：" + result.output();
         }
         String output = result.output();
         if (output.contains("No local changes") || output.contains("没有要保存")) {
@@ -114,7 +114,7 @@ public class GitStashTool implements InternalTool {
     private String doList(String projectRoot) {
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "stash", "list");
         if (!result.success()) {
-            return "git stash list 失败：" + result.output();
+            return "❌ git stash list 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {
@@ -137,9 +137,9 @@ public class GitStashTool implements InternalTool {
                         + "\n建议：手动解决冲突标记后 git_submit action=add + action=commit。\n详细错误：" + output;
             }
             if (output.contains("No stash entries") || output.contains("没有储藏")) {
-                return "弹出失败：没有对应的储藏记录（先 action=list 查看序号）。";
+                return "❌ 弹出失败：没有对应的储藏记录（先 action=list 查看序号）。";
             }
-            return "git stash pop 失败：" + output;
+            return "❌ git stash pop 失败：" + output;
         }
         return "✅ 已恢复储藏内容。" + (result.output().isBlank() ? "" : "\n" + result.output());
     }
@@ -152,7 +152,7 @@ public class GitStashTool implements InternalTool {
                 ? gitExecutor.execute(projectRoot, "stash", "drop")
                 : gitExecutor.execute(projectRoot, "stash", "drop", stashRef);
         if (!result.success()) {
-            return "git stash drop 失败：" + result.output();
+            return "❌ git stash drop 失败：" + result.output();
         }
         return "✅ 已删除储藏记录。" + (result.output().isBlank() ? "" : "\n" + result.output());
     }

@@ -42,6 +42,14 @@ public class SchemaIndexTest {
             checkIndex(conn, "idx_conversation_turn");
             checkIndex(conn, "idx_file_asset_provider");
             checkIndex(conn, "idx_task_execute_time");
+
+            /*
+              工具结果结构化状态列（2026-12-07）：历史会话回放依赖它，缺失时前端会静默
+              回退文本推断（不报错、只降级），所以必须在这里锁死。
+              同样受 continue-on-error 威胁：ALTER 写错不会报错，只会让列不存在。
+             */
+            checkColumn(conn, "conversation_message", "tool_status");
+            checkColumn(conn, "conversation_message", "tool_error_code");
         }
 
         System.out.println("\n===== 结果：" + passed + " 通过, " + failed + " 失败 =====");
@@ -82,6 +90,36 @@ public class SchemaIndexTest {
         } catch (Exception e) {
             failed++;
             System.out.println("[FAIL] 检查索引异常: " + indexName + " -> " + e.getMessage());
+        }
+    }
+
+    /**
+     * 断言列存在（INFORMATION_SCHEMA.COLUMNS）。
+     *
+     * <p>列缺失与索引缺失同属「静默退化」：schema.sql 开了 continue-on-error，
+     * 一条 ALTER TABLE ... ADD COLUMN 写错会被吞掉，表现为「写入不报错，但读出来永远是 null」——
+     * 比直接报错更难排查。</p>
+     */
+    private static void checkColumn(Connection conn, String tableName, String columnName) {
+        try (var ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(TABLE_NAME) = ? AND UPPER(COLUMN_NAME) = ?")) {
+            ps.setString(1, tableName.toUpperCase());
+            ps.setString(2, columnName.toUpperCase());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                int count = rs.getInt(1);
+                if (count > 0) {
+                    passed++;
+                    System.out.println("[PASS] 列存在: " + tableName + "." + columnName);
+                } else {
+                    failed++;
+                    System.out.println("[FAIL] 列缺失: " + tableName + "." + columnName
+                            + "（schema.sql 的建表/ALTER 可能写错，或被 continue-on-error 吞掉了）");
+                }
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("[FAIL] 检查列异常: " + tableName + "." + columnName + " -> " + e.getMessage());
         }
     }
 }

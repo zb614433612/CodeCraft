@@ -285,7 +285,13 @@ public class GitTool implements Tool {
             };
         } catch (Exception e) {
             log.error("git 工具执行异常: action={}, err={}", action, e.getMessage(), e);
-            return "git " + action + " 执行失败：" + e.getMessage()
+            /*
+              异常消息可能为空（如 NPE / 无参异常）：回退类名（2026-12-08 审查修复）。
+              旧写法直接拼 getMessage()，模型会看到「执行失败：null」，完全无从判断。
+             */
+            String reason = e.getMessage() != null && !e.getMessage().isBlank()
+                    ? e.getMessage() : e.getClass().getSimpleName();
+            return "❌ git " + action + " 执行失败：" + reason
                     + "\n【建议】先调用 git(action=status) 确认仓库状态，或检查 projectRoot 是否为有效的 Git 仓库根目录。";
         }
     }

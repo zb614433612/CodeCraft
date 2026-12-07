@@ -29,6 +29,14 @@ public class ScheduleTaskServiceImpl implements ScheduleTaskService {
         if (task.getExecuteCount() == null) task.setExecuteCount(0);
         // 默认每次新建会话（保持既有行为）；只有用户显式勾选才复用
         if (task.getReuseConversation() == null) task.setReuseConversation(false);
+        // 权限档位默认 workspace（与历史行为一致：普通工具放行、高危拒绝）
+        if (task.getPermissionLevel() == null || task.getPermissionLevel().isBlank()) {
+            task.setPermissionLevel("workspace");
+        }
+        // 定时任务轮次预算默认 100（聊天默认 50，无人值守任务通常更长）
+        if (task.getMaxIterations() == null || task.getMaxIterations() <= 0) {
+            task.setMaxIterations(100);
+        }
         taskMapper.insert(task);
         log.info("创建定时任务: id={}, name={}, agentType={}", task.getId(), task.getName(), task.getAgentType());
         return task;
@@ -54,6 +62,8 @@ public class ScheduleTaskServiceImpl implements ScheduleTaskService {
                 if (task.getStatus() == null) task.setStatus(existing.getStatus());
                 if (task.getMaxExecuteCount() == null) task.setMaxExecuteCount(existing.getMaxExecuteCount());
                 if (task.getReuseConversation() == null) task.setReuseConversation(existing.getReuseConversation());
+                if (task.getPermissionLevel() == null) task.setPermissionLevel(existing.getPermissionLevel());
+                if (task.getMaxIterations() == null) task.setMaxIterations(existing.getMaxIterations());
             }
         }
         taskMapper.update(task);

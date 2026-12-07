@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.util;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -8,6 +9,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -17,34 +19,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * 从该点之后全部失效并按「未命中输入」计价（deepseek-v4-pro 约为命中单价的 120 倍）。
  * 一个 200K 历史在会话中途被改写，单次损失就接近 0.6 元。
  * </p>
- * <p>
- * <b>它做什么</b>（三档观测，全部只读，不改发送内容）：
- * </p>
- * <ol>
- *   <li><b>system 段指纹</b>：把「开头连续的所有 system 消息」拼起来算一个指纹（遇到第一条非 system 即停）。
- *       为什么是「开头连续」而不是「全部」：末尾的语言强制指令 / 知识库摘要本来就每轮追加在尾部，
- *       把它们算进来只会制造无关噪音；而技能目录是拼在第一条 system 上的，属于真正的头部内容。</li>
- *   <li><b>工具定义指纹</b>：tools JSON 顺序参与计算，顺序变化即视为变化。</li>
- *   <li><b>逐消息前缀指纹</b>：每次请求前把「每条消息的 role + content + tool_call_id + tool_calls +
- *       reasoning_content」压成轻量指纹存进会话级列表，下次请求逐条比对，直接点名
- *       <b>第一条不一致的消息 index / role / 长度差</b>。
- *       这一档专治「跨轮第一枪命中率暴跌」：system 没变、tools 没变，但历史里某条被重建改写了 ——
- *       旧监控对这类断裂完全是瞎的。</li>
- * </ol>
- * <p>
- * <b>怎么读日志</b>：
- * </p>
- * <ul>
- *   <li>{@code [前缀追踪] ... 前缀一致}（DEBUG）= 正常增长，无需处理；</li>
- *   <li>{@code [缓存告警] 消息前缀断裂 ... index=N role=tool 长度: 16126 → 16270（差 +144）}
- *       = 第 N 条（从 0 开始）开始断，通常就是「内存态发出的内容 vs DB 重建的内容」口径不一致；</li>
- *   <li>{@code [缓存告警] 系统提示词前缀变更} = 头部 system 真的变了，优先查技能目录 / 知识库摘要位置。</li>
- * </ul>
- * <p>
- * <b>不该变化的东西</b>（出现即告警是正常预期）：
- * 时间戳/日期/UUID、会话ID、实时状态（git status、进程列表）、每轮统计数字、
- * 工具集增删、工具定义顺序调整。
- * </p>
+ * <p><b>它做什么</b>（三档观测，全部只读）：
+ * ① system 段指纹（开头连续 system 拼一起；末尾语言指令/知识库摘要属尾部动态内容，不计入）；
+ * ② 工具定义指纹（顺序参与计算）；
+ * ③ 逐消息前缀指纹（role + content + tool_call_id + tool_calls + reasoning_content 压成轻量指纹，
+ *    下次逐条比对并点名第一条不一致的 index / role / 长度差——专治「system 没变、历史被重建改写」）。</p>
+ * <p><b>怎么读日志</b>：{@code [前缀追踪] ... 前缀一致}=正常增长；{@code [缓存告警] 消息前缀断裂 index=N}
+ * =第 N 条起断（通常「内存态 vs DB 重建」口径不一致）；{@code [缓存告警] 系统提示词前缀变更}=头部真的变了。</p>
+ *
+ * <p><b>本来就该变化的东西</b>：时间戳/UUID/会话ID/实时状态/每轮统计、工具集增删。
+ * 压缩与上下文模式切换属合法变更，已识别并跳过判定。</p>
  */
 @Slf4j
 @Component
@@ -59,6 +43,16 @@ public class ContextFingerprint {
     /** 字段分隔符：\u0001 不会出现在正常文本里，避免拼接歧义 */
     private static final char FIELD_SEP = '\u0001';
 
+    /** 压缩摘要的固定前缀标记（必须与 CompactionService.HISTORY_SUMMARY_PREFIX 保持同步） */
+    private static final String SUMMARY_MARK = "【历史对话摘要";
+
+    /** 摘要签名取样长度：只取开头一段，足以判定「是不是同一份摘要」 */
+    private static final int SUMMARY_SIGNATURE_CHARS = 200;
+
+    /** 断裂档案：保存上一轮完整上下文，断裂时落盘（观测设施，失败不影响主链路） */
+    @Autowired
+    private PrefixBreakArchive archive;
+
     /** system 段之间的分隔符 */
     private static final char SECTION_SEP = '\u0002';
 
@@ -71,27 +65,38 @@ public class ContextFingerprint {
     /** conversationId → 上一次请求的逐条消息指纹（用于定位断裂点） */
     private final Map<Long, List<MessageFp>> lastMessageFingerprints = new ConcurrentHashMap<>();
 
-    /**
-     * 单条消息的轻量指纹。
-     * <p>只用「role + 长度 + 内容 hash」三要素：足够判定同一条消息是否被改写，
-     * 且每条只占几十字节，长会话（数千条消息）也不会把堆撑起来。</p>
-     */
+    /** conversationId → 上一次请求的逐条「原始下标」（与指纹列表一一对应，跳过动态块后的位置映射） */
+    private final Map<Long, List<Integer>> lastRawIndexes = new ConcurrentHashMap<>();
+
+    /** 上下文模式追踪：切档（full/balanced/compact）属合法变更，不按断裂告警（见 ContextModeTracker） */
+    private final ContextModeTracker contextModes = new ContextModeTracker();
+
+    /** 单条消息的轻量指纹：role + 长度 + 内容 hash（每条几十字节，长会话也不撑堆） */
     private record MessageFp(String role, int length, int hash) {
     }
 
     /**
      * 检查并记录前缀指纹（system 段 + tools 段）
      *
-     * @param conversationId 会话 ID（null 时跳过）
-     * @param iteration      当前工具循环轮次（仅用于日志定位）
-     * @param systemPrompt   当前请求头部 system 段的拼接文本（见 {@code extractSystemPromptForFingerprint}）
-     * @param toolsJson      当前请求下发的工具定义 JSON（顺序参与计算，顺序变化即视为变化）
+     * @param systemPrompt 头部 system 段拼接文本（见 {@code extractSystemPromptForFingerprint}）
+     * @param toolsJson    工具定义 JSON（顺序参与计算）
      */
     public void check(Long conversationId, int iteration, String systemPrompt, String toolsJson) {
+        check(conversationId, iteration, systemPrompt, toolsJson, null);
+    }
+
+    /** 带上下文模式的版本（2026-12-08）：切档会让 system 段（精简档追加指令）变化，不告警 */
+    public void check(Long conversationId, int iteration, String systemPrompt, String toolsJson,
+                      String contextMode) {
         if (conversationId == null) {
             return;
         }
         try {
+            // 模式切换：只看不写基线（写入留给 checkMessages，否则它比对不出变化）
+            if (contextModes.changed(conversationId, contextMode)) {
+                log.info("[前缀追踪] 会话={} 上下文模式切换为 {} —— 跳过系统/工具指纹告警", conversationId, contextMode);
+                return;
+            }
             String systemFp = sha256(systemPrompt);
             String toolsFp = sha256(toolsJson);
 
@@ -115,6 +120,8 @@ public class ContextFingerprint {
                 lastSystemFingerprints.clear();
                 lastToolsFingerprints.clear();
                 lastMessageFingerprints.clear();
+                lastRawIndexes.clear();
+                contextModes.clear();
                 log.debug("前缀指纹追踪表已清理（超过 {} 个会话）", MAX_TRACKED_CONVERSATIONS);
             }
         } catch (Exception e) {
@@ -127,15 +134,9 @@ public class ContextFingerprint {
     private static final String DYNAMIC_BLOCK_MARK = "[动态运行时注入]";
 
     /**
-     * 是否为「动态运行时注入」块。
-     *
-     * <p><b>这是历史遗留兼容，不是现行设计。</b>这类块出自 v3.4.1 时期的做法：每轮请求前重排到
-     * 消息列表末尾、不落库，位置随消息数增长而后移。后来注入块统一改为<b>按轮落库、以数据库 id
-     * 顺序固定位置</b>（{@code placeDynamicBlocksAtTail} 已移除），新产生的注入块不再带这个标记。</p>
-     *
-     * <p>但<b>老会话的数据库里仍存着带标记的旧消息</b>，所以判定逻辑必须保留——否则那些会话的
-     * 前缀监控会一直误报。跳过它们的原因不变：旧块位置每轮后移、内容也可能变，计入前缀比对会让
-     * 监控每轮必报「断裂」，噪音把真正的断裂点淹没。</p>
+     * 是否为「动态运行时注入」块（历史遗留兼容，不是现行设计：v3.4.1 时期每轮重排到末尾、不落库）。
+     * <p>老会话库里仍存着这类消息，判定必须保留——它们位置每轮后移、内容也可能变，
+     * 计入比对会每轮必报「断裂」，噪音把真正的断裂点淹没。</p>
      */
     private boolean isDynamicRuntimeBlock(Map<String, Object> msg) {
         if (msg == null || !"system".equals(String.valueOf(msg.get("role")))) {
@@ -148,33 +149,46 @@ public class ContextFingerprint {
     /**
      * 检查并记录「逐消息前缀指纹」，定位第一条被改写的消息。
      *
-     * <p><b>判定语义</b>：以上一次请求的消息序列为基准，逐条比对本次请求的前
-     * {@code min(上次条数, 本次条数)} 条：</p>
-     * <ul>
-     *   <li>全部一致 → 属于正常增长（工具循环追加 / 本轮追加 user 消息），只在消息数缩减时打 DEBUG；</li>
-     *   <li>某条不一致 → WARN 打印该条 index / role / 长度差，它就是缓存断裂点。</li>
-     * </ul>
+     * <p>判定语义：以上一次请求为基准逐条比对，全部一致=正常增长，某条不一致=断裂点；
+     * 压缩/裁剪/上下文模式切换属合法变更，清基线并跳过判定。按「上一次请求」比对是因为
+     * 工具循环相邻迭代天然是「前缀+追加」，跨轮重建时第一个撞上的就是被改写那条，
+     * 不需要额外维护「轮次边界」；动态注入块不参与比对（见 {@link #isDynamicRuntimeBlock}）。</p>
      *
-     * <p><b>为什么按「上一次请求」而不是「上一轮开头」比对</b>：工具循环里每次迭代都会走这里，
-     * 相邻两次迭代天然是「前缀 + 追加」关系；一旦跨轮重建把历史改写，第一个撞上的就是
-     * 那条被改写的消息 —— 不需要额外维护「轮次边界」。</p>
-     *
-     * <p>末尾的 {@code [动态运行时注入]} 块不参与比对（见 {@link #isDynamicRuntimeBlock}），
-     * 否则它按设计"位置每轮后移"会让监控每轮必报，噪音淹没真正的断裂点。</p>
-     *
-     * @param conversationId 会话 ID（null 时跳过）
-     * @param iteration      当前工具循环轮次（仅用于日志定位）
-     * @param messages       本次即将发送的完整消息列表
+     * @param turnPart    轮次标识（用于档案文件名，可为 null）
+     * @param messagesObj 本次即将发送的完整消息列表；类型不符或为空时直接跳过
      */
-    public void checkMessages(Long conversationId, int iteration, List<Map<String, Object>> messages) {
-        if (conversationId == null || messages == null || messages.isEmpty()) {
+    public void checkMessages(Long conversationId, String turnPart, int iteration, Object messagesObj) {
+        checkMessages(conversationId, turnPart, iteration, messagesObj, null);
+    }
+
+    /** 带上下文模式的版本（2026-12-08）：切档属合法变更，清基线后跳过本轮（见 ContextModeTracker） */
+    public void checkMessages(Long conversationId, String turnPart, int iteration, Object messagesObj,
+                              String contextMode) {
+        if (conversationId == null || !(messagesObj instanceof List<?> list) || list.isEmpty()) {
             return;
         }
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> messages = (List<Map<String, Object>>) list;
         try {
+            if (contextModes.changed(conversationId, contextMode)) {
+                clearBaselines(conversationId);
+                contextModes.put(conversationId, contextMode);
+                log.info("[前缀追踪] 会话={} 上下文模式切换为 {} —— 基线已清理，本轮不做断裂判定",
+                        conversationId, contextMode);
+                return;
+            }
+            contextModes.put(conversationId, contextMode);
             int size = Math.min(messages.size(), MAX_TRACKED_MESSAGES);
             List<MessageFp> current = new ArrayList<>(size);
+            List<Integer> rawIndexes = new ArrayList<>(size);
+            String summarySignature = null;
             for (int i = 0; i < size; i++) {
                 Map<String, Object> msg = messages.get(i);
+                // 摘要签名用于识别「压缩」：压缩后消息形态不可比，必须跳过判定
+                String signature = summarySignatureOf(msg);
+                if (signature != null) {
+                    summarySignature = signature;
+                }
                 // 末尾的「动态运行时注入」块（执行模式 / 知识库摘要）不参与比对：
                 // 它按设计每轮位置都变（永远最后一条）、内容也可能变，计入会让监控每轮必报，
                 // 噪音会把真正的断裂点淹没。跳过不影响其余消息的相对顺序判定。
@@ -184,10 +198,20 @@ public class ContextFingerprint {
                 String role = msg == null ? "?" : String.valueOf(msg.get("role"));
                 String text = flatten(msg);
                 current.add(new MessageFp(role, text.length(), text.hashCode()));
+                rawIndexes.add(i);
             }
 
             List<MessageFp> prev = lastMessageFingerprints.put(conversationId, current);
+            List<Integer> prevRaw = lastRawIndexes.put(conversationId, rawIndexes);
+            // 原子换基线：返回上一轮完整上下文快照，同时把本轮留作下一轮基线
+            PrefixBreakArchive.Snapshot prevSnapshot =
+                    archive.swap(conversationId, messages, summarySignature);
             if (prev == null || prev.isEmpty()) {
+                // 新会话首轮没有基线，不检测
+                return;
+            }
+
+            if (isCompactionOrTrim(conversationId, prev, current, prevSnapshot, summarySignature)) {
                 return;
             }
 
@@ -210,6 +234,8 @@ public class ContextFingerprint {
 
             MessageFp before = prev.get(firstDiff);
             MessageFp now = current.get(firstDiff);
+            int rawPrev = rawIndex(prevRaw, firstDiff);
+            int rawCur = rawIndex(rawIndexes, firstDiff);
             log.warn("[缓存告警] 消息前缀断裂 —— 会话={} 轮次={} 首条不一致 index={}（从 0 计）"
                             + "role: {} → {}，长度: {} → {}（差 {}），hash: {} → {}。"
                             + "index 之前 {} 条一致；该 index 起本轮内容全部按未命中重新 prefill。"
@@ -221,6 +247,14 @@ public class ContextFingerprint {
                     before.length(), now.length(), now.length() - before.length(),
                     Integer.toHexString(before.hash()), Integer.toHexString(now.hash()),
                     firstDiff);
+
+            // 落盘「上一轮 + 本轮」完整上下文，供事后复盘（上一轮不可用时只写本轮）
+            archive.archive(conversationId, turnPart, iteration,
+                    new PrefixBreakArchive.BreakInfo(firstDiff, rawPrev, rawCur,
+                            before.role(), now.role(),
+                            before.length(), now.length(),
+                            prev.size(), current.size(), firstDiff),
+                    prevSnapshot, messages);
         } catch (Exception e) {
             // 观测能力绝不能影响主流程
             log.trace("消息前缀指纹计算失败（忽略）: {}", e.getMessage());
@@ -228,10 +262,59 @@ public class ContextFingerprint {
     }
 
     /**
-     * 把一条消息摊平成参与指纹的文本。
-     * <p>必须包含所有会进请求体的字段：content（可能是多模态块列表）、tool_call_id、
-     * tool_calls（JsonNode，toString 稳定）、reasoning_content。少算任何一个都会漏报。</p>
+     * 识别「合法缩减」：压缩（摘要签名变化或首次出现）与裁剪（消息条数减少）。
+     * 命中后清掉该会话全部基线；下一轮重新建立，既不丢观测也不制造假告警。
+     *
+     * @return true 表示已按压缩/裁剪处理，调用方应跳过本轮断裂判定
      */
+    private boolean isCompactionOrTrim(Long conversationId, List<MessageFp> prev, List<MessageFp> current,
+                                       PrefixBreakArchive.Snapshot prevSnapshot, String summarySignature) {
+        // 只有拿到上一轮快照才能判断摘要是否变化；拿不到时退化为「仅按条数缩减」识别
+        boolean summaryChanged = prevSnapshot != null
+                && !Objects.equals(prevSnapshot.summarySignature(), summarySignature);
+        boolean shrunk = current.size() < prev.size();
+        if (!summaryChanged && !shrunk) {
+            return false;
+        }
+        clearBaselines(conversationId);
+        log.info("[前缀追踪] 会话={} 识别为压缩/裁剪（消息 {} → {}，摘要{}）—— 基线已清理，本轮不做断裂判定",
+                conversationId, prev.size(), current.size(), summaryChanged ? "变化" : "未变");
+        return true;
+    }
+
+    /** 清掉该会话的全部指纹基线（压缩 / 模式切换后重建） */
+    private void clearBaselines(Long conversationId) {
+        lastSystemFingerprints.remove(conversationId);
+        lastToolsFingerprints.remove(conversationId);
+        lastMessageFingerprints.remove(conversationId);
+        lastRawIndexes.remove(conversationId);
+        archive.clear(conversationId);
+    }
+
+    /** 取指定位置的原始下标；越界时退化为指纹下标，保证档案仍可定位 */
+    private int rawIndex(List<Integer> rawIndexes, int fpIndex) {
+        return rawIndexes != null && fpIndex >= 0 && fpIndex < rawIndexes.size()
+                ? rawIndexes.get(fpIndex) : fpIndex;
+    }
+
+    /**
+     * 判断是否「压缩摘要消息」并返回签名（正文开头一段，用于跨轮比对是否换了摘要）。
+     * 形态由 {@code CompactionService} 决定，{@link #SUMMARY_MARK} 必须与其同步。
+     *
+     * @return 非摘要消息返回 null
+     */
+    private String summarySignatureOf(Map<String, Object> msg) {
+        if (msg == null || !"user".equals(msg.get("role"))) {
+            return null;
+        }
+        Object content = msg.get("content");
+        if (!(content instanceof String text) || !text.startsWith(SUMMARY_MARK)) {
+            return null;
+        }
+        return text.substring(0, Math.min(text.length(), SUMMARY_SIGNATURE_CHARS));
+    }
+
+    /** 摊平成参与指纹的文本：content / tool_call_id / tool_calls / reasoning_content，少一个都会漏报 */
     private String flatten(Map<String, Object> msg) {
         if (msg == null) {
             return "";
@@ -255,12 +338,13 @@ public class ContextFingerprint {
         lastSystemFingerprints.remove(conversationId);
         lastToolsFingerprints.remove(conversationId);
         lastMessageFingerprints.remove(conversationId);
+        lastRawIndexes.remove(conversationId);
+        contextModes.remove(conversationId);
     }
 
     /**
-     * 拼接「开头连续的所有 system 消息」作为 system 段指纹的输入。
-     * <p>遇到第一条非 system 消息立刻停止：末尾追加的语言指令 / 知识库摘要属于尾部动态内容，
-     * 纳入进来只会每轮告警一次，反而把真正的头部变更淹掉。</p>
+     * 拼接「开头连续的所有 system 消息」作为 system 段指纹输入（遇第一条非 system 即停：
+     * 末尾的语言指令 / 知识库摘要属尾部动态内容，纳入只会每轮告警一次）。
      */
     public static String joinLeadingSystemMessages(List<Map<String, Object>> messages) {
         if (messages == null || messages.isEmpty()) {

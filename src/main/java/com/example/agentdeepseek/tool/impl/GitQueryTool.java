@@ -123,7 +123,7 @@ public class GitQueryTool implements InternalTool {
     private String doStatus(String projectRoot) {
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "status", "--porcelain");
         if (!result.success()) {
-            return "git status 失败：" + result.output();
+            return "❌ git status 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {
@@ -203,7 +203,7 @@ public class GitQueryTool implements InternalTool {
 
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, cmdArgs.toArray(new String[0]));
         if (!result.success()) {
-            return "git diff 失败：" + result.output();
+            return "❌ git diff 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {
@@ -244,7 +244,7 @@ public class GitQueryTool implements InternalTool {
 
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, cmdArgs.toArray(new String[0]));
         if (!result.success()) {
-            return "git log 失败：" + result.output();
+            return "❌ git log 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {
@@ -274,7 +274,7 @@ public class GitQueryTool implements InternalTool {
 
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, cmdArgs.toArray(new String[0]));
         if (!result.success()) {
-            return "git show 失败：" + result.output();
+            return "❌ git show 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {

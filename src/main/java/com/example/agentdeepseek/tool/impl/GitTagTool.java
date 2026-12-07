@@ -94,7 +94,7 @@ public class GitTagTool implements InternalTool {
     private String doList(String projectRoot) {
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "tag", "-l");
         if (!result.success()) {
-            return "git tag 失败：" + result.output();
+            return "❌ git tag 失败：" + result.output();
         }
         String output = result.output();
         if (output.isBlank()) {
@@ -168,7 +168,7 @@ public class GitTagTool implements InternalTool {
             if (output.contains("already exists")) {
                 return "❌ 推送标签失败：远程已存在同名标签（如需覆盖请先删除远程标签或换用新版本号）。\n详细错误：" + output;
             }
-            return "git push tag 失败：" + output;
+            return "❌ git push tag 失败：" + output;
         }
         return "✅ 标签推送成功！" + (name.isEmpty() ? "（已推送全部标签）" : "（" + name + "）") + (result.output().isBlank() ? "" : "\n" + result.output());
     }

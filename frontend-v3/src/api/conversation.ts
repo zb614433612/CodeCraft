@@ -23,6 +23,13 @@ export interface MessageResponse {
   turnId: string | null
   /** 消息类型：null=普通消息，desktop_inject=桌面截图自动注入（前端不渲染为用户气泡） */
   messageType?: string | null
+  /**
+   * 工具结果结构化状态（仅 role=tool）：success / error / cancelled。
+   * null = 本字段上线前的历史数据，前端回退文本推断（见 tool-render/shared.ts）。
+   */
+  toolStatus?: string | null
+  /** 工具结果结构化错误码（仅 role=tool 且失败时）：INVALID_ARGS / TIMEOUT / BUSINESS_ERROR / NOT_EXECUTED … */
+  toolErrorCode?: string | null
   createdAt: string // ISO字符串
 }
 
@@ -203,12 +210,25 @@ export function mapMessageResponseToChatMessage(resp: MessageResponse): any {
   }
 }
 
+/**
+ * 思考/工具结果片段。
+ *
+ * <p>历史链路里工具结果与思考共用 reasoning 字段（后端用「----工具调用:----」标记分隔），
+ * 所以状态必须随片段一起携带——否则切分后无法知道哪段对应哪条 tool 消息。</p>
+ */
+interface ThinkingPart {
+  text: string
+  /** 该段若是工具结果，携带后端落的真实状态（null=历史数据，回退文本推断） */
+  toolStatus?: string | null
+  toolErrorCode?: string | null
+}
+
 // 处理消息分组，将分段存储的思考过程和TOOL消息合并到相应的助手消息中
 export function processMessageGroups(messages: MessageResponse[]): any[] {
   const marker = '----工具调用:----'
   const result: any[] = []
   let currentAssistantMsg: any = null
-  const pendingThinking: string[] = []
+  const pendingThinking: ThinkingPart[] = []
   /**
    * 项目说明书提示是否已渲染过。
    * 后端每轮都会落库一条 inject_agents（保证模型每次都能看到最新约定），
@@ -329,17 +349,22 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
         }
         currentAssistantMsg.tokenCount += estimateTokenCount(msg.content)
         if (msg.reasoning) {
-          pendingThinking.push(msg.reasoning)
+          pendingThinking.push({ text: msg.reasoning })
         }
       } else {
         if (msg.reasoning) {
-          pendingThinking.push(msg.reasoning)
+          pendingThinking.push({ text: msg.reasoning })
         }
         currentAssistantMsg.timestamp = timestamp
       }
     } else if (role === 'tool') {
       if (msg.reasoning) {
-        pendingThinking.push(msg.reasoning)
+        // 工具消息：把后端落的真实状态带进片段，供历史卡片直接使用（不再靠文本猜）
+        pendingThinking.push({
+          text: msg.reasoning,
+          toolStatus: msg.toolStatus ?? null,
+          toolErrorCode: msg.toolErrorCode ?? null
+        })
       }
     }
   }
@@ -348,11 +373,14 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
   return result
 }
 
-function processThinkingParts(parts: string[], marker: string): { cleanThinking: string; toolResults: { at: number; content: string }[] } {
+function processThinkingParts(parts: ThinkingPart[], marker: string): {
+  cleanThinking: string
+  toolResults: { at: number; content: string; status?: string | null; errorCode?: string | null }[]
+} {
   const processing = [...parts]
   parts.length = 0
   let cleanThinking = ''
-  const toolResults: { at: number; content: string }[] = []
+  const toolResults: { at: number; content: string; status?: string | null; errorCode?: string | null }[] = []
 
   for (const part of processing) {
     const detail = processSinglePart(part, marker)
@@ -362,7 +390,9 @@ function processThinkingParts(parts: string[], marker: string): { cleanThinking:
     } else {
       toolResults.push({
         at: cleanThinking.length,
-        content: detail.content
+        content: detail.content,
+        status: part.toolStatus,
+        errorCode: part.toolErrorCode
       })
     }
   }
@@ -370,14 +400,14 @@ function processThinkingParts(parts: string[], marker: string): { cleanThinking:
   return { cleanThinking, toolResults }
 }
 
-function processSinglePart(part: string, marker: string): { type: 'thinking' | 'tool'; content: string } {
-  if (part.includes(marker)) {
-    const idx = part.indexOf(marker)
-    const headerEnd = part.indexOf('\n', idx)
-    const toolContent = headerEnd !== -1 ? part.substring(headerEnd + 1).trim() : ''
+function processSinglePart(part: ThinkingPart, marker: string): { type: 'thinking' | 'tool'; content: string } {
+  if (part.text.includes(marker)) {
+    const idx = part.text.indexOf(marker)
+    const headerEnd = part.text.indexOf('\n', idx)
+    const toolContent = headerEnd !== -1 ? part.text.substring(headerEnd + 1).trim() : ''
     return { type: 'tool', content: toolContent }
   }
-  return { type: 'thinking', content: part }
+  return { type: 'thinking', content: part.text }
 }
 
 // 更新会话名称

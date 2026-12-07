@@ -66,6 +66,8 @@ public class ScheduleTaskScheduler {
                     "  execute_count INT DEFAULT 0," +
                     "  max_execute_count INT DEFAULT 0," +
                     "  reuse_conversation BOOLEAN DEFAULT FALSE," +
+                    "  permission_level VARCHAR(20) DEFAULT 'workspace'," +
+                    "  max_iterations INT DEFAULT 100," +
                     "  user_id BIGINT NOT NULL," +
                     "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
                     "  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
@@ -82,6 +84,11 @@ public class ScheduleTaskScheduler {
               与上面 agent_config_id 的处理保持一致：不带 IF NOT EXISTS，靠 catch 吞「列已存在」。
              */
             try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN reuse_conversation BOOLEAN DEFAULT FALSE"); }
+            catch (Exception ignored) { /* 列已存在 */ }
+            // 权限档位与轮次预算（2026-12-08）：旧表补列，规则同上（不带 IF NOT EXISTS，靠 catch 吞「列已存在」）
+            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN permission_level VARCHAR(20) DEFAULT 'workspace'"); }
+            catch (Exception ignored) { /* 列已存在 */ }
+            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN max_iterations INT DEFAULT 100"); }
             catch (Exception ignored) { /* 列已存在 */ }
             log.info("定时任务表初始化完成");
         } catch (Exception e) {
@@ -161,7 +168,8 @@ public class ScheduleTaskScheduler {
         // 4. 异步调用 AI 处理（事务外）
         if (conversationId != null) {
             deepSeekService.processConversationAsync(
-                    conversationId, task.getInstruction(), task.getAgentType(), task.getAgentConfigId());
+                    conversationId, task.getInstruction(), task.getAgentType(), task.getAgentConfigId(),
+                    task.getPermissionLevel(), task.getMaxIterations());
         }
     }
 
@@ -218,7 +226,8 @@ public class ScheduleTaskScheduler {
         log.info("定时任务手动执行: taskId={}, name={}, conversationId={}", taskId, name, conversationId);
 
         if (conversationId != null) {
-            deepSeekService.processConversationAsync(conversationId, task.getInstruction(), task.getAgentType(), task.getAgentConfigId());
+            deepSeekService.processConversationAsync(conversationId, task.getInstruction(), task.getAgentType(),
+                    task.getAgentConfigId(), task.getPermissionLevel(), task.getMaxIterations());
         }
         return conversationId;
     }

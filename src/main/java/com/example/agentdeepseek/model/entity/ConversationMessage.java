@@ -62,6 +62,27 @@ public class ConversationMessage {
      */
     private String latestReminder;
 
+    /**
+     * 工具结果的结构化状态（仅 role=TOOL 有效）：{@code success / error / cancelled}。
+     *
+     * <p><b>为什么要落库</b>：历史会话回放时，前端过去只能拿正文前缀「猜」成败——
+     * 工具一旦换措辞就误判（已有「正常完成显示失败」与「真的失败显示成功」两类事故）。
+     * 状态随消息落库后，历史卡片与实时卡片走同一份事实。</p>
+     *
+     * <p>{@code NULL} 表示历史数据（本字段上线前落库的消息），前端按既有文本判据兜底，
+     * 不需要回填迁移。</p>
+     */
+    private String toolStatus;
+
+    /**
+     * 工具结果的结构化错误码（仅 role=TOOL 且失败时有效）。
+     *
+     * <p>取值是<b>失败类别</b>而非失败清单：{@code INVALID_ARGS / NOT_FOUND / PERMISSION_DENIED /
+     * TIMEOUT}（工具自报）或 {@code BUSINESS_ERROR / INTERNAL}（执行器兜底）。
+     * 只有「需要跑不同处理逻辑」才新增编码。</p>
+     */
+    private String toolErrorCode;
+
 
     /**
      * 创建时间

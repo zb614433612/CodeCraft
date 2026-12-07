@@ -1239,20 +1239,13 @@ public class CommandTool implements Tool {
      * 已经脱离的子进程（它们会被重新挂到 init / 系统进程下）。</p>
      */
     private static void terminateTree(Process process) {
-        if (process == null) {
-            return;
-        }
-        try {
-            process.descendants().forEach(ProcessHandle::destroyForcibly);
-        } catch (Exception e) {
-            // 进程可能已退出 / 无权限查看子进程：不影响后续杀主进程
-            log.debug("清理子进程失败（可能已退出）: {}", e.getMessage());
-        }
-        try {
-            process.destroyForcibly();
-        } catch (Exception e) {
-            log.debug("终止主进程失败: {}", e.getMessage());
-        }
+        /*
+          实现已收敛到 CommandUtils.terminateProcessTree（2026-12-07）：
+          项目编译与终端执行也需要同一套「先杀子孙再杀父」的逻辑，
+          不能每个入口各写一份 destroyForcibly。这里保留方法名，
+          只是为了让三个调用点（超时 / 停止 / 应用退出）的语义保持清晰。
+         */
+        CommandUtils.terminateProcessTree(process);
     }
 
     /**

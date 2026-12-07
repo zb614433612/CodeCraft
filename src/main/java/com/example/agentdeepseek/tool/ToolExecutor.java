@@ -100,7 +100,13 @@ public class ToolExecutor {
      * 注意不要用「已取消」做关键词：{@code git_submit} 的「✅ 已取消全部暂存」是成功。</p>
      */
     public static String deriveStatus(String content) {
-        if (content == null || content.isEmpty()) {
+        if (content == null) {
+            // 与 ToolCallResult.isError() 对齐：null 一律视为失败（2026-12-07 修复）。
+            // 旧实现 null 判成功、isError() 判失败，同一条结果两处结论相反。
+            return "error";
+        }
+        if (content.isEmpty()) {
+            // 空串是合法结果（命令无输出 / 文件为空），仍按成功处理
             return "success";
         }
         if (content.contains("未获批准") || content.startsWith("⛔ 任务已取消")) {
@@ -142,7 +148,7 @@ public class ToolExecutor {
 
     /** 失败标题关键词（固定前缀表覆盖不到的【匹配失败】【格式不支持】等） */
     private static final List<String> FAILURE_TITLE_WORDS = List.of(
-            "失败", "错误", "异常", "不支持", "不存在", "超限", "拦截", "冲突",
+            "失败", "错误", "异常", "不支持", "不存在", "超限", "拦截", "冲突", "限制",
             "未授权", "拒绝", "无法", "非法", "无效", "缺少", "过大", "为空", "未找到"
     );
 
@@ -154,6 +160,33 @@ public class ToolExecutor {
      * <p>本表只覆盖「固定前缀」；❌ / 错误： / 【标题含失败词】等判据在
      * {@link #isBusinessError(String)} 里，两者不要拆开看。</p>
      */
+    /**
+     * 状态来源：执行期异常。
+     *
+     * <p>最可靠的一档——Java 的异常是<b>强制</b>的：只要执行器 catch 住，失败事实就一定拿得到，
+     * 与「工具作者有没有记得写错误前缀」无关。这也是「不穷举错误」的底气所在。</p>
+     */
+    public static final String STATUS_SOURCE_EXCEPTION = "exception";
+
+    /**
+     * 状态来源：文本判据（{@link #deriveStatus(String)}）。
+     *
+     * <p>兼容档：工具接口仍返回字符串，正常返回值只能靠既有前缀表推断。
+     * 该档位的命中情况用 debug 日志可追溯，用于后续按数据逐步迁移高频工具。</p>
+     */
+    public static final String STATUS_SOURCE_TEXT = "text";
+
+    /**
+     * 错误码：文本判据判定为失败，但没有工具声明具体类别。
+     *
+     * <p>它精确表示「这是兜底路径得出的失败」——统计它的占比，就能知道还有多少工具
+     * 值得改成抛 {@link ToolException} 自报类别。不要去扩充「更准的错误码清单」。</p>
+     */
+    public static final String ERROR_CODE_BUSINESS = "BUSINESS_ERROR";
+
+    /** 错误码：未分类异常（兜底，永远可扩展，不需要穷举） */
+    public static final String ERROR_CODE_INTERNAL = ToolException.INTERNAL;
+
     public static final List<String> BUSINESS_ERROR_PREFIXES = List.of(
             "【参数缺失】", "【缺少参数】", "【参数错误】", "【命令未找到】",
             "【执行异常】", "【启动失败】", "【权限不足】", "【文件不存在】",
@@ -202,6 +235,39 @@ public class ToolExecutor {
         return false;
     }
 
+    /**
+     * 异常 → 结构化失败（<b>异常归一化的唯一出口</b>）。
+     *
+     * <p><b>为什么收敛到一处</b>：状态判定曾出现「同一条结果两处结论相反」的事故
+     * （null 判成功 / isError 判失败）。异常归一化如果再各写一套，同类问题必然复发。</p>
+     *
+     * <p><b>为什么不需要穷举错误</b>：本方法不预测任何具体故障，只做三件事——
+     * 取错误码（工具声明则用声明值，否则 INTERNAL）、取消息（空则用异常类名）、
+     * 生成模型与前端都能识别的固定前缀文案。任何未来才出现的异常都会被自动接住。</p>
+     *
+     * @param e 执行期抛出的任意异常（可为 null，防御性处理）
+     * @return 模型可见文案 + 结构化错误码
+     */
+    public static ToolFailureInfo describeFailure(Throwable e) {
+        String code = (e instanceof ToolException te) ? te.getCode() : ERROR_CODE_INTERNAL;
+        String raw = (e == null) ? null : e.getMessage();
+        if (raw == null || raw.isBlank()) {
+            raw = (e == null) ? "未知错误" : e.getClass().getSimpleName();
+        }
+        String brief = raw.length() > 120 ? raw.substring(0, 120) + "..." : raw;
+        // 前缀必须与 isBusinessError / deriveStatus 的识别表对齐，否则失败会被判成功
+        return new ToolFailureInfo("工具执行异常: " + brief, code);
+    }
+
+    /**
+     * 异常归一化结果。
+     *
+     * @param content   模型可见的失败文案（恒以「工具执行异常: 」开头）
+     * @param errorCode 结构化错误码（{@link ToolException} 的声明值，或 INTERNAL）
+     */
+    public record ToolFailureInfo(String content, String errorCode) {
+    }
+
     public static class ToolCallResult {
         private final String toolCallId;
         private final String toolName;
@@ -216,6 +282,21 @@ public class ToolExecutor {
         private final String status;
         /** 展示元数据（action / target / summary），参数级信息；结果级信息由前端策略从内容补 */
         private final Map<String, Object> displayMeta;
+        /**
+         * 结构化错误码（null = 无错误）。
+         *
+         * <p>取值为 {@link ToolException} 的声明值，或 {@link #ERROR_CODE_BUSINESS} /
+         * {@link #ERROR_CODE_INTERNAL} 两个兜底值。<b>它是「失败类别」不是「失败清单」</b>，
+         * 新增编码的唯一理由是「需要跑不同的处理逻辑」，不是「描述得更准」。</p>
+         */
+        private final String errorCode;
+        /**
+         * 状态来源：{@link #STATUS_SOURCE_EXCEPTION} / {@link #STATUS_SOURCE_TEXT}（null = 旧调用方）。
+         *
+         * <p>用途是<b>可观测性而非展示</b>：统计 exception 档占比上升、text 档占比下降，
+         * 就能量化「结构化改造推进了多少」，不需要人工审计每一条结果。</p>
+         */
+        private final String statusSource;
 
         public ToolCallResult(String toolCallId, String toolName, String content) {
             this(toolCallId, toolName, content, false, null, null, null);
@@ -244,6 +325,22 @@ public class ToolExecutor {
                               boolean restricted, String operationSummary,
                               List<Long> injectUserFileAssetIds, String injectKind,
                               String status, Map<String, Object> displayMeta) {
+            this(toolCallId, toolName, content, restricted, operationSummary,
+                    injectUserFileAssetIds, injectKind, status, displayMeta, null, null);
+        }
+
+        /**
+         * 全参构造（结构化结果）。
+         *
+         * <p>保留上面的 9 参重载是为了<b>不惊动既有调用方</b>（子 Agent、ask_user 回填等
+         * 都走旧构造）：旧调用方拿不到 errorCode 时值为 null，前端按「无错误码」正常渲染，
+         * 不需要一次性全量迁移——这正是本次改造能低成本落地的原因。</p>
+         */
+        public ToolCallResult(String toolCallId, String toolName, String content,
+                              boolean restricted, String operationSummary,
+                              List<Long> injectUserFileAssetIds, String injectKind,
+                              String status, Map<String, Object> displayMeta,
+                              String errorCode, String statusSource) {
             this.toolCallId = toolCallId;
             this.toolName = toolName;
             this.content = content;
@@ -253,6 +350,8 @@ public class ToolExecutor {
             this.injectKind = injectKind;
             this.status = status == null ? deriveStatus(content) : status;
             this.displayMeta = displayMeta;
+            this.errorCode = errorCode;
+            this.statusSource = statusSource;
         }
 
         public String getToolCallId() { return toolCallId; }
@@ -262,6 +361,8 @@ public class ToolExecutor {
         public String getOperationSummary() { return operationSummary; }
         public String getStatus() { return status; }
         public Map<String, Object> getDisplayMeta() { return displayMeta; }
+        public String getErrorCode() { return errorCode; }
+        public String getStatusSource() { return statusSource; }
 
         /** M5：待注入 user 消息的文件资产ID列表（可能为 null / 空） */
         public List<Long> getInjectUserFileAssetIds() { return injectUserFileAssetIds; }
@@ -317,16 +418,20 @@ public class ToolExecutor {
                 log.error("执行工具调用失败: {}", toolCallNode, e);
                 String toolCallId = toolCallNode.path("id").asText("unknown");
                 String toolName = toolCallNode.path("function").path("name").asText("unknown");
+                /*
+                  统一走 describeFailure（2026-12-08 审查修复）：外层兑底也必须带 errorCode/statusSource。
+                  旧实现拼「工具调用失败: + 原始 message」（message 可为 null → 「工具调用失败: null」），
+                  且用 3 参构造导致 errorCode=null —— 同一条失败「内层有码、外层无码」，
+                  违反本类「error 必带错误码」的不变式，也污染 statusSource 统计。
+                 */
+                ToolFailureInfo failure = describeFailure(e);
                 // 📝 成长体系：异步捕获失败经验（不阻塞主流程）
                 lessonRecorder.recordAsync(toolName,
                         toolCallNode.path("function").path("arguments").asText(""),
-                        "工具调用整体失败: " + e.getMessage());
-                String briefMsg = e.getMessage();
-                if (briefMsg != null && briefMsg.length() > 120) {
-                    briefMsg = briefMsg.substring(0, 120) + "...";
-                }
-                results.add(new ToolCallResult(toolCallId, toolName,
-                    "工具调用失败: " + briefMsg));
+                        "工具调用整体失败: " + failure.content());
+                results.add(new ToolCallResult(toolCallId, toolName, failure.content(),
+                        false, null, null, null, "error", null,
+                        failure.errorCode(), STATUS_SOURCE_EXCEPTION));
             }
         }
 
@@ -386,12 +491,25 @@ public class ToolExecutor {
         // 因此必须同时检查 isEmpty() 和 "null" 字面量，防止 JSON null 值穿透检查
         String toolCallId = toolCallNode.path("id").asText();
         if (toolCallId.isEmpty() || "null".equals(toolCallId)) {
-            log.error("工具调用id字段无效 (值为'{}'): {}", toolCallId, toolCallNode);
+            /*
+              返回明确错误结果而不是 null（2026-12-07 修复）。
+
+              旧行为返回 null 被 executeToolCalls 直接跳过，最终会给模型补一条
+              「工具未执行：任务在该工具返回前被中断」的占位——真实原因是模型输出的
+              tool_calls 结构缺 id，占位文案会把它误导成网络中断，模型会重试同样的错误结构。
+              这里生成 fallback id 保证结果能正常配对回传（buildToolMessages 对无效 id
+              也走同一套 fallback 生成规则，两处口径一致）。
+             */
+            String fallbackId = "call_" + java.util.UUID.randomUUID().toString().substring(0, 8);
+            String fallbackName = toolCallNode.path("function").path("name").asText("");
+            log.error("工具调用id字段无效 (值为'{}'): {}，使用 fallback id: {}", toolCallId, toolCallNode, fallbackId);
             // 📝 成长体系：异步捕获失败经验（id 缺失也是失败样本）
-            lessonRecorder.recordAsync("unknown",
+            lessonRecorder.recordAsync(fallbackName.isEmpty() ? "unknown" : fallbackName,
                     toolCallNode.path("function").path("arguments").asText(""),
                     "工具调用id字段无效: " + toolCallNode);
-            return null;
+            return new ToolCallResult(fallbackId, fallbackName.isEmpty() ? "unknown" : fallbackName,
+                    "【参数缺失】工具调用缺少 id（tool_call_id），本次调用未执行。"
+                            + "请检查 tool_calls 结构：每个工具调用都必须带非空 id。");
         }
 
         JsonNode functionNode = toolCallNode.path("function");
@@ -562,8 +680,22 @@ public class ToolExecutor {
                 log.debug("生成展示元数据失败（已降级为空）: tool={}, err={}", toolName, e.getMessage());
             }
             String status = deriveStatus(result);
+            /*
+              错误码与状态必须同源：
+              - 判为 error：工具接口仍返回字符串，无法声明类别，统一记 BUSINESS_ERROR ——
+                它精确表示「这是文本判据得出的失败」，用于统计还有多少结果走兜底；
+              - success / cancelled：无错误码（取消不是失败，不能带错误码）。
+              ⚠ 不要在这里按工具名补错误码表：那就是把「穷举错误」重新引进来。
+             */
+            String errorCode = "error".equals(status) ? ERROR_CODE_BUSINESS : null;
+            if ("error".equals(status)) {
+                // 可观测性：文本兜底命中一次，就说明该工具有一次「没自报类别」的失败
+                log.debug("[tool-status] 文本判据命中失败: tool={}, statusSource={}, errorCode={}",
+                        toolName, STATUS_SOURCE_TEXT, errorCode);
+            }
             return new ToolCallResult(toolCallId, toolName, result,
-                    isRestricted, displayArgs, injectUserFileAssetIds, injectKind, status, displayMeta);
+                    isRestricted, displayArgs, injectUserFileAssetIds, injectKind,
+                    status, displayMeta, errorCode, STATUS_SOURCE_TEXT);
         } catch (Exception e) {
             // M5：工具异常时丢弃注入登记，避免污染后续工具结果
             ToolContext.clearInjectUserFileAssetIds();
@@ -575,16 +707,15 @@ public class ToolExecutor {
                     // 清理失败不影响异常返回
                 }
             }
-            log.error("工具执行异常: tool={}, arguments={}", toolName, arguments, e);
+            // 异常归一化：唯一出口，保证「任何异常都变成结构化失败」，不依赖工具作者记得写前缀
+            ToolFailureInfo failure = describeFailure(e);
+            log.error("工具执行异常: tool={}, arguments={}, errorCode={}, statusSource={}",
+                    toolName, arguments, failure.errorCode(), STATUS_SOURCE_EXCEPTION, e);
             // 📝 成长体系：异步捕获失败经验（执行期异常，最有价值的踩坑来源）
-            lessonRecorder.recordAsync(toolName, arguments.toString(),
-                    "工具执行异常: " + e.getMessage());
-            String briefMsg = e.getMessage();
-            if (briefMsg != null && briefMsg.length() > 120) {
-                briefMsg = briefMsg.substring(0, 120) + "...";
-            }
-            return new ToolCallResult(toolCallId, toolName,
-                "工具执行异常: " + briefMsg);
+            lessonRecorder.recordAsync(toolName, arguments.toString(), failure.content());
+            return new ToolCallResult(toolCallId, toolName, failure.content(),
+                    false, null, null, null, "error", null,
+                    failure.errorCode(), STATUS_SOURCE_EXCEPTION);
         }
     }
 
@@ -776,12 +907,24 @@ public class ToolExecutor {
      */
     private static final Set<String> ACTION_REQUIRED_TOOLS = Set.of(
             "file_explorer", "file_writer", "command",
-            // Git 六合一后的统一工具；旧名保留，历史消息或旧配置仍可能引用
-            "git", "git_query", "git_submit", "git_branch",
+            /*
+              Git 六合一后的统一工具（2026-12-07 清理）：旧名 git_query / git_submit /
+              git_branch 已改为内部工具、不注册，执行时解析不到工具；继续登记只会让
+              「四张表一致」的假设失焦（下一个人会以为漏登记而补错）。历史配置里的旧名
+              由 normalizeToolNames 在工具列表阶段已归一化为 git。
+             */
+            "git",
             "agent", "skill", "task_manager",
             "chat_attachment", "schedule_task",
-            // 桌面双工具：screen_capture（快照）/ desktop_control（键鼠）/ desktop（合并后的统一入口）
-            "screen_capture", "desktop_control", "desktop"
+            // 桌面双工具已合并为 desktop；旧名 screen_capture / desktop_control 同理不再登记
+            "desktop",
+            /*
+              2026-12-07 补齐（工具元数据一致性自检 R7 挖出的 6 个缺口）：
+              这些工具早已是多动作、且模型可见，但一直没纳入动作补齐体系——
+              模型漏传 action 时不会被前置拦截，要等工具执行到内部才报错，白白多烧一轮。
+              推断策略一律「只猜意图明确且安全的」，写操作/破坏性动作绝不猜（见各自 inferXxx 方法）。
+             */
+            "agent_invoke", "browser", "excel_edit", "lesson", "mcp_server_manager", "word_edit"
     );
 
     /**
@@ -848,14 +991,36 @@ public class ToolExecutor {
             String reason = buildInferReason(toolName, arguments, inferred);
             return new ActionFixResult(true, inferred, reason, fixedArgs, null);
         } else {
-            // 桌面工具无任何动作特征 = 截图（与 DesktopTool 对空 action 的兼容约定一致），不算缺参
-            if ("desktop".equals(toolName) && arguments.isEmpty()) {
+            /*
+              桌面工具「无动作 = 截图」的兼容形态（2026-12-07 修复）。
+
+              工具实现（DesktopTool#execute）对「没有 action 也没有 actions」一律按截图处理，
+              并支持 region / mark / marks / screen 这些 capture 专属参数。旧实现只在参数
+              完全为空时才放行，导致 desktop({"region":…}) 这类合法调用被误拦成「缺少 action」。
+              这里把判据放宽为「参数里出现 capture 专属字段」；其余情况（如只给 x/y）
+              仍走推断，避免把有副作用的动作误判成截图。
+             */
+            if ("desktop".equals(toolName) && isCaptureFormArguments(arguments)) {
                 return null;
             }
             // 无法推断，返回精确的修复指导
             String guidance = buildActionGuidance(toolName, arguments);
             return new ActionFixResult(false, null, null, null, guidance);
         }
+    }
+
+    /**
+     * 桌面工具参数是否是「无动作截图」形态：参数为空，或只带截图专属字段。
+     *
+     * <p>判据以工具实现为准（DesktopTool#execute：没有 action 也没有 actions → 截图），
+     * 不要求模型额外补一个 action=capture。</p>
+     */
+    private static boolean isCaptureFormArguments(JsonNode arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return true;
+        }
+        return arguments.has("region") || arguments.has("mark")
+                || arguments.has("marks") || arguments.has("screen");
     }
 
     /**
@@ -925,6 +1090,52 @@ public class ToolExecutor {
         git.put("remote_remove", new String[]{"name"});
         table.put("git", git);
 
+        /*
+          多动作工具的动作级必填（2026-12-07 补）：只收「缺了必然失败、且能前置校验」的标量参数。
+          数组型参数（excel 的 rows、agent_invoke 的 call_ids）不在此表 —— 它们可能是数组也可能是
+          逗号分隔字符串，交给工具内部校验，避免重蹈「参数名/形态对不上导致误拦」的覆车。
+         */
+        Map<String, String[]> excelEdit = new HashMap<>();
+        excelEdit.put("read", new String[]{"file_path"});
+        excelEdit.put("set_cell", new String[]{"file_path", "cell", "value"});   // value 允许空串（清空单元格）
+        excelEdit.put("set_formula", new String[]{"file_path", "cell", "formula"});
+        excelEdit.put("set_range", new String[]{"file_path", "start_cell"});
+        table.put("excel_edit", excelEdit);
+
+        Map<String, String[]> wordEdit = new HashMap<>();
+        wordEdit.put("read", new String[]{"file_path"});
+        wordEdit.put("replace_text", new String[]{"file_path", "find"});              // replace 允许空串（删除）
+        wordEdit.put("set_paragraph", new String[]{"file_path", "paragraph_id", "text"}); // text 允许空串（清空）
+        wordEdit.put("set_table_cell", new String[]{"file_path", "table_id", "row", "col", "text"});
+        table.put("word_edit", wordEdit);
+
+        Map<String, String[]> agentInvoke = new HashMap<>();
+        agentInvoke.put("invoke", new String[]{"target_agent", "mode", "instructions"});
+        // poll / wait / cancel 是「call_id 或 session_id 二选一」或数组参数，不做前置校验
+        table.put("agent_invoke", agentInvoke);
+
+        /*
+          browser 只登记「缺了必然失败且参数不允许为空」的两条（2026-12-07 补）：
+          navigate 缺 url / click 缺 ref 是 100% 失败；
+          fill 虽然也必填 ref+value，但 value 允许空串（清空输入框），
+          登记它就必须同步空串白名单，为避免重踩「空文件被永久拦截」的覆车，本轮不登记。
+         */
+        Map<String, String[]> browser = new HashMap<>();
+        browser.put("navigate", new String[]{"url"});
+        browser.put("click", new String[]{"ref"});
+        table.put("browser", browser);
+
+        /*
+          无 action 参数的工具：用 "" 键登记本工具必填。
+          validateRequiredParams 在 action 为空且该工具不参与动作补齐时取这条规则。
+         */
+        table.put("execute_sql", Map.of("", new String[]{"sql"}));
+        table.put("web_fetch", Map.of("", new String[]{"url"}));
+        table.put("http_request", Map.of("", new String[]{"url"}));
+        table.put("web_search", Map.of("", new String[]{"query"}));
+        table.put("ask_clarification", Map.of("", new String[]{"question"}));
+        table.put("project_info", Map.of("", new String[]{"scope"}));
+
         return table;
     }
 
@@ -950,10 +1161,20 @@ public class ToolExecutor {
             return null;
         }
         String action = arguments.path("action").asText("");
+        String[] required;
         if (action.isEmpty()) {
-            return null; // action 缺失交给 fixMissingAction 处理
+            /*
+              有 action 的工具：动作缺失交给 fixMissingAction 处理（可能能推断 / 补齐）。
+              无 action 的工具（execute_sql / web_fetch / web_search / http_request /
+              ask_clarification / project_info）：取 "" 键登记的本工具必填规则（2026-12-07 补）。
+             */
+            if (ACTION_REQUIRED_TOOLS.contains(toolName)) {
+                return null;
+            }
+            required = actionRules.get("");
+        } else {
+            required = actionRules.get(action);
         }
-        String[] required = actionRules.get(action);
         // file_writer 批量模式：edits 数组非空时走 doEditBatch，只读 file_path，
         // old_text / new_text 完全不参与（2026-12-04 修复：4.5.0 新增 edits 时漏同步本表，
         // 只传 edits 会被误拦为「缺少 old_text、new_text」，把模型逼回「改一处调一次」）
@@ -967,7 +1188,7 @@ public class ToolExecutor {
 
         List<String> missing = new ArrayList<>();
         for (String param : required) {
-            if (!isNonEmpty(arguments, param)) {
+            if (!isParamPresent(arguments, param, toolName, action)) {
                 missing.add(param);
             }
         }
@@ -1006,6 +1227,13 @@ public class ToolExecutor {
             case "desktop" -> inferDesktopControlAction(args);
             // git 合并后 30 个动作：只推断无副作用的读操作，写操作交给提示纠正
             case "git" -> inferGitAction(args);
+            // 2026-12-07 补齐的六个多动作工具（策略见各自 inferXxx 方法）
+            case "agent_invoke" -> inferAgentInvokeAction(args);
+            case "browser" -> inferBrowserAction(args);
+            case "excel_edit" -> inferExcelEditAction(args);
+            case "lesson" -> inferLessonAction(args);
+            case "mcp_server_manager" -> inferMcpServerManagerAction(args);
+            case "word_edit" -> inferWordEditAction(args);
             default -> null;
         };
     }
@@ -1028,7 +1256,11 @@ public class ToolExecutor {
     }
 
     private String inferFileWriterAction(JsonNode args) {
-        boolean hasContent = isNonEmpty(args, "content");
+        /*
+          content 键存在即视为「写文件」意图：空串是合法的创建空文件（与 doWrite 的校验一致）。
+          不能用 isNonEmpty 判空串，否则漏 action 的空文件创建推断不出 write（2026-12-07 自审补）。
+         */
+        boolean hasContent = args.has("content") && !args.path("content").isNull();
         boolean hasOldText = isNonEmpty(args, "old_text");
         boolean hasForce = args.has("force");
         boolean hasPath = isNonEmpty(args, "path");
@@ -1206,9 +1438,130 @@ public class ToolExecutor {
         return null;
     }
 
+    /**
+     * agent_invoke 的动作推断（2026-12-07 补，属于「补齐六缺口」的一部分）。
+     *
+     * <p>只推断三种意图能由参数自证的场景；<b>cancel 一律不推断</b>——猜错会取消一个
+     * 正在跑的任务，代价远大于让模型补一次 action。</p>
+     */
+    private String inferAgentInvokeAction(JsonNode args) {
+        if (isNonEmpty(args, "target_agent") && isNonEmpty(args, "instructions")) return "invoke";
+        if (args.has("call_ids")) return "wait";
+        if (isNonEmpty(args, "call_id")) return "poll";   // 读操作，最常用
+        return null;
+    }
+
+    /**
+     * browser 的动作推断（2026-12-07 补）。
+     *
+     * <p>browser 有 19 个动作，绝大多数无法从参数安全区分（同一个 ref 可能是 click/select/hover）。
+     * 只推断「无参 = 看页面」和「给了 url = 打开」这两种意图最明确的；
+     * 其余一律返回 null 交给修复提示——<b>猜错动作会真的点在页面上</b>，代价远大于多一轮。</p>
+     */
+    private String inferBrowserAction(JsonNode args) {
+        if (isNonEmpty(args, "url")) return "open";
+        if (isNonEmpty(args, "ref") && args.has("value")) return "fill";  // click 不需要 value，两者可区分
+        if (isNonEmpty(args, "key")) return "press";
+        if (args.has("direction") || args.has("amount")) return "scroll";
+        if (args.has("waitFor") || args.has("timeoutMs") || isNonEmpty(args, "text")) return "wait";
+        if (args.isEmpty()) return "snapshot";   // 无参 = 看当前页面，纯读操作
+        return null;   // 只有 ref：click/hover/select 无法区分，不猜
+    }
+
+    /**
+     * excel_edit 的动作推断（2026-12-07 补）。
+     *
+     * <p>写动作靠「参数存在性」自证（formula / rows / cell+value），
+     * 只剩 file_path 时推断 read（安全）。</p>
+     */
+    private String inferExcelEditAction(JsonNode args) {
+        if (isNonEmpty(args, "formula")) return "set_formula";
+        if (args.has("rows")) return "set_range";
+        if (args.has("cell")) return args.has("value") ? "set_cell" : null;
+        if (isNonEmpty(args, "file_path")) return "read";
+        return null;
+    }
+
+    /**
+     * word_edit 的动作推断（2026-12-07 补）。
+     *
+     * <p>与 excel_edit 同构：写动作靠参数自证，只剩 file_path 时推断 read。</p>
+     */
+    private String inferWordEditAction(JsonNode args) {
+        if (isNonEmpty(args, "find")) return "replace_text";
+        if (args.has("paragraph_id")) return "set_paragraph";
+        if (args.has("table_id")) return "set_table_cell";
+        if (isNonEmpty(args, "file_path")) return "read";
+        return null;
+    }
+
+    /**
+     * lesson 的动作推断（2026-12-07 补）。
+     *
+     * <p>search / list 是读操作可安全推断；feedback 靠「经验ID + 有效性」自证。
+     * record（写经验库）与 complete（补全草稿）需要大量文本参数，猜错会把垃圾写进经验库，
+     * 因此只在参数明确时由模型自己指定。</p>
+     */
+    private String inferLessonAction(JsonNode args) {
+        if (isNonEmpty(args, "query")) return "search";
+        if (args.has("lesson_id") && args.has("effective")) return "feedback";
+        if (args.isEmpty()) return "list";
+        return null;
+    }
+
+    /**
+     * mcp_server_manager 的动作推断（2026-12-07 补）。
+     *
+     * <p>无参 → list（安全读）；create 靠「名字 + 端点/命令」自证。
+     * <b>带 id 的一律不猜</b>：update / delete / connect / disconnect / refresh / tools
+     * 都可能只带一个 id，猜成 delete 会真的删掉服务器配置。</p>
+     */
+    private String inferMcpServerManagerAction(JsonNode args) {
+        if (isNonEmpty(args, "name") && (isNonEmpty(args, "url") || isNonEmpty(args, "command"))) {
+            return "create";
+        }
+        if (args.isEmpty()) return "list";
+        return null;
+    }
+
     private boolean isNonEmpty(JsonNode node, String key) {
         if (!node.has(key) || node.get(key).isNull()) return false;
         return !node.path(key).asText("").isEmpty();
+    }
+
+    /**
+     * 判断必填参数是否「已提供」。
+     *
+     * <p>默认要求非空字符串；但 file_writer 写文件的 content 允许空串 ——
+     * 工具实现（FileWriterTool#doWrite）只检查键存在且非 null，空串表示创建空文件。
+     * 旧实现用「非空」判空串，导致创建空文件被前置校验永久拦截，而返回的提示
+     * 又让模型「显式传 content=""」，自相矛盾（2026-12-07 修复）。</p>
+     */
+    /**
+     * 允许空串的必填参数（格式 {@code action:参数名}）。
+     *
+     * <p>这些参数的空串是合法值，不是「没传」：
+     * <ul>
+     *   <li>file_writer write 的 content="" → 创建空文件；</li>
+     *   <li>excel_edit set_cell 的 value="" → 清空单元格；</li>
+     *   <li>word_edit 的 text="" → 清空段落 / 单元格。</li>
+     * </ul>
+     * 旧实现统一用「非空」判空串，会把上述合法调用全部拦下（2026-12-07 修复）。</p>
+     */
+    private static final Map<String, java.util.Set<String>> EMPTY_ALLOWED_PARAMS = Map.of(
+            "file_writer", java.util.Set.of("write:content"),
+            "excel_edit", java.util.Set.of("set_cell:value"),
+            "word_edit", java.util.Set.of("set_paragraph:text", "set_table_cell:text")
+    );
+
+    private boolean isParamPresent(JsonNode node, String key, String toolName, String action) {
+        if (!node.has(key) || node.get(key).isNull()) {
+            return false;
+        }
+        boolean allowEmpty = EMPTY_ALLOWED_PARAMS
+                .getOrDefault(toolName, java.util.Set.of())
+                .contains(action + ":" + key);
+        return allowEmpty || !node.path(key).asText("").isEmpty();
     }
 
     private String buildInferReason(String toolName, JsonNode args, String inferredAction) {
@@ -1267,6 +1620,13 @@ public class ToolExecutor {
                     + " / stash_save / stash_list / stash_pop / stash_drop"
                     + " / tag_list / tag_create / tag_delete / tag_push"
                     + " / remote_list / remote_add / remote_set_url / remote_remove";
+            case "agent_invoke" -> "invoke / poll / wait / cancel";
+            case "browser" -> "open / navigate / snapshot / click / fill / select / press / hover / scroll"
+                    + " / wait / screenshot / console / eval / show / hide / close / tab / status / list";
+            case "excel_edit" -> "read / set_cell / set_formula / set_range";
+            case "lesson" -> "search / record / complete / feedback / list";
+            case "mcp_server_manager" -> "list / create / update / delete / connect / disconnect / refresh / tools";
+            case "word_edit" -> "read / replace_text / set_paragraph / set_table_cell";
             default -> "（未知）";
         };
     }
@@ -1287,6 +1647,12 @@ public class ToolExecutor {
             case "desktop_control" -> "screen_size";
             case "desktop" -> "capture";
             case "git" -> "status";
+            case "agent_invoke" -> "poll";
+            case "browser" -> "snapshot";
+            case "excel_edit" -> "read";
+            case "lesson" -> "list";
+            case "mcp_server_manager" -> "list";
+            case "word_edit" -> "read";
             default -> "";
         };
     }
@@ -1312,6 +1678,14 @@ public class ToolExecutor {
                     + " 或批量 { \"actions\": [{\"action\": \"mouse_click\", \"x\": 640, \"y\": 360}] }";
             case "git" -> "{ \"action\": \"status\" }"
                     + " 或 { \"action\": \"show\", \"ref\": \"HEAD~1\", \"stat\": true }";
+            case "agent_invoke" -> "{ \"action\": \"poll\", \"call_id\": \"call_xxx\" }"
+                    + " 或 { \"action\": \"invoke\", \"target_agent\": \"2\", \"mode\": \"create_session\", \"instructions\": \"...\" }";
+            case "browser" -> "{ \"action\": \"snapshot\" }"
+                    + " 或 { \"action\": \"open\", \"url\": \"https://example.com\" }";
+            case "excel_edit" -> "{ \"action\": \"read\", \"file_path\": \"data/销售.xlsx\" }";
+            case "lesson" -> "{ \"action\": \"list\" } 或 { \"action\": \"search\", \"query\": \"编译 依赖\" }";
+            case "mcp_server_manager" -> "{ \"action\": \"list\" }";
+            case "word_edit" -> "{ \"action\": \"read\", \"file_path\": \"docs/报告.docx\" }";
             default -> "{ \"action\": \"...\" }";
         };
     }

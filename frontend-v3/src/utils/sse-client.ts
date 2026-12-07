@@ -45,7 +45,20 @@ export interface ToolResultData {
   callId: string
   name: string
   action?: string
-  status: 'success' | 'error' | 'cancelled'
+  /**
+   * 结果状态：三态 + unknown。
+   *
+   * <p>unknown = 后端给了本端不认识的值（如未来新增 timeout）。与历史链路
+   * {@code chat-mapper.toToolState} 口径一致——未知值绝不当成功，展示「未返回」。</p>
+   */
+  status: 'success' | 'error' | 'cancelled' | 'unknown'
+  /**
+   * 结构化错误码（2026-12-07）：INVALID_ARGS / NOT_FOUND / PERMISSION_DENIED / TIMEOUT /
+   * BUSINESS_ERROR / INTERNAL / NOT_EXECUTED 等。
+   * 与历史链路 MessageResponse.toolErrorCode 同源——两条链路字段必须一致，否则同一条
+   * 调用在实时卡片与历史卡片上表现不同。
+   */
+  errorCode?: string
   summary?: string
   content: string
   meta?: Record<string, unknown>
@@ -208,7 +221,16 @@ export class SseParser {
             callId: parsed.callId || '',
             name: parsed.name || '',
             action: parsed.action,
-            status: parsed.status === 'error' || parsed.status === 'cancelled' ? parsed.status : 'success',
+            /*
+              只认三态；未知值给 'unknown'（2026-12-08 审查修复）。
+              旧实现把未知值强转 'success'，与历史链路「未知不得当成功」的口径相反：
+              后端将来新增状态（如 timeout）时，同一次调用实时卡显示「已完成」、历史卡显示推断结果。
+             */
+            status: parsed.status === 'success' || parsed.status === 'error' || parsed.status === 'cancelled'
+              ? parsed.status
+              : 'unknown',
+            // 原样透传（后端新增码不阻断展示）；消费方按码判断语义，不做闭集校验
+            errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined,
             summary: parsed.summary,
             content: typeof parsed.content === 'string' ? parsed.content : '',
             meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : undefined

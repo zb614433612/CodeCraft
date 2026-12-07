@@ -50,6 +50,12 @@ public class ChatRequest {
     @Schema(description = "是否重连到正在执行的后台任务（为true时忽略message等字段）", example = "false")
     private boolean reconnect;
 
+    @Schema(description = "无人值守执行（定时任务）：到达轮次上限时不弹确认框，改为有进展自动续轮、无进展明确结束", example = "false")
+    private Boolean unattended;
+
+    @Schema(description = "权限档位（定时任务）：read=只读 / workspace=工作区可写 / full=允许高危；为空按普通会话处理", example = "workspace")
+    private String permissionLevel;
+
     @Schema(description = "前端生成的 turnId，用于匹配快照（每次用户消息生成唯一ID）", example = "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
     private String turnId;
 

@@ -57,8 +57,8 @@ public class PathSecurityChecker {
         return requestCrossPathApproval(toolName, violations, conversationId);
     }
 
-    /** 检测所有越界路径，返回违规列表 */
-    private List<String> detectViolations(JsonNode arguments) {
+    /** 检测所有越界路径，返回违规列表（2026-12-08 改 public：定时任务「工作区可写」档位需只拦截、不发起授权请求） */
+    public List<String> detectViolations(JsonNode arguments) {
         List<String> extractedPaths = extractPaths(arguments);
         if (extractedPaths.isEmpty()) return List.of();
 

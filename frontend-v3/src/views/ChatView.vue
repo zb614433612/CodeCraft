@@ -409,6 +409,9 @@
         <svg class="cc-i cc-i--sm"><use href="#i-chev" /></svg>
         回到最新
       </button>
+
+      <!-- 对话轮次大纲：按用户提问快速定位（跳转实现见 jumpToMessage） -->
+      <ChatOutline :messages="messages ?? []" :active-id="activeMsgId" @jump="jumpToMessage" />
     </div>
 
     <!--
@@ -800,6 +803,7 @@ import DrawerResizer from '../components/DrawerResizer.vue'
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch, onMounted } from 'vue'
 import ChatComposer, { type Attachment, type SessionUsage } from '../components/ChatComposer.vue'
 import ChatMessage, { type ChatMessageModel } from '../components/ChatMessage.vue'
+import ChatOutline from '../components/ChatOutline.vue'
 import ChatApproval from '../components/ChatApproval.vue'
 import ProviderGuide from '../components/ProviderGuide.vue'
 /* P4：右侧工作区（多标签 / 分屏 / 内嵌网页） */
@@ -1896,12 +1900,83 @@ onBeforeUnmount(() => {
 const {
   visible: renderedMessages,
   hiddenCount,
+  size: windowSize,
   expand: expandWindow,
   reset: resetWindow
 } = useTailWindow(computed(() => props.messages ?? []), { initial: 60, step: 40 })
 
+/** 当前视口顶部对应的消息 id（供右侧对话大纲高亮「你正在看哪一轮」） */
+const activeMsgId = ref<string | null>(null)
+
+/**
+ * 跳到某条历史消息。
+ *
+ * <p>三个动作必须按顺序：①先把渲染窗口扩到能覆盖目标（否则它压根没被渲染，查不到 DOM）；
+ * ②再滚到该条；③最后用短动画标一下位置。窗口化只渲染尾部一段，所以第 ① 步不能省。</p>
+ */
+async function jumpToMessage(id: string) {
+  const list = props.messages ?? []
+  const index = list.findIndex(msg => msg.id === id)
+  if (index < 0) return
+
+  const need = list.length - index
+  if (need > windowSize.value) {
+    expandWindow(need - windowSize.value)
+    await nextTick()
+  }
+  await nextTick()
+
+  const el = streamRef.value?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"]`)
+  if (!el) return
+
+  // 用户在翻历史：停掉「流式增长自动贴底」，否则下一帧会被拽回最新
+  follow.value = false
+  el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  activeMsgId.value = id
+
+  // 高亮：用 Web Animations 画一圈淡出描边，不依赖全局样式表
+  el.animate(
+    [
+      { boxShadow: '0 0 0 2px var(--accent)' },
+      { boxShadow: '0 0 0 2px rgba(0, 0, 0, 0)' }
+    ],
+    { duration: 1200, easing: 'ease-out' }
+  )
+}
+
+/** 视口高亮刷新：用 rAF 合帧，一次滚动只算一次 */
+let activeRefreshRaf = 0
+function scheduleActiveRefresh() {
+  if (activeRefreshRaf) return
+  activeRefreshRaf = requestAnimationFrame(() => {
+    activeRefreshRaf = 0
+    const el = streamRef.value
+    if (!el) return
+    const top = el.getBoundingClientRect().top + 12
+    let current: string | null = null
+    for (const node of el.querySelectorAll<HTMLElement>('[data-msg-id]')) {
+      if (node.getBoundingClientRect().bottom > top) {
+        current = node.dataset.msgId ?? null
+        break
+      }
+    }
+    activeMsgId.value = current
+  })
+}
+
+/**
+ * 初次渲染 / 展开窗口 / 切换会话后刷新一次高亮。
+ *
+ * <p>只靠 onScroll 的话，进入会话后只要不滚动，大纲里就永远没有任何一条高亮，
+ * 用户看不出「我现在看的是第几轮」。窗口变化后 DOM 才生成，所以要等 nextTick。</p>
+ */
+watch(renderedMessages, () => { nextTick(scheduleActiveRefresh) })
+
 /** 切换会话时回到初始窗口（否则上个会话展开到 400 条，切过来还是 400 条） */
-watch(() => props.conversation.id, () => resetWindow())
+watch(() => props.conversation.id, () => {
+  resetWindow()
+  activeMsgId.value = null
+})
 
 /** 展开节流：一次滚动可能连发多个 scroll 事件，避免同一帧叠加多次扩容 */
 let expandingWindow = false
@@ -1954,6 +2029,7 @@ function onScroll() {
   const el = streamRef.value
   if (!el) return
   updateAtBottom()
+  scheduleActiveRefresh()
   if (el.scrollTop > 24) return
   // 先展开本地窗口（已加载但被窗口挡住的更早消息），本地放完了再向后端要更早的历史。
   // 反过来会导致「明明还有内容在内存里，却先发一次网络请求」。

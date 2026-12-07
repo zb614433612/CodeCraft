@@ -28,6 +28,14 @@ public class ProjectBuildService {
     }
 
     /**
+     * 一键编译的超时上限（10 分钟）。
+     *
+     * <p>构建可能很久（首次下载依赖 / 前端打包），但不能无限等：命令挂住时接口会一直
+     * 占着线程与前端请求，用户只能重启。超时后终止整棵进程树并返回失败。</p>
+     */
+    private static final long BUILD_TIMEOUT_MS = 10 * 60 * 1000L;
+
+    /**
      * 编译项目
      *
      * @param projectRoot 项目根目录
@@ -43,35 +51,95 @@ public class ProjectBuildService {
 
         log.info("开始编译项目: dir={}, command={}", projectDir, buildCommand);
 
-        List<String> outputLines = new ArrayList<>();
+        // 读取线程与主线程并发访问，必须用同步容器 + 拼接时加锁
+        List<String> outputLines = java.util.Collections.synchronizedList(new ArrayList<>());
         long startTime = System.currentTimeMillis();
+        Process process = null;
+        Thread readerThread = null;
         try {
             // 通过 Shell 发现服务包装命令（自动选择最佳 Shell）
             List<String> cmdList = shellService.wrap(buildCommand, projectDir);
             ProcessBuilder pb = new ProcessBuilder(cmdList);
             pb.directory(new java.io.File(projectDir));
-            Process process = pb.start();
+            /*
+              错误流必须并入标准输出（2026-12-07 修复）。
 
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), CommandUtils.getProcessOutputCharset()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    outputLines.add(line);
+              旧实现只读标准输出、错误流完全没人读：构建工具向错误流写满管道缓冲后，
+              子进程会卡在写操作上，而这边 readLine() 永远等不到下一行 —— 接口就此挂死；
+              就算没挂住，编译失败的报错通常写在错误流里，也被直接丢弃。
+
+              合并成一条流后，读取线程只需消费一个管道，既不会互相阻塞，也不丢错误输出。
+             */
+            pb.redirectErrorStream(true);
+            process = pb.start();
+
+            final Process running = process;
+            readerThread = new Thread(() -> {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(running.getInputStream(), CommandUtils.getProcessOutputCharset()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        outputLines.add(line);
+                    }
+                } catch (Exception e) {
+                    log.warn("读取编译输出异常: {}", e.getMessage());
                 }
+            }, "project-build-reader-" + System.currentTimeMillis());
+            readerThread.setDaemon(true);
+            readerThread.start();
+
+            boolean finished = process.waitFor(BUILD_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!finished) {
+                /*
+                  超时：终止整棵进程树（2026-12-07 修复）。
+                  只杀直接子进程会让 mvn / java 变孤儿 —— 界面显示「编译超时」，
+                  它却还在写产物、占端口、锁 .m2。
+                 */
+                CommandUtils.terminateProcessTree(process);
+                try {
+                    process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+                    readerThread.join(1000);
+                } catch (InterruptedException ie) {
+                    // 中断不改变结论：进程树已终止，下面照常返回超时结果
+                    Thread.currentThread().interrupt();
+                }
+                long duration = System.currentTimeMillis() - startTime;
+                log.warn("编译超时: dir={}, command={}, timeout={}ms", projectDir, buildCommand, BUILD_TIMEOUT_MS);
+                return new BuildResult(false,
+                        "编译超时（" + (BUILD_TIMEOUT_MS / 60000) + " 分钟），已终止整棵进程树。\n" + joinOutput(outputLines),
+                        -1, duration);
             }
 
-            int exitCode = process.waitFor();
+            /*
+              进程退出 ≠ 输出读完（2026-12-07 修复，与命令工具的 awaitReaderDrain 同口径）：
+              秒退命令会出现进程已结束、读取线程还没把管道余量读完；此时直接取结果会少最后几行。
+              给读取线程最多 1 秒收尾，卡住也不把接口永久挂住。
+             */
+            readerThread.join(1000);
+
+            int exitCode = process.exitValue();
             long duration = System.currentTimeMillis() - startTime;
-            String output = String.join("\n", outputLines);
+            String output = joinOutput(outputLines);
 
             log.info("编译完成: exitCode={}, duration={}ms, lines={}", exitCode, duration, outputLines.size());
 
             return new BuildResult(exitCode == 0, output, exitCode, duration);
 
         } catch (Exception e) {
+            // 异常出口同样要清理进程树，避免失败时留下正在跑的构建
+            if (process != null && process.isAlive()) {
+                CommandUtils.terminateProcessTree(process);
+            }
             long duration = System.currentTimeMillis() - startTime;
             log.error("编译失败: {}", e.getMessage(), e);
             return new BuildResult(false, "编译异常: " + e.getMessage(), -1, duration);
+        }
+    }
+
+    /** 线程安全地拼接输出行（读取线程可能仍在追加） */
+    private static String joinOutput(List<String> lines) {
+        synchronized (lines) {
+            return String.join("\n", lines);
         }
     }
 
@@ -170,7 +238,8 @@ public class ProjectBuildService {
             Process process = pb.start();
 
             // 在独立线程中读取输出，防止缓冲区阻塞
-            List<String> outputLines = new ArrayList<>();
+            // 读取线程并发追加，必须用同步容器（拼接时再加锁），否则可能 ConcurrentModificationException
+            List<String> outputLines = java.util.Collections.synchronizedList(new ArrayList<>());
             Thread readerThread = new Thread(() -> {
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(process.getInputStream(), CommandUtils.getProcessOutputCharset()))) {
@@ -190,17 +259,37 @@ public class ProjectBuildService {
             boolean timedOut = false;
 
             if (!finished) {
-                // 超时，强制终止
-                process.destroyForcibly();
+                /*
+                  超时收尾（2026-12-07 修复）：
+                  ① 只杀直接子进程会让真正干活的孙进程变孤儿（占端口 / 锁文件），
+                     必须走与命令工具相同的整树终止；
+                  ② 终止后要等进程真正结束再取退出码 —— 立刻取会在进程尚未退出时
+                     抛 IllegalThreadStateException，把「已超时」覆盖成「命令执行异常」。
+                 */
+                CommandUtils.terminateProcessTree(process);
+                try {
+                    process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
                 timedOut = true;
                 log.warn("命令执行超时: command={}, timeout={}ms", command, timeout);
             }
 
-            // 等待读取线程完成
-            readerThread.join(2000);
+            /*
+              等待读取线程完成。必须单独捕获中断：上面超时分支若被中断，已经复位了中断标志，
+              这里的 join 会立刻抛 InterruptedException，被外层 catch 当成「命令执行异常」，
+              把「已超时」这个真实结果覆盖掉（2026-12-07 自审修复）。
+             */
+            try {
+                readerThread.join(2000);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
 
-            int exitCode = process.exitValue();
-            String output = String.join("\n", outputLines);
+            // 进程可能仍未退出（极少数情况）：用 -1 表示无退出码，避免 exitValue() 抛异常
+            int exitCode = process.isAlive() ? -1 : process.exitValue();
+            String output = joinOutput(outputLines);
 
             log.info("命令执行完成: exitCode={}, lines={}, timedOut={}", exitCode, outputLines.size(), timedOut);
             return new ExecResult(exitCode == 0, output, exitCode, timedOut);

@@ -13,6 +13,10 @@ export interface ScheduleTaskItem {
   lastConversationId?: number
   /** 周期任务是否复用上次会话（true=接着上次那个会话继续；false/缺省=每次新建） */
   reuseConversation?: boolean
+  /** 权限档位：read=只读 / workspace=工作区可写 / full=允许高危（缺省按 workspace） */
+  permissionLevel?: 'read' | 'workspace' | 'full' | string
+  /** 工具轮次预算（默认 100，上限 200） */
+  maxIterations?: number
   executeCount: number
   maxExecuteCount: number
   userId: number
@@ -28,6 +32,10 @@ export interface CreateTaskParams {
   maxExecuteCount?: number
   /** 周期任务是否复用上次会话（仅 cron 模式生效，一次性任务忽略） */
   reuseConversation?: boolean
+  /** 权限档位：read=只读 / workspace=工作区可写 / full=允许高危（缺省 workspace） */
+  permissionLevel?: 'read' | 'workspace' | 'full'
+  /** 工具轮次预算（默认 100，上限 200） */
+  maxIterations?: number
 }
 
 // 获取定时任务列表

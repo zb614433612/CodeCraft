@@ -217,18 +217,133 @@ public class ToolLoopManager {
                     String sql = args.path("sql").asText("");
                     yield toolName + ":" + (sql.isEmpty() ? "*" : sql);
                 }
-                case "git_submit" -> {
+                /*
+                  Git 六合一 / 桌面二合一后的重复签名（2026-12-07 修复）。
+
+                  旧表只认合并前的 git_submit：合并后工具名是 git，走 default 只剩工具名，
+                  于是连续做「暂存 → 提交 → 推送 → 查看状态」四次不同操作，会被
+                  hasRepeatedCalls 判成「连续 4 轮完全重复」直接终止循环
+                  （AgentForkManager 的阈值是 4，结果按疑似未完成处理）。
+                  这里按 action + 关键参数区分，不同动作不再互相误判。
+                 */
+                case "git", "git_submit", "git_query", "git_branch",
+                     "git_stash", "git_tag", "git_remote" -> {
                     String action = args.path("action").asText("");
                     String detail = switch (action) {
-                        case "add" -> args.path("path").asText("");
-                        case "commit" -> args.path("message").asText("");
-                        case "push" -> {
-                            String branch = args.path("branch").asText("");
-                            yield branch.isEmpty() ? "push" : branch;
-                        }
+                        case "add", "unstage", "restore" -> args.path("path").asText("");
+                        case "commit", "stash_save", "tag_create" -> args.path("message").asText("");
+                        case "push", "pull" -> args.path("branch").asText("");
+                        case "show" -> args.path("ref").asText("");
+                        case "diff" -> args.path("file").asText("");
+                        case "branch_create", "branch_switch", "branch_merge", "branch_delete",
+                             "tag_delete", "remote_remove" -> args.path("name").asText("");
+                        case "remote_add", "remote_set_url" -> args.path("url").asText("");
+                        case "reset" -> args.path("target").asText("");
+                        case "revert" -> args.path("commit").asText("");
                         default -> action;
                     };
-                    yield toolName + ":" + (detail.isEmpty() ? action : detail);
+                    yield "git:" + action + (detail.isEmpty() ? "" : ":" + detail);
+                }
+                /*
+                  桌面工具同理（2026-12-07）：截图与点击是不同动作，不能只按工具名判重复。
+                  同一动作再带上截图专属参数，避免「连续截不同区域」被误判成原地打转。
+                 */
+                case "desktop", "desktop_control", "screen_capture" -> {
+                    String action = args.path("action").asText("");
+                    if (action.isEmpty()) {
+                        boolean hasBatch = args.path("actions").isArray() && !args.path("actions").isEmpty();
+                        action = hasBatch ? "batch" : "capture";
+                    }
+                    String detail = "";
+                    if (args.has("region")) {
+                        detail = args.path("region").toString();
+                    } else if (args.has("mark")) {
+                        detail = args.path("mark").toString();
+                    } else if (args.has("marks")) {
+                        detail = args.path("marks").toString();
+                    } else if (args.has("actions")) {
+                        detail = args.path("actions").toString();
+                    }
+                    if (detail.length() > 200) {
+                        detail = detail.substring(0, 200);
+                    }
+                    yield "desktop:" + action + (detail.isEmpty() ? "" : ":" + detail);
+                }
+                /*
+                  2026-12-07 补齐（与动作补齐体系同步，属于「第 8 张表」）。
+
+                  这六个工具纳入 action 补齐后，模型连续做「打开→快照→点击」或「读取→改写」会变常见；
+                  若仍走 default（只按工具名签名），连续 3~4 次不同动作就会被 hasRepeatedCalls
+                  判成原地打转并终止循环——与 git 六合一时是同一个坑（见上方注释）。
+
+                  签名口径：动作 + 该动作的关键参数，只用于判断「是否同一次调用」，
+                  不要求参数全覆盖（漏参数只会让签名更粗，不会误伤正常批处理）。
+                 */
+                case "browser" -> {
+                    String action = args.path("action").asText("");
+                    String detail = switch (action) {
+                        case "open", "navigate" -> args.path("url").asText("");
+                        case "click", "fill", "select", "hover", "press" -> args.path("ref").asText("");
+                        case "tab" -> args.path("tabId").asText("");
+                        default -> "";
+                    };
+                    yield "browser:" + action + (detail.isEmpty() ? "" : ":" + detail);
+                }
+                case "excel_edit", "word_edit" -> {
+                    String action = args.path("action").asText("");
+                    String file = args.path("file_path").asText("");
+                    yield toolName + ":" + action + (file.isEmpty() ? "" : ":" + file);
+                }
+                case "agent_invoke" -> {
+                    String action = args.path("action").asText("");
+                    String callId = args.path("call_id").asText("");
+                    yield "agent_invoke:" + action + (callId.isEmpty() ? "" : ":" + callId);
+                }
+                case "lesson" -> {
+                    String action = args.path("action").asText("");
+                    String query = args.path("query").asText("");
+                    yield "lesson:" + action + (query.isEmpty() ? "" : ":" + query);
+                }
+                case "mcp_server_manager" -> {
+                    String action = args.path("action").asText("");
+                    String id = args.path("id").asText("");
+                    yield "mcp_server_manager:" + action + (id.isEmpty() ? "" : ":" + id);
+                }
+                /*
+                  2026-12-07 补齐（自检 R8 挖出的历史缺失，与本次修复无关但同类）。
+
+                  这五个工具一直是「只按工具名签名」：连续做
+                  「fork 两个不同子Agent」「创建→完成→查看任务」「连开两个定时任务」
+                  都会被 hasRepeatedCalls 判成原地打转。风险一直存在，只是这次 R8 把它显式化了。
+                 */
+                case "agent" -> {
+                    String action = args.path("action").asText("");
+                    String agentId = args.path("agent_id").asText("");
+                    yield "agent:" + action + (agentId.isEmpty() ? "" : ":" + agentId);
+                }
+                case "task_manager" -> {
+                    String action = args.path("action").asText("");
+                    String taskId = args.path("task_id").asText("");
+                    yield "task_manager:" + action + (taskId.isEmpty() ? "" : ":" + taskId);
+                }
+                case "skill" -> {
+                    String action = args.path("action").asText("");
+                    String name = args.path("name").asText("");
+                    yield "skill:" + action + (name.isEmpty() ? "" : ":" + name);
+                }
+                case "schedule_task" -> {
+                    String action = args.path("action").asText("");
+                    String id = args.path("id").asText("");
+                    String name = args.path("name").asText("");
+                    String detail = id.isEmpty() ? name : id;
+                    yield "schedule_task:" + action + (detail.isEmpty() ? "" : ":" + detail);
+                }
+                case "chat_attachment" -> {
+                    String action = args.path("action").asText("");
+                    String file = args.path("file_path").asText("");
+                    String assetId = args.path("file_asset_id").asText("");
+                    String detail = file.isEmpty() ? assetId : file;
+                    yield "chat_attachment:" + action + (detail.isEmpty() ? "" : ":" + detail);
                 }
                 default -> toolName;
             };
@@ -431,6 +546,14 @@ public class ToolLoopManager {
             root.put("callId", result.getToolCallId() == null ? "" : result.getToolCallId());
             root.put("name", result.getToolName() == null ? "" : result.getToolName());
             root.put("status", result.getStatus());
+            /*
+              结构化错误码（2026-12-07）：与 status 一起下发。
+              前端可据此做差异化提示（如 INVALID_ARGS → 提示补齐参数重试），
+              不必再从正文里抠关键词。旧调用方没有该字段时为 null，JSON 里直接省略。
+             */
+            if (result.getErrorCode() != null && !result.getErrorCode().isBlank()) {
+                root.put("errorCode", result.getErrorCode());
+            }
             Map<String, Object> meta = result.getDisplayMeta();
             if (meta != null) {
                 Object action = meta.get("action");

@@ -76,5 +76,12 @@ public interface DeepSeekService {
      * @param message 用户消息（任务指令）
      * @param agentType agent类型（用于选择提示词文件）
      */
-     void processConversationAsync(Long conversationId, String message, String agentType, Long agentConfigId);
+     /**
+     * 定时任务异步执行入口（无人值守）。
+     *
+     * @param permissionLevel 权限档位：read=只读 / workspace=工作区可写 / full=允许高危；为空按 workspace
+     * @param maxIterations   工具轮次预算；为空按默认 100
+     */
+    void processConversationAsync(Long conversationId, String message, String agentType, Long agentConfigId,
+                                  String permissionLevel, Integer maxIterations);
 }

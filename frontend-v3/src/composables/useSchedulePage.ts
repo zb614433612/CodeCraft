@@ -91,6 +91,9 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
     const executeTime = (payload.executeTime as string | null) ?? null
     const maxExecuteCount = Number(payload.maxExecuteCount ?? 0)
     const reuseConversation = Boolean(payload.reuseConversation)
+    // 权限档位与轮次预算（2026-12-08）：定时任务无人值守，执行边界需在创建时就定好
+    const permissionLevel = (payload.permissionLevel as 'read' | 'workspace' | 'full') || 'workspace'
+    const maxIterations = Number(payload.maxIterations ?? 100) || 100
     const status = String(payload.status ?? 'ENABLED')
     const agentConfigId = (payload.agentConfigId as number | null) ?? null
     const editingId = payload.id ? Number(payload.id) : 0
@@ -107,6 +110,8 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
           executeTime: executeTime ?? undefined,
           maxExecuteCount,
           reuseConversation,
+          permissionLevel,
+          maxIterations,
           status
         })
         // update 会把 execute_time 写成 NULL（cron 模式），必须让后端重算一次，
@@ -122,7 +127,9 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
           cronExpression: cronExpression ?? undefined,
           executeTime: executeTime ?? undefined,
           maxExecuteCount,
-          reuseConversation
+          reuseConversation,
+          permissionLevel,
+          maxIterations
         })
         const newId = Number(res.data?.id ?? 0)
         if (newId && status === 'ENABLED' && cronExpression) await enableTask(newId)

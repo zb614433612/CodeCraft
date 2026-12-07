@@ -107,6 +107,35 @@
           <div class="cc-field__hint">触发时作为用户消息发给 Agent，可引用项目内的文件与命令</div>
         </div>
 
+        <!-- 权限档位：定时任务执行时没人可以点授权，这里预先定好边界（2026-12-08） -->
+        <div class="cc-field">
+          <label class="cc-field__label">权限档位</label>
+          <div class="cc-seg" style="width: fit-content">
+            <button :class="{ 'is-active': form.permissionLevel === 'read' }" @click="form.permissionLevel = 'read'">
+              只读
+            </button>
+            <button :class="{ 'is-active': form.permissionLevel === 'workspace' }" @click="form.permissionLevel = 'workspace'">
+              工作区可写
+            </button>
+            <button :class="{ 'is-active': form.permissionLevel === 'full' }" @click="form.permissionLevel = 'full'">
+              允许高危
+            </button>
+          </div>
+          <div class="cc-field__hint">
+            无人值守执行时没有人工授权确认，档位决定任务能做什么：只读（只看不改）/ 工作区可写（可改项目内文件，命令、数据库等操作仍被拒绝）/
+            允许高危（命令、数据库、浏览器等操作全部放行，请确认任务可信）
+          </div>
+        </div>
+
+        <!-- 轮次预算（2026-12-08）：到达上限不弹确认框，有进展自动续轮、无进展明确结束 -->
+        <div class="cc-field">
+          <label class="cc-field__label">轮次预算</label>
+          <input v-model.number="form.maxIterations" class="cc-input" type="number" min="10" max="200" style="width: 160px" />
+          <div class="cc-field__hint">
+            一次执行最多发起多少次模型请求（默认 100，上限 200）。到达上限后有进展会自动续轮，无进展则结束并说明原因；无人值守不弹确认框
+          </div>
+        </div>
+
         <!-- 最大执行次数 -->
         <div class="cc-field">
           <label class="cc-field__label">最大执行次数</label>
@@ -178,6 +207,8 @@ const form = reactive({
   executeTime: '',
   reuseConversation: false,
   instruction: '',
+  permissionLevel: 'workspace' as 'read' | 'workspace' | 'full',
+  maxIterations: 100,
   maxExecuteCount: 100,
   enabled: 1 as 0 | 1
 })
@@ -196,6 +227,8 @@ watch(
     form.executeTime = (t?.executeTime || '').replace(' ', 'T').slice(0, 16)
     form.instruction = t?.instruction ?? ''
     form.maxExecuteCount = Number(t?.maxExecuteCount ?? 100)
+    form.permissionLevel = (t?.permissionLevel as 'read' | 'workspace' | 'full') || 'workspace'
+    form.maxIterations = Number(t?.maxIterations ?? 100)
     form.reuseConversation = Boolean(t?.reuseConversation)
     form.enabled = (t?.enabled ?? (t?.status === 'ENABLED' ? 1 : 1)) as 0 | 1
   },
@@ -224,6 +257,8 @@ function onSave() {
     cronExpression: form.scheduleType === 'cron' ? form.cronExpression.trim() : null,
     executeTime: form.scheduleType === 'once' ? form.executeTime.replace('T', ' ') + ':00' : null,
     maxExecuteCount: Number(form.maxExecuteCount) || 0,
+    permissionLevel: form.permissionLevel,
+    maxIterations: Number(form.maxIterations) || 100,
     // 一次性任务没有「下次」，统一提交 false，避免后端残留旧值
     reuseConversation: form.scheduleType === 'cron' ? form.reuseConversation : false,
     status: form.enabled === 1 ? 'ENABLED' : 'DISABLED'

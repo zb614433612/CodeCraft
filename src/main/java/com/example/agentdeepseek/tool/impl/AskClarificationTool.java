@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -88,6 +89,20 @@ public class AskClarificationTool implements Tool {
         if (question.length() > MAX_QUESTION_LENGTH) {
             log.warn("ask_clarification: question 超长({}), 已截断至 {}", question.length(), MAX_QUESTION_LENGTH);
             question = question.substring(0, MAX_QUESTION_LENGTH) + "...";
+        }
+
+        /*
+          无人值守（定时任务，2026-12-08）：没有用户可以回答。
+
+          返回普通文本而不是提问标记——抛出标记会让上层挂起等待一个永远不会来的回答，
+          任务从此刻起停摆（用户第二天回来只看到一条过期确认框）。
+          改为把问题原样回给模型，要求它基于现有信息自行决策。
+         */
+        if (ToolContext.isUnattended()) {
+            log.info("ask_clarification 在无人值守任务中被调用，改为要求模型自行决策");
+            return "【无人值守】当前为定时任务自动执行，没有用户在线回答问题。"
+                    + "请基于已有信息自行做出合理决策并继续执行；"
+                    + "若确实缺少关键信息且无法继续，请说明原因并结束任务。\n本次未能提出的问题：\n" + question;
         }
 
         String uuid = UUID.randomUUID().toString();

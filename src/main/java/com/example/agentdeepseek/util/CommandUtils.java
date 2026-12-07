@@ -816,4 +816,37 @@ public class CommandUtils {
                 .map(String::toLowerCase)
                 .collect(Collectors.toList());
     }
+
+    // ===== 进程树终止（全项目唯一实现） =====
+
+    /**
+     * 终止整棵进程树（先杀子孙再杀父进程）。
+     *
+     * <p><b>为什么必须共用一份实现</b>：命令实际是多层的
+     * （{@code cmd.exe → mvn.cmd → java.exe}），我们只直接持有最外层。
+     * 只杀外层会让真正干活的进程变成孤儿 —— 界面显示「已终止」，它却还在写产物、
+     * 占端口、锁 {@code .m2}，用户下次构建撞上「端口占用 / 文件被锁定」却找不到原因。</p>
+     *
+     * <p>顺序不能反：父进程一死，{@code descendants()} 就查不到已经脱离的子进程
+     * （它们会被重新挂到 init / 系统进程下）。</p>
+     *
+     * <p>调用方：命令工具的超时/停止/退出清理、项目编译与终端执行的超时收尾。
+     * 新增需要强杀进程的地方必须调用本方法，不要各自写一份 destroyForcibly。</p>
+     */
+    public static void terminateProcessTree(Process process) {
+        if (process == null) {
+            return;
+        }
+        try {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (Exception e) {
+            // 进程可能已退出 / 无权限查看子进程：不影响后续杀主进程
+            log.debug("清理子进程失败（可能已退出）: {}", e.getMessage());
+        }
+        try {
+            process.destroyForcibly();
+        } catch (Exception e) {
+            log.debug("终止主进程失败: {}", e.getMessage());
+        }
+    }
 }

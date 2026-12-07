@@ -49,6 +49,7 @@ import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.util.TokenEstimator;
 import com.example.agentdeepseek.tool.ExecutionTokenManager;
 import com.example.agentdeepseek.tool.PermissionContext;
+import com.example.agentdeepseek.tool.ToolException;
 import com.example.agentdeepseek.tool.ToolExecutor;
 import com.example.agentdeepseek.tool.impl.DeepSeekAnalyzer;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
@@ -461,6 +462,21 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 log.debug("添加conversation_message.latest_reminder列失败，可能已经存在: {}", e.getMessage());
             }
 
+            // 工具结果结构化状态列（2026-12-08 审查补）：schema.sql 的 ALTER 依赖执行器的 continue-on-error，
+            // 一旦被吞掉，工具消息 INSERT 会引用不存在的列 → 落库异常 → assistant.tool_calls 与 tool 消息配对缺口
+            try {
+                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_status VARCHAR(16) DEFAULT NULL COMMENT '工具结果状态：success/error/cancelled；NULL=历史数据'");
+                log.debug("添加conversation_message.tool_status列成功");
+            } catch (Exception e) {
+                log.debug("添加conversation_message.tool_status列失败，可能已经存在: {}", e.getMessage());
+            }
+            try {
+                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_error_code VARCHAR(64) DEFAULT NULL COMMENT '工具结果错误码；NULL=非失败或历史数据'");
+                log.debug("添加conversation_message.tool_error_code列成功");
+            } catch (Exception e) {
+                log.debug("添加conversation_message.tool_error_code列失败，可能已经存在: {}", e.getMessage());
+            }
+
             // 回填存量注入消息：历史版本未打标记的桌面截图注入消息补 desktop_inject（幂等，只回填 message_type 为空的行）
             // 判据：role=user（LOWER 兼容——库中枚举经 EnumTypeHandler 存 name() 大写 'USER'）+ turn_id 为空（普通用户消息均有 turnId）+ 固定通知文案前缀
             try {
@@ -756,6 +772,16 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      */
     private void saveToolMessage(Long conversationId, String content) {
         messagePersister.saveToolMessage(conversationId, content);
+    }
+
+    /**
+     * 保存工具调用消息（带结构化状态）。
+     *
+     * <p>状态随消息落库，历史会话回放时前端优先读 {@code tool_status}，
+     * 不再拿正文前缀猜成败。旧调用方走上面的两参重载，行为完全不变。</p>
+     */
+    private void saveToolMessage(Long conversationId, String content, String toolStatus, String toolErrorCode) {
+        messagePersister.saveToolMessage(conversationId, content, toolStatus, toolErrorCode);
     }
 
     /**
@@ -1700,6 +1726,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         if (request.getMaxIterations() != null && request.getMaxIterations() > 0) {
             apiRequest.put("_maxIterations", request.getMaxIterations());
         }
+        // 无人值守标记与权限档位（2026-12-08，定时任务专用）：
+        // _unattended → 轮次上限不弹确认框；_permissionLevel → 工具执行层按档位放行/拒绝
+        if (Boolean.TRUE.equals(request.getUnattended())) {
+            apiRequest.put("_unattended", Boolean.TRUE);
+        }
+        if (request.getPermissionLevel() != null && !request.getPermissionLevel().isBlank()) {
+            apiRequest.put("_permissionLevel", request.getPermissionLevel());
+        }
 
         // Phase 19：内部委托信任上下文（仅本私有方法经 streamChatInternal 注入，streamChat 恒为 null）
         if (callerAgentConfigId != null) {
@@ -1795,7 +1829,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // guardPrelude 先执行（含「整理中」事件 + 压缩），再订阅 WebClient 请求体流。
             // WebClient 链是懒的（订阅时才真正发请求），所以这里不需要额外 defer；
             // 压缩后 replaceInMemory 原地改写的正是 preparedBody.messages 引用的同一个 List。
-            return Flux.concat(sessionEvent, guardPrelude, chatRequestSpec
+            // ★ 纯聊天路径同样要监控前缀：必须等压缩完成后才取消息，否则读到的是压缩前的旧内容
+            Flux<String> guardPreludeWithCheck = guardPrelude.doOnComplete(() ->
+                    contextFingerprint.checkMessages(conversationId, (String) apiRequest.get("_turnId"), 0,
+                            preparedBody.get("messages"), (String) apiRequest.get("_contextMode")));
+            return Flux.concat(sessionEvent, guardPreludeWithCheck, chatRequestSpec
                     .bodyValue(preparedBody)
                     .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
                     .retrieve()
@@ -2448,7 +2486,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     @Override
-    public void processConversationAsync(Long conversationId, String message, String agentType, Long agentConfigId) {
+    public void processConversationAsync(Long conversationId, String message, String agentType, Long agentConfigId,
+                                         String permissionLevel, Integer maxIterations) {
         ChatRequest request = new ChatRequest();
         request.setMessage(message);
         request.setSessionId(conversationId);
@@ -2456,6 +2495,17 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         request.setAgentConfigId(agentConfigId);
         String promptFile = "code_agent_prompt.txt";
         request.setPromptFileName(promptFile);
+        /*
+          无人值守标记（2026-12-08）：定时任务执行时没有用户可以回答确认框。
+          没有这个标记，轮次上限会走到「询问用户是否继续」并白等 5 分钟超时，
+          任务实际已停摆。带上标记后改为：有进展自动续轮、无进展明确结束。
+         */
+        request.setUnattended(true);
+        request.setPermissionLevel(
+                permissionLevel != null && !permissionLevel.isBlank() ? permissionLevel : "workspace");
+        if (maxIterations != null && maxIterations > 0) {
+            request.setMaxIterations(maxIterations);
+        }
 
         log.info("定时任务触发 AI 处理: conversationId={}, agentType={}", conversationId, agentType);
         // 订阅 streamChat，AI 回复会自动保存到数据库
@@ -4093,6 +4143,46 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             return endDelegatedByIterationLimit(conversationId, title, judgeReason, judgeSummary,
                     iteration, maxIterations);
         }
+        /*
+          无人值守（定时任务，2026-12-08）：没有用户可以回答确认框。
+
+          走到本方法说明评委已否决/无法判定，若仍按用户直聊的流程弹框，
+          只会白等 5 分钟超时、任务必然停摆。改为自动决策：
+            · 最近有实质进展 + 累计扩容未满 → 自动再续 10 轮（避免小任务被 50 轮误杀）；
+            · 无进展或扩容已满 → 明确结束，并把原因/进度写进事件，用户回来能看到为什么停。
+          不写 pendingQuestionStore、不落库 —— 没有待回答的问题，就不该留下过期确认框。
+         */
+        if (Boolean.TRUE.equals(initialApiRequest.get("_unattended"))) {
+            int totalNow = judgeGrantedIterations.getOrDefault(conversationId, 0);
+            boolean unattendedHasProgress = judgeFallbackHasProgress(messages);
+            if (unattendedHasProgress && totalNow < MAX_JUDGE_GRANTED_ITERATIONS) {
+                int additional = 10;
+                int newMaxIterations = maxIterations + additional;
+                int newTotalGranted = judgeGrantedIterations.merge(conversationId, additional, Integer::sum);
+                log.info("无人值守任务到达迭代上限，检测到进展，自动续轮 +{}: conversationId={}, 新上限={}, 累计扩展={}/{}",
+                        additional, conversationId, newMaxIterations, newTotalGranted, MAX_JUDGE_GRANTED_ITERATIONS);
+                return Flux.just(createReasoningSSEEvent(
+                                "**🤖 定时任务自动续轮**\n\n"
+                                        + "**原因：** " + title + "\n\n"
+                                        + "**判定依据：** 最近有成功的工具调用，任务仍在推进\n\n"
+                                        + "**增加 " + additional + " 次迭代**（已累计扩展 "
+                                        + newTotalGranted + "/" + MAX_JUDGE_GRANTED_ITERATIONS + " 次）"))
+                        .concatWith(handleToolCallIteration(conversationId, storageConversationId,
+                                initialApiRequest, messages, iteration, newMaxIterations));
+            }
+            log.warn("无人值守任务到达迭代上限且无进展/扩容已满，明确结束: conversationId={}, title={}, iteration={}/{}, granted={}/{}",
+                    conversationId, title, iteration, maxIterations, totalNow, MAX_JUDGE_GRANTED_ITERATIONS);
+            return Flux.just(createReasoningSSEEvent(
+                    "**🛑 定时任务已结束（到达轮次上限）**\n\n"
+                            + "**原因：** " + title + "\n\n"
+                            + (judgeReason != null && !judgeReason.isBlank() ? "**评委意见：** " + judgeReason + "\n\n" : "")
+                            + (judgeSummary != null && !judgeSummary.isBlank() ? "**当前进度：** " + judgeSummary + "\n\n" : "")
+                            + "**迭代：** " + iteration + " / " + maxIterations
+                            + (unattendedHasProgress
+                                ? "；累计扩容已达上限 " + totalNow + " / " + MAX_JUDGE_GRANTED_ITERATIONS
+                                : "；最近无成功工具调用（判定无进展）")
+                            + "\n\n无人值守任务不弹确认框。若需要更多轮次，请在任务设置中提高「轮次预算」后重新运行。"));
+        }
         int totalGranted = judgeGrantedIterations.getOrDefault(conversationId, 0);
         StringBuilder sb = new StringBuilder();
         // 前缀标记供「页面刷新/切回重连」时识别面板类型（agent_task 只持久化 uuid+文本，不存 askType）
@@ -4547,13 +4637,12 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         //    phaseNanos[1] 专门度量这一步（含它前面的净化）的开销。
         int requestBodySize = requestBody.toString().length();
         phaseNanos[1] = System.nanoTime();
+        String turnPart = (String) apiRequest.get("_turnId");
         log.info("[Perf] conversationId={}, iteration={}, 发起LLM请求, requestBodySize={} chars",
                 conversationId, iteration, requestBodySize);
-        // ★ 上下文转储（排查取证）：把本次「真正出站」的消息落盘，一轮一个文件、只保留最近 3 轮。
-        //   一轮内首次迭代全量输出，后续迭代只输出「新增」与「与上次不同」的消息并标注长度变化，
-        //   用于确认「assistant 正文有没有带上」「上下文有没有断裂」。
-        //   开关：-Dllm.context-dump.enabled=false；目录：<LOG_PATH>/context-dumps。
-        LlmContextDumper.dump(conversationId, (String) apiRequest.get("_turnId"), iteration,
+        // ★ 上下文转储（排查取证）：把本次「真正出站」的消息落盘，一轮一个文件、只保留最近 3 轮；
+        //   一轮内首次全量、后续只输出新增与变化（带长度变化），开关 -Dllm.context-dump.enabled=false。
+        LlmContextDumper.dump(conversationId, turnPart, iteration,
                 requestBody.get("messages"), requestBody.get("tools"), requestBodySize);
         // ★ 校准兜底（2026-11-17）：工具调用参数一收齐，第 3437 行就把 shouldContinue 置 false，
         //   takeWhile 随即取消上游订阅 —— 而 usage 帧位于流末尾（data: [DONE] 之前），
@@ -4568,14 +4657,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 一旦变化，后面的历史再稳定也全部未命中（未命中单价约为命中的 120 倍）。
         contextFingerprint.check(conversationId, iteration,
                 extractSystemPromptForFingerprint(messages),
-                extractToolsJsonForFingerprint(requestBody));
+                extractToolsJsonForFingerprint(requestBody),
+                (String) apiRequest.get("_contextMode"));
 
         // ===== 逐消息前缀指纹（只读观测）=====
-        // 上面那一档只看 system / tools：一旦「头部没变、历史里某条被重建改写」就完全看不见
-        // （典型现象：同一轮内 iteration≥1 命中 95%+，跨轮第一枪只剩 system 那点命中）。
-        // 这一档按消息逐条比指纹，直接点名「第一条不一致的 index / role / 长度差」——
-        // 跨轮慢一次之后再抓一次日志，就能定位到具体是哪条消息被改写。
-        contextFingerprint.checkMessages(conversationId, iteration, messages);
+        // 上一档只看 system / tools：头部没变、历史里某条被重建改写时完全看不见。
+        // 这一档逐条比指纹，直接点名「第一条不一致的 index / role / 长度差」，并落盘两轮完整上下文。
+        contextFingerprint.checkMessages(conversationId, turnPart, iteration, messages,
+                (String) apiRequest.get("_contextMode"));
         phaseNanos[2] = System.nanoTime();
 
         // 使用当前 Provider 的 WebClient（从 _llmClient 提取）
@@ -5096,7 +5185,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                                             ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
                                                             // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
                                                             ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
+                                                            ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
                                                             PermissionContext.set(pendingQuestionStore, objectMapper);
+                                                            PermissionContext.setTaskPermissionLevel(
+                                                                    (String) apiRequest.get("_permissionLevel"));
                                                             PermissionContext.setApproved();
 
                                                             // 如果是「全部同意」，设置会话级别授权（会话级持续生效）
@@ -5186,10 +5278,21 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                         ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
                                         // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
                                         ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
+                                        ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
                                         PermissionContext.set(pendingQuestionStore, objectMapper);
+                                        PermissionContext.setTaskPermissionLevel(
+                                                (String) apiRequest.get("_permissionLevel"));
                                         // Phase 19 智能体互调：内部委托调用 → 批次级 approved（三层授权放行），
                                         // 不持久 setSessionApproved，避免污染 B 会话后续手动操作的正常授权流程
                                         if (Boolean.TRUE.equals(apiRequest.get("_internalTrust"))) {
+                                            PermissionContext.setApproved();
+                                        }
+                                        /*
+                                          定时任务 full 档（2026-12-08）：用户显式选择「允许高危」时，
+                                          与批次级批准等价——三层权限检查全部放行。
+                                          安全性由创建任务时的显式选择承担（默认档位 workspace 仍拒绝高危）。
+                                         */
+                                        if ("full".equals(apiRequest.get("_permissionLevel"))) {
                                             PermissionContext.setApproved();
                                         }
                                         try {
@@ -6014,6 +6117,19 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 1. 工具结果消息（role=tool）+ 存库（保持原有行为）
         List<ObjectNode> toolMessages = toolExecutor.buildToolMessages(results);
         Set<String> answeredIds = new HashSet<>();
+        /*
+          结构化状态按 tool_call_id 回查后随消息落库（2026-12-07）。
+          用 id 而不是下标对齐：buildToolMessages 与 results 的顺序虽然一致，
+          但 id 是唯一可靠的配对键——占位补位、ask_user 回填等路径会改变顺序。
+         */
+        Map<String, ToolExecutor.ToolCallResult> resultById = new HashMap<>();
+        if (results != null) {
+            for (ToolExecutor.ToolCallResult r : results) {
+                if (r != null && r.getToolCallId() != null && !r.getToolCallId().isEmpty()) {
+                    resultById.put(r.getToolCallId(), r);
+                }
+            }
+        }
         for (ObjectNode toolMessage : toolMessages) {
             String toolContent = toolMessage.path("content").asText("");
             String toolName = toolMessage.path("tool_name").asText("");
@@ -6022,8 +6138,12 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 answeredIds.add(tcId);
             }
             Map<String, Object> toolMsgMap = objectMapper.convertValue(toolMessage, Map.class);
+            ToolExecutor.ToolCallResult matched = resultById.get(tcId);
+            final String toolStatus = matched != null ? matched.getStatus() : null;
+            final String toolErrorCode = matched != null ? matched.getErrorCode() : null;
             appendAndPersist(messages, toolMsgMap,
-                    () -> saveToolMessage(storageConversationId, formatToolResult(toolContent, toolName)));
+                    () -> saveToolMessage(storageConversationId, formatToolResult(toolContent, toolName),
+                            toolStatus, toolErrorCode));
         }
 
         // 1.1 ★ 结构性保证：为「本批次声明了、但没有拿到结果」的 tool_call 补一条占位 tool 消息。
@@ -6044,8 +6164,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 fallback.put("tool_call_id", tcId);
                 fallback.put("content", placeholder);
                 answeredIds.add(tcId);
+                /*
+                  占位消息固定记为失败（error）+ NOT_EXECUTED：
+                  它确实「没执行」，与工具自身报错（业务错误 / 异常）是不同类别，
+                  前端据此提示「任务被中断」而不是「工具执行失败」。
+                 */
                 appendAndPersist(messages, fallback,
-                        () -> saveToolMessage(storageConversationId, formatToolResult(placeholder, toolName)));
+                        () -> saveToolMessage(storageConversationId, formatToolResult(placeholder, toolName),
+                                "error", ToolException.NOT_EXECUTED));
                 log.warn("工具结果缺失，已补占位以保持 tool_call 配对: conversationId={}, tool={}, toolCallId={}",
                         storageConversationId, toolName, tcId);
             }
@@ -6173,13 +6299,13 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             return prefix;
         }
         return prefix
-                + "\n【坐标协议】本图叠加了 10×10 网格与四边三级刻度（每 25/50/100，0~1000 刻度）：调用 desktop_control 或 screen_capture(region) 时，"
+                + "\n【坐标协议】本图叠加了 10×10 网格与四边三级刻度（每 25/50/100，0~1000 刻度）：调用 desktop(action=capture, region=…) 或键鼠动作时，"
                 + "请使用 0~1000 归一化坐标——x 读顶部刻度（0=最左、1000=最右），y 读左侧刻度（0=最上、1000=最下），"
                 + "取目标位置对应的刻度值即可；只传 0~1000 的数值、不要传像素值——系统会自动换算为屏幕物理坐标，"
                 + "无需自行折算，图片被进一步缩放/压缩也不影响。"
                 + "\n【元素清单】若截图含 #编号徽标/【元素清单】，点击优先使用清单坐标（机器计算，比目测更准）；"
                 + "未在清单中的目标仍用网格刻度读数。"
-                + "\n【操作前校验（默认流程）】执行点击/拖拽前先 screen_capture(mark={x,y}) 校验目标坐标：准星正中即执行、"
+                + "\n【操作前校验（默认流程）】执行点击/拖拽前先 desktop(action=capture, mark={x,y}) 校验目标坐标：准星正中即执行、"
                 + "有偏差按刻度修正后再校验；未校验的坐标执行时会被系统预检拦截（自动返回校验图、不执行动作），"
                 + "已校验坐标（3 分钟内）直接放行。"
                 + "\n【操作纪律】① 小目标（<50px）先 region 放大到目标占画面 5% 以上，在放大图空间内完成校验与点击（直接用放大图坐标，勿跨图心算）；"

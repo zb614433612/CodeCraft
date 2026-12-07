@@ -179,7 +179,7 @@ public class GitSubmitTool implements InternalTool {
         if ("all".equals(path) || ".".equals(path)) {
             GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "add", "-A");
             if (!result.success()) {
-                return "git add -A 失败：" + result.output();
+                return "❌ git add -A 失败：" + result.output();
             }
             return "✅ 已暂存所有文件变更（git add -A）。";
         }
@@ -248,7 +248,7 @@ public class GitSubmitTool implements InternalTool {
                     || output.contains("工作区干净")) {
                 return "❌ 提交失败：暂存区为空，没有文件需要提交。请先使用 git_submit action=add 暂存文件。";
             }
-            return "git commit 失败：" + output;
+            return "❌ git commit 失败：" + output;
         }
         return "✅ " + result.output();
     }
@@ -294,7 +294,7 @@ public class GitSubmitTool implements InternalTool {
             if (output.contains("no upstream branch")) {
                 return "❌ 推送失败：当前分支没有上游分支。请使用 set_upstream=true 建立关联。\n详细错误：" + output;
             }
-            return "git push 失败：" + output;
+            return "❌ git push 失败：" + output;
         }
 
         String output = result.output();
@@ -332,7 +332,7 @@ public class GitSubmitTool implements InternalTool {
                         + "\n建议：确认 remote 参数（默认 origin）；首次推送时可用 push 的 set_upstream=true 建立分支关联。"
                         + "\n详细错误：" + output;
             }
-            return "git pull 失败：" + output;
+            return "❌ git pull 失败：" + output;
         }
 
         String output = result.output();
@@ -361,7 +361,7 @@ public class GitSubmitTool implements InternalTool {
         );
 
         if (!result.success()) {
-            return "git fetch 失败：" + result.output();
+            return "❌ git fetch 失败：" + result.output();
         }
         String output = result.output();
         return "✅ 获取远程更新完成。" + (output.isBlank() ? "（远程无新内容）" : "\n" + output);
@@ -379,7 +379,7 @@ public class GitSubmitTool implements InternalTool {
         if ("all".equals(path) || ".".equals(path)) {
             GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "reset", "HEAD", "--", ".");
             if (!result.success()) {
-                return "git reset HEAD -- . 失败：" + result.output();
+                return "❌ git reset HEAD -- . 失败：" + result.output();
             }
             return "✅ 已取消全部暂存（改动保留在工作区）。";
         }
@@ -420,7 +420,7 @@ public class GitSubmitTool implements InternalTool {
         if ("all".equals(path) || ".".equals(path)) {
             GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "checkout", "--", ".");
             if (!result.success()) {
-                return "git checkout -- . 失败：" + result.output();
+                return "❌ git checkout -- . 失败：" + result.output();
             }
             return "✅ 已还原全部未暂存的工作区改动（⚠ 改动已丢弃）。";
         }
@@ -464,14 +464,14 @@ public class GitSubmitTool implements InternalTool {
             return "错误：mode 仅支持 soft / mixed / hard，当前值：'" + mode + "'。";
         }
         if ("hard".equals(mode) && !confirm) {
-            return "⚠️ 高危操作拦截：reset --hard 会【永久丢弃】工作区与暂存区的全部未提交改动，且无法恢复。"
+            return "❌ 高危操作拦截：reset --hard 会【永久丢弃】工作区与暂存区的全部未提交改动，且无法恢复。"
                     + "\n如确认要执行，请显式传入 confirm=true 参数。"
                     + "\n（若只想撤销提交但保留改动，请用 mode=soft，如 mode='soft', target='HEAD~1'）";
         }
 
         GitCommandExecutor.GitResult result = gitExecutor.execute(projectRoot, "reset", "--" + mode, target);
         if (!result.success()) {
-            return "git reset 失败：" + result.output();
+            return "❌ git reset 失败：" + result.output();
         }
         String tip = switch (mode) {
             case "soft" -> "已回退（--soft）：提交已撤销，改动保留在暂存区。";
@@ -505,7 +505,7 @@ public class GitSubmitTool implements InternalTool {
                         + "\n建议：①手动解决冲突文件；②git_submit action=add 暂存、action=commit 提交完成撤销操作。"
                         + "\n详细错误：" + output;
             }
-            return "git revert 失败：" + output;
+            return "❌ git revert 失败：" + output;
         }
         String output = result.output();
         if (noCommit) {

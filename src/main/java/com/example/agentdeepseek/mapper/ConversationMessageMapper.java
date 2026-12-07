@@ -24,7 +24,7 @@ public interface ConversationMessageMapper {
      * @param message 消息实体
      * @return 受影响的行数
      */
-    @Insert("INSERT INTO conversation_message (conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at) VALUES (#{conversationId}, #{role, typeHandler=org.apache.ibatis.type.EnumTypeHandler}, #{content}, #{reasoning}, #{toolCalls}, #{turnId}, #{messageType}, #{latestReminder}, #{createdAt})")
+    @Insert("INSERT INTO conversation_message (conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at) VALUES (#{conversationId}, #{role, typeHandler=org.apache.ibatis.type.EnumTypeHandler}, #{content}, #{reasoning}, #{toolCalls}, #{turnId}, #{messageType}, #{latestReminder}, #{toolStatus}, #{toolErrorCode}, #{createdAt})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(ConversationMessage message);
 
@@ -48,7 +48,7 @@ public interface ConversationMessageMapper {
      * @param conversationId 会话ID
      * @return 消息列表
      */
-    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at FROM conversation_message WHERE conversation_id = #{conversationId} ORDER BY id ASC")
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at FROM conversation_message WHERE conversation_id = #{conversationId} ORDER BY id ASC")
     @Results(id = "ConversationMessageResultMap", value = {
         @Result(property = "id", column = "id"),
         @Result(property = "conversationId", column = "conversation_id"),
@@ -59,6 +59,8 @@ public interface ConversationMessageMapper {
         @Result(property = "turnId", column = "turn_id"),
         @Result(property = "messageType", column = "message_type"),
         @Result(property = "latestReminder", column = "latest_reminder"),
+        @Result(property = "toolStatus", column = "tool_status"),
+        @Result(property = "toolErrorCode", column = "tool_error_code"),
         @Result(property = "createdAt", column = "created_at")
     })
     List<ConversationMessage> selectByConversationId(Long conversationId);
@@ -102,7 +104,7 @@ public interface ConversationMessageMapper {
      * @param messageType    消息类型（见 {@code MessagePersister.TYPE_INJECT_*}）
      * @return 最新一条消息；没有则返回 {@code null}
      */
-    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at "
             + "FROM conversation_message WHERE conversation_id = #{conversationId} "
             + "AND message_type = #{messageType} ORDER BY id DESC LIMIT 1")
     @ResultMap("ConversationMessageResultMap")
@@ -119,7 +121,7 @@ public interface ConversationMessageMapper {
      * @param messageType    消息类型
      * @return 消息列表（按 id 升序）
      */
-    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at "
             + "FROM conversation_message WHERE conversation_id = #{conversationId} "
             + "AND turn_id = #{turnId} AND message_type = #{messageType} ORDER BY id ASC")
     @ResultMap("ConversationMessageResultMap")
@@ -145,7 +147,7 @@ public interface ConversationMessageMapper {
      *                       没有压缩记录时不要调用本方法，仍走全量查询
      * @return 消息列表（按 id 升序）
      */
-    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at "
             + "FROM conversation_message WHERE conversation_id = #{conversationId} "
             + "AND ((role = 'SYSTEM' AND (message_type IS NULL OR message_type = 'base_system') "
             + "AND (content IS NULL OR content NOT LIKE '%[动态运行时注入]%')) OR id > #{afterId}) "
@@ -210,7 +212,7 @@ public interface ConversationMessageMapper {
      * @return 消息列表（按 id 升序，供前端 processMessageGroups 按时间正序合并）
      */
     @Select("<script>"
-            + "SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+            + "SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at "
             + "FROM conversation_message WHERE conversation_id = #{conversationId} "
             + "<if test='startId != null'>AND id &gt;= #{startId} </if>"
             + "<if test='beforeId != null'>AND id &lt; #{beforeId} </if>"
@@ -229,7 +231,7 @@ public interface ConversationMessageMapper {
      * 用 LIMIT 从尾部取，既保证用户看到的是「最新的一屏」，又不会把整条会话读进内存。</p>
      */
     @Select("<script>"
-            + "SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at "
+            + "SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at "
             + "FROM conversation_message WHERE conversation_id = #{conversationId} "
             + "<if test='beforeId != null'>AND id &lt; #{beforeId} </if>"
             + "ORDER BY id DESC LIMIT #{limit}"
@@ -248,7 +250,7 @@ public interface ConversationMessageMapper {
      * @param id 消息ID
      * @return 消息实体
      */
-    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, created_at FROM conversation_message WHERE id = #{id}")
+    @Select("SELECT id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type, latest_reminder, tool_status, tool_error_code, created_at FROM conversation_message WHERE id = #{id}")
     @ResultMap("ConversationMessageResultMap")
     ConversationMessage selectById(Long id);
 

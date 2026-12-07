@@ -44,6 +44,13 @@ public class ToolContext {
      * 未设置（null）时保持旧行为（不校验），兼容尚未接入白名单的执行入口。
      */
     private static final ThreadLocal<List<String>> currentAllowedTools = new ThreadLocal<>();
+    /**
+     * 无人值守标记（2026-12-08）：定时任务执行时为 true。
+     *
+     * <p>工具层据此调整行为——最典型的是 ask_clarification：没有用户可以回答，
+     * 返回「请自行决策」的提示而不是抛出提问标记（否则上层会挂起等待一个不会来的回答）。</p>
+     */
+    private static final ThreadLocal<Boolean> currentUnattended = new ThreadLocal<>();
 
     public static void set(String mode, Long conversationId) {
         currentExecutionMode.set(mode);
@@ -159,6 +166,20 @@ public class ToolContext {
         return currentAllowedTools.get();
     }
 
+    /** 设置无人值守标记（DeepSeekServiceImpl 工具执行前从 apiRequest._unattended 同步；null=清除） */
+    public static void setUnattended(Boolean unattended) {
+        if (Boolean.TRUE.equals(unattended)) {
+            currentUnattended.set(Boolean.TRUE);
+        } else {
+            currentUnattended.remove();
+        }
+    }
+
+    /** 当前是否为无人值守执行（定时任务） */
+    public static boolean isUnattended() {
+        return Boolean.TRUE.equals(currentUnattended.get());
+    }
+
     /**
      * M5：登记一条"注入 user 消息"的文件资产ID（桌面截图等工具在执行成功后调用）。
      */
@@ -243,5 +264,6 @@ public class ToolContext {
         currentInjectUserFileAssetIds.remove();
         currentInjectKind.remove();
         currentAllowedTools.remove();
+        currentUnattended.remove();
     }
 }
