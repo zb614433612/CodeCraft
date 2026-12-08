@@ -375,7 +375,19 @@ export async function getCompactionDetail(
   if (providerCode) query.set('providerCode', providerCode)
   const res = await authFetch(`/api/deepseek/compaction/detail?${query.toString()}`)
   if (!res.ok) throw new Error(`查询压缩详情失败（HTTP ${res.status}）`)
-  return res.json()
+  /*
+    字段映射（2026-12-08 用户反馈「手动压缩没正确显示时间」）：
+    后端 CompactionDetail 记录的字段是 elapsedSeconds / circuitRemainingSeconds，
+    前端类型与面板模板用的是 elapsedSec / circuitRemainingSec。
+    旧实现直接 res.json() 透传 → 两个字段永远 undefined（面板显示「已用 undefineds」）。
+    在这里做一次显式映射，模板与类型保持原样。
+   */
+  const data = await res.json()
+  return {
+    ...data,
+    elapsedSec: Number(data?.elapsedSeconds) || 0,
+    circuitRemainingSec: Number(data?.circuitRemainingSeconds) || 0
+  }
 }
 
 /**

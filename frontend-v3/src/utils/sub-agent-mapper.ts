@@ -48,7 +48,18 @@ export function toSubAgentChatMessages(messages: SubAgentMessage[], agentName: s
     if (msg.role === 'assistant') {
       const target = current ?? pushAssistant()
       if (msg.reasoning) {
-        target.process!.push({ tag: '思考', text: msg.reasoning })
+        /*
+          思考合并成一段（2026-12-08 用户反馈「思考渲染一节一节的」）：
+          主 Agent（chat-mapper）是整轮 thinking 合并成一条 ProcessItem；
+          这里旧实现每个 iteration 各推一条，展开后就是满屏「思考」小标签。
+          用 \n\n 拼接保持段落分隔，视觉上与主 Agent 一致。
+         */
+        const existing = target.process!.find(p => p.tag === '思考')
+        if (existing) {
+          existing.text += `\n\n${msg.reasoning}`
+        } else {
+          target.process!.push({ tag: '思考', text: msg.reasoning })
+        }
       }
       if (msg.content) {
         target.content = target.content ? `${target.content}\n${msg.content}` : msg.content

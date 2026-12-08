@@ -33,7 +33,11 @@
 
     <template v-else>
       <section class="cc-sadetail__meta">
-        <p v-if="detail?.instructions" class="cc-sadetail__task">{{ detail.instructions }}</p>
+        <!--
+          任务描述不再单独渲染（2026-12-08 用户反馈「页面渲染了两次主Agent发的消息」）：
+          它和下面的用户气泡是同一份内容（fork 时的 instructions），
+          两条并排出现等于「同一条需求显示两遍」；只保留用户气泡（消息序列里的那一条）。
+        -->
         <div v-if="detail?.errorMessage" class="cc-sadetail__err">{{ detail.errorMessage }}</div>
         <div class="cc-sadetail__chips">
           <span v-for="tool in detail?.tools ?? []" :key="tool" class="cc-sadetail__chip">{{ tool }}</span>
@@ -58,7 +62,7 @@
       <section v-if="isLoadingStatus" class="cc-sadetail__live">
         <div class="cc-sadetail__live-head">
           <span class="cc-sadetail__live-dot"></span>
-          实时输出（每 150ms 刷新）
+          实时输出
         </div>
         <!--
           渲染分层（2026-12-08 修复「流式输出很乱」）：
@@ -66,10 +70,28 @@
             正文 → 与主聊天气泡同源的 .cc-md + renderMarkdownLight
           旧实现把两者都塞进 <pre>，模型描述工具调用的文字与正文糊成一团，看着非常乱。
         -->
-        <details v-if="liveThinking" class="cc-sadetail__live-think">
-          <summary>💭 思考过程 · {{ liveThinking.length }} 字</summary>
-          <pre>{{ liveThinking }}</pre>
-        </details>
+        <!--
+          思考折叠条（2026-12-08 用户反馈「要像主 Agent 一样」）：
+          直接复用主聊天页的全局折叠样式（.cc-proc*，定义在 assets/app.css）——
+          同为「▶ 思考 N 字」胶囊按钮、默认收起、展开后左侧主色光圈 + markdown 渲染。
+          旧实现是独立 details 块把思考全文铺在正文上方，与主 Agent 视觉割裂。
+        -->
+        <div v-if="liveThinking" class="cc-proc">
+          <button
+            type="button"
+            class="cc-proc__btn"
+            :class="{ 'is-open': liveThinkOpen }"
+            @click="liveThinkOpen = !liveThinkOpen"
+          >
+            <svg class="cc-i cc-i--sm cc-proc__caret"><use href="#i-chev" /></svg>
+            思考 {{ liveThinking.length }} 字
+          </button>
+        </div>
+        <div v-if="liveThinking && liveThinkOpen" class="cc-proc__body is-open">
+          <div class="cc-proc__item">
+            <div class="cc-md cc-proc__text" v-html="liveThinkingHtml" />
+          </div>
+        </div>
         <div v-if="liveContent" class="cc-md cc-sadetail__live-text" v-html="liveContentHtml"></div>
         <div v-if="!liveContent && !liveThinking" class="cc-sadetail__live-wait">等待子Agent输出…</div>
       </section>
@@ -173,6 +195,8 @@ async function reload(): Promise<boolean> {
 */
 const liveContent = ref('')
 const liveThinking = ref('')
+/** 实时思考折叠态：默认收起，与主 Agent 一致（展开才创建 DOM） */
+const liveThinkOpen = ref(false)
 const liveRunning = ref(false)
 let liveController: AbortController | null = null
 let liveTimer: number | null = null
@@ -186,6 +210,9 @@ let lastDeltaAt = 0
  * 用 Light 版（跳过代码高亮）避免长文本每 150ms 重解析时占满主线程。
  */
 const liveContentHtml = computed(() => (liveContent.value ? renderMarkdownLight(liveContent.value) : ''))
+
+/** 实时思考 HTML（展开时才参与渲染，默认收起不创建 DOM） */
+const liveThinkingHtml = computed(() => (liveThinking.value ? renderMarkdownLight(liveThinking.value) : ''))
 
 function flushLiveDeltas() {
   if (pendingContent) {
@@ -430,34 +457,7 @@ onBeforeUnmount(() => {
   color: var(--text-1, #111827);
 }
 
-/* 思考：折叠块（details）。默认收起，只显示「💭 思考过程 · N 字」，避免正文被一大段推理淹没 */
-.cc-sadetail__live-think {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--text-2, #6b7280);
-}
-.cc-sadetail__live-think summary {
-  cursor: pointer;
-  user-select: none;
-  color: var(--text-2, #6b7280);
-  padding: 2px 0;
-}
-.cc-sadetail__live-think summary:hover {
-  color: var(--text-1, #111827);
-}
-.cc-sadetail__live-think pre {
-  margin: 6px 0 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-2, #6b7280);
-  max-height: 200px;
-  overflow: auto;
-}
-
-.cc-sadetail__live-wait {
+ .cc-sadetail__live-wait {
   font-size: 12px;
   color: var(--text-2, #6b7280);
 }
