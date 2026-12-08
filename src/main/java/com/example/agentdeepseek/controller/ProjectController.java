@@ -1,9 +1,11 @@
 package com.example.agentdeepseek.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
+import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
+import com.example.agentdeepseek.model.vo.TextMatchVO;
 import com.example.agentdeepseek.service.ProjectService;
 import com.example.agentdeepseek.service.codeformat.CodeFormatService;
 import com.example.agentdeepseek.service.codeindex.CodeIndexService;
@@ -109,6 +111,29 @@ public class ProjectController {
             @Parameter(description = "返回条数上限，默认 100，最多 300")
             @RequestParam(defaultValue = "100") int limit) {
         return ApiResponse.success(projectService.searchFiles(root, keyword, limit));
+    }
+
+    @GetMapping("/search-text")
+    @Operation(summary = "全项目文本搜索",
+            description = "逐文件逐行匹配关键字（忽略大小写），返回命中行的路径 / 行号 / 列号 / 原文；"
+                    + "跳过 .git / node_modules / target 等目录与二进制文件，单文件超过 2MB 跳过")
+    public ApiResponse<List<TextMatchVO>> searchText(
+            @Parameter(description = "项目根目录路径，为空则使用当前项目目录")
+            @RequestParam(defaultValue = "") String root,
+            @Parameter(description = "关键字（忽略大小写）")
+            @RequestParam String keyword,
+            @Parameter(description = "命中行数上限，默认 200，最多 500")
+            @RequestParam(defaultValue = "200") int limit) {
+        return ApiResponse.success(projectService.searchText(root, keyword, limit));
+    }
+
+    @GetMapping("/stat")
+    @Operation(summary = "读取文件状态",
+            description = "返回文件是否存在 / 字节数 / 最后修改时间（epoch millis），供编辑器轮询判断文件是否被外部改过")
+    public ApiResponse<FileStatDto> statFile(
+            @Parameter(description = "文件路径（绝对路径，或相对当前工作目录）")
+            @RequestParam String path) {
+        return ApiResponse.success(projectService.statFile(path));
     }
 
     @GetMapping("/definition")

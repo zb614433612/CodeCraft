@@ -1,8 +1,10 @@
 package com.example.agentdeepseek.service.impl;
 
+import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
+import com.example.agentdeepseek.model.vo.TextMatchVO;
 import com.example.agentdeepseek.service.ProjectService;
 import com.example.agentdeepseek.service.codeindex.CodeIndexService;
 import com.example.agentdeepseek.util.FileEncodingDetector;
@@ -38,10 +40,24 @@ public class ProjectServiceImpl implements ProjectService {
     /** 代码跳转索引（javac 语法树 + 倒排表），跳转逻辑全部委托给它 */
     private final CodeIndexService codeIndexService;
 
-    /** 需要跳过的目录/文件名（大小写不敏感） */
+    /** 需要跳过的目录/文件名（大小写不敏感）：搜索 / 路径解析 / 深递归树用，包含构建产物 */
     private static final Set<String> EXCLUDED_NAMES = Set.of(
         ".git", "node_modules", "target", ".mvn", "dist",
         "build", ".idea", ".vscode", ".settings", ".classpath",
+        ".project", ".DS_Store", "Thumbs.db"
+    );
+
+    /**
+     * 「逐层浏览」场景（文件树、目录选择器）的排除名单：只挡纯干扰项，<b>放行构建产物目录</b>。
+     *
+     * <p>为什么不沿用 {@link #EXCLUDED_NAMES}：用户经常需要看 target 里的 jar / class、
+     * dist 里的产物来确认构建结果，一律隐藏等于「文件树里永远找不到刚打出来的包」。
+     * 而这两个场景都是<b>懒加载</b>（点开一个目录才读一层），放行它们没有遍历代价；
+     * 搜索 / 路径解析 / 深度建树（{@link #getProjectTree}）仍然用上面那份全量名单，
+     * 那里要是把 target 扫进去，一个大项目就是几千个文件。</p>
+     */
+    private static final Set<String> BROWSE_EXCLUDED_NAMES = Set.of(
+        ".git", "node_modules", ".mvn", ".idea", ".vscode", ".settings", ".classpath",
         ".project", ".DS_Store", "Thumbs.db"
     );
 
@@ -101,12 +117,26 @@ public class ProjectServiceImpl implements ProjectService {
     }
 
     /**
-     * 判断文件/目录是否应该包含在树中
+     * 判断文件/目录是否应该包含在树中（深递归建树，{@link #getProjectTree} 用）。
      */
     private boolean shouldInclude(File file, String rootPath) {
+        return shouldInclude(file, rootPath, EXCLUDED_NAMES);
+    }
+
+    /**
+     * 判断文件/目录是否应该出现在「逐层浏览」里（文件树 / 目录选择器，懒加载）。
+     *
+     * <p>与深递归那份的区别只有一条：这里放行 target / dist / build 等构建产物目录。
+     * 详见 {@link #BROWSE_EXCLUDED_NAMES} 的注释。</p>
+     */
+    private boolean shouldIncludeForBrowse(File file, String rootPath) {
+        return shouldInclude(file, rootPath, BROWSE_EXCLUDED_NAMES);
+    }
+
+    private boolean shouldInclude(File file, String rootPath, Set<String> excludedNames) {
         String name = file.getName();
         // 排除黑名单名称（如 .git、node_modules 等）
-        if (EXCLUDED_NAMES.contains(name)) {
+        if (excludedNames.contains(name)) {
             return false;
         }
         // 排除黑名单路径前缀
@@ -151,12 +181,12 @@ public class ProjectServiceImpl implements ProjectService {
         List<DirectoryEntry> result = new ArrayList<>();
         for (File f : files) {
             boolean isDir = f.isDirectory();
-            // 目录：始终通过 shouldInclude 过滤
-            // 文件：仅在 includeFiles=true 时包含，也通过 shouldInclude 过滤
-            if (isDir && shouldInclude(f, parentPath)) {
+            // 目录：始终通过浏览名单过滤（放行 target 等构建产物）
+            // 文件：仅在 includeFiles=true 时包含，也通过浏览名单过滤
+            if (isDir && shouldIncludeForBrowse(f, parentPath)) {
                 String childPath = f.getAbsolutePath().replace('\\', '/');
                 result.add(new DirectoryEntry(f.getName(), childPath, true));
-            } else if (includeFiles && !isDir && shouldInclude(f, parentPath)) {
+            } else if (includeFiles && !isDir && shouldIncludeForBrowse(f, parentPath)) {
                 String childPath = f.getAbsolutePath().replace('\\', '/');
                 result.add(new DirectoryEntry(f.getName(), childPath, false));
             }
@@ -170,6 +200,118 @@ public class ProjectServiceImpl implements ProjectService {
         });
         log.debug("列出目录子项 {}: {} (includeFiles={})", parentPath, result.size(), includeFiles);
         return result;
+    }
+
+    /** 全文搜索：单文件超过这个大小直接跳过（日志 / 压缩产物里搜意义不大且极慢） */
+    private static final long MAX_SEARCH_FILE_BYTES = 2L * 1024 * 1024;
+
+    /** 全文搜索跳过的二进制扩展名（读了也只会是乱码） */
+    private static final Set<String> BINARY_EXTENSIONS = Set.of(
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".svg",
+        ".woff", ".woff2", ".ttf", ".eot", ".otf",
+        ".jar", ".zip", ".tar", ".gz", ".7z", ".rar", ".class", ".exe", ".dll", ".so", ".dylib",
+        ".pdf", ".mp3", ".mp4", ".mov", ".avi", ".db", ".sqlite", ".lock"
+    );
+
+    @Override
+    public FileStatDto statFile(String filePath) {
+        if (filePath == null || filePath.isBlank()) {
+            return new FileStatDto(false, 0, 0);
+        }
+        try {
+            Path path = Paths.get(filePath);
+            if (!path.isAbsolute()) {
+                path = Paths.get(ProjectRootContext.get(), filePath);
+            }
+            if (!Files.isRegularFile(path)) {
+                return new FileStatDto(false, 0, 0);
+            }
+            return new FileStatDto(true, Files.size(path), Files.getLastModifiedTime(path).toMillis());
+        } catch (IOException e) {
+            // 文件在 stat 与读取之间被删掉也算「不存在」，不往上抛：轮询接口不该产生错误日志
+            return new FileStatDto(false, 0, 0);
+        }
+    }
+
+    @Override
+    public List<TextMatchVO> searchText(String rootPath, String keyword, int limit) {
+        if (keyword == null || keyword.isBlank()) {
+            return List.of();
+        }
+        String needle = keyword.trim();
+        String lowerNeedle = needle.toLowerCase();
+        int cap = limit <= 0 ? 200 : Math.min(limit, 500);
+
+        String base = (rootPath == null || rootPath.isBlank()) ? ProjectRootContext.get() : rootPath;
+        Path rootDir = Paths.get(base).toAbsolutePath().normalize();
+        if (!Files.isDirectory(rootDir)) {
+            return List.of();
+        }
+
+        List<TextMatchVO> matches = new ArrayList<>();
+        try {
+            Files.walkFileTree(rootDir, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (!dir.equals(rootDir)) {
+                        String name = dir.getFileName() != null ? dir.getFileName().toString() : "";
+                        // 与文件搜索共用同一套排除规则：构建产物 / 依赖 / IDE 目录整棵跳过
+                        if (EXCLUDED_NAMES.contains(name)) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                        String rel = rootDir.relativize(dir).toString().replace('\\', '/');
+                        for (String prefix : EXCLUDED_PREFIXES) {
+                            if (rel.startsWith(prefix)) {
+                                return FileVisitResult.SKIP_SUBTREE;
+                            }
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (matches.size() >= cap) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (!attrs.isRegularFile() || attrs.size() > MAX_SEARCH_FILE_BYTES) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String name = file.getFileName() != null ? file.getFileName().toString().toLowerCase() : "";
+                    int dot = name.lastIndexOf('.');
+                    if (dot >= 0 && BINARY_EXTENSIONS.contains(name.substring(dot))) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    try {
+                        // 走统一的编码探测：仓库里混着 GBK 文件时按 UTF-8 硬读会全是乱码，一条也搜不到
+                        String content = FileEncodingDetector.readString(file);
+                        String[] lines = content.split("\n", -1);
+                        String rel = rootDir.relativize(file).toString().replace('\\', '/');
+                        for (int i = 0; i < lines.length && matches.size() < cap; i++) {
+                            int idx = lines[i].toLowerCase().indexOf(lowerNeedle);
+                            if (idx < 0) {
+                                continue;
+                            }
+                            matches.add(new TextMatchVO(rel, i + 1, idx + 1, previewOf(lines[i])));
+                        }
+                    } catch (Exception e) {
+                        // 单个文件读失败（权限 / 编码 / 正在被写入）不该中断整次搜索
+                        log.debug("全文搜索跳过文件 {}: {}", file, e.getMessage());
+                    }
+                    return matches.size() >= cap ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            log.warn("全文搜索遍历失败: root={}, keyword={}", base, needle, e);
+        }
+        log.debug("全文搜索完成: keyword={}, 命中={}", needle, matches.size());
+        return matches;
+    }
+
+    /** 命中行预览：去掉首尾空白，超长截断（压缩后的单行代码否则会把整块面板刷满） */
+    private String previewOf(String rawLine) {
+        String text = rawLine == null ? "" : rawLine.strip();
+        return text.length() > 200 ? text.substring(0, 200) + "…" : text;
     }
 
     @Override

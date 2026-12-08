@@ -152,6 +152,47 @@ function nextId(kind: TabKind): string {
   return `${kind}-${Date.now().toString(36)}-${seq}`
 }
 
+/**
+ * 终端标签的默认标题：取已有标题里的最大编号 +1。
+ *
+ * <p>不用「当前终端数 +1」：关掉中间的标签后数量会回退，新标签会和现存的撞名。
+ * 从标题里解数字虽然丑，但 persist 恢复后也能接着编。</p>
+ */
+function nextTermTitle(tabs: WorkspaceTab[]): string {
+  let max = 0
+  for (const tab of tabs) {
+    if (tab.kind !== 'term') continue
+    const matched = tab.title.match(/(\d+)/)
+    if (matched) max = Math.max(max, Number(matched[1]))
+  }
+  return `终端 ${max + 1}`
+}
+
+/* ---------------- 终端标签关闭回调 ---------------- */
+/*
+ * 这里不能直接 import composables/terminals：那条依赖链会静态引入 xterm（约 300KB），
+ * 把「终端按需加载」彻底废掉（实测主 chunk 从 586KB 涨到 927KB）。
+ * 改成「终端视图挂载时注册回调」：只有用户真的打开过终端，才有人接收关闭通知；
+ * 没打开过就没有会话，也不需要通知。
+ */
+type TerminalTabCloser = (tabId: string) => void
+const terminalTabClosers = new Set<TerminalTabCloser>()
+
+/**
+ * 终端视图注册「标签被关掉」的回调（TerminalPanel 挂载时调用）。
+ * @returns 注销函数（组件卸载时必须调用，否则会残留已销毁组件的闭包）
+ */
+export function registerTerminalTabCloser(closer: TerminalTabCloser): () => void {
+  terminalTabClosers.add(closer)
+  return () => {
+    terminalTabClosers.delete(closer)
+  }
+}
+
+function notifyTerminalTabClosed(tabId: string) {
+  for (const closer of terminalTabClosers) closer(tabId)
+}
+
 export const useWorkspaceStore = defineStore(
   'workspace',
   () => {
@@ -194,6 +235,10 @@ export const useWorkspaceStore = defineStore(
 
     /**
      * 打开标签（同资源已存在则直接激活，不重复开）。
+     *
+     * <p>终端是例外：终端标签是「多实例」资源，同一个工作区可以同时开好几个，
+     * 所以不走按资源去重（文件 / 网页那种「同一资源只留一个」的规则不适用于它）。</p>
+     *
      * @returns 新标签 id；达到上限返回 null（由调用方提示用户先关几个）
      */
     function openTab(
@@ -201,13 +246,15 @@ export const useWorkspaceStore = defineStore(
       payload: WorkspacePayload = {},
       opts: { pane?: PaneId; title?: string } = {}
     ): string | null {
-      const key = tabKeyOf(kind, payload)
-      const exist = tabs.value.find(t => tabKeyOf(t.kind, t.payload) === key)
-      if (exist) {
-        // 已存在就直接激活原标签所在的栏，不做跨栏搬运（否则点一下文件标签就跳栏，很晕）
-        setActiveOf(exist.pane, exist.id)
-        open.value = true
-        return exist.id
+      if (kind !== 'term') {
+        const key = tabKeyOf(kind, payload)
+        const exist = tabs.value.find(t => tabKeyOf(t.kind, t.payload) === key)
+        if (exist) {
+          // 已存在就直接激活原标签所在的栏，不做跨栏搬运（否则点一下文件标签就跳栏，很晕）
+          setActiveOf(exist.pane, exist.id)
+          open.value = true
+          return exist.id
+        }
       }
       if (tabs.value.length >= MAX_TABS) return null
 
@@ -216,7 +263,7 @@ export const useWorkspaceStore = defineStore(
       const tab: WorkspaceTab = {
         id: nextId(kind),
         kind,
-        title: opts.title || defaultTitle(kind, payload),
+        title: opts.title || (kind === 'term' ? nextTermTitle(tabs.value) : defaultTitle(kind, payload)),
         payload,
         pane
       }
@@ -237,6 +284,8 @@ export const useWorkspaceStore = defineStore(
       const tab = tabs.value.find(t => t.id === id)
       if (!tab) return
       const pane = tab.pane
+      // 关终端标签 = 结束它对应的那个终端会话（会话 id 就是标签 id，见 WorkspaceTabView）
+      if (tab.kind === 'term') notifyTerminalTabClosed(tab.id)
       tabs.value = tabs.value.filter(t => t.id !== id)
 
       if (activeOf(pane) === id) {
@@ -336,6 +385,8 @@ export const useWorkspaceStore = defineStore(
 
     /** 清空工作区（关闭全部标签并回到单栏） */
     function reset() {
+      // 连带结束所有终端会话，否则 shell 会变成没人管的孤儿进程
+      tabs.value.filter(t => t.kind === 'term').forEach(t => notifyTerminalTabClosed(t.id))
       tabs.value = []
       activeMain.value = ''
       activeSide.value = ''

@@ -9,12 +9,22 @@
     读写接口完全一致（/project/read、/project/write），这里只是换了个承载方式。
 -->
 <template>
-  <div class="cc-wsv">
+  <div ref="rootRef" class="cc-wsv">
+    <!--
+      外部改动提示条：AI 工具 / 其他编辑器改了磁盘文件，而本地还有未保存的修改时，
+      不自动覆盖（会自动覆盖的实现等于默默丢弃用户刚敲的字），改由用户点。
+      用 v-show 而不是 v-if：它夹在 v-if / v-else 链前面，用 v-if 会把链打断。
+    -->
+    <div v-show="externalChanged && !loading && !error" class="cc-wsv__banner">
+      <span class="cc-wsv__banner-text">磁盘文件已被外部修改，本地还有未保存的改动</span>
+      <button class="cc-wsv__banner-btn" @click="reloadFromDisk">重新加载</button>
+      <button class="cc-wsv__banner-btn" @click="externalChanged = false">忽略</button>
+    </div>
     <div v-if="loading" class="cc-wsv__state">读取中…</div>
     <div v-else-if="error" class="cc-wsv__state is-error">
       <p class="cc-wsv__state-text">{{ error }}</p>
       <div class="cc-wsv__state-ops">
-        <button class="cc-btn cc-btn--ghost" @click="load">重试</button>
+        <button class="cc-btn cc-btn--ghost" @click="load()">重试</button>
         <!--
           解析失败时也保留「用系统程序打开」：
           路径可能是工作目录之外的绝对路径，本应用解析不到但系统能打开；
@@ -95,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 /**
  * 异步加载：CodeMirror 6 全家桶约 300KB（未压缩），同步引入会全部塞进首屏主 chunk。
  * 编辑器只在「打开文件」时才需要，改成异步后 CM6 单独成 chunk，
@@ -103,7 +113,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue
  */
 const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
 
-import { readProjectFile, writeProjectFile } from '../api/project'
+import { readProjectFile, statProjectFile, writeProjectFile } from '../api/project'
 import { absolutizePath, describeMissingFile, isPathInside, resolveFileTarget } from '../utils/file-path'
 import { loadJumpSymbols } from '../utils/jump-symbols'
 import { canOpenWithSystem, canRevealInFolder, openPathWithSystem, revealInFileManager } from '../utils/shell'
@@ -185,6 +195,8 @@ function onGoDefinition(payload: { symbol: string; line: number }) {
 
 const loading = ref(false)
 const error = ref('')
+/** 根元素：轮询据此判断「这个标签当前是不是真的显示着」 */
+const rootRef = ref<HTMLElement | null>(null)
 const content = ref('')
 /** 读取到的原始内容：与 content 不同即为「未保存」 */
 const original = ref('')
@@ -256,9 +268,21 @@ watch(
 )
 onBeforeUnmount(() => emit('dirty', false))
 
-async function load() {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<boolean> {
+  const silent = options.silent === true
+  /*
+   * 静默重载：不置 loading。
+   *
+   * <p>模板里 loading 一置真，编辑器就会被 v-if 卸掉、换成「读取中…」，
+   * 回来时是全新的编辑器实例 —— 光标回到文件头、滚动位置和撤销历史都没了。
+   * 外部改动自动刷新每两秒就可能触发一次，绝不能让它把用户的编辑现场冲掉。</p>
+   *
+   * @returns 是否真的把磁盘内容装进了编辑器（false = 读失败 / 为避开用户输入而放弃）
+   */
+  if (!silent) loading.value = true
   error.value = ''
+  /** 是否真的应用了读到的内容：finally 里的脏标记清理要看它 */
+  let applied = false
   try {
     /*
       与旧版 openLocalFileTab 一致：先拼绝对路径再读。
@@ -269,30 +293,44 @@ async function load() {
     resolvedPath.value = target.path
     if (!target.found) {
       error.value = describeMissingFile(target.raw || props.path, props.root || '', target.candidates)
-      return
+      return false
     }
     const res = await readProjectFile(target.path)
     const text = typeof res.data === 'string' ? res.data : ''
     // 后端读取失败时返回 Spring 默认错误页或空串，统一按「读不到」处理
     if (!text && res.code !== 200) {
       error.value = `${describeMissingFile(target.raw || props.path, props.root || '', target.candidates)}\n后端返回：${res.message || '文件内容为空或不可读取'}`
-      return
+      return false
     }
+    /*
+     * 读取是异步的（一次 HTTP 往返）：在这几十毫秒里用户完全可能已经在编辑器里敲了字。
+     * 静默重载必须让位 —— 否则刚敲的内容会被磁盘内容直接盖掉，而用户以为没发生过任何事。
+     * 放弃后由调用方（轮询）改成「弹提示条让用户决定」。
+     */
+    if (silent && dirty.value) return false
     content.value = text
     original.value = text
+    applied = true
+    return true
   } catch (err) {
     error.value = err instanceof Error ? err.message : '读取文件失败'
+    return false
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
     /*
-     * 加载完成 = 内存内容与磁盘一致，强制同步一次脏标记。
+     * 只有真的把磁盘内容装进编辑器了，才以「未修改」开局。
      *
      * 为什么不能只靠 watch(dirty)：workspace store 是持久化的，上一次会话留下的
      * dirty=true 会在刷新后原样恢复；而「刚加载完 content 与 original 相等、dirty 从
      * false 到仍是 false」不构成变化，watch 不会触发 —— 于是橙点 / 状态栏的「未保存」
-     * 永久残留，用户撤销修改后也一样。这里无条件以「未修改」开局。
+     * 永久残留，用户撤销修改后也一样。
+     *
+     * silent 且 applied=false 的情况（读失败 / 为避开用户输入而放弃）不能清：
+     * 用户的修改还在编辑器里，清了就等于把「未保存」标记抹掉，之后可能被静默覆盖。
      */
-    emit('dirty', false)
+    if (applied || !silent) emit('dirty', false)
+    // 加载完成 = 内存与磁盘一致，顺手记下磁盘指纹，后续轮询从这一刻开始比较
+    void syncDiskStamp()
   }
 }
 
@@ -303,7 +341,13 @@ async function save() {
   try {
     await writeProjectFile(target, content.value)
     original.value = content.value
-    toast.success('已保存', { description: target })
+    // 自己写完也要重记磁盘指纹：不记的话下一轮轮询会把「自己刚写的内容」当成外部改动
+    void syncDiskStamp()
+    /*
+     * 不再弹「已保存」提示框：保存是高频动作，一个占中屏的卡片每次都跳出来很扰。
+     * 保存成功的信号已经足够强：标签黄点消失、保存按钮变灰、Ctrl+S 直接生效。
+     * 失败仍然弹提示（见 catch）——那个必须让人看到。
+     */
   } catch (err) {
     toast.error('保存失败', { description: err instanceof Error ? err.message : '请稍后重试' })
   } finally {
@@ -311,5 +355,108 @@ async function save() {
   }
 }
 
-watch(() => [props.path, props.root], load, { immediate: true })
+/* ---------------- 外部改动监听（AI 工具 / 其他编辑器写过这个文件） ---------------- */
+
+/**
+ * 轮询间隔（毫秒）。
+ *
+ * <p>为什么用轮询而不是后端文件监听推送：那要额外挂 WatchService + SSE 通道，
+ * 再加断线重连 / 失效清理一整套逻辑；而同时打开的编辑器标签通常只有一两个，
+ * 每 2 秒一次 stat（后端只是一次系统调用）的代价比那套机制小得多。</p>
+ */
+const POLL_INTERVAL = 2000
+
+/** 磁盘指纹（size:mtime）——变了就说明文件被外部改过 */
+const diskStamp = ref('')
+/** 有本地未保存改动、同时磁盘又变了：不覆盖用户输入，改为显示提示条 */
+const externalChanged = ref(false)
+let pollTimer: number | null = null
+
+async function readDiskStamp(): Promise<string | null> {
+  const target = resolvedPath.value || props.path
+  if (!target) return null
+  try {
+    const res = await statProjectFile(target)
+    const data = res.data
+    if (!data?.exists) return 'missing'
+    return `${data.size}:${data.lastModified}`
+  } catch {
+    return null
+  }
+}
+
+/** 记录当前磁盘状态（加载完成 / 保存完成时调用） */
+async function syncDiskStamp() {
+  const next = await readDiskStamp()
+  if (next) diskStamp.value = next
+}
+
+async function pollExternalChange() {
+  /*
+   * 三类不轮询：
+   *   · 页面在后台（document.hidden）；
+   *   · 这个标签被别的标签盖住了（v-show 隐藏 ⇒ display:none ⇒ offsetParent 为 null）；
+   *   · 正在读 / 存。
+   * 第二条很关键：工作区最多能开十几个文件标签，全部都在轮询就是成倍的无效请求，
+   * 而看不见的标签刷不刷新用户根本感知不到 —— 切回来的第一帧再校验一次就够了。
+   */
+  if (document.hidden || !rootRef.value?.offsetParent || loading.value || saving.value || !resolvedPath.value) {
+    return
+  }
+  const next = await readDiskStamp()
+  if (!next) return
+  if (!diskStamp.value) {
+    diskStamp.value = next
+    return
+  }
+  if (next === diskStamp.value) return
+
+  diskStamp.value = next
+  if (next === 'missing') {
+    toast.warning('文件已从磁盘上消失', { description: targetPath.value })
+    return
+  }
+  // 没有本地改动：静默重读，用户看到的就是「AI 改完，编辑器自己跟上了」
+  if (!dirty.value) {
+    const applied = await load({ silent: true })
+    /*
+     * 刷新成功刻意不弹提示：AI 一轮可能改好几个文件，每个都弹一条卡片太吵，
+     * 而「内容自己变了」本身就是最直接的反馈（与保存成功不弹提示同一个取舍）。
+     * 只有一种情况需要打扰用户：读取期间他开始输入了 → 转成顶部提示条。
+     */
+    if (!applied) externalChanged.value = true
+    return
+  }
+  // 有本地改动：绝不自动覆盖，留给用户决定
+  externalChanged.value = true
+}
+
+async function reloadFromDisk() {
+  externalChanged.value = false
+  // 静默重载：用户主动放弃本地修改，但没必要把编辑器重建一次（丢光标 / 滚动位置）
+  await load({ silent: true })
+}
+
+onMounted(() => {
+  pollTimer = window.setInterval(() => void pollExternalChange(), POLL_INTERVAL)
+  void syncDiskStamp()
+})
+
+onBeforeUnmount(() => {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
+
+watch(
+  () => [props.path, props.root],
+  () => {
+    // 换文件：指纹与提示条都归零，否则新文件会沿用上一个文件的状态误判成「被改过」
+    diskStamp.value = ''
+    externalChanged.value = false
+    void load()
+  },
+  { immediate: true }
+)
 </script>

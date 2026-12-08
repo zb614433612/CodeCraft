@@ -6,7 +6,7 @@
   <p>Drive it with natural language: it reads and writes files, searches code, runs commands, manages Git, and splits complex tasks into parallel sub-agents</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-4.8.0-7C5CFC" alt="v4.8.0">
+    <img src="https://img.shields.io/badge/version-4.8.1-7C5CFC" alt="v4.8.1">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">

@@ -5,6 +5,68 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.1] - 2026-12-08
+
+> **Everyday polish for the editor and the terminal**: this release smooths out the friction you hit most
+> often — the terminal goes from “only one, and closing the panel kills it” to multi-instance with the
+> session surviving panel collapse; the editor gains rule-based bracket/tag completion, double-Shift global
+> search, and live refresh when a file changes outside (AI edits land in the editor by themselves);
+> the Git branch panel now lists local and remote branches together with one-click checkout;
+> plus fixes for invisible search highlights in dark mode, a hidden target folder, and an oversized
+> save confirmation.
+
+### ✨ New: multiple terminals with persistent sessions
+
+- **Session decoupled from view**: a new session pool (`composables/terminals.ts`) owns the xterm instance, its host node and the PTY process; the component only mounts or detaches it. Collapsing the drawer, switching drawer tabs, minimizing the terminal panel, or switching workspace tabs merely detaches the view — a running build keeps running. Only the × on a terminal tab actually ends a session.
+- **Several terminals per location**: a tab strip (new + per-terminal close) is added above the terminal panel, shared by the chat drawer, the bottom of code view, and workspace terminal tabs. Command history is still shared across terminals, but the recall cursor is per-session (two terminals used to leak their positions into each other).
+- **Fewer destructive entry points**: the “close all terminals” button in the code-view panel header is gone — it looked almost identical to “collapse” while its cost was killing running commands. The header keeps only the two harmless actions (collapse / maximize).
+- **Cross-location hint**: the three locations keep separate sessions (one terminal screen can only be attached to a single parent node), so the empty state now says “N terminals still running elsewhere” instead of leaving you thinking they were closed.
+
+### ✨ New: rule-based completion and global search in the editor
+
+- **Bracket / quote pairing**: built on CodeMirror's official `closeBrackets` — typing `(` `[` `{` `"` `'` inserts the closing pair with the cursor in between; typing a closer in front of an existing one just moves the cursor; backspace inside an empty pair removes both; nothing is inserted inside strings or comments. Vue's `{{ }}` comes for free by typing two `{`.
+- **HTML / Vue tag closing**: typing `<div>` adds `</div>`, deleting the opening tag deletes the closing one (`autoCloseTags`, HTML-family syntax only).
+- **Double-Shift global search**: a new panel searches file names and file contents at once, grouped into “Files” and “Text matches”; text hits jump straight to the line. Backend adds `/api/project/search-text` (line-by-line matching, encoding auto-detection, skips binary files and anything over 2 MB, capped at 500 hits).
+- **Layered search highlighting**: ordinary hits now use a stronger warning tint plus an outline (dark mode previously sat at 16% alpha and was barely visible), the current hit is highlighted in the accent color, and other occurrences of the selected text use the same accent family instead of the editor default green.
+
+### ✨ New: live refresh when a file changes outside the editor
+
+- **The editor keeps up with AI edits**: every 2 seconds the file's size and mtime are compared (a single stat, no read). With no unsaved edits the file reloads silently; with unsaved edits a banner appears and the user decides whether to reload or ignore.
+- **Reload keeps your editing context**: a silent reload never enters the loading state (which would unmount and rebuild the editor, losing the cursor and the undo stack); if you start typing during the read, the reload is abandoned and turned into the banner — your keystrokes are never overwritten.
+- **Hidden tabs do not poll**: only the file tab currently on screen polls, so a dozen open files do not multiply the requests.
+
+### ✨ New: Git remote branches
+
+- **Local and remote groups**: remote branches show the full `origin/xxx` and whether a local branch of the same name exists — the button is “Switch” when it does, “Fetch to local” (create a tracking branch and switch) when it does not, and the current one is just labelled “current”.
+- **Parsing stays on the server**: both the remote name and the branch name may contain slashes (`origin/feat/x`), so splitting on the first slash happens in one place and all three views share the result; `origin/HEAD ->` symbolic refs are skipped; names starting with `-` are rejected (otherwise the endpoint becomes a channel for arbitrary git options).
+- Remote list is capped at 260px with its own scroll, so dozens of remote branches no longer push the tag/history sections off screen.
+- **Select-all in the change list**: the file list header gains a select-all checkbox (showing the staged count when partially selected) that applies to the currently filtered files and is equivalent to ticking each row; it is deliberately kept separate from “Stage all” at the top, which ignores the filter and includes untracked files.
+
+### 🎨 Style: chat outline redesign
+
+- **From a round button to a tick rail**: collapsed state is a centered column of short ticks (one per turn, the current one longer and accent-colored); hovering expands a floating card, scrolling up inside loads earlier turns (10 by default), and a progress line at the bottom shows your position.
+- **No longer covers other panels**: it is positioned against the chat column (so an open workspace does not get covered), sits between the “back to latest” button and the drawer mask in stacking order, and narrows to 232px in code view.
+
+### 🛠 Fixes
+
+- **The target folder was invisible in the file tree**: directory browsing and search shared one exclusion list, so build output folders were hidden too. Split into two — the tree and directory picker allow target / dist / build (lazy loading, no traversal cost) while search and deep path resolution still exclude them (otherwise a big project takes tens of seconds per search).
+- **Oversized save confirmation**: the large success card after saving is removed from both the workspace file tab and the in-tree editor; the unsaved dot disappearing and the save button greying out already say it. Failures still show a toast.
+- **Search highlights invisible in dark mode**: the hit background was only 16% alpha and vanished against the dark surface.
+- **Ctrl+F panel localization and styling**: the find/replace panel now uses Chinese labels and a floating-card style (rounded, shadowed, theme-aware inputs and buttons); find and replace sit side by side and wrap on narrow panels.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.1.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 30 files / 44 places: README badges (CN / EN), BUILD_AND_RUN (4 CN / 3 EN), 18 docs headers (paired), DEV_QUICKREF (2 each), RELEASE_CHECKLIST (3 each), FAQ examples (CN / EN).
+- Excluded to avoid collateral damage: dependency versions in `pom.xml`, dependency versions inside both lockfiles, historical CHANGELOG entries.
+
+### ⬆️ Upgrade notes
+
+- **Backend changed**: two new endpoints (`/api/project/search-text` for full-text search, `/api/project/stat` for file status), `/api/git/branches` now returns remote branches, and `/api/git/branch/checkout-remote` is added. **Restarting the backend is required.**
+- **No database changes**, no migration needed.
+- Frontend assets rebuilt (`src/main/resources/v3-static`); packaged builds need a reinstall or overwrite update.
+- New dependency: `@codemirror/autocomplete` (bracket / tag completion).
+
 ## [4.8.0] - 2026-12-08
 
 > **Unattended scheduled tasks + tool status consistency**: this release lets scheduled tasks finish

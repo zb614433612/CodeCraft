@@ -1,7 +1,7 @@
 > 🌐 中文版：[🇨🇳 P2P_SYSTEM](./P2P_SYSTEM.md)
 # P2P Remote Collaboration System Deep Dive
 
-> Version: v4.8.0 | Updated: 2026-12-08 | Audience: Developers / AI Collaborators
+> Version: v4.8.1 | Updated: 2026-12-08 | Audience: Developers / AI Collaborators
 > This document dissects the complete architecture of the P2P subsystem — from binary protocol to the full chain of Agent remote invocation.
 > **Update 2026-12-05**: Added connection authentication (challenge-signature + pending queue); message types 12 → 15; listen port 19527 → 9527; heartbeat interval now 15s.
 

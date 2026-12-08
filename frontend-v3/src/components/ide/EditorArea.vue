@@ -79,7 +79,7 @@
         <button
           type="button"
           class="cc-icon-btn cc-icon-btn--sm"
-          title="最小化终端（保留会话，Ctrl+J 再展开）"
+          title="收起终端面板（所有会话保留在后台，Ctrl+J 再展开）"
           @click="layout.setTermOpen(false)"
         >
           <svg class="cc-i cc-i--sm" style="transform: rotate(90deg)"><use href="#i-chev" /></svg>
@@ -97,18 +97,16 @@
             :style="{ transform: termMaxed ? 'rotate(90deg)' : 'rotate(-90deg)' }"
           ><use href="#i-chev" /></svg>
         </button>
-        <!-- 关闭：销毁组件、结束会话（下次打开是全新的 shell） -->
-        <button
-          type="button"
-          class="cc-icon-btn cc-icon-btn--sm"
-          title="关闭终端（结束当前会话）"
-          @click="closeTerm"
-        >
-          <svg class="cc-i cc-i--sm" style="transform: rotate(45deg)"><use href="#i-plus" /></svg>
-        </button>
+        <!--
+          这里刻意没有「关闭全部终端」按钮：
+          终端进程是真实在跑的命令（构建 / 服务 / 长时间任务），一个位于面板头部的 ×
+          与其他收起类按钮长得一模一样，误点的代价却是把运行中的命令杀掉。
+          关闭入口统一收到终端标签栏的 × 上——用户点标签上的叉时意图明确，
+          面板头部则只剩「收起 / 最大化」两个无损操作。
+        -->
       </div>
       <div class="cc-ide-editor__term-body">
-        <TerminalPanel :root="root" />
+        <TerminalTabs scope="ide" :root="root" />
       </div>
     </div>
 
@@ -126,7 +124,7 @@ import { MAX_BOTTOM_H, useLayoutStore } from '../../store/layout'
 import { useWorkspaceStore } from '../../store/workspace'
 
 /* 终端引入 xterm（约 300KB）：与 WorkspaceTabView 同口径，异步加载 */
-const TerminalPanel = defineAsyncComponent(() => import('../TerminalPanel.vue'))
+const TerminalTabs = defineAsyncComponent(() => import('../TerminalTabs.vue'))
 
 withDefaults(
   defineProps<{
@@ -201,12 +199,6 @@ watch(
   },
   { immediate: true }
 )
-
-/** 关闭终端：卸载组件 = 销毁 xterm 与 PTY 会话（下次打开是全新的 shell） */
-function closeTerm() {
-  termMounted.value = false
-  layout.setTermOpen(false)
-}
 
 /** 是否处于「最大化」状态（按钮选中态，再点一次还原） */
 const termMaxed = ref(false)

@@ -59,11 +59,26 @@ export interface GitOperationResult {
   error?: string
 }
 
+/** 远程分支条目（后端已按第一个 / 拆好远程名与分支名） */
+export interface GitRemoteBranch {
+  /** 完整引用名，如 origin/main */
+  name: string
+  /** 远程名，如 origin */
+  remote: string
+  /** 分支名，如 main（本地可能已存在同名分支） */
+  branch: string
+  /** 本地是否已有同名分支：决定按钮是「切换」还是「拉取到本地」 */
+  hasLocal: boolean
+}
+
 /** 分支列表结果 */
 export interface GitBranchesResult {
   success: boolean
   current?: string
+  /** 本地分支名（兼容旧调用，等价于 locals） */
   branches?: string[]
+  /** 远程分支（git branch -r）；无远程仓库时为空数组 */
+  remotes?: GitRemoteBranch[]
   error?: string
 }
 
@@ -355,12 +370,29 @@ export async function gitBranches(projectRoot: string): Promise<GitBranchesResul
 }
 
 /**
- * 切换分支
+ * 切到本地分支（不存在同名本地分支时不要用它）
  */
 export async function gitBranchSwitch(projectRoot: string, name: string): Promise<GitOperationResult> {
   const res = await authFetch('/api/git/branch/switch', {
     method: 'POST',
     body: JSON.stringify({ projectRoot, name })
+  })
+  return res.json()
+}
+
+/**
+ * 检出远程分支到本地：
+ * - 本地已有同名分支 → 直接切换；
+ * - 没有 → 建本地跟踪分支（--track）并切过去。
+ */
+export async function gitBranchCheckoutRemote(
+  projectRoot: string,
+  remote: string,
+  branch: string
+): Promise<GitOperationResult> {
+  const res = await authFetch('/api/git/branch/checkout-remote', {
+    method: 'POST',
+    body: JSON.stringify({ projectRoot, remote, branch })
   })
   return res.json()
 }

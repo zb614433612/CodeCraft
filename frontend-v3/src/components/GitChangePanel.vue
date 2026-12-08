@@ -101,6 +101,29 @@
       <div class="cc-git__scroll">
         <!-- 变更列表 -->
         <div class="cc-git__changes">
+          <!--
+            列表全选：作用范围是「当前筛选出来的这些文件」，与逐行勾选完全等价，只是省掉逐个点。
+            顶部那个「全部暂存」是另一回事 —— 它走 git add 的 all 语义（连未跟踪文件一起、
+            不受筛选影响），两者刻意分开，避免「筛了 3 个却把 30 个都暂存了」的意外。
+          -->
+          <div v-if="filteredChanges.length" class="cc-git__select-all">
+            <label class="cc-git__select-all-label">
+              <input
+                type="checkbox"
+                class="cc-git__check"
+                :checked="allVisibleStaged"
+                :indeterminate="someVisibleStaged"
+                :disabled="anyBusy"
+                @change="toggleSelectAll"
+              />
+              <span>
+                全选{{ changeKeyword ? `筛选结果 ${filteredChanges.length} 个` : ` ${changes.length} 个文件` }}
+              </span>
+            </label>
+            <span v-if="visibleStagedCount" class="cc-git__select-all-count">
+              已暂存 {{ visibleStagedCount }}
+            </span>
+          </div>
           <div v-for="c in filteredChanges" :key="c.file" class="cc-git__row">
             <input
               type="checkbox"
@@ -176,7 +199,7 @@
               <svg class="cc-i cc-i--sm cc-git__caret" :class="{ 'is-open': sectionOpen.branch }"><use href="#i-chev" /></svg>
               <svg class="cc-i cc-i--sm"><use href="#i-branch" /></svg>
               <span class="cc-git__section-title">分支</span>
-              <span v-if="sectionOpen.branch" class="cc-git__section-count">{{ branchList.length }}</span>
+              <span v-if="sectionOpen.branch" class="cc-git__section-count">{{ branchList.length + remoteBranchList.length }}</span>
             </button>
             <div v-show="sectionOpen.branch" class="cc-git__section-body">
               <div class="cc-git__create-row">
@@ -191,21 +214,53 @@
                 </button>
               </div>
               <div v-if="branchLoading" class="cc-git__mini-empty">加载中…</div>
-              <div v-else-if="!branchList.length" class="cc-git__mini-empty">暂无分支</div>
               <template v-else>
-                <div
-                  v-for="b in branchList"
-                  :key="b"
-                  class="cc-git__mini-row"
-                  :class="{ 'is-current': b === currentBranch }"
-                >
-                  <span class="cc-git__mini-text" :title="b">{{ b }}</span>
-                  <template v-if="b !== currentBranch">
-                    <button class="cc-git__mini-btn" :disabled="anyBusy" @click="branchSwitch(b)">切换</button>
-                    <button class="cc-git__mini-btn" :disabled="anyBusy" @click="branchMerge(b)">合并</button>
-                    <button class="cc-git__mini-btn is-danger" :disabled="anyBusy" @click="branchDelete(b)">删除</button>
-                  </template>
-                  <span v-else class="cc-git__mini-current">当前</span>
+                <!-- 本地分支 -->
+                <div class="cc-git__mini-group">
+                  <span>本地分支</span>
+                  <span class="cc-git__mini-group-count">{{ branchList.length }}</span>
+                </div>
+                <div v-if="!branchList.length" class="cc-git__mini-empty">暂无本地分支</div>
+                <template v-else>
+                  <div
+                    v-for="b in branchList"
+                    :key="b"
+                    class="cc-git__mini-row"
+                    :class="{ 'is-current': b === currentBranch }"
+                  >
+                    <span class="cc-git__mini-text" :title="b">{{ b }}</span>
+                    <template v-if="b !== currentBranch">
+                      <button class="cc-git__mini-btn" :disabled="anyBusy" @click="branchSwitch(b)">切换</button>
+                      <button class="cc-git__mini-btn" :disabled="anyBusy" @click="branchMerge(b)">合并</button>
+                      <button class="cc-git__mini-btn is-danger" :disabled="anyBusy" @click="branchDelete(b)">删除</button>
+                    </template>
+                    <span v-else class="cc-git__mini-current">当前</span>
+                  </div>
+                </template>
+
+                <!-- 远程分支：本地有同名就切换，没有就建跟踪分支并切过去 -->
+                <div class="cc-git__mini-group">
+                  <span>远程分支</span>
+                  <span class="cc-git__mini-group-count">{{ remoteBranchList.length }}</span>
+                </div>
+                <div v-if="!remoteBranchList.length" class="cc-git__mini-empty">
+                  暂无远程分支（先 fetch 一次，或仓库还没配置 remote）
+                </div>
+                <div v-else class="cc-git__remote-list">
+                  <div v-for="item in remoteBranchList" :key="item.name" class="cc-git__mini-row">
+                    <span class="cc-git__mini-text" :title="item.name">{{ item.name }}</span>
+                    <!-- 本地同名分支就是当前分支：标出来，不再给一个点了也会失败的按钮 -->
+                    <span v-if="item.branch === currentBranch" class="cc-git__mini-current">当前</span>
+                    <button
+                      v-else
+                      class="cc-git__mini-btn"
+                      :disabled="anyBusy"
+                      :title="item.hasLocal ? '本地已有同名分支，直接切换' : '创建本地跟踪分支并切过去'"
+                      @click="branchCheckoutRemote(item)"
+                    >
+                      {{ item.hasLocal ? '切换' : '拉取到本地' }}
+                    </button>
+                  </div>
                 </div>
               </template>
             </div>
@@ -314,6 +369,7 @@ import {
   gitStashPop,
   gitStashDrop,
   gitBranches,
+  gitBranchCheckoutRemote,
   gitBranchCreate,
   gitBranchSwitch,
   gitBranchDelete,
@@ -324,6 +380,7 @@ import {
   gitTagPush,
   getGitLog,
   type GitChange,
+  type GitRemoteBranch,
   type GitStatusResult,
   type GitOperationResult
 } from '../api/git'
@@ -549,6 +606,43 @@ function closeDiff() {
 }
 
 /* ---------------- 暂存 / 撤销 / 提交 ---------------- */
+
+/** 当前筛选列表里已暂存的数量：驱动表头复选框的选中 / 半选状态 */
+const visibleStagedCount = computed(() => filteredChanges.value.filter(c => c.status === 'staged').length)
+const allVisibleStaged = computed(
+  () => filteredChanges.value.length > 0 && visibleStagedCount.value === filteredChanges.value.length
+)
+const someVisibleStaged = computed(() => visibleStagedCount.value > 0 && !allVisibleStaged.value)
+
+/**
+ * 全选 / 取消全选（只作用于当前列表里看得见的文件）。
+ *
+ * <p>与顶部「全部暂存」的区别：那个走 git add 的 all 语义（连未跟踪文件一起、不受筛选影响）；
+ * 这个与逐个勾选复选框完全等价，只是省掉逐个点。半选状态下点一下一律补成「全选」，
+ * 避免用户看到半勾以为点不出确定结果。</p>
+ */
+async function toggleSelectAll() {
+  if (!props.root || anyBusy.value) return
+  const targets = filteredChanges.value
+  if (!targets.length) return
+  const toUnstage = allVisibleStaged.value
+  changeBusy.value = toUnstage ? 'unstageAll' : 'stageAll'
+  try {
+    const files = targets.map(c => c.file)
+    const res = toUnstage
+      ? await gitUnstage(props.root, files)
+      : await gitAdd(props.root, files)
+    if (actionError(toUnstage ? '取消暂存失败' : '暂存失败', res)) return
+    closeDiff()
+    await refresh()
+  } catch (err) {
+    toast.error(toUnstage ? '取消暂存失败' : '暂存失败', {
+      description: err instanceof Error ? err.message : '请稍后重试'
+    })
+  } finally {
+    changeBusy.value = ''
+  }
+}
 
 async function toggleStage(change: GitChange) {
   if (!props.root || anyBusy.value) return
@@ -853,6 +947,8 @@ async function stashDrop(line: string) {
 /* ---------------- 分支 ---------------- */
 
 const branchList = ref<string[]>([])
+/** 远程分支。hasLocal 决定按钮是「切换」还是「拉取到本地」 */
+const remoteBranchList = ref<GitRemoteBranch[]>([])
 const currentBranch = ref('')
 const branchLoading = ref(false)
 const newBranchName = ref('')
@@ -863,11 +959,36 @@ async function loadBranches() {
   try {
     const res = await gitBranches(props.root)
     branchList.value = (res.branches ?? []).map(b => b.replace(/^\*?\s*/, '').trim()).filter(Boolean)
+    remoteBranchList.value = res.remotes ?? []
     currentBranch.value = (res.current || status.value?.branch || '').replace(/^\*?\s*/, '').trim()
   } catch {
     branchList.value = []
+    remoteBranchList.value = []
   } finally {
     branchLoading.value = false
+  }
+}
+
+/**
+ * 检出远程分支：本地已有同名分支就直接切换，没有则建本地跟踪分支（--track）并切过去。
+ *
+ * <p>两种语义合并到一个按钮（文案跟着 hasLocal 变）：用户关心的只是「我要在这个分支上干活」，
+ * 拆成两个按钮反而要求用户先自己判断本地到底有没有。</p>
+ */
+async function branchCheckoutRemote(item: GitRemoteBranch) {
+  if (!props.root || anyBusy.value) return
+  branchBusy.value = true
+  try {
+    const res = await gitBranchCheckoutRemote(props.root, item.remote, item.branch)
+    if (actionError('拉取远程分支失败', res)) return
+    closeDiff()
+    await refresh()
+    await loadBranches()
+    toast.success(item.hasLocal ? '已切换到' : '已拉取到本地并切换', { description: item.name })
+  } catch (err) {
+    toast.error('拉取远程分支失败', { description: err instanceof Error ? err.message : '请稍后重试' })
+  } finally {
+    branchBusy.value = false
   }
 }
 
@@ -1033,6 +1154,7 @@ watch(
     commitMessage.value = ''
     stashLines.value = []
     branchList.value = []
+    remoteBranchList.value = []
     tagList.value = []
     newBranchName.value = ''
     newTagName.value = ''

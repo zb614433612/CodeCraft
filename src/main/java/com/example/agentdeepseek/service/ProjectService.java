@@ -1,8 +1,10 @@
 package com.example.agentdeepseek.service;
 
+import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
+import com.example.agentdeepseek.model.vo.TextMatchVO;
 
 import java.util.List;
 
@@ -83,6 +85,30 @@ public interface ProjectService {
      * @return 匹配文件的相对路径列表（/ 分隔）
      */
     List<String> searchFiles(String rootPath, String keyword, int limit);
+
+    /**
+     * 全项目文本搜索（全局搜索面板用）。
+     *
+     * <p>逐文件逐行匹配，忽略大小写；跳过构建产物 / 依赖 / IDE 目录，
+     * 单文件超过 2MB 或二进制扩展名直接跳过 —— 不设这两道门，
+     * 一个带 jar 包的仓库搜一次要几十秒。</p>
+     *
+     * @param rootPath 项目根目录（空串回退当前工作目录）
+     * @param keyword  关键字（空串直接返回空列表）
+     * @param limit    命中行数上限（1~500，默认 200）
+     * @return 命中行列表（文件遍历顺序）
+     */
+    List<TextMatchVO> searchText(String rootPath, String keyword, int limit);
+
+    /**
+     * 读取文件的磁盘状态（是否存在 / 大小 / 最后修改时间）。
+     *
+     * <p>供编辑器轮询判断「文件被外部改过了」——只做一次 stat，不读内容。</p>
+     *
+     * @param filePath 文件路径（绝对路径，或相对当前工作目录）
+     * @return 状态快照；不存在时 exists=false
+     */
+    FileStatDto statFile(String filePath);
 
     /**
      * 代码符号定位（编辑器里 Ctrl / ⌘ + 左键点符号时调用）。

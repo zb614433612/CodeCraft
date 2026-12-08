@@ -92,12 +92,20 @@
             @open-file="onDrawerOpenFile"
           />
           <GitChangePanel v-else-if="tab === 'git'" :root="chatProjectRoot" />
-          <TerminalPanel v-else :root="chatProjectRoot" />
+          <!-- 终端：多标签 + 会话保活（收起抽屉 / 切走 tab 都不结束 shell） -->
+          <TerminalTabs v-else scope="drawer" :root="chatProjectRoot" />
         </template>
       </component>
     </router-view>
 
   </AppShell>
+
+  <!-- 全局搜索（双击 Shift）：遮罩 + 结果列表，Teleport 到 body -->
+  <GlobalSearchPalette
+    v-model:open="globalSearchOpen"
+    :root="chatProjectRoot"
+    @open="onGlobalSearchOpen"
+  />
 
   <!-- 聊天页附属浮层（Teleport 到 body / 隐藏 input，放在 AppShell 之外避免破坏 v-if 链） -->
   <ChatModelPicker
@@ -168,6 +176,12 @@ import { notifyUnauthorized, onLoginSuccess } from './utils/http-client'
 import { logout as apiLogout } from './api/user'
 import type { ApprovalPayload, ConversationDetail } from './views/ChatView.vue'
 import ChatModelPicker from './components/ChatModelPicker.vue'
+/*
+ * 全局搜索（双击 Shift）：跨文件找「文件名 + 文件内容」。
+ * 异步加载：它自带一套面板 + 搜索请求逻辑，而这个入口是低频的，
+ * 没必要让首屏为它多下载几 KB（与终端、编辑器同一策略）。
+ */
+const GlobalSearchPalette = defineAsyncComponent(() => import('./components/GlobalSearchPalette.vue'))
 import FilePickerDialog from './components/FilePickerDialog.vue'
 import type { AgentPickerItem } from './components/ChatAgentPicker.vue'
 import { useWorkspaceStore } from './store/workspace'
@@ -175,10 +189,14 @@ import { useWorkspaceStore } from './store/workspace'
 import ProjectFileTree from './components/ProjectFileTree.vue'
 import GitChangePanel from './components/GitChangePanel.vue'
 /*
- * 终端面板按需加载：它引入了 xterm.js（约 300KB），而终端只是抽屉里的一个 tab。
+ * 终端标签组按需加载：它引入了 xterm.js（约 300KB），而终端只是抽屉里的一个 tab。
  * 静态 import 会让 xterm 进入主 chunk、拖慢首屏；改成异步组件后只在第一次点「终端」时才加载。
+ *
+ * 换掉直接用 TerminalPanel 的原因：抽屉切到别的 tab 时 TerminalPanel 会被卸载，
+ * 而它自己就是会话宿主（卸载即 kill PTY）—— 现在由 TerminalTabs 管标签、
+ * 会话存在池子里，切 tab / 收起抽屉都不会把正在跑的 shell 关掉。
  */
-const TerminalPanel = defineAsyncComponent(() => import('./components/TerminalPanel.vue'))
+const TerminalTabs = defineAsyncComponent(() => import('./components/TerminalTabs.vue'))
 /* 聊天页改动回滚面板（快照 / 逐文件 / 全量回滚） */
 import ChangeReview from './components/ChangeReview.vue'
 import { executeRollback, getSessionChanges, listSnapshots, previewRollback } from './api/snapshot'
@@ -473,6 +491,48 @@ function onDrawerOpenFile(path: string) {
   if (!id) {
     toast.error('标签已达上限', { description: '请先关闭几个标签再试' })
   }
+}
+
+/* ---------------- 全局搜索（双击 Shift） ---------------- */
+
+const globalSearchOpen = ref(false)
+
+/**
+ * 双击 Shift 唤起全局搜索。
+ *
+ * <p>只统计「单独按下 Shift」的 keydown（带 repeat 的不算：一直按住会连发），
+ * 两次间隔 < 400ms 视为双击。不监听 keyup：部分输入法 / 系统会把 Shift 的 keyup 吞掉，
+ * 用 keydown 最稳。</p>
+ *
+ * <p>不拦截默认行为：Shift 本身不产生字符，双击不会污染输入框。</p>
+ */
+let lastShiftAt = 0
+function onGlobalSearchKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Shift' || event.repeat) return
+  /*
+   * 输入框 / 多行文本框里不接管：中文输入法切中英文就是按 Shift，
+   * 在聊天框里打字时弹一个全屏搜索面板会直接打断输入。
+   * CodeMirror 编辑区是 contenteditable，这里刻意不排除 —— 那正是「在编辑器里双击 Shift」的场景。
+   */
+  const target = event.target as HTMLElement | null
+  const tag = target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  const now = Date.now()
+  if (now - lastShiftAt < 400) {
+    lastShiftAt = 0
+    globalSearchOpen.value = true
+    return
+  }
+  lastShiftAt = now
+}
+
+onMounted(() => window.addEventListener('keydown', onGlobalSearchKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalSearchKeydown))
+
+/** 搜索结果点击：开文件标签，命中文本时带上行号跳过去 */
+function onGlobalSearchOpen(payload: { path: string; line: number }) {
+  const id = workspace.openTab('file', { path: payload.path, line: payload.line || undefined })
+  if (!id) toast.error('标签已达上限', { description: '请先关闭几个标签再试' })
 }
 
 /** 侧栏会话列表（真实数据） */

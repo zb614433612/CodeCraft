@@ -123,7 +123,7 @@ mvn clean package -DskipTests
 mvn clean package -DskipTests -DskipFrontend=true
 
 # 输出文件
-# target/code-craft-4.8.0.jar  （约 67MB）
+# target/code-craft-4.8.1.jar  （约 67MB）
 ```
 
 ---
@@ -213,13 +213,13 @@ npm run dist:win
 
 ```
 electron/release/
-├── CodeCraft-Setup-4.8.0.exe       # NSIS 安装程序（发行用）
-└── CodeCraft-4.8.0-win.zip         # 绿色版压缩包（可选）
+├── CodeCraft-Setup-4.8.1.exe       # NSIS 安装程序（发行用）
+└── CodeCraft-4.8.1-win.zip         # 绿色版压缩包（可选）
 ```
 
 ### 安装运行
 
-双击 `CodeCraft-Setup-4.8.0.exe` 安装，安装后桌面会生成快捷方式。
+双击 `CodeCraft-Setup-4.8.1.exe` 安装，安装后桌面会生成快捷方式。
 
 > **运行注意事项：**
 > - ? **无需安装 Java** — JRE 已内置在 EXE 中

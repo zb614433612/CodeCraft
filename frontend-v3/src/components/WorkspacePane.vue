@@ -87,7 +87,10 @@ const props = defineProps<{
 
 const ws = useWorkspaceStore()
 
-/** 菜单项：tree / git / term 是无参单例面板 */
+/**
+ * 菜单项：tree / git 是无参单例面板；
+ * term 是多实例的 —— 每点一次就新开一个终端标签（会话与标签一一对应）。
+ */
 const MENU_ITEMS: Array<{ kind: TabKind; label: string; icon: string }> = [
   { kind: 'tree', label: '文件树', icon: 'i-folder' },
   { kind: 'git', label: 'Git 变更', icon: 'i-git' },

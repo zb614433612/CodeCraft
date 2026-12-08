@@ -167,9 +167,10 @@ import { useMarkdownView } from '../composables/useMarkdownView'
 
 /** 补全模式（auto / manual）就存在 settings store 里，随 persist 记住 */
 const settings = useSettingsStore()
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
-import { html } from '@codemirror/lang-html'
+import { autoCloseTags, html } from '@codemirror/lang-html'
 import { css } from '@codemirror/lang-css'
 import { markdown } from '@codemirror/lang-markdown'
 import { python } from '@codemirror/lang-python'
@@ -680,8 +681,100 @@ const theme = EditorView.theme({
     textUnderlineOffset: '2px',
     cursor: 'pointer'
   },
-  '.cm-panels': { backgroundColor: 'var(--card)', color: 'var(--text-2)' },
-  '.cm-searchMatch': { backgroundColor: 'var(--warn-lt, rgba(230, 170, 60, 0.3))' }
+  '.cm-panels': { backgroundColor: 'transparent', color: 'var(--text-2)', border: 'none' },
+  /*
+   * 查找 / 替换面板（Ctrl+F）——
+   * 官方面板默认是「占一整行高度的顶栏 + 浏览器原生按钮」，深色主题下很突兵，
+   * 还会把正文挤下一行。这里改成浮层卡片：绝对定位靠右上，不占编辑区高度；
+   * 输入框 / 按钮 / 复选框全部走设计 token，与面板其余控件一致。
+   * 官方用 <br> 分「查找」「替换」两行，隐掉后交给 flex 自动换行：
+   * 宽屏就是一行两个输入框，窄面板（400px 代码视角）自动塔成两行。
+   */
+  '.cm-panels-top': {
+    position: 'absolute',
+    top: '0',
+    right: '14px',
+    left: 'auto',
+    zIndex: '30',
+    border: 'none'
+  },
+  '.cm-search': {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+    margin: '8px 0',
+    padding: '8px 10px',
+    border: '1px solid var(--border)',
+    borderRadius: 'var(--r-md)',
+    background: 'var(--card)',
+    boxShadow: 'var(--shadow-lg)',
+    fontFamily: 'var(--font)',
+    fontSize: 'var(--fs-xs)'
+  },
+  '.cm-search br': { display: 'none' },
+  '.cm-search input.cm-textfield': {
+    height: '26px',
+    padding: '0 8px',
+    minWidth: '150px',
+    border: '1px solid var(--border-strong)',
+    borderRadius: 'var(--r-xs)',
+    background: 'var(--card-2)',
+    color: 'var(--text-1)',
+    fontSize: 'var(--fs-xs)',
+    outline: 'none'
+  },
+  '.cm-search input.cm-textfield:focus': {
+    borderColor: 'var(--accent)',
+    boxShadow: '0 0 0 3px var(--accent-ring)'
+  },
+  '.cm-search button': {
+    height: '24px',
+    padding: '0 8px',
+    border: '1px solid transparent',
+    borderRadius: 'var(--r-xs)',
+    background: 'transparent',
+    color: 'var(--text-2)',
+    fontSize: 'var(--fs-xs)',
+    cursor: 'pointer'
+  },
+  '.cm-search button:hover': { background: 'var(--card-2)', color: 'var(--text-1)' },
+  '.cm-search button[name=close]': { color: 'var(--text-3)', fontWeight: '600' },
+  '.cm-search button[name=close]:hover': { color: 'var(--danger)' },
+  '.cm-search label': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    color: 'var(--text-3)',
+    fontSize: 'var(--fs-xs)'
+  },
+  '.cm-search input[type=checkbox]': { accentColor: 'var(--accent)', width: '12px', height: '12px' },
+  /*
+   * 搜索命中高亮：42% 在暗色主题下偏暗（与深底混完只剩深棕，扫一眼看不出来），
+   * 提到 55% + 一圈 outline —— 背景只负责「有我」，描边负责「在哪」，两重才够醒目。
+   */
+  '.cm-searchMatch': {
+    backgroundColor: 'color-mix(in srgb, var(--warn) 55%, transparent)',
+    outline: '1px solid color-mix(in srgb, var(--warn) 78%, transparent)',
+    borderRadius: '2px'
+  },
+  /*
+   * 当前命中的那一个用主色高亮、其余命中用告警色：
+   * 全部同色时用户看不出「回车跳到了哪一个」，长文件里尤其明显。
+   * 这也是 VS Code / Chrome 的惯例配色分工。
+   */
+  '.cm-searchMatch-selected': {
+    backgroundColor: 'color-mix(in srgb, var(--accent) 62%, transparent)',
+    outline: '1px solid var(--accent)'
+  },
+  /*
+   * 选中文本后其余相同文本的淡色标记（highlightSelectionMatches）：
+   * 默认是淡绿色，与全站紫色主色不搭，也偏弱，统一改成主色系。
+   */
+  '.cm-selectionMatch': {
+    backgroundColor: 'color-mix(in srgb, var(--accent) 26%, transparent)',
+    outline: '1px solid color-mix(in srgb, var(--accent) 34%, transparent)'
+  }
 })
 
 /**
@@ -892,6 +985,32 @@ const saveKeymap = keymap.of([
   }
 ])
 
+/**
+ * CodeMirror 内置面板的中文文案。
+ *
+ * <p>CM6 的查找 / 替换面板默认是英文（Find / Replace / next / previous…），
+ * 通过 {@link EditorState.phrases} 覆盖 —— 官方支持的本地化入口，
+ * 不需要自己重写面板 DOM（重写就会与 searchKeymap、下一个/上一个行为脱节）。</p>
+ */
+const CM_PHRASES: Record<string, string> = {
+  Find: '查找',
+  Replace: '替换',
+  next: '下一个',
+  previous: '上一个',
+  all: '全部',
+  'match case': '区分大小写',
+  regexp: '正则',
+  'by word': '全词',
+  replace: '替换',
+  'replace all': '全部替换',
+  close: '关闭',
+  'current match': '当前匹配',
+  'on line': '所在行',
+  'Go to line': '跳转到行',
+  go: '跳转',
+  'select all': '全选'
+}
+
 function buildState(doc: string) {
   return EditorState.create({
     doc,
@@ -903,13 +1022,30 @@ function buildState(doc: string) {
       history(),
       indentOnInput(),
       bracketMatching(),
+      /*
+       * 规则式自动配对（不依赖 AI）：
+       *   · 输入 ( [ { ' " 自动补上对应的闭符号，光标停在中间；
+       *   · 在后括号前输入同一个闭符号时只移动光标（不会变成 ()) ）；
+       *   · 在空对里按 Backspace 会把两个一并删掉。
+       * 连打两个 { 就是 Vue 的 {{ }}（第二个 { 会在上一步插入的 } 前面再补一层）。
+       * 具体行为由各语言包的 closeBrackets 配置决定（字符串 / 注释里不乱补）。
+       */
+      closeBrackets(),
+      /*
+       * HTML / Vue 模板里的标签闭合：输入 <div> 回车或 > 时自动补 </div>，
+       * 删开标签时也一并删闭标签。只对 html 系语法生效，其他语言不受影响。
+       */
+      autoCloseTags,
       highlightSelectionMatches(),
       // 语法高亮：VSCode 风格配色（深色 Dark+ / 浅色 Light+），见上方 darkHighlight
       highlightSlot.of(syntaxHighlighting(isDark.value ? darkHighlight : lightHighlight)),
       // ghostKeymap 必须排在含 indentWithTab 的 keymap 之前：CM6 按键按注册顺序试探，
       // 先注册的先响应。反过来的话 Tab 会先被缩进吃掉，灰字永远接受不了。
       ghostKeymap,
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      // closeBracketsKeymap 排在前面：它要优先接管 Backspace（删空对时成对删除）
+      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      // 查找 / 替换面板中文化（面板本体仍是 CM6 官方实现，行为与本插件完全一致）
+      EditorState.phrases.of(CM_PHRASES),
       saveKeymap,
       ghostField,
       ghostDecoration,

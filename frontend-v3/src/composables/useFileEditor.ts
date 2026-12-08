@@ -94,7 +94,7 @@ export function useFileEditor() {
       await writeProjectFile(activeFile.value, fileContent.value)
       // 目录没变，但文件大小/内容变了，无需重拉树；把基线推到当前内容即清掉「未保存」
       fileOriginal.value = fileContent.value
-      toast.success('已保存', { description: activeFile.value })
+      // 保存成功不弹提示：高频动作弹卡片很扰，黄点消失 / 保存按钮变灰已是足够反馈
     } catch (err) {
       toast.error('保存失败', { description: err instanceof Error ? err.message : '请稍后重试' })
     } finally {

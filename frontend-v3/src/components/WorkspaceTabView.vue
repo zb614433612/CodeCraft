@@ -44,10 +44,15 @@
     <GitChangePanel v-else-if="tab.kind === 'git'" :root="root" />
 
     <!--
-      终端只在激活时挂载：xterm 在 display:none 容器里初始化会拿到 0 尺寸，
-      切回来就变成一条缝。宁可切走即销毁 —— 命令历史已落 localStorage，丢的只是输出。
+      终端：视图始终保留，只切显示（v-show）。
+      改造前是「切走即销毁」—— 那等于切个标签就把正在跑的构建杀掉；现在会话活在
+      终端池里（composables/terminals.ts），切走再切回来连 xterm 实例都不会重建。
+      会话 id 直接借用标签 id：工作区是持久化的，刷新后标签恢复，会话按同一个 id 重建。
+      v-show 隐藏期间容器尺寸为 0，TerminalPanel 自己会等到真正可见再 open（见该组件注释）。
     -->
-    <TerminalPanel v-else-if="tab.kind === 'term' && active" :root="root" />
+    <template v-else-if="tab.kind === 'term'">
+      <TerminalPanel v-show="active" :session-id="tab.id" scope="workspace" :root="root" />
+    </template>
 
     <WebFrame v-else-if="tab.kind === 'web'" :url="tab.payload.url || ''" @navigate="onNavigate" />
 
@@ -83,7 +88,7 @@ const props = defineProps<{
   tab: WorkspaceTab
   /** 当前 Agent 工作目录（文件树 / Git / 终端 / 差异的根） */
   root: string
-  /** 是否处于激活态（终端据此决定挂不挂载） */
+  /** 是否处于激活态（终端据此只切显示，不卸载） */
   active: boolean
 }>()
 

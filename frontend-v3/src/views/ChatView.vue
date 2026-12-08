@@ -1582,6 +1582,18 @@ function toggleDrawer(tab: 'files' | 'git' | 'term') {
       workspace.setOpen(false)
       return
     }
+    /*
+     * 终端可以同时开好几个（openTab 对它不做去重），但这个头部按钮的语义是「打开终端」，
+     * 不是「再开一个」—— 已经有终端标签就直接转过去，否则每点一次按钮就多一个空 shell。
+     * 真要新建请用终端标签栏上的 +（或工作区菜单里的终端项）。
+     */
+    if (kind === 'term') {
+      const existing = [...workspace.mainTabs, ...workspace.sideTabs].filter(item => item.kind === 'term').pop()
+      if (existing) {
+        workspace.activate(existing.id)
+        return
+      }
+    }
     workspace.openTab(kind)
     return
   }

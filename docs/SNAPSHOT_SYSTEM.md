@@ -1,7 +1,7 @@
 > 🌐 English Version：[🇬🇧 SNAPSHOT_SYSTEM_EN](./SNAPSHOT_SYSTEM_EN.md)
 # 快照系统深描：代码备份、回滚与 Diff 统计
 
-> 版本：v4.8.0 | 更新：2026-12-08 | 受众：开发者 / AI 协作伙伴
+> 版本：v4.8.1 | 更新：2026-12-08 | 受众：开发者 / AI 协作伙伴
 > 本文档解剖 SnapshotService 的存储布局、核心流程、配额管理和数据结构。
 > **2026-12-05 复核**：快照创建/回滚/Diff 流程未变；`snapshots/` 仍按工具调用存备份 + `.snapshots_index.json` 索引。
 > 补充：桌面端数据目录在 `<userData>/snapshots/`，开发运行在 `<项目根>/snapshots/`。

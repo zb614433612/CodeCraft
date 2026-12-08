@@ -532,11 +532,11 @@ public class GitController {
 
     // ==================== 分支（branches / switch / create / delete / merge） ====================
 
-    @Operation(summary = "获取分支列表", description = "返回本地分支列表与当前分支名")
+    @Operation(summary = "获取分支列表", description = "返回本地分支、远程分支（含是否已有同名本地分支）与当前分支名")
     @GetMapping("/branches")
     public Map<String, Object> getBranches(@RequestParam String projectRoot) {
         Map<String, Object> result = new LinkedHashMap<>();
-        GitCommandExecutor.GitResult r = gitExecutor.execute(projectRoot, "branch");
+        GitCommandExecutor.GitResult r = gitExecutor.execute(projectRoot, "branch", "--no-color");
         if (!r.success()) {
             result.put("success", false);
             result.put("error", r.output());
@@ -552,8 +552,78 @@ public class GitController {
         GitCommandExecutor.GitResult cur = gitExecutor.execute(projectRoot, "rev-parse", "--abbrev-ref", "HEAD");
         result.put("success", true);
         result.put("current", cur.success() ? cur.output().trim() : "");
+        // branches 保留旧字段（本地分支名数组）：老前端/工具还按它渲染
         result.put("branches", branches);
+        result.put("remotes", listRemoteBranches(projectRoot, branches));
         return result;
+    }
+
+    /**
+     * 读取远程分支（git branch -r）。
+     *
+     * <p>为什么不让前端自己拆 {@code origin/feat/x}：远程名和分支名都可能带斜杠，
+     * 只能按「第一个 / 之前是远程名」切分，这个规则写在服务端一处，三个视图（抽屉、
+     * 工作区标签、代码视角）就不用各拆一遍，也不会出现有人拆错的情况。</p>
+     *
+     * <p>跳过 {@code origin/HEAD -> origin/main} 这类符号引用：它不是真分支，
+     * 选出来会直接 checkout 失败。</p>
+     *
+     * @param locals 本地分支名列表，用来标记「远程分支是否已有同名本地分支」
+     *               —— 界面据此决定按钮是「切换」还是「拉取到本地」
+     */
+    private List<Map<String, Object>> listRemoteBranches(String projectRoot, List<String> locals) {
+        List<Map<String, Object>> remotes = new ArrayList<>();
+        GitCommandExecutor.GitResult r = gitExecutor.execute(projectRoot, "branch", "-r", "--no-color");
+        if (!r.success()) {
+            // 没有远程仓库 / 还没 fetch 过都会走到这里：返回空列表，不让整个分支面板失败
+            return remotes;
+        }
+        Set<String> localSet = new HashSet<>(locals);
+        for (String line : r.output().split("\n")) {
+            String raw = line.trim();
+            if (raw.isEmpty() || raw.contains("->")) {
+                continue;
+            }
+            int slash = raw.indexOf('/');
+            if (slash <= 0 || slash == raw.length() - 1) {
+                continue;
+            }
+            String branch = raw.substring(slash + 1);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", raw);
+            item.put("remote", raw.substring(0, slash));
+            item.put("branch", branch);
+            item.put("hasLocal", localSet.contains(branch));
+            remotes.add(item);
+        }
+        return remotes;
+    }
+
+    @Operation(summary = "检出远程分支到本地", description = "本地已有同名分支时直接切换；否则 git switch -c <branch> --track <remote>/<branch>，建本地跟踪分支并切换")
+    @PostMapping("/branch/checkout-remote")
+    public Map<String, Object> branchCheckoutRemote(@RequestBody Map<String, Object> body) {
+        String projectRoot = getStr(body, "projectRoot");
+        String remote = getStr(body, "remote");
+        String branch = getStr(body, "branch");
+        if (projectRoot == null || projectRoot.isEmpty()
+                || remote == null || remote.isEmpty()
+                || branch == null || branch.isEmpty()) {
+            return errorResult("缺少必要参数 projectRoot / remote / branch");
+        }
+        // 这两个值会作为 git 参数传下去：以 '-' 开头会被当成选项（如 --force / --orphan），
+        // 不加这条拦截，接口就成了「传任意 git 选项」的通道。
+        if (remote.startsWith("-") || branch.startsWith("-")) {
+            return errorResult("参数不合法：远程名与分支名不能以 '-' 开头");
+        }
+
+        // 本地已有同名分支：语义是「切过去」，不重复建（否则会报 already exists）
+        GitCommandExecutor.GitResult exists = gitExecutor.execute(projectRoot,
+                "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        if (exists.success()) {
+            return execResult(gitExecutor.execute(projectRoot, "switch", branch));
+        }
+        return execResult(gitExecutor.execute(projectRoot,
+                "switch", "-c", branch, "--track", remote + "/" + branch));
     }
 
     @Operation(summary = "切换分支", description = "git switch <name>")

@@ -165,6 +165,47 @@ export async function searchProjectFiles(
   return request<string[]>(`/project/search?${params}`)
 }
 
+/** 全文搜索命中的一行（路径 / 行号 / 列号 / 原文） */
+export interface TextMatchItem {
+  path: string
+  line: number
+  column: number
+  text: string
+}
+
+/**
+ * 全项目文本搜索（全局搜索面板用）。
+ *
+ * <p>后端逐文件逐行匹配、忽略大小写，跳过构建产物 / 依赖目录与二进制文件，
+ * 单文件超过 2MB 也会跳过 —— 否则搜一个带 jar 的仓库要几十秒。</p>
+ */
+export async function searchProjectText(
+  root: string,
+  keyword: string,
+  limit = 200
+): Promise<ApiResponse<TextMatchItem[]>> {
+  const params = new URLSearchParams()
+  if (root) params.set('root', root)
+  params.set('keyword', keyword)
+  params.set('limit', String(limit))
+  return request<TextMatchItem[]>(`/project/search-text?${params}`)
+}
+
+/** 文件磁盘状态：大小 + 最后修改时间（编辑器轮询判断「是否被外部改过」） */
+export interface ProjectFileStat {
+  exists: boolean
+  size: number
+  lastModified: number
+}
+
+/**
+ * 读取文件磁盘状态（只做一次 stat，不读内容）。
+ */
+export async function statProjectFile(path: string): Promise<ApiResponse<ProjectFileStat>> {
+  const params = new URLSearchParams({ path })
+  return request<ProjectFileStat>(`/project/stat?${params}`)
+}
+
 /**
  * 读取项目/本地文件原始字节并转为 blob URL（图片、PDF 等二进制预览用）
  * 说明：<img src> 无法携带鉴权头，故用 fetch 带 Authorization 拉取 blob 再转 objectURL
