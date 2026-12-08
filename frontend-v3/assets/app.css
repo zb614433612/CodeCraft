@@ -1478,6 +1478,23 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 本轮协作标签（2026-12-08）：可点击打开「本轮协作清单」。
+ * 与技能标签造型一致，但必须给出手型指针与 hover/active 反馈——
+ * 用户反馈过「表情指向没有指针提示、也没有动画效果」，看不出它能点。 */
+.cc-collab-hit {
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr), transform var(--tr), box-shadow var(--tr);
+}
+.cc-collab-hit:hover {
+  background: var(--accent);
+  color: #fff;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+}
+.cc-collab-hit:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
 .cc-proc__item { margin: 5px 0; display: flex; gap: var(--sp-2); align-items: baseline; }
 .cc-proc__tag {
   flex: none;

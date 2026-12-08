@@ -113,20 +113,18 @@
           :title="`本次已执行的技能：${hitSkills.join('、')}`"
         >🎯 命中技能：{{ name }}</span>
         <!--
-          本轮协作：与技能命中同一行（用户固定入口）。
-          任务结束后仍保留在这里，数据来自 sub_agent_log / agent_invoke_log，不靠心跳。
+          本轮协作固定入口（2026-12-08 修复）：同一轮可能派多个子Agent / 委托，
+          消息行只显示一个汇总标签——点开就是本轮协作清单；
+          逐个用名字堆在消息行会挤爆一行，且任务多时视觉噪音很大。
         -->
         <span
-          v-for="ref in collaborations"
-          :key="`collab-${ref.kind}-${ref.id}`"
+          v-if="collaborations.length"
           class="cc-skill-hit cc-collab-hit"
-          :class="`is-${ref.kind}`"
-          :title="collabTitle(ref)"
+          :title="collabSummaryTitle"
           @click.stop="$emit('open-collaborations', message)"
         >
-          {{ ref.kind === 'fork' ? '🤖' : '⇄' }}
-          {{ ref.kind === 'fork' ? '子Agent' : '委托' }}：{{ ref.name }}
-          <template v-if="ref.status === 'running'"> · 运行中</template>
+          {{ collabSummaryLabel }}
+          <template v-if="collabRunning"> · 运行中</template>
         </span>
       </div>
       <!--
@@ -487,21 +485,46 @@ const aiAvatarText = computed(() =>
     : avatarFallback(props.message.agentName, 'AI')
 )
 
-/** 协作项 hover 文案（状态口径与面板一致） */
-function collabTitle(ref: CollaborationRef): string {
-  const kind = ref.kind === 'fork' ? '子Agent' : '委托'
-  const label =
-    ref.status === 'running' ? '运行中'
-      : ref.status === 'completed' ? '已完成'
-        : ref.status === 'failed' ? '失败'
-          : ref.status === 'timeout' ? '超时'
-            : ref.status === 'cancelled' ? '已取消'
-              : '状态未知'
-  return `${kind}：${ref.name}（${label}）— 点击查看本轮协作清单`
+/** 协作项状态文案（与面板、清单保持同一口径） */
+function collabStatusLabel(ref: CollaborationRef): string {
+  return ref.status === 'running' ? '运行中'
+    : ref.status === 'completed' ? '已完成'
+      : ref.status === 'failed' ? '失败'
+        : ref.status === 'timeout' ? '超时'
+          : ref.status === 'cancelled' ? '已取消'
+            : '状态未知'
 }
 
 /** 本轮协作项（消息上由 App.vue 挂载；无则为空数组） */
 const collaborations = computed<CollaborationRef[]>(() => props.message.collaborations ?? [])
+
+/** 是否存在运行中的协作项（标签上的状态提示用） */
+const collabRunning = computed(() => collaborations.value.some(r => r.status === 'running'))
+
+/**
+ * 汇总标签文案：单个显示名字（有信息量），多个按类型计数。
+ * 例：单个 → 「🤖 子Agent：验证 README 读取」；多个 → 「🤖 协作：子Agent 2 / 委托 1」。
+ */
+const collabSummaryLabel = computed(() => {
+  const list = collaborations.value
+  if (!list.length) return ''
+  if (list.length === 1) {
+    const only = list[0]
+    return `${only.kind === 'fork' ? '🤖 子Agent' : '⇄ 委托'}：${only.name}`
+  }
+  const forks = list.filter(r => r.kind === 'fork').length
+  const invokes = list.length - forks
+  const parts: string[] = []
+  if (forks) parts.push(`子Agent ${forks}`)
+  if (invokes) parts.push(`委托 ${invokes}`)
+  return `🤖 协作：${parts.join(' / ')}`
+})
+
+/** hover 文案：逐个列出本轮协作项及状态（消息行只一个入口，详情放 title 里） */
+const collabSummaryTitle = computed(() =>
+  collaborations.value.map(r => `${r.kind === 'fork' ? '子Agent' : '委托'}：${r.name}（${collabStatusLabel(r)}）`).join('\n')
+  + '\n点击查看本轮协作清单'
+)
 
 const emit = defineEmits<{
   (e: 'copy', message: ChatMessageModel): void

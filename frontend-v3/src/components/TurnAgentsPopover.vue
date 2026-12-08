@@ -93,8 +93,8 @@ function goDetail(item: CollaborationRef) {
   max-height: min(560px, calc(100vh - 80px));
   display: flex;
   flex-direction: column;
-  background: var(--bg-elevated, #fff);
-  border: 1px solid var(--border-1, #e5e7eb);
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
   overflow: hidden;
@@ -105,7 +105,7 @@ function goDetail(item: CollaborationRef) {
   align-items: center;
   gap: 8px;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--border-1, #eef0f3);
+  border-bottom: 1px solid var(--border);
 }
 
 .cc-collabpop__title {
@@ -116,7 +116,7 @@ function goDetail(item: CollaborationRef) {
 
 .cc-collabpop__count {
   font-size: 11.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2);
 }
 
 .cc-collabpop__head .cc-icon-btn {
@@ -127,7 +127,7 @@ function goDetail(item: CollaborationRef) {
   padding: 28px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2);
 }
 
 .cc-collabpop__body {
@@ -149,7 +149,7 @@ function goDetail(item: CollaborationRef) {
 }
 
 .cc-collabpop__item:hover {
-  background: var(--bg-hover, #f3f4f6);
+  background: var(--bg-sub);
 }
 
 .cc-collabpop__icon {
@@ -177,7 +177,7 @@ function goDetail(item: CollaborationRef) {
 
 .cc-collabpop__meta {
   font-size: 11.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2);
 }
 
 .cc-collabpop__go {

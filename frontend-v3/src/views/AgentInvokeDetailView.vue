@@ -170,7 +170,7 @@ onBeforeUnmount(stopPolling)
   height: 100%;
   overflow: auto;
   padding: 16px 20px 40px;
-  background: var(--bg-1, #fff);
+  background: var(--bg-sub, #fafafa);
 }
 
 .cc-idetail__head {
@@ -178,14 +178,14 @@ onBeforeUnmount(stopPolling)
   align-items: center;
   gap: 14px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-1, #eef0f3);
+  border-bottom: 1px solid var(--border);
 }
 
 .cc-idetail__back {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--border-1, #e5e7eb);
+  border: 1px solid var(--border, #e5e7eb);
   background: transparent;
   border-radius: 7px;
   padding: 5px 10px;
@@ -218,18 +218,19 @@ onBeforeUnmount(stopPolling)
   font-size: 11.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--bg-2, #f3f4f6);
+  background: var(--bg-sub, #f3f4f6);
   color: var(--text-2, #4b5563);
 }
 
-.cc-idetail__status.is-running { color: #2563eb; background: #eff6ff; }
-.cc-idetail__status.is-ok { color: #059669; background: #ecfdf5; }
-.cc-idetail__status.is-danger { color: #dc2626; background: #fef2f2; }
-.cc-idetail__status.is-warn { color: #d97706; background: #fffbeb; }
+/* 状态色一律走语义变量：旧版硬编码浅色底在暗色主题下是刺眼的白色块 */
+.cc-idetail__status.is-running { color: var(--accent, #2563eb); }
+.cc-idetail__status.is-ok { color: var(--ok, #059669); }
+.cc-idetail__status.is-danger { color: var(--danger, #dc2626); }
+.cc-idetail__status.is-warn { color: #d97706; }
 
 .cc-idetail__meta {
   font-size: 11.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2, #6b7280);
 }
 
 .cc-idetail__mode {
@@ -240,7 +241,7 @@ onBeforeUnmount(stopPolling)
   padding: 48px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2, #6b7280);
 }
 
 .cc-idetail__empty.is-inline {
@@ -249,7 +250,7 @@ onBeforeUnmount(stopPolling)
 
 .cc-idetail__empty-btn {
   margin-top: 12px;
-  border: 1px solid var(--border-1, #e5e7eb);
+  border: 1px solid var(--border, #e5e7eb);
   background: transparent;
   border-radius: 7px;
   padding: 5px 12px;
@@ -262,8 +263,9 @@ onBeforeUnmount(stopPolling)
   margin: 8px 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--bg-sub, #fef2f2);
+  border: 1px solid var(--danger, #fca5a5);
+  color: var(--danger, #b91c1c);
   font-size: 12px;
   line-height: 1.6;
 }

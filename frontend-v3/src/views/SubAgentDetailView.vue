@@ -60,8 +60,17 @@
           <span class="cc-sadetail__live-dot"></span>
           实时输出（每 150ms 刷新）
         </div>
-        <pre v-if="liveThinking" class="cc-sadetail__live-think">{{ liveThinking }}</pre>
-        <pre v-if="liveContent" class="cc-sadetail__live-text">{{ liveContent }}</pre>
+        <!--
+          渲染分层（2026-12-08 修复「流式输出很乱」）：
+            思考 → 折叠块（默认收起，只显示字数；点开看全文）
+            正文 → 与主聊天气泡同源的 .cc-md + renderMarkdownLight
+          旧实现把两者都塞进 <pre>，模型描述工具调用的文字与正文糊成一团，看着非常乱。
+        -->
+        <details v-if="liveThinking" class="cc-sadetail__live-think">
+          <summary>💭 思考过程 · {{ liveThinking.length }} 字</summary>
+          <pre>{{ liveThinking }}</pre>
+        </details>
+        <div v-if="liveContent" class="cc-md cc-sadetail__live-text" v-html="liveContentHtml"></div>
         <div v-if="!liveContent && !liveThinking" class="cc-sadetail__live-wait">等待子Agent输出…</div>
       </section>
     </template>
@@ -74,6 +83,7 @@ import { useRoute, useRouter } from 'vue-router'
 import ChatMessage from '../components/ChatMessage.vue'
 import { getSubAgentDetail, getSubAgentMessages, subAgentStream, type SubAgentDetail, type SubAgentMessage } from '../api/sub-agent'
 import { toSubAgentChatMessages } from '../utils/sub-agent-mapper'
+import { renderMarkdownLight } from '../utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -171,6 +181,12 @@ let pendingThinking = ''
 /** 最后一次收到增量的时间（流卡死看门狗用） */
 let lastDeltaAt = 0
 
+/**
+ * 正文实时区 HTML（2026-12-08）：与主聊天气泡同源的轻量 markdown 渲染。
+ * 用 Light 版（跳过代码高亮）避免长文本每 150ms 重解析时占满主线程。
+ */
+const liveContentHtml = computed(() => (liveContent.value ? renderMarkdownLight(liveContent.value) : ''))
+
 function flushLiveDeltas() {
   if (pendingContent) {
     liveContent.value += pendingContent
@@ -248,7 +264,7 @@ onBeforeUnmount(() => {
   height: 100%;
   overflow: auto;
   padding: 16px 20px 40px;
-  background: var(--bg-1, #fff);
+  background: var(--bg-sub, #fafafa);
 }
 
 .cc-sadetail__head {
@@ -256,14 +272,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 14px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-1, #eef0f3);
+  border-bottom: 1px solid var(--border);
 }
 
 .cc-sadetail__back {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--border-1, #e5e7eb);
+  border: 1px solid var(--border, #e5e7eb);
   background: transparent;
   border-radius: 7px;
   padding: 5px 10px;
@@ -296,18 +312,19 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--bg-2, #f3f4f6);
+  background: var(--bg-sub, #f3f4f6);
   color: var(--text-2, #4b5563);
 }
 
-.cc-sadetail__status.is-running { color: #2563eb; background: #eff6ff; }
-.cc-sadetail__status.is-ok { color: #059669; background: #ecfdf5; }
-.cc-sadetail__status.is-danger { color: #dc2626; background: #fef2f2; }
-.cc-sadetail__status.is-warn { color: #d97706; background: #fffbeb; }
+/* 状态色一律走语义变量：旧版硬编码的浅色底在暗色主题下是刺眼的白色块 */
+.cc-sadetail__status.is-running { color: var(--accent, #2563eb); }
+.cc-sadetail__status.is-ok { color: var(--ok, #059669); }
+.cc-sadetail__status.is-danger { color: var(--danger, #dc2626); }
+.cc-sadetail__status.is-warn { color: #d97706; }
 
 .cc-sadetail__meta {
   font-size: 11.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2, #6b7280);
 }
 
 .cc-sadetail__task {
@@ -322,7 +339,7 @@ onBeforeUnmount(() => {
   padding: 48px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: var(--text-3, #9ca3af);
+  color: var(--text-2, #6b7280);
 }
 
 .cc-sadetail__empty.is-inline {
@@ -331,7 +348,7 @@ onBeforeUnmount(() => {
 
 .cc-sadetail__empty-btn {
   margin-top: 12px;
-  border: 1px solid var(--border-1, #e5e7eb);
+  border: 1px solid var(--border, #e5e7eb);
   background: transparent;
   border-radius: 7px;
   padding: 5px 12px;
@@ -344,8 +361,9 @@ onBeforeUnmount(() => {
   margin: 8px 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--bg-sub, #fef2f2);
+  border: 1px solid var(--danger, #fca5a5);
+  color: var(--danger, #b91c1c);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -361,7 +379,7 @@ onBeforeUnmount(() => {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--bg-2, #f3f4f6);
+  background: var(--bg-sub, #f3f4f6);
   color: var(--text-2, #4b5563);
 }
 
@@ -377,10 +395,10 @@ onBeforeUnmount(() => {
 }
 .cc-sadetail__live {
   margin-top: 14px;
-  border: 1px dashed var(--border-1, #e5e7eb);
+  border: 1px dashed var(--border, #e5e7eb);
   border-radius: 10px;
   padding: 10px 12px;
-  background: var(--bg-2, #fafafa);
+  background: var(--bg-sub, #fafafa);
 }
 
 .cc-sadetail__live-head {
@@ -407,28 +425,40 @@ onBeforeUnmount(() => {
 
 .cc-sadetail__live-text {
   margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.7;
   color: var(--text-1, #111827);
-  font-family: inherit;
 }
 
+/* 思考：折叠块（details）。默认收起，只显示「💭 思考过程 · N 字」，避免正文被一大段推理淹没 */
 .cc-sadetail__live-think {
   margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-2, #6b7280);
+}
+.cc-sadetail__live-think summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-2, #6b7280);
+  padding: 2px 0;
+}
+.cc-sadetail__live-think summary:hover {
+  color: var(--text-1, #111827);
+}
+.cc-sadetail__live-think pre {
+  margin: 6px 0 0;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-2, #6b7280);
   font-family: inherit;
-  max-height: 160px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2, #6b7280);
+  max-height: 200px;
   overflow: auto;
 }
 
 .cc-sadetail__live-wait {
   font-size: 12px;
-  color: var(--text-2, #9ca3af);
+  color: var(--text-2, #6b7280);
 }
 </style>
