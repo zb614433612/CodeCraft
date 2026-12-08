@@ -248,11 +248,26 @@ public class ProjectServiceImpl implements ProjectService {
             return List.of();
         }
 
+        /*
+          预算上限（2026-12-08 修复「搜一次卡很久」）：
+          旧实现只看命中数，关键字一个都不命中时会同步扫完整棵目录树
+          （误选到盘符根目录就是几分钟的阻塞，把请求线程占死）。
+          总时长与文件数两个上限任一触顶，就带着已找到的结果返回。
+         */
+        final long deadline = System.currentTimeMillis() + 8_000L;
+        final int maxFiles = 20_000;
+        java.util.concurrent.atomic.AtomicInteger visited = new java.util.concurrent.atomic.AtomicInteger();
+        boolean[] truncated = {false};
+
         List<TextMatchVO> matches = new ArrayList<>();
         try {
             Files.walkFileTree(rootDir, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (System.currentTimeMillis() > deadline) {
+                        truncated[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
                     if (!dir.equals(rootDir)) {
                         String name = dir.getFileName() != null ? dir.getFileName().toString() : "";
                         // 与文件搜索共用同一套排除规则：构建产物 / 依赖 / IDE 目录整棵跳过
@@ -272,6 +287,10 @@ public class ProjectServiceImpl implements ProjectService {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     if (matches.size() >= cap) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (visited.incrementAndGet() > maxFiles || System.currentTimeMillis() > deadline) {
+                        truncated[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
                     if (!attrs.isRegularFile() || attrs.size() > MAX_SEARCH_FILE_BYTES) {
@@ -303,6 +322,10 @@ public class ProjectServiceImpl implements ProjectService {
             });
         } catch (IOException e) {
             log.warn("全文搜索遍历失败: root={}, keyword={}", base, needle, e);
+        }
+        if (truncated[0]) {
+            log.warn("全文搜索触发预算上限提前结束: root={}, keyword={}, 已扫描文件={}, 命中={}",
+                    base, needle, visited.get(), matches.size());
         }
         log.debug("全文搜索完成: keyword={}, 命中={}", needle, matches.size());
         return matches;

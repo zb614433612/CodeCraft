@@ -188,6 +188,16 @@ public class SubAgentStreamAggregator {
 
         // 回退：OpenAI 结构（choices[].delta.tool_calls / finish_reason / usage）
         JsonNode node = objectMapper.readTree(data);
+        /*
+          用量帧先取（2026-12-08 修复）：OpenAI 协议在 stream_options.include_usage 打开时，
+          末尾会单独发一帧 {"choices":[],"usage":{...}} —— 它没有 choices，
+          旧实现在下面直接 return，导致用量永远读不到（子Agent 的 token 统计恒为空）。
+          用量与正文无关，必须先取再判 choices。
+         */
+        JsonNode usageNode = node.path("usage");
+        if (!usageNode.isMissingNode() && !usageNode.isNull()) {
+            usage.set(usageNode.toString());
+        }
         JsonNode choices = node.path("choices");
         if (!choices.isArray() || choices.isEmpty()) {
             return;
@@ -234,10 +244,6 @@ public class SubAgentStreamAggregator {
         String finishReason = choice.path("finish_reason").asText("");
         if (!finishReason.isEmpty()) {
             finish.set(finishReason);
-        }
-        JsonNode usageNode = node.path("usage");
-        if (!usageNode.isMissingNode() && !usageNode.isNull()) {
-            usage.set(usageNode.toString());
         }
     }
 }

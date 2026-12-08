@@ -7,6 +7,7 @@ import reactor.core.publisher.Sinks;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -19,11 +20,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * 不需要自己维护 Deque + 锁 + 广播列表。</p>
  *
  * <h3>生命周期</h3>
- * <p>Agent 结束（完成/失败/取消）时调用 {@link #complete(String)}：发出完成信号并移除。
- * 之后再订阅会拿到一条新流（没有历史），这是刻意的——那时详情页应该走
- * {@code /detail} + {@code /messages} 读最终结果，而不是继续听流。
- * 若前端在 complete 之后才订阅，会得到一个空的、不会结束的 Flux，
- * 由前端自己用「详情接口返回终态就不订阅」兜底（见详情页实现）。</p>
+ * <p>Agent 结束（完成/失败/取消）时调用 {@link #complete(String)}：发出完成信号、移除，
+ * 并记入「已结束」集合。之后再订阅会拿到一条「订阅即完成」的空流（2026-12-08 修正）——
+ * 那时详情页应该走 {@code /detail} + {@code /messages} 读最终结果，而不是继续听流。
+ * 旧实现在这里会重建 sink，导致每次打开已结束的子Agent 都留下一条永不 complete 的流、
+ * map 只增不减。</p>
  *
  * <h3>内存边界</h3>
  * <p>每条 Agent 最多 200 条增量（约 20KB），且只在运行期间存在；
@@ -41,13 +42,28 @@ public class SubAgentStreamHub {
     /** agentId → 事件流（value 内容为 JSON：{channel, text}） */
     private final ConcurrentHashMap<String, Sinks.Many<String>> streams = new ConcurrentHashMap<>();
 
+    /**
+     * 已结束（complete / remove）的 agentId。
+     *
+     * <p>没有它时，complete 之后任何晚到的订阅都会重新建一个永不结束的 sink：
+     * map 只增不减，订阅者也永远等不到完成信号。有了它就能给一条「订阅即完成」的空流。</p>
+     */
+    private final Set<String> terminated = ConcurrentHashMap.newKeySet();
+
     public SubAgentStreamHub(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
     }
 
     /** 取（或创建）某个 Agent 的事件流；控制器直接订阅它的 Flux */
     public Sinks.Many<String> stream(String agentId) {
+        // 已结束的不再重建（否则内存泄漏 + 订阅者挂一条永不结束的流）
+        if (terminated.contains(agentId)) {
+            Sinks.Many<String> ended = Sinks.<String>many().multicast().onBackpressureBuffer(1);
+            ended.tryEmitComplete();
+            return ended;
+        }
         // reactor 3.4+：replay().limit(n) 直接返回 Many，无需再 .create()
+        // 并发推送的串行化交给 push() 里的 emitNext + busyLooping（Sinks 没有 serialize()）
         return streams.computeIfAbsent(agentId, key -> Sinks.many().replay().<String>limit(BACKLOG_LIMIT));
     }
 
@@ -57,20 +73,32 @@ public class SubAgentStreamHub {
      * @param channel content（正文）/ reasoning（思考）
      */
     public void push(String agentId, String channel, String text) {
-        if (agentId == null || text == null || text.isEmpty()) {
+        if (agentId == null || text == null || text.isEmpty() || terminated.contains(agentId)) {
             return;
         }
         try {
-            stream(agentId).tryEmitNext(toJson(channel, text));
+            Sinks.Many<String> sink = stream(agentId);
+            /*
+              并发推送（2026-12-08）：Sinks 的 tryEmit* 不是线程安全的，
+              子Agent 主循环与回调可能同时推，裸 tryEmitNext 会拿到 FAIL_NON_SERIALIZED 并丢事件。
+              用 emitNext + busyLooping 让 Reactor 自己在串行化冲突上重试；
+              超过 100ms 仍失败就放弃这一条（流只是观测通道，丢一帧不影响任务）。
+             */
+            sink.emitNext(toJson(channel, text),
+                    Sinks.EmitFailureHandler.busyLooping(java.time.Duration.ofMillis(100)));
         } catch (Exception e) {
             // 推送失败不能影响子Agent 主循环（流只是观测通道）
             log.debug("子Agent {} 增量推送失败: {}", agentId, e.getMessage());
         }
     }
 
-    /** 结束一个 Agent 的流（完成信号 + 移除） */
+    /** 结束一个 Agent 的流（完成信号 + 移除 + 标记已结束） */
     public void complete(String agentId) {
-        Sinks.Many<String> sink = agentId == null ? null : streams.remove(agentId);
+        if (agentId == null) {
+            return;
+        }
+        terminated.add(agentId);
+        Sinks.Many<String> sink = streams.remove(agentId);
         if (sink != null) {
             sink.tryEmitComplete();
         }
@@ -79,13 +107,14 @@ public class SubAgentStreamHub {
     /** 清理（会话删除 / 容器关闭） */
     public void remove(String agentId) {
         if (agentId != null) {
+            terminated.add(agentId);
             streams.remove(agentId);
         }
     }
 
     /** 某个 Agent 当前是否还有活跃流（用于判断是否值得订阅） */
     public boolean isActive(String agentId) {
-        return agentId != null && streams.containsKey(agentId);
+        return agentId != null && !terminated.contains(agentId) && streams.containsKey(agentId);
     }
 
     /**

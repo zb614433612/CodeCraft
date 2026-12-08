@@ -3046,6 +3046,17 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 }
             }
 
+            /*
+              中断落库去重标志（2026-12-08 修正）：必须在创建副本**之前**放进去。
+
+              工具循环是递归嵌套的，各层都从同一个 initialApiRequest 复制副本；
+              标志只放在 initialApiRequest 上时，本层刚建的副本里拿不到它
+              → 最外层那一层的 doFinally 读不到守卫、仍会各落一条，
+              一次中断实际落 2 条（内层 1 条 + 外层 1 条）。
+              放在副本创建之前，本层与所有递归层才共享同一个 AtomicBoolean。
+             */
+            initialApiRequest.putIfAbsent("_interruptPersistGuard",
+                    new java.util.concurrent.atomic.AtomicBoolean(false));
             // 构建当前迭代的API请求
             Map<String, Object> apiRequest = new HashMap<>(initialApiRequest);
             apiRequest.put("messages", messages);
@@ -3056,10 +3067,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // 始终使用流式请求
             // ★ 在 Flux 完成后兜底检查补充队列：当 AI 以纯文本回复结束时（没有更多 tool_calls），
             // handleToolCallIteration 不会再被调用，需要在这里检查是否有在流式期间入队的补充消息。
-            // 中断落库去重标志（2026-12-08）：工具循环各层 apiRequest 副本浅拷贝，共享同一个 AtomicBoolean
-        initialApiRequest.putIfAbsent("_interruptPersistGuard",
-                new java.util.concurrent.atomic.AtomicBoolean(false));
-
         return handleStreamingPhase(conversationId, storageConversationId, apiRequest, messages, iteration, maxIterations)
                     .concatWith(Flux.defer(() -> {
                         /*

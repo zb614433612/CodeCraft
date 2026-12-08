@@ -5,6 +5,54 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.6] - 2026-12-08
+
+> **Post-release self-audit fixes**: a full audit of the ten commits shipped between v4.8.1 and v4.8.5 (concurrency, lifecycle, observability, release sync) surfaced seven issues that compile fine but behave wrong.
+> The two that matter most: switching sessions no longer kills a running shell, and the interrupted-fragment guard now really keeps a single row.
+> Also fills in six documentation version headers that v4.8.5 missed.
+
+### 🖥️ Terminal: switching sessions no longer kills running commands
+
+- **Root cause**: v4.8.1 promised that only the tab's × ends a session, but the working-directory watcher unconditionally restarted the PTY and killed it — switching to a session with a different directory killed the user's running build.
+- **Fix**: queue it instead — while a shell is alive we only record the pending directory and print a hint; the shell is reopened in the new directory after the user exits. Already-exited shells and simple mode just update the directory.
+- **Concurrency**: a starting flag prevents two PTYs from being spawned when the directory changes twice in a row (the old code overwrote the handle and left an orphan shell).
+
+### 🩹 Interrupted fragments: the guard now covers the outermost layer
+
+- **Root cause**: the v4.8.5 guard was added **after** the per-iteration request copy was made, so the outermost layer never saw the key — inner layers shared one guard while the outermost still persisted its own row (2 rows per interrupt, still reversed).
+- **Fix**: put the guard into the original request before creating the copy; every layer, including the outermost, now shares one AtomicBoolean.
+
+### 🖼️ Sub-agent detail page: three streaming cleanups
+
+- **Duplicate rendering**: live deltas and the history snapshot are two views of the same reply; the old code appended a separate bubble and showed everything twice. Live content now replaces that bubble when it already contains it, keeping its tool cards.
+- **Stuck on generating**: the marker was only cleared when the reload succeeded; a network blip left it forever. Now liveMsg, buffers and the 150ms timer are cleared unconditionally.
+- **State bleed between agents**: switching sub-agents within the same route did not re-initialize. Added a route watcher that stops the stream and rebuilds state.
+
+### 🔌 Sub-agent event stream: close on finish, no dropped frames
+
+- **Sink leak**: complete/remove removed the entry without a tombstone, so any later subscription recreated a sink that never completes. Added a terminated set; later subscribers get an already-completed empty stream.
+- **Concurrent drops**: sink emissions are not thread-safe; the main loop and callbacks could hit NON_SERIALIZED. Switched to emitNext + busyLooping (100ms cap, then drop that frame only).
+
+### 💰 Delegate records and usage stats
+
+- **Stuck in invoking**: two failure paths (synchronous dispatch error, task row never created) never persisted a terminal state. Both now write a FAILED terminal record with the reason.
+- **Sub-agent tokens always empty**: the usage frame has no choices, and the old code returned early on empty choices. Usage is now parsed before the choices check.
+
+### 🔍 Project-wide text search: budget to avoid hangs
+
+- **Root cause**: only the hit count was bounded, so a keyword with zero matches walked the entire tree — picking a drive root meant minutes of blocking.
+- **Fix**: an 8-second deadline plus a 20,000-file cap; whichever trips first returns partial results with a WARN.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.6.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 24 files / 37 places: README badges, architecture doc headers, packaging examples, FAQ sample — plus the six headers v4.8.5 missed.
+
+### ⬆️ Upgrade notes
+
+- **No database schema changes**; documentation edits are version labels only.
+- Backend and frontend both changed; a normal overwrite install is enough. Terminal keep-alive, sub-agent detail and interrupted-fragment behaviour take effect after restarting the backend.
+
 ## [4.8.5] - 2026-12-08
 
 > **Closing the loop on interrupted fragments and the sub-agent detail page**: two issues surfaced after 4.8.4 — when a run was interrupted (insufficient balance / manual stop), the chat history was rewritten as a string of reversed fragments; and the sub-agent detail page's live output remained visually detached from the main agent.

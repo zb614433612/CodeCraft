@@ -78,6 +78,16 @@ export interface TerminalSession {
   /** 取消 pty 监听的句柄 */
   offPtyData?: () => void
   offPtyExit?: () => void
+  /**
+   * 待切换的工作目录（2026-12-08）。
+   *
+   * <p>工作目录变化时不立刻 kill 正在跑的 shell —— 那会让「只有标签栏的 × 才结束会话」
+   * 这条约束出现旁路（切个会话就把用户的构建杀掉）。改为只记在这里，
+   * 等 shell 自然退出（exit / 命令跑完退出）后用新目录重开。</p>
+   */
+  pendingCwd?: string
+  /** 正在启动 PTY：await 期间目录又变了要排队，不能并发起两个 shell */
+  ptyStarting: boolean
 }
 
 /* ============================ 主题 ============================ */
@@ -298,6 +308,7 @@ export function acquire(
     ptySessionId: '',
     ptyMode: false,
     ptyExited: false,
+    ptyStarting: false,
     buffer: '',
     executing: false,
     historyIndex: -1,
@@ -352,6 +363,11 @@ function printBanner(session: TerminalSession) {
  */
 async function startPty(session: TerminalSession): Promise<boolean> {
   if (!ptyApi?.isAvailable) return false
+  /*
+    启动标记（2026-12-08）：目录变化要等这次启动落定再排，
+    否则两次 root 变化会并发起两个 shell，前一个的 ptySessionId 被覆盖后永远杀不掉。
+   */
+  session.ptyStarting = true
   try {
     const info = await ptyApi.isAvailable()
     if (!info?.available) {
@@ -359,6 +375,12 @@ async function startPty(session: TerminalSession): Promise<boolean> {
         `\x1b[33m[真终端不可用：${info?.error || '未知原因'}，已降级为简易模式（不支持交互式程序）]\x1b[0m`
       )
       return false
+    }
+    // spawn 前一刻合并待切换目录：cwd 在 spawn 时固定，晚到的变更只能等下次
+    if (session.pendingCwd !== undefined) {
+      session.cwd = session.pendingCwd
+      session.root = session.pendingCwd
+      session.pendingCwd = undefined
     }
     const created = await ptyApi.create({
       cwd: session.cwd || undefined,
@@ -385,6 +407,19 @@ async function startPty(session: TerminalSession): Promise<boolean> {
       session.offPtyData = undefined
       session.offPtyExit?.()
       session.offPtyExit = undefined
+      /*
+        有挂起的目录切换（2026-12-08）：shell 是自然退出的，此时用新目录重开是安全的
+        —— 不是被我们中途杀的，符合「只有标签栏的 × 才结束会话」。
+       */
+      if (session.pendingCwd !== undefined) {
+        const next = session.pendingCwd
+        session.pendingCwd = undefined
+        session.cwd = next
+        session.root = next
+        session.term.write(`\r\n\x1b[2m[正在以新目录 ${next || '（未设置）'} 重新打开终端]\x1b[0m\r\n`)
+        void startPty(session)
+        return
+      }
       session.term.write(
         `\r\n\x1b[33m[会话已结束 exitCode=${payload.exitCode}；按任意键重新连接]\x1b[0m\r\n`
       )
@@ -397,6 +432,8 @@ async function startPty(session: TerminalSession): Promise<boolean> {
       `\x1b[33m[真终端启动失败：${error?.message || '未知错误'}，已降级为简易模式]\x1b[0m`
     )
     return false
+  } finally {
+    session.ptyStarting = false
   }
 }
 
@@ -643,40 +680,50 @@ export function applyTheme(session: TerminalSession) {
 }
 
 /**
- * 智能体工作目录变化：重置会话回到新目录。
+ * 智能体工作目录变化：记录新目录，**不 kill 正在跑的 shell**。
  *
- * <p>真终端的 cwd 在 spawn 时就固定了，必须 kill 旧会话再重开，否则提示符会停在旧目录。
- * 只有 Agent 真的换了工作目录才会走到这里，用户在终端里 cd 到别处不受影响。</p>
+ * <p>真终端的 cwd 在 spawn 时就固定了，要让提示符跟到新目录只能重开 shell。
+ * 但「重开」不等于「中途 kill」—— 那会让切换会话直接杀掉用户正在跑的构建，
+ * 与「只有标签栏的 × 才结束会话」的约束冲突。所以分三种情况：</p>
+ * <list>
+ *   <li>有活着的 shell（或正在启动）：只记待切换目录并提示，等用户 exit 后自动重开；</li>
+ *   <li>shell 已退出（按键重连态）：更新目录，下一次按键即在新目录重开；</li>
+ *   <li>简易模式：直接更新目录并重绘提示符（简易模式没有固定 cwd 的问题）。</li>
+ * </list>
  */
 export function restartForRoot(session: TerminalSession, root: string) {
-  session.cwd = root
-  session.root = root
+  const next = root || ''
+  if (next === (session.root || '')) return
 
-  if (session.ptyMode || session.ptySessionId) {
-    session.offPtyData?.()
-    session.offPtyData = undefined
-    session.offPtyExit?.()
-    session.offPtyExit = undefined
-    if (session.ptySessionId) {
-      void ptyApi?.kill(session.ptySessionId)
-      session.ptySessionId = ''
-    }
-    session.ptyMode = false
-    session.ptyExited = false
-    session.term.clear()
-    session.term.writeln('\x1b[38;5;141mCodeCraft Terminal\x1b[0m — 工作目录已切换')
-    session.term.writeln(`\x1b[2m${root || '（未设置）'}\x1b[0m`)
-    void startPty(session).then(ok => {
-      if (ok) return
-      session.term.writeln('\x1b[2m简易模式：输入命令后回车执行\x1b[0m')
-      writePrompt(session, false)
-    })
+  // ① 有活着的 shell 或正在启动：不 kill，只排队
+  if (session.ptySessionId || session.ptyStarting) {
+    session.pendingCwd = next
+    session.term.write(
+      `\r\n\x1b[2m[工作目录已变更为 ${next || '（未设置）'}：当前 shell 仍在原目录运行，`
+      + '退出（exit）后自动在新目录重开]\x1b[0m\r\n'
+    )
     return
   }
 
+  session.cwd = next
+  session.root = next
+  session.pendingCwd = undefined
+
+  // ② shell 已退出但还留着真终端标记：下一次按键走重连分支，按新目录打开
+  if (session.ptyMode) {
+    session.ptyMode = false
+    session.ptyExited = true
+    session.term.clear()
+    session.term.writeln('\x1b[38;5;141mCodeCraft Terminal\x1b[0m — 工作目录已切换')
+    session.term.writeln(`\x1b[2m${next || '（未设置）'}\x1b[0m`)
+    session.term.writeln('\x1b[2m（按任意键在新目录重新打开终端）\x1b[0m')
+    return
+  }
+
+  // ③ 简易模式：没有固定 cwd，直接换目录重绘
   session.term.clear()
   session.term.writeln('\x1b[38;5;141mCodeCraft Terminal\x1b[0m — 工作目录已切换')
-  session.term.writeln(`\x1b[2m${root || '（未设置）'}\x1b[0m`)
+  session.term.writeln(`\x1b[2m${next || '（未设置）'}\x1b[0m`)
   writePrompt(session, false)
 }
 

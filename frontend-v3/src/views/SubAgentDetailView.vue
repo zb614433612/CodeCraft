@@ -71,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ChatMessage from '../components/ChatMessage.vue'
 import type { ChatMessageModel } from '../components/ChatMessage.vue'
@@ -105,7 +105,38 @@ const chatMessages = computed<ChatMessageModel[]>(() => {
     detail.value?.name || agentId.value,
     detail.value?.instructions || ''
   )
-  if (liveMsg.value) list.push(liveMsg.value)
+  if (!liveMsg.value) return list
+
+  /*
+    运行中的实时气泡与历史快照是同一条回复的两种视图（2026-12-08 修复重复展示）。
+
+    rawMessages 里本来就有一条「未完成的 assistant」快照，liveMsg 累积的是本次订阅
+    收到的增量（后端 replay 最近 200 条）—— 直接 push 会让同一段内容显示两遍。
+
+    处理：找到最后一条 assistant，
+      · live 已包含它的内容（前缀）→ 用 live 覆盖内容与思考，保留历史里的工具卡片；
+      · 否则（replay 被截断 / 快照更全）→ 作为新气泡追加，宁可多一份也不丢内容。
+   */
+  const live = liveMsg.value
+  let idx = -1
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].role === 'assistant') {
+      idx = i
+      break
+    }
+  }
+  const prev = idx >= 0 ? list[idx] : null
+  const prevContent = prev?.content || ''
+  const liveContent = live.content || ''
+  if (prev && (prevContent === '' || liveContent.startsWith(prevContent))) {
+    list[idx] = {
+      ...live,
+      // 工具调用卡片来自历史快照，live 里没有，不能跟着一起丢
+      tools: prev.tools?.length ? prev.tools : live.tools
+    }
+  } else {
+    list.push(live)
+  }
   return list
 })
 
@@ -236,6 +267,7 @@ function onLiveTick() {
 
 async function startLiveStream() {
   if (liveRunning.value || !agentId.value) return
+  const myId = agentId.value
   liveRunning.value = true
   liveMsg.value = null
   pendingContent = ''
@@ -251,13 +283,54 @@ async function startLiveStream() {
     // 取消 / 网络中断都按「流结束」处理，下面统一刷新终态
   } finally {
     liveRunning.value = false
+    // 已切到别的子Agent：收尾动作（清 liveMsg / 重拉）会污染新页面，直接跳过
+    if (myId !== agentId.value) return
     flushLiveDeltas()
-    // 流结束：重拉详情/消息，切到完整内容（liveMsg 清空，避免与正式消息重复）
-    if (await reload()) liveMsg.value = null
+    /*
+      流结束收尾（2026-12-08 修复）：无论重拉成功与否都必须清掉实时气泡。
+      旧实现写成「重拉成功才清」，网络抖一下就失败 → streaming: true 永久留在页面上，
+      而这时也不会再重订阅，页面就永远显示「生成中…」。
+     */
+    await reload()
+    liveMsg.value = null
+    pendingContent = ''
+    pendingThinking = ''
+    if (liveTimer !== null) {
+      window.clearInterval(liveTimer)
+      liveTimer = null
+    }
   }
 }
 
-onMounted(async () => {
+/** 停掉实时订阅与定时器（切 Agent / 卸载共用） */
+function stopLiveStream() {
+  liveRunning.value = false
+  liveController?.abort()
+  liveController = null
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer)
+    liveTimer = null
+  }
+  liveMsg.value = null
+  pendingContent = ''
+  pendingThinking = ''
+}
+
+/**
+ * 按当前 agentId 初始化页面。
+ *
+ * <p>抽成函数是因为：Vue Router 参数变化会复用同一个组件实例，
+ * 从 A 子Agent 直接跳到 B 时 onMounted 不会再跑 —— 旧实现会把 A 的实时内容留在 B 的页面上。</p>
+ */
+async function initForAgent() {
+  stopLiveStream()
+  detail.value = null
+  rawMessages.value = []
+  status.value = ''
+  iteration.value = 0
+  notFound.value = false
+  loading.value = true
+
   if (!agentId.value) {
     notFound.value = true
     loading.value = false
@@ -271,13 +344,19 @@ onMounted(async () => {
     liveTimer = window.setInterval(onLiveTick, 150)
     void startLiveStream()
   }
+}
+
+onMounted(() => {
+  void initForAgent()
+})
+
+/** 同一组件内切换子Agent（路由参数变化）：重置全部状态并重新订阅 */
+watch(agentId, () => {
+  void initForAgent()
 })
 
 onBeforeUnmount(() => {
-  liveController?.abort()
-  if (liveTimer !== null) {
-    window.clearInterval(liveTimer)
-  }
+  stopLiveStream()
 })
 </script>
 

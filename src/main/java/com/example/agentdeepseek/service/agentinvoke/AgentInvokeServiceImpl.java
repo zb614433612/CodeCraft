@@ -207,7 +207,20 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         // 迭代预算（可选）：A 续跑时显式指定，为空沿用服务端默认（50）
         chat.setMaxIterations(req.getMaxIterations());
         chat.setTurnId(UUID.randomUUID().toString());
-        dispatch(chat, record);
+        try {
+            dispatch(chat, record);
+        } catch (Exception e) {
+            /*
+              派发同步抛错（2026-12-08 修复）：persistStart 已经 INSERT 过一行，
+              这里不落终态的话，委托历史会永远停在 INVOKED（前端一直显示「调用中」）。
+             */
+            log.error("[AgentInvoke] 委托派发失败: callId={}, target={}",
+                    record.callId, record.targetAgentName, e);
+            record.status = "FAILED";
+            persistTerminal(record);
+            return fail("ERROR", record.callId, record.sessionId,
+                    "❌ 委托派发失败：" + e.getMessage(), start);
+        }
 
         // 7. await
         boolean await = req.getAwait() == null || req.getAwait();
@@ -616,6 +629,12 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     sleepQuietly(300);
                     continue;
                 }
+                /*
+                  任务行始终没出现（2026-12-08 修复）：这条委托不可能再有终态了，
+                  必须落一次终态记录，否则历史里会永远停在 INVOKED（前端一直显示「调用中」）。
+                 */
+                record.status = "FAILED";
+                persistTerminal(record);
                 return fail("ERROR", record.callId, record.sessionId,
                         "❌ 等待超时：任务记录未创建（B 会话启动失败？或 B 无工具纯文本任务无 agent_task 记录），可查看 B 会话或重试", start);
             }
