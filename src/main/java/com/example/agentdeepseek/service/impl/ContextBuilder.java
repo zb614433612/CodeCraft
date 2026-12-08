@@ -297,6 +297,18 @@ public class ContextBuilder {
         Queue<String> pendingToolCallIdQueue = new LinkedList<>();
 
         for (ConversationMessage msg : dbMessages) {
+            /*
+              中断残留消息不进上下文（2026-12-08 修复「余额不足中断 → 上下文越积越乱」）。
+
+              这类消息是「已生成的部分 + ⚠️ 中断提示」，纯展示用、没有 tool_calls；
+              若参与重建，每次中断都会给下一轮多加一段——余额不足 / 超窗口导致的
+              连续中断会自我放大（实测一次会话堆 12+ 条，上下文被顶到 560K，远超模型窗口），
+              形成「越断越多、越多越断」的死循环。
+             */
+            if (MessagePersister.TYPE_INTERRUPTED_PARTIAL.equals(msg.getMessageType())) {
+                continue;
+            }
+
             Map<String, Object> messageMap = new HashMap<>();
             MessageRole role = msg.getRole();
 

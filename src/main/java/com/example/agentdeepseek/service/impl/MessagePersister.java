@@ -91,6 +91,16 @@ public class MessagePersister {
     /** 消息类型：工具失败经验提示注入块（失败后写入，只消费一次）。 */
     public static final String TYPE_INJECT_LESSON = "inject_lesson";
 
+    /**
+     * 消息类型：中断残留的助手消息（2026-12-08）。
+     *
+     * <p>内容形态是「中断前已生成的部分 + ⚠️ [回答被中断]」，只用于前端展示与刷新回看。
+     * <b>后端重建上下文时必须跳过它</b>：余额不足 / 超窗口导致的连续中断
+     * 会把每次中断的残片都当成历史带进下一轮，上下文自我放大到远超模型窗口
+     * （实测一次会话堆 12+ 条，上下文被顶到 560K），形成「越断越多、越多越断」的死循环。</p>
+     */
+    public static final String TYPE_INTERRUPTED_PARTIAL = "interrupted_partial";
+
     private final ConversationMessageMapper conversationMessageMapper;
 
     public MessagePersister(ConversationMessageMapper conversationMessageMapper) {
@@ -253,6 +263,24 @@ public class MessagePersister {
      */
     public void saveAssistantMessage(Long conversationId, String content, String reasoning) {
         saveConversationMessage(conversationId, MessageRole.ASSISTANT, content, reasoning, null);
+    }
+
+    /**
+     * 保存「中断残留」的助手消息（带 {@link #TYPE_INTERRUPTED_PARTIAL} 标记）。
+     *
+     * <p>与 {@link #saveAssistantMessage} 的区别只有类型标记：前端照常展示（刷新后仍能看到
+     * 中断前已生成的内容），但后端 {@code ContextBuilder} 重建上下文时跳过它，
+     * 避免中断残片被当成历史反复带入、把上下文撑到远超模型窗口。</p>
+     *
+     * @param conversationId 会话ID
+     * @param content        已生成的部分 + 中断提示
+     */
+    public void saveInterruptedAssistantMessage(Long conversationId, String content) {
+        ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.ASSISTANT, content, null, null);
+        msg.setMessageType(TYPE_INTERRUPTED_PARTIAL);
+        conversationMessageMapper.insert(msg);
+        log.info("保存中断残留消息（不参与上下文重建）: conversationId={}, len={}",
+                conversationId, content != null ? content.length() : 0);
     }
 
     /**

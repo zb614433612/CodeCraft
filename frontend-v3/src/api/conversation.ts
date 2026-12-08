@@ -298,6 +298,21 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
       continue
     }
 
+    /*
+      中断残片（interrupted_partial，2026-12-07 引入的「取消/异常出口补落正文」产物）。
+
+      不渲染。原因：
+        ① 内容只是「中断前已生成的部分 + ⚠️提示」，是半截话，没有阅读价值；
+        ② 历史版本在递归嵌套的工具循环里每层各落一条（一次中断 10 条），
+           且内层先落导致 id 与内容完全倒序——渲染出来就是「倒序 + 重复」的乱象；
+        ③ 正式的工具调用/结果消息（role=tool）都在，整个执行过程仍可回看。
+
+      后端 2026-12-08 已改为只落最深层一条，且重建上下文时跳过该类型。
+     */
+    if (msg.messageType === 'interrupted_partial') {
+      continue
+    }
+
     if (role === 'user') {
       // 修复：桌面截图自动注入消息（role=user 仅为兼容 API 消息还原）不渲染为用户气泡、也不打断 AI 消息聚合；
       // 仅把消息id记入宿主 AI 消息（injectSourceIds），由 loadMessageFileRefs 把截图资产归并到该 AI 消息回显

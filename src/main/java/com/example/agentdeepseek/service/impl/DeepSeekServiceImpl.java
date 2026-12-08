@@ -478,6 +478,26 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 log.debug("添加conversation_message.tool_error_code列失败，可能已经存在: {}", e.getMessage());
             }
 
+            /*
+              中断残留消息标记迁移（2026-12-08）：历史版本的中断残片没有 message_type，
+              会被重建上下文时当成普通历史反复带入——余额不足/超窗口导致的连续中断
+              会自我放大（实测一次会话堆 12+ 条，上下文被顶到 560K，远超模型窗口）。
+              这里按固定提示文案一次性补标；幂等：只改 message_type 为空的行。
+             */
+            try {
+                int marked = jdbcTemplate.update(
+                        "UPDATE conversation_message SET message_type = ? "
+                                + "WHERE message_type IS NULL AND LOWER(role) = 'assistant' "
+                                + "AND content LIKE ?",
+                        MessagePersister.TYPE_INTERRUPTED_PARTIAL,
+                        "%⚠️ [回答被中断，以上为已生成的部分]%");
+                if (marked > 0) {
+                    log.info("中断残留消息标记迁移完成: {} 条（不再参与上下文重建）", marked);
+                }
+            } catch (Exception e) {
+                log.warn("中断残留消息标记迁移失败（不影响启动）: {}", e.getMessage());
+            }
+
             // 回填存量注入消息：历史版本未打标记的桌面截图注入消息补 desktop_inject（幂等，只回填 message_type 为空的行）
             // 判据：role=user（LOWER 兼容——库中枚举经 EnumTypeHandler 存 name() 大写 'USER'）+ turn_id 为空（普通用户消息均有 turnId）+ 固定通知文案前缀
             try {
@@ -3034,7 +3054,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // 始终使用流式请求
             // ★ 在 Flux 完成后兜底检查补充队列：当 AI 以纯文本回复结束时（没有更多 tool_calls），
             // handleToolCallIteration 不会再被调用，需要在这里检查是否有在流式期间入队的补充消息。
-            return handleStreamingPhase(conversationId, storageConversationId, apiRequest, messages, iteration, maxIterations)
+            // 中断落库去重标志（2026-12-08）：工具循环各层 apiRequest 副本浅拷贝，共享同一个 AtomicBoolean
+        initialApiRequest.putIfAbsent("_interruptPersistGuard",
+                new java.util.concurrent.atomic.AtomicBoolean(false));
+
+        return handleStreamingPhase(conversationId, storageConversationId, apiRequest, messages, iteration, maxIterations)
                     .concatWith(Flux.defer(() -> {
                         /*
                           ★ 截断续写（2026-11-16 修复「火山跑十几轮就停」）
@@ -5687,7 +5711,27 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                       只在非正常完成信号下调用：正常完成由 doOnComplete 统一落库，不重复写。
                      */
                     if (signalType != reactor.core.publisher.SignalType.ON_COMPLETE) {
-                        persistPartialReplyOnInterrupt(storageConversationId, contentCollector, responseBuilder);
+                        /*
+                          只落「最深层」一条（2026-12-08 修复「中断后回显乱」）。
+
+                          工具循环是递归嵌套的：每层 handleStreamingPhase 都注册了本回调，
+                          用户中断 / 余额不足时所有未完成层依次触发 doFinally（内层先、外层后）。
+                          旧实现每层各落一条 → 一次中断写出 10 条残片，且内层先落导致
+                          内容与 id 完全倒序（实测 15:07:01 一秒内落 10 条，id 越大内容反而越靠前），
+                          前端按 id 排序就成了「倒序 + 重复」的回显。
+
+                          前 9 层的内容早已在各自「工具调用前」正常落库，只有最深一层的正文
+                          是真正没落过的最后一段——guard 用 compareAndSet 保证只落它。
+                          guard 放在 initialApiRequest（各层副本浅拷贝共享同一对象）。
+                         */
+                        Object guardObj = apiRequest.get("_interruptPersistGuard");
+                        boolean shouldPersist = true;
+                        if (guardObj instanceof java.util.concurrent.atomic.AtomicBoolean guard) {
+                            shouldPersist = guard.compareAndSet(false, true);
+                        }
+                        if (shouldPersist) {
+                            persistPartialReplyOnInterrupt(storageConversationId, contentCollector, responseBuilder);
+                        }
                     }
                     // 成本可观测：流终止（正常完成 / 取消 / 异常）统一落库，保证每次请求一条记录
                     persistTokenUsageSafely(
@@ -5718,8 +5762,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             if (partial == null || partial.isBlank()) {
                 return;
             }
-            messagePersister.saveAssistantMessage(storageConversationId,
-                    partial + "\n\n⚠️ [回答被中断，以上为已生成的部分]", null);
+            messagePersister.saveInterruptedAssistantMessage(storageConversationId,
+                    partial + "\n\n⚠️ [回答被中断，以上为已生成的部分]");
             log.info("取消/异常出口已保存已生成正文: len={}", partial.length());
         } catch (Exception e) {
             log.warn("取消/异常出口保存正文失败: {}", e.getMessage());
