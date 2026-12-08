@@ -2832,6 +2832,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         //   - 同步检查会在这个窗口之前执行 → 队列为空 → 补充消息丢失
         //   - 延迟到订阅时检查 → 补充消息有最大时间窗口入队
         return Flux.defer(() -> {
+            log.info("[工具循环] 进入 iteration={}: conversationId={}, messages={}",
+                    iteration, conversationId, messages.size());
             // ===== 取消检查点（多 Agent 并行任务）=====
             // 取消任务时置位 cancelFlag，这里每轮迭代检查，实现"主动停止"而非"等订阅结束"
             // ★ 2026-09-21 双写修复（P0-1）：判定改为「读任务自己的取消标志」——
@@ -4730,7 +4732,18 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 .retrieve()
                 .bodyToFlux(String.class)
                 // ★ 订阅即开始发送：此后的耗时才是「网络 + 服务端」，之前的都是本地准备
-                .doOnSubscribe(s -> sendNanos.compareAndSet(0L, System.nanoTime()))
+                .doOnSubscribe(s -> {
+                    sendNanos.compareAndSet(0L, System.nanoTime());
+                    /*
+                      请求出口 INFO（2026-12-08 修复可观测性回归）：
+                      v4.8.3 把这条降成 debug 后，「工具完成后 172 秒无日志」变得无法区分——
+                      是代码卡住，还是请求已发出在等 API 首字节？慢请求的 [Perf] 日志又只在
+                      「收到首字节」时才打，如果首字节一直不到，整条链路完全静默。
+                      每轮一条 INFO 成本极低（30 轮任务 30 条），却能一眼定位死在哪里。
+                     */
+                    log.info("[LLM] 请求已发出: conversationId={}, iteration={}, requestBodySize={} chars",
+                            conversationId, iteration, requestBodySize);
+                })
                 .doOnNext(chunk -> {
                     // 性能诊断：首字节到达时间 + 分段（本地准备 / 网络+服务端）
                     if (firstChunkLogged.compareAndSet(false, true)) {
@@ -5335,6 +5348,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
                                     // postEvents：处理工具结果（含 askUser 检查、消息持久化、工具结果事件）
                                     Flux<String> postEvents = toolExecutionMono.flatMapMany(toolResults -> {
+                                        /*
+                                          耗时埋点（2026-12-08，排查「工具完成后 172 秒无日志」）：
+                                          旧实现这整段只有 log.debug，INFO 级别下完全不可见——
+                                          线上出现「工具卡片已完成、后面没了」时无法定位卡在哪一步。
+                                          三个固定埋点（开始 / 结果落库后 / 下一轮入口）成本极低，一出现即能定位。
+                                         */
+                                        long postStartAt = System.currentTimeMillis();
+                                        log.info("[工具循环] 工具结果处理开始: count={}, iteration={}", toolResults.size(), iteration);
                                         log.debug("工具调用执行完成，结果数量: {}", toolResults.size());
 
                                         // 检查是否有 ask_user 问题
@@ -5390,6 +5411,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                         injectLessonHint(messages, toolResults, completeToolCalls, currentProjectRoot, storageConversationId, (String) apiRequest.get("_turnId"));
 
                                         // 工具结果事件 + 下一轮迭代
+                                        log.info("[工具循环] 工具结果已落库，准备下一轮: iteration={} → {}, postEvents 耗时={}ms",
+                                                iteration, iteration + 1, System.currentTimeMillis() - postStartAt);
                                         Flux<String> resultFlux = Flux.fromIterable(toolResultEvents);
                                         Flux<String> nextIteration = handleToolCallIteration(
                                                 conversationId, storageConversationId, apiRequest,
