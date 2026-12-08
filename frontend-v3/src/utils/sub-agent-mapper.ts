@@ -15,10 +15,28 @@ import type { SubAgentMessage } from '../api/sub-agent'
  * <p>工具结果按 {@code toolCallId} 回填到对应卡片（不按顺序猜）。配不上的结果
  * 降级为正文追加，宁可展示得丑一点，也不静默丢内容。</p>
  */
-export function toSubAgentChatMessages(messages: SubAgentMessage[], agentName: string): ChatMessageModel[] {
+export function toSubAgentChatMessages(
+  messages: SubAgentMessage[],
+  agentName: string,
+  instructions?: string
+): ChatMessageModel[] {
   const out: ChatMessageModel[] = []
   let current: ChatMessageModel | null = null
   const toolIndex = new Map<string, number>()
+
+  /*
+    任务指令用户气泡（2026-12-08 用户反馈「历史窗口没有用户气泡」）：
+    后端 full_messages 只落 assistant / tool 消息，最初那条 user（fork 指令）不落库——
+    详情页因此看不到「主Agent下达的任务」。这里用详情接口的 instructions 补一条用户气泡；
+    消息序列里已有真实 user 时不重复补。
+    另外：nudge（「你上一条回复…」）也是 role=user，但它不是用户说的话，要跳过。
+  */
+  const NUDGE_MARKERS = ['你上一条回复因长度限制被截断', '你本轮没有调用任何工具']
+  const isNudge = (content: string) => NUDGE_MARKERS.some(m => content.includes(m))
+  const hasRealUser = messages.some(m => m.role === 'user' && !isNudge(m.content || ''))
+  if (!hasRealUser && instructions) {
+    out.push({ id: 'sa-u-task', role: 'user', content: `请开始执行你的任务：\n${instructions}` })
+  }
 
   const pushAssistant = (): ChatMessageModel => {
     const msg: ChatMessageModel = {
@@ -36,6 +54,8 @@ export function toSubAgentChatMessages(messages: SubAgentMessage[], agentName: s
 
   for (const msg of messages) {
     if (msg.role === 'user') {
+      // nudge（系统注入的打回提示）不是用户说的话，不渲染为用户气泡
+      if (isNudge(msg.content || '')) continue
       current = null
       out.push({
         id: `sa-u-${out.length}`,
