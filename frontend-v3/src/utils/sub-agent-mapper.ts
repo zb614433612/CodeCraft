@@ -114,6 +114,16 @@ export function toSubAgentChatMessages(
     }
   }
 
+  /*
+    思考折叠标题统一成主 Agent 的「思考 N 字」（2026-12-08）：
+    ChatMessage 的默认文案是「思考过程」，与主 Agent 的「思考 41391 字」不一致。
+    多轮 reasoning 已合并成一条，总字数在收集完成后统一算一次。
+  */
+  for (const msg of out) {
+    const total = (msg.process ?? []).reduce((n, p) => n + (p.text?.length ?? 0), 0)
+    if (total > 0) msg.processLabel = `思考 ${total} 字`
+  }
+
   return out
 }
 
