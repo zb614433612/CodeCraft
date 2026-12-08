@@ -142,6 +142,13 @@
     @pick="onFilePickerPick"
   />
 
+  <!-- 本轮协作清单：消息行「🤖 子Agent / ⇄ 委托」标签点击后弹出 -->
+  <TurnAgentsPopover
+    v-if="collabPopoverTurnId"
+    :items="collabPopoverItems"
+    @close="collabPopoverTurnId = ''"
+  />
+
   </template>
 
   <!--
@@ -277,8 +284,12 @@ import { clipToolDetail } from './utils/tool-render'
 /* ---- 成本可观测：会话 / 单轮真实用量（聊天页每轮成本 + 输入区底部会话合计） ---- */
 /* 2026-12-05：用量状态与拉取已拆到 composables/useChatUsage.ts，App.vue 只消费返回值 */
 import { useChatUsage } from './composables/useChatUsage'
-/* 2026-12-05：子Agent / 浏览器 / 委托心跳三套轮询已拆到独立 composable */
+/* 2026-12-05：子Agent / 浏览器 / 委托心跳三套轮询已拆到独立 composable；
+   2026-12-08：委托心跳再拆为 useDelegateTracking（SSE 驱动，与轮询域不同） */
 import { useSubAgentTracking } from './composables/useSubAgentTracking'
+import { useDelegateTracking } from './composables/useDelegateTracking'
+import { fromSubAgentRun, fromInvokeRecord, groupByTurn, type CollaborationRef } from './utils/collaboration'
+import TurnAgentsPopover from './components/TurnAgentsPopover.vue'
 /* 2026-12-05：聊天 SSE 消费循环已拆到独立 composable */
 import { useChatStream } from './composables/useChatStream'
 /* 2026-12-05：聊天发送编排（发送/停止）已拆到独立 composable */
@@ -721,6 +732,60 @@ function startCompactionPoll(key: string) {
 /** 当前会话的消息（模板与 ChatView 只关心这个派生值） */
 const messages = computed<ChatMessageModel[]>(() => messagesMap.value[activeConversationId.value] ?? [])
 
+/**
+ * 本轮协作项（按 turnId 分组）：fork 子Agent（内存列表含终态）+ 委托历史（落库）。
+ *
+ * <p>消息行只挂「该轮最后一条 assistant 消息」，与用量展示口径一致；
+ * 无 turnId 的项不参与挂载（不虚构归属），只出现在面板里。</p>
+ */
+const collaborationsByTurn = computed<Record<string, CollaborationRef[]>>(() => {
+  const key = activeConversationId.value
+  const refs: CollaborationRef[] = []
+  for (const run of subAgentMap.value[key] ?? []) {
+    refs.push(fromSubAgentRun(run, key))
+  }
+  for (const record of chatDelegateHistory.value) {
+    refs.push(fromInvokeRecord(record, key))
+  }
+  return groupByTurn(refs)
+})
+
+/** 消息 + 协作入口（只在有协作项时替换对象，避免无协作时无谓重渲染） */
+const messagesWithCollaborations = computed<ChatMessageModel[]>(() => {
+  const list = messages.value
+  const byTurn = collaborationsByTurn.value
+  if (!Object.keys(byTurn).length) return list
+  const lastAssistantByTurn: Record<string, number> = {}
+  list.forEach((msg, index) => {
+    if (msg.role === 'assistant' && msg.turnId) lastAssistantByTurn[msg.turnId] = index
+  })
+  return list.map((msg, index) => {
+    if (msg.role !== 'assistant' || !msg.turnId) return msg
+    const refs = byTurn[msg.turnId]
+    if (!refs || lastAssistantByTurn[msg.turnId] !== index) return msg
+    return { ...msg, collaborations: refs }
+  })
+})
+
+/** 本轮协作清单浮层（turnId 为空=关闭） */
+const collabPopoverTurnId = ref('')
+const collabPopoverItems = computed(() => collaborationsByTurn.value[collabPopoverTurnId.value] ?? [])
+
+function onOpenCollaborations(msg: ChatMessageModel) {
+  if (!msg.turnId) return
+  collabPopoverTurnId.value = msg.turnId
+}
+
+/* 委托历史：切会话拉一次（草稿没有落库 id，等转正后再拉） */
+watch(
+  () => activeConversationId.value,
+  key => {
+    const sessionId = keyToSessionId(key)
+    if (sessionId) void loadDelegateHistory(key, sessionId)
+  },
+  { immediate: true }
+)
+
 /** 取某个会话的消息数组（不存在则建空数组，便于直接 push） */
 function convMessages(key: string): ChatMessageModel[] {
   if (!messagesMap.value[key]) messagesMap.value[key] = []
@@ -808,8 +873,10 @@ function dropConversationState(key: string) {
   if (m7) supplementMap.value = m7
   const m8 = dropKey(taskMap.value)
   if (m8) taskMap.value = m8
-  // 子Agent / 浏览器 / 委托缓存（2026-12-05 拆到 useSubAgentTracking 后统一清理，含轮询定时器）
+  // 子Agent / 浏览器缓存（2026-12-05 拆到 useSubAgentTracking 后统一清理，含轮询定时器）
   dropTrackingState(key)
+  // 委托缓存（2026-12-08 拆到 useDelegateTracking）
+  dropDelegateState(key)
   // 用量缓存：会话删了就没必要留着（数字只对那个会话有意义）
   // 用量缓存（2026-12-05 拆到 useChatUsage 后统一清理）
   dropUsageState(key)
@@ -893,8 +960,10 @@ function migrateConversationKey(from: string, to: string) {
   if (m7) supplementMap.value = m7
   const m8 = move(taskMap.value)
   if (m8) taskMap.value = m8
-  // 子Agent / 浏览器 / 委托缓存（2026-12-05 拆到 useSubAgentTracking 后统一迁移，含轮询定时器换 key）
+  // 子Agent / 浏览器缓存（2026-12-05 拆到 useSubAgentTracking 后统一迁移，含轮询定时器换 key）
   migrateTrackingKey(from, to)
+  // 委托缓存（2026-12-08 拆到 useDelegateTracking）
+  migrateDelegateKey(from, to)
   // 用量缓存：首轮对话时草稿 key 已经拉过一次数据和聚合结果，不迁移就要等下次刷新才显示
   // 用量缓存（2026-12-05 拆到 useChatUsage 后统一迁移）
   migrateUsageKey(from, to)
@@ -984,15 +1053,58 @@ const {
   onBrowserShow,
   onBrowserClose,
   refreshBrowserOnToolCall,
-  delegateMap,
-  chatDelegates,
-  noteDelegateProgress,
   dropTrackingState,
   migrateTrackingKey
 } = useSubAgentTracking({
   activeConversationId,
   keyToSessionId
 })
+
+/* 委托心跳（2026-12-08 从 useSubAgentTracking 拆出：SSE 事件驱动，与子Agent 轮询是两套生命周期） */
+const {
+  chatDelegates,
+  chatDelegateHistory,
+  loadDelegateHistory,
+  noteDelegateProgress,
+  dropDelegateState,
+  migrateDelegateKey
+} = useDelegateTracking({ activeConversationId })
+
+/**
+ * 刷新「本轮协作」数据：子Agent 列表（含终态）+ 委托历史。
+ *
+ * <p>两者都是消息行固定入口的数据源：流式结束、切会话时一起刷新，
+ * 否则会出现「面板有、消息行没有」的不一致。草稿会话没有落库 id，
+ * 委托历史拉不到（子Agent 列表同样会因 keyToSessionId 为空而跳过）。</p>
+ */
+function refreshCollaborations(key: string = activeConversationId.value) {
+  const sessionId = keyToSessionId(key)
+  void loadSubAgents(key)
+  if (sessionId) void loadDelegateHistory(key, sessionId)
+}
+
+/*
+  详情页「返回主智能体」的兜底：无历史栈时详情页用 ?focus=<会话id> 回聊天页，
+  这里等会话列表加载完成后切过去（最多等 2 秒）。
+  用 watch 而不是 onMounted：App 已挂载时路由跳转不会重新触发 mounted。
+*/
+watch(
+  () => route.query.focus,
+  focus => {
+    if (typeof focus !== 'string' || !focus) return
+    let tries = 0
+    const timer = window.setInterval(() => {
+      tries += 1
+      if (conversationList.value.some(c => String(c.id) === focus)) {
+        window.clearInterval(timer)
+        void onSelectConversation(focus)
+      } else if (tries > 20) {
+        window.clearInterval(timer)
+      }
+    }, 100)
+  },
+  { immediate: true }
+)
 
 
 /** 各会话的待审批卡片（按会话 key 分片，切走再切回不会丢） */
@@ -1711,8 +1823,8 @@ async function loadConversationMessages(conversationId: string, before?: number 
     void refreshTurnUsage(key)
     // 历史消息里的「回滚改动」按钮要靠快照列表点亮（异步，不阻塞消息渲染）
     void matchSnapshotsForMessages(convId, key)
-    // 子Agent（F05）：历史会话也要能看到 fork 出来的子Agent，读库一次即可
-    void loadSubAgents(key)
+    // 子Agent（F05）：历史会话也要能看到 fork 出来的子Agent + 委托历史（读库一次即可）
+    refreshCollaborations(key)
     // 消息附件回显（图片缩略图 / 文档 chip）：与消息分开拉，失败不影响正文
     void loadMessageFileRefs(key, convId)
   } catch (err) {
@@ -2439,7 +2551,7 @@ const { consumeChatStream } = useChatStream({
   loadConversations,
   setSessionTasks,
   appendSkillHits,
-  loadSubAgents,
+  loadSubAgents: refreshCollaborations,
   refreshBrowserOnToolCall,
   setApproval,
   chatAgentName,
@@ -2692,7 +2804,8 @@ onBeforeUnmount(() => {
     根组件通常不卸载，但 HMR 会反复重建 —— 不断流会累积挂起的连接并持续消耗后端 token（P1-11）。
   */
   abortAll()
-  // 子Agent轮询 / 浏览器轮询 / 委托时钟：清理已随 useSubAgentTracking 内部注册（2026-12-05）
+  // 子Agent轮询 / 浏览器轮询：清理已随 useSubAgentTracking 内部注册（2026-12-05）
+  // 委托时钟：由 useDelegateTracking 内部 onBeforeUnmount 清理（2026-12-08）
   // 压缩状态轮询（2s/会话）：HMR 会反复重建根组件，不清理会累积多个 interval 打后端
   for (const key of compactionPollTimers.keys()) stopCompactionPoll(key)
   // 智能体活动轮询（3s/10s 自适应）：同上，且要解绑 visibilitychange
@@ -3831,7 +3944,7 @@ const pageView = computed((): PageBinding => {
       return {
         props: {
           conversation,
-          messages,
+          messages: messagesWithCollaborations,
           tasks,
           approval,
           attachments,
@@ -3922,6 +4035,7 @@ const pageView = computed((): PageBinding => {
           copy: onCopy,
           regenerate: onRegenerate,
           rollback: onRollbackMessage,
+          'open-collaborations': onOpenCollaborations,
           'load-more': onChatLoadMore,
           // 聊天记录加载失败后点「重试」：清掉坏游标重新拉首页
           reload: onChatReload,

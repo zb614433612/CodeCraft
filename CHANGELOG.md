@@ -5,6 +5,52 @@
 
 ---
 
+## [4.8.3] - 2026-12-08
+
+> **子 Agent 协作从「能跑」到「看得见、跟得上、断不了」**：这一版把 fork 子 Agent 与跨智能体委托的完整生命周期做成了可回看的一等公民——运行中能实时看消息流，结束后有独立详情页，消息行上永远挂着「这一轮派了谁」的固定入口；
+> 同时把「工具参数写错导致任务莫名中断」这条老病根挖掉了：模型把 JSON 参数写坏时不再判死任务，而是自动把错误喂回让它重新生成，然后继续往下跑。
+> 另外补上 Mistral Provider、SSE 空闲超时明确提示、迭代确认无连接保护等一批稳定性改动。
+
+### 🤖 子 Agent 与委托的完整可观测链路
+
+- **域包重构**：`AgentForkManager`、`SubAgentContext`、查询服务、事件类型统一迁入 `service/subagent/`；`SubAgentController` 只做协议转换，从 188 行降到 63 行，不再直接依赖 Mapper。
+- **两个新接口**：`GET /api/sub-agents/{agentId}/detail`（运行中读内存快照、结束后读库）与 `/messages`（过滤 system 消息、正文 8000 字截断），晚订阅也不会丢历史。
+- **委托落库**：新增 `agent_invoke_log` 表，发起时 INSERT、终态/超时 UPDATE；刷新页面、切走会话后仍能回看「这一轮委托了谁、产出是什么」。B 侧会话 id 与 baseline 消息 id 一并保存，委托详情页只显示本次产出，续跑不串味。
+- **消息行固定入口**：与「🎯 命中技能」同一行显示 `🤖 子Agent：xxx` / `⇄ 委托：xxx`，运行中带状态点，任务结束后不消失；点开先看本轮协作清单，再进独立详情页。
+- **实时通道**：新增 `SubAgentStreamHub`（每个 Agent 一条事件流，`replay(200)` 让晚订阅者先收到最近 200 条）与 `GET /api/sub-agents/{agentId}/stream`（fail-closed 权限校验，非本人会话一律 404）；详情页运行中自动订阅、150ms 批量刷新，流结束自动切回正式消息。
+- **前端收敛**：委托心跳从 `useSubAgentTracking` 拆到 `useDelegateTracking`；新增 `collaboration.ts` 统一 fork / invoke 两种协作项的展示模型与状态口径，组件不再各自 map。
+
+### 🩺 工具参数自愈：任务不再「莫名其妙中断」
+
+- **真因**：模型（实测 deepseek-flash）会把工具参数写成非法 JSON，例如 `{"ranges": 240-360}` 少写引号；旧链路用「JSON 能否解析」判断参数是否收完整，语法错被误判成「流没传完」，到 `[DONE]` 后走中断出口把整轮工具调用丢弃，用户看到「AI 正在准备工具调用时连接中断」并需要手动重发。
+- **判定拆分**：`ToolLoopManager` 新增 `checkToolCallsStatus`，返回 7 种状态（完整 / 缺函数 / 缺名称 / 缺 id / 参数空 / JSON 非法 / 无累积），`isToolCallsComplete` 只认「完整」；JSON 非法与真截断从此分开处置。
+- **自动续跑**：中断出口不再判死任务——JSON 非法打 `_finishReason=tool_args_invalid_json`、其他不完整打 `tool_args_incomplete`，由外层续写通道追加「重新发起工具调用、字符串值必须加引号」指令并 `iteration+1` 重入工具循环；模型自行修正参数后任务继续，与 `length`/`empty` 共用同一条重试通道，仍受 `maxIterations` 约束不会死循环。
+- **诊断增强**：日志打印 `原因=<状态>、finishReason、累积数据`，JSON 非法时额外打印解析错误位置，不再把排查方向误导到网络层。
+
+### 🛡️ 稳定性修复
+
+- **迭代确认无连接保护**：到达轮次上限准备弹「继续 / 结束」确认框前先检查是否已有前端 SSE 连接；没有就直接按「任务已暂停（到达轮次上限）」收尾并写清原因，不再白等 5 分钟超时。
+- **SSE 空闲超时**：90 秒 → 120 秒（8 倍心跳余量），超时前先发提示「连接空闲超时，已断开；任务可能仍在后台运行，刷新页面可重新连接」，不再静默收尾。
+- **删除会话级联清理委托记录**：`deleteConversation` 同步清理 `agent_invoke_log`，不再留下打不开的孤儿记录。
+- **子 Agent 详情页流卡死兜底**：若在 Agent 结束后才订阅，后端会返回一条永不完成的空流；前端 60 秒无增量主动断开并按结束处理，不会一直显示「实时输出」。
+
+### 🔌 Provider 与日志
+
+- **Mistral 支持**：`ProviderRegistry` 新增能力档案（`template=mistral`，协议 OpenAI，复用 `OpenAIClient`），前端下拉、认证头、视觉规则自动继承；配置 baseUrl `https://api.mistral.ai/v1`、模型如 `mistral-large-latest`。
+- **热点日志降级**：`[Perf] 发起LLM请求` 降为 debug；TTFB 日志改为降采样（TTFB ≥ 5 秒 / 本地准备 ≥ 1 秒 / 网络段 ≥ 5 秒才升 info），30 轮任务约减少 60 条 info。
+- **Anthropic / Ollama 工具调用补全**：Anthropic 请求侧 `tool_calls`→`tool_use`、`tool`→`tool_result`，响应侧提取 `tool_use` / 拼接 `input_json_delta` / 映射 `stop_reason`；Ollama 解析 `message.tool_calls` 并为无 id 的调用补稳定 id。
+
+### 🔢 版本号同步
+
+- 代码侧 6 文件 9 处：`pom.xml`、`frontend-v3/package.json` 与 `package-lock.json`（头部 2 处）、`electron/package.json`（版本 + `code-craft-4.8.3.jar`）与 `package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 23 文件 34 处：README 双语文档徽章、11 篇架构文档头部版本标注、打包命令示例与 FAQ 示例。
+
+### ⬆️ 升级说明
+
+- 数据库：新增 `agent_invoke_log` 表（启动时 `CREATE TABLE IF NOT EXISTS` 自动创建），无破坏性变更。
+- 覆盖安装即可，**需重启后端**（子 Agent 实时通道与新接口都在后端）。
+- 子 Agent 相关入口属于新增能力，不影响原有聊天、工具循环与委托调用语义。
+
 ## [4.8.1] - 2026-12-08
 
 > **编辑器与终端的日常体验补课**：这一版把「干活时最常碰到的几处摩擦」逐个磨平——终端从「只能开一个、收起就杀进程」变成可多开、面板收起只摘视图不结束会话；

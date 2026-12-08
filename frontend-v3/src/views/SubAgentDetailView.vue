@@ -1,0 +1,434 @@
+<!--
+  子Agent详情页（独立路由 /sub-agent/:agentId，2026-12-08）
+
+  为什么是独立页面而不是抽屉：
+  1) 子Agent 的执行过程是一整段对话（思考 + 工具 + 正文），塞进抽屉高度不够，
+     用户要不停内部滚动；独立页面可以正常滚动、也能刷新/收藏。
+  2) 顶部有「返回主智能体」，回退时优先 router.back()（App 是根布局，聊天页内存态还在），
+     没有历史栈时用 sessionStorage 传会话 id，回到聊天页后由 App 消费。
+
+  数据源：GET /api/sub-agents/{id}/detail + /messages（运行中读内存快照，结束后读库）。
+  消息渲染直接复用 ChatMessage（Markdown / 代码块 / 工具卡片都与聊天页一致）。
+-->
+<template>
+  <div class="cc-sadetail">
+    <header class="cc-sadetail__head">
+      <button type="button" class="cc-sadetail__back" @click="goBack">
+        <svg class="cc-i cc-i--sm"><use href="#i-chev" /></svg>
+        返回主智能体
+      </button>
+      <div class="cc-sadetail__title">
+        <span class="cc-sadetail__name">{{ detail?.name || agentId }}</span>
+        <span v-if="statusLabel" class="cc-sadetail__status" :class="`is-${statusTone}`">{{ statusLabel }}</span>
+        <span v-if="iterationText" class="cc-sadetail__meta">{{ iterationText }}</span>
+      </div>
+    </header>
+
+    <div v-if="loading" class="cc-sadetail__empty">正在加载子Agent执行记录…</div>
+
+    <div v-else-if="notFound" class="cc-sadetail__empty">
+      <p>子Agent记录不存在（可能已随该轮消息被重新生成删除）。</p>
+      <button type="button" class="cc-sadetail__empty-btn" @click="goBack">返回主智能体</button>
+    </div>
+
+    <template v-else>
+      <section class="cc-sadetail__meta">
+        <p v-if="detail?.instructions" class="cc-sadetail__task">{{ detail.instructions }}</p>
+        <div v-if="detail?.errorMessage" class="cc-sadetail__err">{{ detail.errorMessage }}</div>
+        <div class="cc-sadetail__chips">
+          <span v-for="tool in detail?.tools ?? []" :key="tool" class="cc-sadetail__chip">{{ tool }}</span>
+        </div>
+        <p v-if="fileSummary" class="cc-sadetail__files">{{ fileSummary }}</p>
+      </section>
+
+      <section class="cc-sadetail__stream">
+        <div v-if="!chatMessages.length" class="cc-sadetail__empty is-inline">
+          {{ isLoadingStatus ? '子Agent 正在启动，暂无输出…' : '没有可展示的消息' }}
+        </div>
+        <ChatMessage
+          v-for="msg in chatMessages"
+          :key="msg.id"
+          :message="msg"
+          :user-name="'子Agent'"
+          :agent-avatar="'AI'"
+        />
+      </section>
+
+      <!-- 实时输出（2026-12-08 P3）：运行中边跑边显示，结束后自动清空并换成正式消息 -->
+      <section v-if="isLoadingStatus" class="cc-sadetail__live">
+        <div class="cc-sadetail__live-head">
+          <span class="cc-sadetail__live-dot"></span>
+          实时输出（每 150ms 刷新）
+        </div>
+        <pre v-if="liveThinking" class="cc-sadetail__live-think">{{ liveThinking }}</pre>
+        <pre v-if="liveContent" class="cc-sadetail__live-text">{{ liveContent }}</pre>
+        <div v-if="!liveContent && !liveThinking" class="cc-sadetail__live-wait">等待子Agent输出…</div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import ChatMessage from '../components/ChatMessage.vue'
+import { getSubAgentDetail, getSubAgentMessages, subAgentStream, type SubAgentDetail, type SubAgentMessage } from '../api/sub-agent'
+import { toSubAgentChatMessages } from '../utils/sub-agent-mapper'
+
+const route = useRoute()
+const router = useRouter()
+
+const agentId = computed(() => String(route.params.agentId || ''))
+const detail = ref<SubAgentDetail | null>(null)
+const rawMessages = ref<SubAgentMessage[]>([])
+const status = ref('')
+const iteration = ref(0)
+const loading = ref(true)
+const notFound = ref(false)
+
+/** 消息聚合（LLM 消息 → 聊天气泡 + 工具卡片） */
+const chatMessages = computed(() =>
+  toSubAgentChatMessages(rawMessages.value, detail.value?.name || agentId.value)
+)
+
+const isLoadingStatus = computed(() => status.value === 'running' || status.value === 'pending')
+
+const statusLabel = computed(() => {
+  switch (status.value) {
+    case 'running': return '运行中'
+    case 'completed': return '已完成'
+    case 'failed': return '失败'
+    case 'timeout': return '超时'
+    default: return ''
+  }
+})
+
+const statusTone = computed(() => {
+  switch (status.value) {
+    case 'running': return 'running'
+    case 'completed': return 'ok'
+    case 'failed': return 'danger'
+    case 'timeout': return 'warn'
+    default: return 'muted'
+  }
+})
+
+const iterationText = computed(() => {
+  const used = detail.value?.iterationsUsed ?? iteration.value
+  const max = detail.value?.maxIterations ?? 0
+  if (!used && !max) return ''
+  return max ? `${used}/${max} 轮迭代` : `${used} 轮迭代`
+})
+
+const fileSummary = computed(() => {
+  const created = detail.value?.createdFiles?.length ?? 0
+  const modified = detail.value?.modifiedFiles?.length ?? 0
+  const deleted = detail.value?.deletedFiles?.length ?? 0
+  const total = created + modified + deleted
+  if (!total) return ''
+  return `文件变更 ${total} 个（新增 ${created} · 修改 ${modified} · 删除 ${deleted}）`
+})
+
+/** 回退：优先浏览器历史（聊天页内存态保留）；否则用 ?focus= 把会话 id 带回聊天页 */
+function goBack() {
+  const from = typeof route.query.from === 'string' ? route.query.from : ''
+  if (window.history.length > 1) {
+    router.back()
+    return
+  }
+  void router.push({ path: '/chat', query: from ? { focus: from } : undefined })
+}
+
+/** 重新拉一次详情 + 消息（首次加载、流结束、状态收尾共用） */
+async function reload(): Promise<boolean> {
+  try {
+    const [detailRes, messagesRes] = await Promise.all([
+      getSubAgentDetail(agentId.value),
+      getSubAgentMessages(agentId.value)
+    ])
+    detail.value = detailRes.data ?? null
+    rawMessages.value = messagesRes.data?.messages ?? []
+    status.value = messagesRes.data?.status || detail.value?.status || ''
+    iteration.value = messagesRes.data?.iteration ?? 0
+    return true
+  } catch {
+    return false
+  }
+}
+
+/*
+  实时订阅（2026-12-08 P3）：运行中的子Agent 边跑边推正文/思考增量。
+  增量先写 pending，再每 150ms 刷进 ref —— 一次 LLM 流每秒几十帧，
+  每帧都改 ref 会触发同样次数的整页渲染。
+*/
+const liveContent = ref('')
+const liveThinking = ref('')
+const liveRunning = ref(false)
+let liveController: AbortController | null = null
+let liveTimer: number | null = null
+let pendingContent = ''
+let pendingThinking = ''
+/** 最后一次收到增量的时间（流卡死看门狗用） */
+let lastDeltaAt = 0
+
+function flushLiveDeltas() {
+  if (pendingContent) {
+    liveContent.value += pendingContent
+    pendingContent = ''
+    lastDeltaAt = Date.now()
+  }
+  if (pendingThinking) {
+    liveThinking.value += pendingThinking
+    pendingThinking = ''
+    lastDeltaAt = Date.now()
+  }
+}
+
+/**
+ * 定时器：刷增量 + 流卡死兜底。
+ * 后端在 Agent 结束时会移除 sink；若前端恰好在 complete 之后才订阅，会拿到一条
+ * 永不完成的空流（新 sink 没有历史也没有结束信号）→ 页面一直显示「实时输出」。
+ * 60 秒无任何增量就主动断开并按结束处理（正常子Agent 不会静默这么久）。
+ */
+function onLiveTick() {
+  flushLiveDeltas()
+  if (liveRunning.value && lastDeltaAt > 0 && Date.now() - lastDeltaAt > 60_000) {
+    liveController?.abort()
+  }
+}
+
+async function startLiveStream() {
+  if (liveRunning.value || !agentId.value) return
+  liveRunning.value = true
+  liveContent.value = ''
+  liveThinking.value = ''
+  lastDeltaAt = Date.now()
+  liveController = new AbortController()
+  try {
+    for await (const delta of subAgentStream(agentId.value, liveController)) {
+      if (delta.type === 'content') pendingContent += delta.data
+      else pendingThinking += delta.data
+    }
+  } catch {
+    // 取消 / 网络中断都按「流结束」处理，下面统一刷新终态
+  } finally {
+    liveRunning.value = false
+    flushLiveDeltas()
+    // 流结束：重拉详情/消息，切到完整内容（live 区块随之清空，避免与正式消息重复）
+    if (await reload()) liveContent.value = ''
+  }
+}
+
+onMounted(async () => {
+  if (!agentId.value) {
+    notFound.value = true
+    loading.value = false
+    return
+  }
+  if (!(await reload())) {
+    notFound.value = true
+  }
+  loading.value = false
+  if (isLoadingStatus.value) {
+    liveTimer = window.setInterval(onLiveTick, 150)
+    void startLiveStream()
+  }
+})
+
+onBeforeUnmount(() => {
+  liveController?.abort()
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer)
+  }
+})
+</script>
+
+<style scoped>
+.cc-sadetail {
+  height: 100%;
+  overflow: auto;
+  padding: 16px 20px 40px;
+  background: var(--bg-1, #fff);
+}
+
+.cc-sadetail__head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-1, #eef0f3);
+}
+
+.cc-sadetail__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-1, #e5e7eb);
+  background: transparent;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-2, #4b5563);
+  cursor: pointer;
+}
+
+.cc-sadetail__back .cc-i {
+  transform: rotate(90deg);
+}
+
+.cc-sadetail__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cc-sadetail__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1, #111827);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-sadetail__status {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-2, #f3f4f6);
+  color: var(--text-2, #4b5563);
+}
+
+.cc-sadetail__status.is-running { color: #2563eb; background: #eff6ff; }
+.cc-sadetail__status.is-ok { color: #059669; background: #ecfdf5; }
+.cc-sadetail__status.is-danger { color: #dc2626; background: #fef2f2; }
+.cc-sadetail__status.is-warn { color: #d97706; background: #fffbeb; }
+
+.cc-sadetail__meta {
+  font-size: 11.5px;
+  color: var(--text-3, #9ca3af);
+}
+
+.cc-sadetail__task {
+  margin: 10px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2, #4b5563);
+  white-space: pre-wrap;
+}
+
+.cc-sadetail__empty {
+  padding: 48px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-3, #9ca3af);
+}
+
+.cc-sadetail__empty.is-inline {
+  padding: 20px 0;
+}
+
+.cc-sadetail__empty-btn {
+  margin-top: 12px;
+  border: 1px solid var(--border-1, #e5e7eb);
+  background: transparent;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--text-2, #4b5563);
+  cursor: pointer;
+}
+
+.cc-sadetail__err {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cc-sadetail__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.cc-sadetail__chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-2, #f3f4f6);
+  color: var(--text-2, #4b5563);
+}
+
+.cc-sadetail__files {
+  margin: 6px 0 0;
+}
+
+.cc-sadetail__stream {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cc-sadetail__live {
+  margin-top: 14px;
+  border: 1px dashed var(--border-1, #e5e7eb);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--bg-2, #fafafa);
+}
+
+.cc-sadetail__live-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2, #6b7280);
+  margin-bottom: 6px;
+}
+
+.cc-sadetail__live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  animation: cc-sadetail-pulse 1.2s infinite;
+}
+
+@keyframes cc-sadetail-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.cc-sadetail__live-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-1, #111827);
+  font-family: inherit;
+}
+
+.cc-sadetail__live-think {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #6b7280);
+  font-family: inherit;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.cc-sadetail__live-wait {
+  font-size: 12px;
+  color: var(--text-2, #9ca3af);
+}
+</style>

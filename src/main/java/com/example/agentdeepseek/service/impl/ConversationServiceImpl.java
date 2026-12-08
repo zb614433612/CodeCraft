@@ -5,7 +5,8 @@ import com.example.agentdeepseek.mapper.ConversationMapper;
 import com.example.agentdeepseek.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.mapper.FileReferenceMapper;
 import com.example.agentdeepseek.mapper.LlmTokenUsageMapper;
-import com.example.agentdeepseek.mapper.SubAgentLogMapper;
+import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
+import com.example.agentdeepseek.service.subagent.SubAgentQueryService;
 import com.example.agentdeepseek.model.entity.CompactionRecord;
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
@@ -41,8 +42,13 @@ public class ConversationServiceImpl implements ConversationService {
     @Autowired
     private ConversationMessageMapper conversationMessageMapper;
 
+    /** 子Agent 日志级联清理（2026-12-08：改走 subagent 域服务，不再直连 Mapper） */
     @Autowired
-    private SubAgentLogMapper subAgentLogMapper;
+    private SubAgentQueryService subAgentQueryService;
+
+    /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除） */
+    @Autowired
+    private AgentInvokeService agentInvokeService;
 
     @Autowired
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
@@ -400,7 +406,21 @@ public class ConversationServiceImpl implements ConversationService {
         List<Long> referencedAssetIds = collectReferencedAssetIds(conversationId);
 
         // 先删除子Agent执行记录（虽数据库有外键级联，但显式删除保持逻辑清晰）
-        subAgentLogMapper.deleteByConversationId(conversationId);
+        subAgentQueryService.deleteByConversationId(conversationId);
+        /*
+          委托记录同样按会话级联清理（2026-12-08 审查补漏）。
+          此前只清理了 sub_agent_log：agent_invoke_log 里 caller_conversation_id 指向已删会话的
+          记录会永久残留——按会话查不到、表却一直膨胀，将来做全局搜索还会冒出「打不开的委托」。
+          与子Agent日志同一套口径，失败不影响会话删除。
+         */
+        try {
+            int removedInvokes = agentInvokeService.deleteByCallerConversationId(conversationId);
+            if (removedInvokes > 0) {
+                log.info("会话删除联动清理委托记录: conversationId={}, 删除={}条", conversationId, removedInvokes);
+            }
+        } catch (Exception e) {
+            log.warn("会话委托记录清理失败（不影响会话删除）: conversationId={}, err={}", conversationId, e.getMessage());
+        }
         // 再删除关联消息
         conversationMessageMapper.deleteByConversationId(conversationId);
         // 最后删除会话
@@ -464,9 +484,16 @@ public class ConversationServiceImpl implements ConversationService {
             log.warn("清理失效压缩记录失败（不影响消息删除）: conversationId={}, err={}", conversationId, e.getMessage());
         }
         try {
-            subAgentLogMapper.deleteByParentTurnId(turnId);
+            subAgentQueryService.deleteByParentTurnId(turnId);
         } catch (Exception e) {
             log.warn("清理轮次子Agent日志失败（不影响消息删除）: conversationId={}, turnId={}, err={}",
+                    conversationId, turnId, e.getMessage());
+        }
+        try {
+            // 委托记录同样按轮次级联清理（否则重新生成后历史入口还挂着旧委托）
+            agentInvokeService.deleteByCallerTurnId(turnId);
+        } catch (Exception e) {
+            log.warn("清理轮次委托记录失败（不影响消息删除）: conversationId={}, turnId={}, err={}",
                     conversationId, turnId, e.getMessage());
         }
         log.info("从轮次删除消息完成：conversationId={}, turnId={}, fromId={}, 删除={}条",

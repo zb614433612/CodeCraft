@@ -60,6 +60,9 @@ public class AgentInvokeRequest {
     /** 委托发起自哪个任务（agent_task.id；2026-09-21：供任务级精确级联取消——仅取消被取消任务发起的委托，防误杀独立后台委托。由工具层从 ToolContext 填充） */
     private Long callerTaskId;
 
+    /** 委托发起自哪一轮用户消息（turnId；2026-12-08：供消息行固定入口与历史回看按轮次关联） */
+    private String callerTurnId;
+
     /** 调用方 A 的名称（溯源注记展示用） */
     private String callerAgentName;
 

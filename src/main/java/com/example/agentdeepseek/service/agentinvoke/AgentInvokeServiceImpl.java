@@ -1,15 +1,18 @@
 package com.example.agentdeepseek.service.agentinvoke;
 
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.mapper.AgentInvokeLogMapper;
 import com.example.agentdeepseek.mapper.ConversationMapper;
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.model.entity.AgentConfig;
+import com.example.agentdeepseek.model.entity.AgentInvokeLog;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.impl.AgentEventBus;
+import com.example.agentdeepseek.model.vo.AgentInvokeVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +47,9 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
 
     /** 同步等待默认/上限秒数 */
     private static final int DEFAULT_AWAIT_SEC = 300;
+
+    /** 时间格式化（历史回看 VO；服务端统一格式化，前端不做时区推断） */
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAX_AWAIT_SEC = 600;
     /** 批量等待（wait）默认秒数（上限见 AgentInvokeService.MAX_BATCH_WAIT_SEC） */
     private static final int DEFAULT_BATCH_WAIT_SEC = 120;
@@ -63,6 +70,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     /** 委托进度心跳通道（2026-09-21：await 阻塞期间向 A 会话发 delegate_progress 事件，供前端卡片进度展示） */
     private final AgentEventBus agentEventBus;
     private final ObjectMapper objectMapper;
+    /** 委托历史落库（2026-12-08：内存注册表只管运行时，重启/切会话靠本表回看） */
+    private final AgentInvokeLogMapper agentInvokeLogMapper;
 
     /** 调用注册表：callId → InvokeRecord（内存溯源，重启丢失可接受——会话 ID 本身持久化） */
     private final ConcurrentHashMap<String, InvokeRecord> records = new ConcurrentHashMap<>();
@@ -72,13 +81,15 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                                   DeepSeekService deepSeekService,
                                   JdbcTemplate jdbcTemplate,
                                   AgentEventBus agentEventBus,
-                                  ObjectMapper objectMapper) {
+                                  ObjectMapper objectMapper,
+                                  AgentInvokeLogMapper agentInvokeLogMapper) {
         this.agentConfigMapper = agentConfigMapper;
         this.conversationMapper = conversationMapper;
         this.deepSeekService = deepSeekService;
         this.jdbcTemplate = jdbcTemplate;
         this.agentEventBus = agentEventBus;
         this.objectMapper = objectMapper;
+        this.agentInvokeLogMapper = agentInvokeLogMapper;
     }
 
     // ==================== invoke ====================
@@ -171,11 +182,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         Long callerUserId = req.getCallerUserId() != null ? req.getCallerUserId()
                 : resolveConversationUserId(req.getCallerConversationId());
         InvokeRecord record = new InvokeRecord(callId, callerAgent, req.getCallerConversationId(), req.getCallerTaskId(),
+                req.getCallerTurnId(),
                 target.getId(), target.getName(), sessionId, mode, new ArrayList<>(chain),
                 callerAgentName, callerUserId);
         record.baselineMsgId = baselineMsgId;
         record.baselineTaskId = baselineTaskId;
         registerRecord(record);
+        // 历史回看：先落一条 INVOKED，终态再 UPDATE（写入失败不影响主流程）
+        persistStart(record);
 
         // 6. 构造 ChatRequest 并派发（后台订阅驱动执行，与 processConversationAsync 同模式；
         //    事件流丢弃——结果从 agent_task + conversation_message 读取；注记携带工作目录，避免 B 找错目录产生迷茫）
@@ -270,8 +284,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     buildRunningProgress(record, row, baseline));
         }
         record.status = status.toUpperCase();
+        AgentInvokeResult result = packResult(record, target, baseline, num(row.get("id")),
+                str(row.get("error_message")), start, effScope);
         markFinishedIfTerminal(record);
-        return packResult(record, target, baseline, num(row.get("id")), str(row.get("error_message")), start, effScope);
+        return result;
     }
 
     // ==================== 批量等待（wait） ====================
@@ -613,9 +629,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 continue;
             }
             record.status = status.toUpperCase();
-            markFinishedIfTerminal(record);
+            // 先打包（packResult 会把错误信息写进 record），再打终态点/落库，保证 error_message 不丢
             AgentInvokeResult packed = packResult(record, target, baselineMsgId, num(row.get("id")),
                     str(row.get("error_message")), start, scope);
+            markFinishedIfTerminal(record);
             // 审计：委托任务终态（completed/failed/cancelled）
             log.info("[AgentInvoke] 委托任务终态: callId={}, callerConversationId={}, targetSessionId={}, "
                             + "target={}, status={}, elapsedSec={}, code={}",
@@ -625,6 +642,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         // 超时：任务不销毁，后台继续跑；A 可 poll（可 wait_sec 短暂等待）/ cancel；超时 ≠ 失败，勿重复委托
         record.status = "TIMEOUT";
+        // 超时不是终态（B 仍在跑），单独落库；后续 poll 到终态会再 UPDATE
+        persistTerminal(record);
         AgentInvokeResult r = ok(record, target, null, null, start,
                 "⏰ 等待超时（" + timeout + " 秒），B 的任务仍在后台执行（超时≠失败，请勿重复委托）。\n"
                         + "【继续查】agent_invoke action=poll call_id=" + record.callId + " wait_sec=60（等待最多 60 秒，完成立即返回）\n"
@@ -664,6 +683,9 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     /** 结果打包：状态 + 最终答复 + 工具轨迹摘要（注入消息 id 之后的范围） */
     private AgentInvokeResult packResult(InvokeRecord record, AgentConfig target, Long baselineMsgId,
                                          Long taskId, String errorMessage, long start, String scope) {
+        if (errorMessage != null && !errorMessage.isBlank()) {
+            record.errorMessage = errorMessage;
+        }
         boolean finalOnly = "final".equals(scope);
         boolean full = "full".equals(scope);
         String finalReply = queryFinalReply(record.sessionId, baselineMsgId);
@@ -1001,7 +1023,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             AgentConfig target = agentConfigMapper.selectById(conv.getAgentConfigId()).orElse(null);
             String targetName = (target != null && target.getName() != null && !target.getName().isBlank())
                     ? target.getName() : ("Agent#" + conv.getAgentConfigId());
-            InvokeRecord record = new InvokeRecord("degraded-" + sessionId, null, callerConversationId, null,
+            InvokeRecord record = new InvokeRecord("degraded-" + sessionId, null, callerConversationId, null, null,
                     conv.getAgentConfigId(), targetName, sessionId, "unknown", List.of(),
                     null, callerConv.getUserId());
             record.degraded = true;
@@ -1046,7 +1068,133 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         String s = rec.status;
         if ("COMPLETED".equals(s) || "FAILED".equals(s) || "CANCELLED".equals(s)) {
             rec.finishedAt = System.currentTimeMillis();
+            // 历史回看：终态落库（幂等——finishedAt 已挡住重复进入）
+            persistTerminal(rec);
         }
+    }
+
+    // ==================== 历史回看（agent_invoke_log） ====================
+
+    @Override
+    public List<AgentInvokeVO> listByConversation(Long conversationId, String turnId, Long userId) {
+        List<AgentInvokeVO> result = new ArrayList<>();
+        if (conversationId == null || userId == null) return result;
+        Long owner = resolveConversationUserId(conversationId);
+        if (owner == null || !owner.equals(userId)) {
+            return result; // 无权访问：返回空列表，不泄露「该会话存在」
+        }
+        try {
+            List<AgentInvokeLog> rows = agentInvokeLogMapper.selectByConversation(conversationId, turnId);
+            if (rows != null) {
+                for (AgentInvokeLog row : rows) {
+                    result.add(toVO(row));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 查询委托历史失败（返回空列表）: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+        }
+        return result;
+    }
+
+    @Override
+    public AgentInvokeVO getByCallId(String callId, Long userId) {
+        if (callId == null || callId.isBlank() || userId == null) return null;
+        try {
+            AgentInvokeLog row = agentInvokeLogMapper.selectByCallId(callId).orElse(null);
+            if (row == null) return null;
+            Long owner = resolveConversationUserId(row.getCallerConversationId());
+            if (owner == null || !owner.equals(userId)) return null;
+            return toVO(row);
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 查询委托详情失败: callId={}, err={}", callId, e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public int deleteByCallerTurnId(String turnId) {
+        if (turnId == null || turnId.isBlank()) return 0;
+        try {
+            return agentInvokeLogMapper.deleteByCallerTurnId(turnId);
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 删除轮次委托记录失败（不影响主流程）: turnId={}, err={}", turnId, e.getMessage());
+            return 0;
+        }
+    }
+
+    @Override
+    public int deleteByCallerConversationId(Long conversationId) {
+        if (conversationId == null) return 0;
+        try {
+            return agentInvokeLogMapper.deleteByCallerConversationId(conversationId);
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 删除会话委托记录失败（不影响主流程）: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+            return 0;
+        }
+    }
+
+    /** 开始落库：invoke 派发前先写一条 INVOKED（写入失败不影响主流程） */
+    private void persistStart(InvokeRecord record) {
+        try {
+            AgentInvokeLog row = new AgentInvokeLog();
+            row.setCallId(record.callId);
+            row.setCallerConversationId(record.callerConversationId);
+            row.setCallerTurnId(record.callerTurnId);
+            row.setCallerAgentConfigId(record.callerAgentConfigId);
+            row.setTargetAgentConfigId(record.targetAgentConfigId);
+            row.setTargetAgentName(record.targetAgentName);
+            row.setTargetSessionId(record.sessionId);
+            row.setBaselineMessageId(record.baselineMsgId);
+            row.setMode(record.mode);
+            row.setStatus(record.status);
+            row.setElapsedSec(0);
+            LocalDateTime now = LocalDateTime.now();
+            row.setCreatedAt(now);
+            row.setUpdatedAt(now);
+            agentInvokeLogMapper.insert(row);
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 委托记录写入失败（不影响主流程）: callId={}, err={}",
+                    record.callId, e.getMessage());
+        }
+    }
+
+    /** 终态/超时落库：状态 + 错误信息 + 耗时（按 callId 定位） */
+    private void persistTerminal(InvokeRecord record) {
+        try {
+            AgentInvokeLog row = new AgentInvokeLog();
+            row.setCallId(record.callId);
+            row.setStatus(record.status);
+            row.setErrorMessage(record.errorMessage);
+            row.setElapsedSec((int) Math.max(0, (System.currentTimeMillis() - record.createdAt) / 1000));
+            row.setUpdatedAt(LocalDateTime.now());
+            agentInvokeLogMapper.updateByCallId(row);
+        } catch (Exception e) {
+            log.warn("[AgentInvokeLog] 委托记录更新失败（不影响主流程）: callId={}, err={}",
+                    record.callId, e.getMessage());
+        }
+    }
+
+    private AgentInvokeVO toVO(AgentInvokeLog row) {
+        AgentInvokeVO vo = new AgentInvokeVO();
+        vo.setId(row.getId());
+        vo.setCallId(row.getCallId());
+        vo.setCallerTurnId(row.getCallerTurnId());
+        vo.setTargetAgentName(row.getTargetAgentName());
+        vo.setTargetSessionId(row.getTargetSessionId());
+        vo.setBaselineMessageId(row.getBaselineMessageId());
+        vo.setMode(row.getMode());
+        vo.setStatus(row.getStatus());
+        vo.setErrorMessage(row.getErrorMessage());
+        vo.setElapsedSec(row.getElapsedSec());
+        vo.setCreatedAt(formatTime(row.getCreatedAt()));
+        vo.setUpdatedAt(formatTime(row.getUpdatedAt()));
+        return vo;
+    }
+
+    private String formatTime(LocalDateTime time) {
+        return time == null ? null : TIME_FORMATTER.format(time);
     }
 
     // ==================== 全局活动快照：活跃委托只读投影 ====================
@@ -1206,6 +1354,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         final Long callerConversationId;
         /** 委托发起自哪个任务（agent_task.id；2026-09-21 任务级精确级联取消依据；null=未知则不级联） */
         final Long callerTaskId;
+        /** 发起该委托的轮次（消息行固定入口按它挂载；可为 null=老链路） */
+        final String callerTurnId;
         final Long targetAgentConfigId;
         final String targetAgentName;
         final Long sessionId;
@@ -1218,6 +1368,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         /** 降级记录标记（2026-09-21）：内存注册表缺失时按 session_id 直查 DB 构建，结果中附加提示 */
         boolean degraded = false;
         volatile String status = "INVOKED";
+        /** 终态错误信息（落库用；成功时为 null） */
+        volatile String errorMessage;
         /** 调用方（A）智能体名称（全局活动快照展示用；降级路径可为 null） */
         final String callerAgentName;
         /** 调用方（A）归属用户 id（全局活动快照归属过滤用；null=归属未知，快照接口不返回该记录） */
@@ -1226,12 +1378,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         volatile Long finishedAt;
 
         InvokeRecord(String callId, Long callerAgentConfigId, Long callerConversationId, Long callerTaskId,
+                     String callerTurnId,
                      Long targetAgentConfigId, String targetAgentName, Long sessionId,
                      String mode, List<Long> trustChain, String callerAgentName, Long callerUserId) {
             this.callId = callId;
             this.callerAgentConfigId = callerAgentConfigId;
             this.callerConversationId = callerConversationId;
             this.callerTaskId = callerTaskId;
+            this.callerTurnId = callerTurnId;
             this.targetAgentConfigId = targetAgentConfigId;
             this.targetAgentName = targetAgentName;
             this.sessionId = sessionId;

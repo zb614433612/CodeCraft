@@ -4,7 +4,7 @@ import com.example.agentdeepseek.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.model.SubAgentResult;
 import com.example.agentdeepseek.model.dto.ForkAgentRequest;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.service.impl.AgentForkManager;
+import com.example.agentdeepseek.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -138,6 +138,18 @@ public class AgentTool implements Tool {
         maxIterations.put("type", "integer");
         maxIterations.put("description", "【fork 可选，默认30】子Agent最大迭代次数。");
 
+        ObjectNode thinkingMode = props.putObject("thinking_mode");
+        thinkingMode.put("type", "string");
+        thinkingMode.put("description", "【fork 可选，2026-12-08】子Agent的思考深度，由主Agent在派活时决定（不是继承会话）："
+                + "auto=跟随 Provider 默认；none=关闭思考；low·medium·high·max=逐级加深。不传等同 auto。");
+        ArrayNode thinkingModeEnum = thinkingMode.putArray("enum");
+        thinkingModeEnum.add("auto");
+        thinkingModeEnum.add("none");
+        thinkingModeEnum.add("low");
+        thinkingModeEnum.add("medium");
+        thinkingModeEnum.add("high");
+        thinkingModeEnum.add("max");
+
         // === collect 参数 ===
         ObjectNode timeout = props.putObject("timeout");
         timeout.put("type", "integer");
@@ -189,6 +201,8 @@ public class AgentTool implements Tool {
             String instructions = args.path("instructions").asText();
             String contextModeStr = args.path("context_mode").asText("inherit_summary");
             int maxIter = safeInt(args, "max_iterations", 30);
+            // 思考深度由主Agent显式指定（2026-12-08）：不传=auto（跟随 Provider 默认）
+            String thinkingMode = args.path("thinking_mode").asText("auto");
 
             if (agentId.isEmpty()) return "【参数缺失】action=fork 需要 agent_id 参数。示例：agent_id=\"sub-dal-1\"";
             if (name.isEmpty()) return "【参数缺失】action=fork 需要 name 参数。示例：name=\"数据访问层开发\"";
@@ -234,6 +248,7 @@ public class AgentTool implements Tool {
             request.setMaxIterations(maxIter);
             request.setTemperature(ToolContext.getTemperature());
             request.setProviderCode(ToolContext.getProviderCode());
+            request.setThinkingMode(thinkingMode);
 
             String parentContext = buildParentContext(conversationId, contextModeStr);
             agentForkManager.forkAgent(request, conversationId, turnId, parentContext, userId, mode);

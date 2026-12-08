@@ -470,11 +470,13 @@ export async function* readSseStream(
     pending 而不返回 done（同轮日志里还出现了 HTTP/2 `ignoring DATA frame` 痕迹），
     生成器就永久挂在这一次 read 上，consumeChatStream 的 finally 永远不执行。
 
-    修法：给每次 read() 套空闲超时（后端静默 15s 会补心跳，这里取 90s ≈ 6 倍余量）。
+    修法：给每次 read() 套空闲超时（后端静默 15s 会补心跳，这里取 120s ≈ 8 倍余量）。
+    2026-12-08：超时从 90s 提到 120s，且不再「静默收尾」——之前用户只看到回答突然结束、
+    以为 LLM 请求莫名中断；现在先发一条提示说明原因，并告知「任务可能仍在后台，刷新可重新连接」。
     超时即判定连接已死，取消 reader 并正常跳出循环 —— 下面的 `yield { type: 'complete' }`
     照常执行，前端状态正常收尾；「用户主动停止」走上面的 signal.aborted 分支，不受影响。
   */
-  const READ_IDLE_TIMEOUT_MS = 90_000
+  const READ_IDLE_TIMEOUT_MS = 120_000
 
   try {
     while (true) {
@@ -494,10 +496,15 @@ export async function* readSseStream(
       const readResult = await Promise.race([reader.read(), idleGuard])
       if (idleTimer) clearTimeout(idleTimer)
       if (readResult === '__IDLE__') {
-        // 长时间无任何数据（含心跳）→ 判定连接已死，主动取消并正常收尾
+        // 长时间无任何数据（含心跳）→ 判定连接已死，主动取消并告知用户原因
+        console.warn(`[sse] 连接空闲超时（${READ_IDLE_TIMEOUT_MS / 1000}s 无数据，含心跳），判定连接已死`)
         try {
           await reader.cancel()
         } catch { /* 连接已断，忽略 */ }
+        yield {
+          type: 'thinking',
+          data: '\n\n（⚠️ 连接空闲超时，已断开；任务可能仍在后台运行。刷新页面可重新连接查看进度。）\n\n'
+        }
         break
       }
 

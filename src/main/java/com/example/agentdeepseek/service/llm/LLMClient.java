@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.service.llm;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 
@@ -462,4 +463,40 @@ public interface LLMClient {
      * @return 模型输出的文本内容
      */
     String extractContentFromBlockingResponse(String responseBody);
+
+    // ==================== 工具调用 / 停因提取（2026-12-08，协议差异的统一钩子） ====================
+
+    /**
+     * 从非流式响应中提取工具调用（<b>OpenAI 结构数组</b>，供调用方统一合并）。
+     *
+     * <p>默认返回 {@code null}：表示该适配器使用 OpenAI 兼容结构，
+     * 调用方按 {@code choices[0].message.tool_calls} 自行解析。
+     * Anthropic / Ollama 等非 OpenAI 协议必须在适配器内覆盖本方法，否则症状是
+     * 「能聊天、一调工具就断」（{@code choices} 路径根本不存在）。</p>
+     */
+    default JsonNode extractToolCallsFromBlockingResponse(String responseBody) {
+        return null;
+    }
+
+    /**
+     * 从单个流式帧中提取工具调用增量（<b>OpenAI delta 结构</b>：
+     * {@code {index,id,type,function:{name,arguments}}}）。
+     *
+     * <p>默认返回 {@code null}：调用方回退 OpenAI 的 {@code choices[].delta.tool_calls} 解析。
+     * 非 OpenAI 协议适配器必须把自家增量「翻译」成该结构（arguments 可以是片段，
+     * 调用方按 index 合并、字符串追加）。</p>
+     */
+    default JsonNode extractToolCallsFromStreamChunk(String sseChunk) {
+        return null;
+    }
+
+    /**
+     * 从单个流式帧中提取停止原因（OpenAI {@code finish_reason} 口径：stop / length / tool_calls）。
+     *
+     * <p>默认返回 {@code null}：调用方回退 {@code choices[0].finish_reason}。
+     * Anthropic 的 {@code stop_reason}（end_turn / tool_use / max_tokens）由适配器映射成同一口径。</p>
+     */
+    default String extractFinishReasonFromStreamChunk(String sseChunk) {
+        return null;
+    }
 }

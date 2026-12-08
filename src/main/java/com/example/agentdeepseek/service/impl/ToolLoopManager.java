@@ -369,45 +369,140 @@ public class ToolLoopManager {
     // ==================== 工具调用完整性 ====================
 
     /**
+     * 合并工具调用增量（OpenAI {@code choices[].delta.tool_calls} 结构）。
+     *
+     * <p>从 {@code DeepSeekServiceImpl} 抽到公共组件（2026-12-08）：主链路的流式工具循环与
+     * 子Agent 流式聚合器必须用同一份「按 index 合并、arguments 字符串追加」的逻辑。
+     * 两份副本必然漂移——历史上 {reasoning_content} 的回传就出过这种「两个字段两种拼法」的问题。</p>
+     *
+     * @param accumulatedToolCalls 已累积的映射（index → toolCall 节点）
+     * @param deltaToolCalls       当前 delta 中的 tool_calls 数组（可能不是数组/为 null）
+     * @return 更新后的累积映射（同一对象）
+     */
+    public Map<Integer, ObjectNode> mergeToolCalls(Map<Integer, ObjectNode> accumulatedToolCalls, JsonNode deltaToolCalls) {
+        if (deltaToolCalls == null || !deltaToolCalls.isArray()) {
+            return accumulatedToolCalls;
+        }
+
+        for (int i = 0; i < deltaToolCalls.size(); i++) {
+            JsonNode toolCallDelta = deltaToolCalls.get(i);
+            int index = toolCallDelta.path("index").asInt(-1);
+            if (index < 0) {
+                // 没有 index，使用数组位置作为索引（假设与初始 delta 顺序一致）
+                index = i;
+            }
+
+            ObjectNode existing = accumulatedToolCalls.get(index);
+            if (existing == null) {
+                existing = objectMapper.createObjectNode();
+                accumulatedToolCalls.put(index, existing);
+            }
+
+            // 注意：NullNode 不是 MissingNode，必须显式排除，否则 JSON null 值会被写入对象
+            JsonNode id = toolCallDelta.path("id");
+            if (!id.isMissingNode() && !id.isNull()) {
+                existing.set("id", id);
+            }
+            JsonNode type = toolCallDelta.path("type");
+            if (!type.isMissingNode() && !type.isNull()) {
+                existing.set("type", type);
+            }
+            JsonNode functionDelta = toolCallDelta.path("function");
+            if (!functionDelta.isMissingNode()) {
+                JsonNode existingFunction = existing.path("function");
+                ObjectNode functionNode;
+                if (existingFunction.isMissingNode()) {
+                    functionNode = objectMapper.createObjectNode();
+                    existing.set("function", functionNode);
+                } else {
+                    functionNode = (ObjectNode) existingFunction;
+                }
+                JsonNode name = functionDelta.path("name");
+                if (!name.isMissingNode() && !name.isNull()) {
+                    functionNode.set("name", name);
+                }
+                JsonNode arguments = functionDelta.path("arguments");
+                if (!arguments.isMissingNode()) {
+                    // 追加 arguments 字符串（增量帧只带片段）
+                    String currentArgs = functionNode.path("arguments").asText("");
+                    String newArgs = arguments.asText("");
+                    functionNode.put("arguments", currentArgs + newArgs);
+                }
+            }
+        }
+        return accumulatedToolCalls;
+    }
+
+    /**
      * 检查所有工具调用参数是否已完整接收
      */
-    public boolean isToolCallsComplete(Map<Integer, ObjectNode> accumulatedToolCalls) {
-        if (accumulatedToolCalls.isEmpty()) {
-            return false;
+    /**
+     * 工具调用累积状态（2026-12-08）。
+     *
+     * <p><b>为什么要区分原因</b>：旧实现把「arguments 不是合法 JSON」也统一当成
+     * 「流没传完」。实测（用户 app.log，conversationId=1605）模型会写出
+     * {@code {"ranges": 240-360}} 这种参数（值少写引号），于是整轮工具调用被
+     * 判成「连接中断」丢弃，用户看到「莫名其妙断开」，排查方向也被误导到网络上。</p>
+     *
+     * <p>JSON 非法 ≠ 不完整：前者是模型语法错（流其实是完整的），后者是流被截断
+     * （finish_reason=length 或网络真的断了）。两者要给用户不同的提示与处置。</p>
+     */
+    public enum ToolCallCheckStatus {
+        /** 完整且 arguments 是合法 JSON */
+        COMPLETE,
+        /** 没有任何累积 */
+        EMPTY,
+        /** 缺少 function 节点 */
+        MISSING_FUNCTION,
+        /** 缺少 function.name */
+        MISSING_NAME,
+        /** 缺少 id */
+        MISSING_ID,
+        /** arguments 为空 */
+        EMPTY_ARGUMENTS,
+        /** arguments 非空但不是合法 JSON（模型把参数写错了，不是网络中断） */
+        INVALID_JSON
+    }
+
+    /**
+     * 检查工具调用累积状态（无日志，可被每帧高频调用）。
+     *
+     * <p>调用方在「最终失败」时再用返回的状态打一条 warn，避免参数累积期间刷屏。</p>
+     */
+    public ToolCallCheckStatus checkToolCallsStatus(Map<Integer, ObjectNode> accumulatedToolCalls) {
+        if (accumulatedToolCalls == null || accumulatedToolCalls.isEmpty()) {
+            return ToolCallCheckStatus.EMPTY;
         }
         for (ObjectNode toolCall : accumulatedToolCalls.values()) {
-            // 校验 function 节点存在
             JsonNode function = toolCall.path("function");
             if (function.isMissingNode()) {
-                return false;
+                return ToolCallCheckStatus.MISSING_FUNCTION;
             }
-            // 校验 function.name 有效（非 MissingNode、非 NullNode、非空/非 "null" 字符串）
             JsonNode name = function.path("name");
             String nameText = name.asText("");
             if (name.isMissingNode() || name.isNull() || nameText.isEmpty() || "null".equals(nameText)) {
-                log.warn("工具调用缺少有效 function.name，accumulatedToolCalls={}", accumulatedToolCalls);
-                return false;
+                return ToolCallCheckStatus.MISSING_NAME;
             }
-            // 校验 id 有效（非 MissingNode、非 NullNode、非空/非 "null" 字符串）
             JsonNode id = toolCall.path("id");
             String idText = id.asText("");
             if (id.isMissingNode() || id.isNull() || idText.isEmpty() || "null".equals(idText)) {
-                log.warn("工具调用缺少有效 id，accumulatedToolCalls={}", accumulatedToolCalls);
-                return false;
+                return ToolCallCheckStatus.MISSING_ID;
             }
-            // 校验 arguments 存在且为合法 JSON
             JsonNode arguments = function.path("arguments");
             if (arguments.isMissingNode() || arguments.asText("").isEmpty()) {
-                return false;
+                return ToolCallCheckStatus.EMPTY_ARGUMENTS;
             }
-            String argsText = arguments.asText();
             try {
-                objectMapper.readTree(argsText);
+                objectMapper.readTree(arguments.asText());
             } catch (Exception e) {
-                return false;
+                return ToolCallCheckStatus.INVALID_JSON;
             }
         }
-        return true;
+        return ToolCallCheckStatus.COMPLETE;
+    }
+
+    public boolean isToolCallsComplete(Map<Integer, ObjectNode> accumulatedToolCalls) {
+        return checkToolCallsStatus(accumulatedToolCalls) == ToolCallCheckStatus.COMPLETE;
     }
 
     /**

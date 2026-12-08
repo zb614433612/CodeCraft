@@ -2,6 +2,8 @@ package com.example.agentdeepseek.service.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -305,6 +307,69 @@ public class OllamaClient extends AbstractLLMClient {
             log.warn("Ollama 阻塞响应解析失败: {}", e.getMessage());
         }
         return null;
+    }
+
+    // ==================== 工具调用（2026-12-08，协议差异钩子） ====================
+
+    @Override
+    public JsonNode extractToolCallsFromBlockingResponse(String responseBody) {
+        if (responseBody == null || responseBody.isEmpty()) return null;
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            return convertToolCalls(root.path("message").path("tool_calls"));
+        } catch (Exception e) {
+            log.warn("Ollama 工具调用解析失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public JsonNode extractToolCallsFromStreamChunk(String sseChunk) {
+        if (sseChunk == null || sseChunk.isEmpty() || "[DONE]".equals(sseChunk.trim())) return null;
+        try {
+            JsonNode node = objectMapper.readTree(sseChunk);
+            return convertToolCalls(node.path("message").path("tool_calls"));
+        } catch (Exception e) {
+            log.trace("Ollama 工具增量解析失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Ollama 的 tool_calls → OpenAI 结构。
+     *
+     * <p><b>与 Anthropic 的差异</b>：Ollama 返回的是<b>完整调用</b>而不是增量，
+     * arguments 是对象而不是 JSON 字符串，而且<b>没有 id</b>。
+     * 没有 id 就无法与后续 tool 消息配对（还会被 ToolCallSequenceSanitizer 当成非法调用剔除），
+     * 所以这里补一个稳定 id（index + 参数哈希）。
+     * 已知边界：Ollama 通常在最后一帧一次性给出 tool_calls；若同一帧重复推送同一个调用，
+     * arguments 会被聚合器追加两次——实际版本尚未观察到，若出现需在聚合器增加「完整调用覆盖」模式。</p>
+     */
+    private JsonNode convertToolCalls(JsonNode toolCalls) {
+        if (toolCalls == null || !toolCalls.isArray() || toolCalls.isEmpty()) return null;
+        ArrayNode calls = objectMapper.createArrayNode();
+        int index = 0;
+        for (JsonNode call : toolCalls) {
+            JsonNode fn = call.path("function");
+            if (fn.isMissingNode()) continue;
+            String name = fn.path("name").asText("");
+            JsonNode args = fn.path("arguments");
+            String argsText = args.isMissingNode() || args.isNull() ? "{}"
+                    : (args.isTextual() ? args.asText() : args.toString());
+            String id = call.path("id").asText("");
+            if (id.isBlank()) {
+                id = "ollama_" + index + "_" + Integer.toHexString(argsText.hashCode());
+            }
+            ObjectNode out = calls.addObject();
+            out.put("index", index);
+            out.put("id", id);
+            out.put("type", "function");
+            ObjectNode fnOut = out.putObject("function");
+            fnOut.put("name", name);
+            fnOut.put("arguments", argsText);
+            index++;
+        }
+        return calls.isEmpty() ? null : calls;
     }
 
     // ==================== 流式请求（Ollama 无认证头，格式相同） ====================

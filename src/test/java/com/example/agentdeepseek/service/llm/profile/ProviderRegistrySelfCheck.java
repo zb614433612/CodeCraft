@@ -122,8 +122,8 @@ public class ProviderRegistrySelfCheck {
         check("A2b minimax-intl → MINIMAX", AdapterType.MINIMAX, ProviderRegistry.adapterTypeFor("minimax-intl"));
         check("A2b minimax-global → MINIMAX", AdapterType.MINIMAX, ProviderRegistry.adapterTypeFor("minimax-global"));
 
-        // A3：10 个内置档案（9 个适配器 + custom）必须全部在表
-        check("A3 档案总数", 10, ProviderRegistry.all().size());
+        // A3：11 个内置档案（10 个适配器模板 + custom；mistral 于 2026-12-08 P4 加入）必须全部在表
+        check("A3 档案总数", 11, ProviderRegistry.all().size());
     }
 
     // ==================== B. 视觉规则内容等价 ====================

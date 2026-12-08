@@ -119,6 +119,15 @@
             <span v-if="run.startedAt">开始：{{ run.startedAt }}</span>
             <span v-if="run.endedAt">结束：{{ run.endedAt }}</span>
           </div>
+
+          <!-- 2026-12-08：进入详情页看完整对话（执行过程不随任务结束消失） -->
+          <button
+            type="button"
+            style="margin-top:8px;width:100%;padding:6px 10px;border:1px solid var(--border-1,#e5e7eb);border-radius:7px;background:transparent;font-size:12px;color:var(--text-2,#4b5563);cursor:pointer;"
+            @click="$emit('open-agent', run.agentId)"
+          >
+            查看完整对话
+          </button>
         </div>
       </div>
 
@@ -189,6 +198,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   /** 点击委托项的「前往会话」：切到目标智能体的会话看明细 */
   (e: 'open-session', sessionId: number): void
+  /** 点击「查看完整对话」：进入子Agent详情页（agentId 为目标） */
+  (e: 'open-agent', agentId: string): void
 }>()
 
 defineExpose({ reset })

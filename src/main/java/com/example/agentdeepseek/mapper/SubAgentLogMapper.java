@@ -58,6 +58,20 @@ public interface SubAgentLogMapper {
     @ResultMap("subAgentLogResultMap")
     Optional<SubAgentLog> selectByAgentId(@Param("agentId") String agentId);
 
+    /**
+     * 单条元信息查询（轻量版）：<b>不查 full_messages</b>。
+     * <p>
+     * 详情页的元信息区（任务、工具、文件变更、状态）不需要整段消息历史；
+     * 消息历史由 {@link #selectByAgentId} 单独取，避免一次请求带上几十 KB 的 JSON。
+     * </p>
+     */
+    @Select("SELECT id, agent_id, parent_conversation_id, parent_turn_id, name, status, " +
+            "instructions, context_mode, tools, skills, summary, file_changes, " +
+            "compile_result, iterations_used, max_iterations, error_message, created_at, completed_at, updated_at " +
+            "FROM sub_agent_log WHERE agent_id = #{agentId} ORDER BY created_at DESC LIMIT 1")
+    @ResultMap("subAgentLogResultMap")
+    Optional<SubAgentLog> selectMetaByAgentId(@Param("agentId") String agentId);
+
     @Select("SELECT id, agent_id, parent_conversation_id, parent_turn_id, name, status, " +
             "instructions, context_mode, tools, skills, summary, full_messages, file_changes, " +
             "compile_result, iterations_used, max_iterations, error_message, created_at, completed_at, updated_at " +

@@ -2,6 +2,8 @@ package com.example.agentdeepseek.service.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -232,6 +234,9 @@ public class AnthropicClient extends AbstractLLMClient {
         // ===== 3. 图片块协议转换（OpenAI image_url → Anthropic image/source）=====
         convertImageBlocks(conversationMessages);
 
+        // ===== 3.5 工具调用历史转换（OpenAI tool_calls/tool → Anthropic tool_use/tool_result）=====
+        convertToolMessages(conversationMessages);
+
         if (!systemContents.isEmpty()) {
             request.put("system", systemContents.size() == 1
                     ? systemContents.get(0) : systemContents);
@@ -270,6 +275,116 @@ public class AnthropicClient extends AbstractLLMClient {
             // tool_choice 在部分兼容层不被支持，交由服务端默认（auto）
             request.remove("tool_choice");
         }
+    }
+
+    /**
+     * 把 OpenAI 风格的工具调用历史转成 Anthropic 消息块（2026-12-08）。
+     *
+     * <p><b>为什么必须转</b>：Anthropic 的 assistant 工具调用是 content 数组里的
+     * {@code tool_use} 块，工具结果是「紧接着的一条 user 消息」里的 {@code tool_result} 块，
+     * 且必须放在文本之前。不转换时表现为「第一轮能聊天，一调工具就断」——
+     * 因为 {@code choices[].message.tool_calls} 这个路径在 Anthropic 响应里根本不存在。</p>
+     *
+     * <p><b>为什么不回传 thinking 块</b>：Anthropic 的 thinking 块需要 signature，
+     * 而本项目历史里只有 reasoning_content 文本、拿不到签名；凭空造一个无签名的 thinking
+     * 块风险更高（可能直接被拒）。DeepSeek 文档说可依 tool_use id 恢复遗漏的思考内容，
+     * 恢复不了会返回 400——那种情况由上层降级重试（关闭思考）处理。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private void convertToolMessages(List<Map<String, Object>> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> converted = new ArrayList<>(messages.size());
+        List<Map<String, Object>> pendingToolResults = new ArrayList<>();
+
+        for (Map<String, Object> msg : messages) {
+            String role = String.valueOf(msg.get("role"));
+
+            if ("tool".equals(role)) {
+                Map<String, Object> block = new LinkedHashMap<>();
+                block.put("type", "tool_result");
+                block.put("tool_use_id", msg.get("tool_call_id"));
+                Object content = msg.get("content");
+                block.put("content", content == null ? "" : String.valueOf(content));
+                pendingToolResults.add(block);
+                continue;
+            }
+
+            // 遇到非 tool 消息前，先把挂起的 tool_result 落成一条 user 消息
+            flushToolResults(converted, pendingToolResults);
+
+            if ("assistant".equals(role) && msg.get("tool_calls") != null) {
+                converted.add(convertAssistantToolCalls(msg));
+                continue;
+            }
+            converted.add(msg);
+        }
+        flushToolResults(converted, pendingToolResults);
+
+        messages.clear();
+        messages.addAll(converted);
+    }
+
+    /** assistant(tool_calls) → assistant(content: [text?, tool_use...]) */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> convertAssistantToolCalls(Map<String, Object> msg) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("role", "assistant");
+        List<Map<String, Object>> blocks = new ArrayList<>();
+
+        Object content = msg.get("content");
+        if (content instanceof String s && !s.isBlank()) {
+            Map<String, Object> textBlock = new LinkedHashMap<>();
+            textBlock.put("type", "text");
+            textBlock.put("text", s);
+            blocks.add(textBlock);
+        }
+
+        Object toolCalls = msg.get("tool_calls");
+        if (toolCalls instanceof List<?> list) {
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> call)) continue;
+                Object fnObj = call.get("function");
+                Map<?, ?> fn = fnObj instanceof Map<?, ?> f ? f : Map.of();
+                Map<String, Object> use = new LinkedHashMap<>();
+                use.put("type", "tool_use");
+                use.put("id", call.get("id"));
+                use.put("name", fn.get("name") == null ? "" : String.valueOf(fn.get("name")));
+                use.put("input", parseToolArguments(fn.get("arguments")));
+                blocks.add(use);
+            }
+        }
+
+        out.put("content", blocks);
+        return out;
+    }
+
+    /** arguments 字符串 → Anthropic 要求的对象（解析失败给空对象，不让整轮请求 400） */
+    private Object parseToolArguments(Object arguments) {
+        if (arguments instanceof Map<?, ?> map) {
+            return map;
+        }
+        if (arguments instanceof String text && !text.isBlank()) {
+            try {
+                return objectMapper.readTree(text);
+            } catch (Exception e) {
+                log.warn("Anthropic 工具参数解析失败，按空对象发送: {}", e.getMessage());
+            }
+        }
+        return Map.of();
+    }
+
+    /** 连续 tool 消息合并成一条 user（Anthropic 要求所有 tool_result 在同一条消息且排在文本前） */
+    private static void flushToolResults(List<Map<String, Object>> out, List<Map<String, Object>> pending) {
+        if (pending.isEmpty()) {
+            return;
+        }
+        Map<String, Object> userMsg = new LinkedHashMap<>();
+        userMsg.put("role", "user");
+        userMsg.put("content", new ArrayList<>(pending));
+        out.add(userMsg);
+        pending.clear();
     }
 
     /**
@@ -415,6 +530,105 @@ public class AnthropicClient extends AbstractLLMClient {
             log.warn("Anthropic 阻塞响应解析失败: {}", e.getMessage());
         }
         return null;
+    }
+
+    // ==================== 工具调用 / 停因（2026-12-08，协议差异钩子） ====================
+
+    @Override
+    public JsonNode extractToolCallsFromBlockingResponse(String responseBody) {
+        if (responseBody == null || responseBody.isEmpty()) return null;
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            JsonNode content = root.path("content");
+            if (!content.isArray()) return null;
+            ArrayNode calls = objectMapper.createArrayNode();
+            int index = 0;
+            for (JsonNode block : content) {
+                if (!"tool_use".equals(block.path("type").asText(""))) continue;
+                ObjectNode call = calls.addObject();
+                call.put("index", index++);
+                call.put("id", block.path("id").asText(""));
+                call.put("type", "function");
+                ObjectNode fn = call.putObject("function");
+                fn.put("name", block.path("name").asText(""));
+                JsonNode input = block.path("input");
+                fn.put("arguments", input.isMissingNode() || input.isNull() ? "{}" : input.toString());
+            }
+            return calls.isEmpty() ? null : calls;
+        } catch (Exception e) {
+            log.warn("Anthropic 工具调用解析失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 流式工具调用增量：翻译成 OpenAI 的 {@code delta.tool_calls} 结构。
+     *
+     * <p>Anthropic 是「content_block_start 给 tool_use 元信息 / content_block_delta 给
+     * input_json_delta 参数片段」，两帧都带 {@code index}。所以本方法可以<b>无状态</b>：
+     * 聚合器按 index 合并、arguments 字符串追加，与 OpenAI 增量完全同构。
+     * 这一点很关键——LLMClient 是单例，用实例字段存「当前工具块」会在并发会话间串味。</p>
+     */
+    @Override
+    public JsonNode extractToolCallsFromStreamChunk(String sseChunk) {
+        if (sseChunk == null || sseChunk.isEmpty()) return null;
+        try {
+            JsonNode node = objectMapper.readTree(sseChunk);
+            String type = node.path("type").asText("");
+
+            if ("content_block_start".equals(type)) {
+                JsonNode block = node.path("content_block");
+                if (!"tool_use".equals(block.path("type").asText(""))) return null;
+                ArrayNode calls = objectMapper.createArrayNode();
+                ObjectNode call = calls.addObject();
+                call.put("index", node.path("index").asInt(0));
+                call.put("id", block.path("id").asText(""));
+                call.put("type", "function");
+                ObjectNode fn = call.putObject("function");
+                fn.put("name", block.path("name").asText(""));
+                fn.put("arguments", "");
+                return calls;
+            }
+
+            if ("content_block_delta".equals(type)) {
+                JsonNode delta = node.path("delta");
+                if (!"input_json_delta".equals(delta.path("type").asText(""))) return null;
+                ArrayNode calls = objectMapper.createArrayNode();
+                ObjectNode call = calls.addObject();
+                call.put("index", node.path("index").asInt(0));
+                ObjectNode fn = call.putObject("function");
+                fn.put("arguments", delta.path("partial_json").asText(""));
+                return calls;
+            }
+            return null;
+        } catch (Exception e) {
+            log.trace("Anthropic 工具增量解析失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public String extractFinishReasonFromStreamChunk(String sseChunk) {
+        if (sseChunk == null || sseChunk.isEmpty()) return null;
+        try {
+            JsonNode node = objectMapper.readTree(sseChunk);
+            if (!"message_delta".equals(node.path("type").asText(""))) return null;
+            return mapStopReason(node.path("delta").path("stop_reason").asText(""));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Anthropic stop_reason → OpenAI finish_reason 口径 */
+    private static String mapStopReason(String stopReason) {
+        if (stopReason == null || stopReason.isBlank()) return null;
+        return switch (stopReason) {
+            case "end_turn", "stop_sequence" -> "stop";
+            case "tool_use" -> "tool_calls";
+            case "max_tokens" -> "length";
+            case "refusal" -> "content_filter";
+            default -> "stop";
+        };
     }
 
     // ==================== 流式 / 阻塞请求（Anthropic 特有 Headers） ====================

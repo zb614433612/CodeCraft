@@ -95,7 +95,7 @@
       技能命中标签与思考按钮同一行（与经典版 thinking-header 的布局一致）：
       没有思考过程、只执行了技能时也能看到「🎯 命中技能」，不会被 v-if 一起吞掉。
     -->
-    <template v-if="hasProcess || hitSkills.length">
+    <template v-if="hasProcess || hitSkills.length || collaborations.length">
       <div class="cc-proc">
         <button
           v-if="hasProcess"
@@ -112,6 +112,22 @@
           class="cc-skill-hit"
           :title="`本次已执行的技能：${hitSkills.join('、')}`"
         >🎯 命中技能：{{ name }}</span>
+        <!--
+          本轮协作：与技能命中同一行（用户固定入口）。
+          任务结束后仍保留在这里，数据来自 sub_agent_log / agent_invoke_log，不靠心跳。
+        -->
+        <span
+          v-for="ref in collaborations"
+          :key="`collab-${ref.kind}-${ref.id}`"
+          class="cc-skill-hit cc-collab-hit"
+          :class="`is-${ref.kind}`"
+          :title="collabTitle(ref)"
+          @click.stop="$emit('open-collaborations', message)"
+        >
+          {{ ref.kind === 'fork' ? '🤖' : '⇄' }}
+          {{ ref.kind === 'fork' ? '子Agent' : '委托' }}：{{ ref.name }}
+          <template v-if="ref.status === 'running'"> · 运行中</template>
+        </span>
       </div>
       <!--
         思考区是独立滚动容器（max-height 320px）：它内部自己贴底，
@@ -272,6 +288,7 @@ import { toolSourceOf } from '../utils/tool-catalog'
 /* 真实用量展示：金额 / 命中率 / token 缩写的统一口径（与底部会话统计共用） */
 import { costUnavailableReason, formatCost, formatHitRate, formatUsageTokens, isCostAvailable } from '../utils/tokenCalculator'
 import type { TaskItem } from '../utils/task-list'
+import type { CollaborationRef } from '../utils/collaboration'
 /* 用户消息附件：图片点开灯箱、文档走 blob 下载（<a href> 无法带鉴权头） */
 import { openLightbox } from '../utils/lightbox'
 import { toast } from '../utils/toast'
@@ -358,6 +375,13 @@ export interface ChatMessageModel {
    * 历史回放看工具输出里的「【技能详情】xxx (ID:n)」（解析逻辑统一在 utils/skill-hit.ts）。</p>
    */
   hitSkills?: string[]
+  /**
+   * 本轮协作项（fork 子Agent / agent_invoke 委托），由 App.vue 按 turnId 挂载。
+   *
+   * <p>与「🎯 命中技能」同一行展示：那一轮到底派了谁、跑得怎么样，
+   * 不随任务结束消失。点击后先弹「本轮协作清单」，再进入详情页。</p>
+   */
+  collaborations?: CollaborationRef[]
   /** 用户消息附带的文件资产（图片缩略图 / 文档 chip；发送时与历史回显共用同一结构） */
   fileAssets?: MessageFileAsset[]
   tools?: ToolCallItem[]
@@ -463,11 +487,29 @@ const aiAvatarText = computed(() =>
     : avatarFallback(props.message.agentName, 'AI')
 )
 
+/** 协作项 hover 文案（状态口径与面板一致） */
+function collabTitle(ref: CollaborationRef): string {
+  const kind = ref.kind === 'fork' ? '子Agent' : '委托'
+  const label =
+    ref.status === 'running' ? '运行中'
+      : ref.status === 'completed' ? '已完成'
+        : ref.status === 'failed' ? '失败'
+          : ref.status === 'timeout' ? '超时'
+            : ref.status === 'cancelled' ? '已取消'
+              : '状态未知'
+  return `${kind}：${ref.name}（${label}）— 点击查看本轮协作清单`
+}
+
+/** 本轮协作项（消息上由 App.vue 挂载；无则为空数组） */
+const collaborations = computed<CollaborationRef[]>(() => props.message.collaborations ?? [])
+
 const emit = defineEmits<{
   (e: 'copy', message: ChatMessageModel): void
   (e: 'regenerate', message: ChatMessageModel): void
   /** 回滚本轮代码改动（App.vue 负责 preview → 二次确认 → execute） */
   (e: 'rollback', message: ChatMessageModel): void
+  /** 打开本轮协作清单（子Agent / 委托；父级弹浮层后进入详情页） */
+  (e: 'open-collaborations', message: ChatMessageModel): void
   /**
    * 用户主动展开「思考过程 / 工具调用」：说明他在关注最新进展，
    * 父级据此恢复「跟随底部」，否则展开后新增内容会被当成「用户在读历史」而不再贴底。

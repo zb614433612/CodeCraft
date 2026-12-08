@@ -261,6 +261,8 @@ public class AgentInvokeTool implements Tool {
         req.setCallerConversationId(callerConversationId);
         // 2026-09-21：携带当前任务 id（任务级精确级联取消：仅取消「被取消任务发起」的委托，防误杀独立后台委托）
         req.setCallerTaskId(ToolContext.getTaskId());
+        // 2026-12-08：携带当前轮次（消息行固定入口按 turnId 挂载委托历史）
+        req.setCallerTurnId(ToolContext.getTurnId());
         req.setCallerAgentName(resolveCallerName(callerAgentConfigId));
         req.setCallerUserId(ToolContext.getUserId());
         // 信任链传递：A 若本身处于某委托链中（B→C 场景），链信息来自 apiRequest._trustChain

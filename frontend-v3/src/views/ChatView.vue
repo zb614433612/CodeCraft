@@ -367,6 +367,7 @@
             @copy="$emit('copy', $event)"
             @regenerate="$emit('regenerate', $event)"
             @rollback="$emit('rollback', $event)"
+            @open-collaborations="$emit('open-collaborations', $event)"
             @expand="onMessageExpand"
           />
 
@@ -666,6 +667,8 @@
         :delegates="delegateCalls"
         @close="subAgentPopOpen = false"
         @open-session="onOpenDelegateSession"
+        @open-agent="onOpenAgentDetail"
+        @open-invoke="onOpenInvokeDetail"
       />
     </div>
 
@@ -1075,6 +1078,8 @@ const emit = defineEmits<{
   (e: 'regenerate', msg: ChatMessageModel): void
   /** 回滚本轮代码改动（本轮产生过快照时，AI 消息操作区才出现该按钮） */
   (e: 'rollback', msg: ChatMessageModel): void
+  /** 消息行「本轮协作」标签：父级弹清单（子Agent / 委托） */
+  (e: 'open-collaborations', msg: ChatMessageModel): void
   /** 滚动到消息顶部（加载更早历史） */
   (e: 'load-more'): void
   /** 聊天记录加载失败后点「重试」：由父级重新拉当前会话 */
@@ -1117,6 +1122,32 @@ function onPickBackgroundTask(key: string) {
 function onOpenDelegateSession(sessionId: number, agentId?: number) {
   subAgentPopOpen.value = false
   emit('open-subagent-session', sessionId, agentId)
+}
+
+/** 当前会话 id（详情页的「返回主智能体」靠它定位；草稿会话为空） */
+function conversationIdForDetail(): string {
+  const id = props.conversation?.id
+  return id ? String(id) : ''
+}
+
+/** 点协作面板里的「查看完整对话」：收起浮层并进入子Agent详情页（独立路由） */
+function onOpenAgentDetail(agentId: string) {
+  subAgentPopOpen.value = false
+  const from = conversationIdForDetail()
+  void router.push({
+    path: `/sub-agent/${encodeURIComponent(agentId)}`,
+    query: from ? { from } : undefined
+  })
+}
+
+/** 点协作面板里的「查看记录」：收起浮层并进入委托详情页 */
+function onOpenInvokeDetail(callId: string) {
+  subAgentPopOpen.value = false
+  const from = conversationIdForDetail()
+  void router.push({
+    path: `/agent-invoke/${encodeURIComponent(callId)}`,
+    query: from ? { from } : undefined
+  })
 }
 
 /** 空状态判定：无消息且不在生成中 */

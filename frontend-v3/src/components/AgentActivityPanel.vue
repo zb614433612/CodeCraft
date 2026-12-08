@@ -89,6 +89,15 @@
               </span>
             </span>
             <button
+              v-if="item.callId"
+              type="button"
+              class="cc-activity__more"
+              title="查看本次委托的执行记录"
+              @click="$emit('open-invoke', item.callId!)"
+            >
+              查看记录
+            </button>
+            <button
               v-if="item.conversationId"
               type="button"
               class="cc-activity__more"
@@ -106,7 +115,12 @@
 
     <!-- ============ Tab 2：fork 子Agent（原样复用 SubAgentPanel） ============ -->
     <div v-else class="cc-activity__body is-fork">
-      <SubAgentPanel :runs="runs" :delegates="EMPTY_DELEGATES" embedded />
+      <SubAgentPanel
+        :runs="runs"
+        :delegates="EMPTY_DELEGATES"
+        embedded
+        @open-agent="$emit('open-agent', $event)"
+      />
     </div>
   </div>
 </template>
@@ -158,6 +172,10 @@ const emit = defineEmits<{
    *                  conversationAgentMap 判断归属。
    */
   (e: 'open-session', sessionId: number, agentId?: number): void
+  /** 打开子Agent详情页（进程内分身，agentId 为 fork 时指定的唯一标识） */
+  (e: 'open-agent', agentId: string): void
+  /** 打开委托详情页（callId 为 agent_invoke 返回的调用 ID） */
+  (e: 'open-invoke', callId: string): void
 }>()
 
 /**

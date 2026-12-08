@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.service.subagent;
 
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.mapper.SubAgentLogMapper;
@@ -8,6 +8,8 @@ import com.example.agentdeepseek.model.dto.ForkAgentRequest;
 import com.example.agentdeepseek.model.entity.Skill;
 import com.example.agentdeepseek.model.entity.SubAgentLog;
 import com.example.agentdeepseek.service.SkillService;
+import com.example.agentdeepseek.service.impl.AgentEventBus;
+import com.example.agentdeepseek.service.impl.ToolLoopManager;
 import com.example.agentdeepseek.model.dto.PendingQuestion;
 import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.service.PendingQuestionStore;
@@ -25,7 +27,6 @@ import com.example.agentdeepseek.util.ToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
-import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
@@ -77,6 +78,12 @@ public class AgentForkManager {
     /** 子Agent默认最大迭代次数 */
     private static final int DEFAULT_MAX_ITERATIONS = 30;
 
+    /** 运行中消息快照最多保留多少条（详情页读取；避免 20 并发 × 30 轮把堆吃穿） */
+    private static final int LIVE_SNAPSHOT_LIMIT = 40;
+
+    /** 快照里单条工具输出的最大字符数（超出截断，详情页只需要看结论） */
+    private static final int LIVE_CONTENT_LIMIT = 4000;
+
     /** 评委累计扩展上限 */
     private static final int MAX_JUDGE_GRANTED = 100;
 
@@ -91,6 +98,15 @@ public class AgentForkManager {
      *  </p>
      */
     private final ExecutorService agentExecutor = createAgentExecutor();
+
+    /** 流式聚合器（2026-12-08）：子Agent 模型调用从阻塞改为流式，由它负责收帧/合并/超时 */
+    private final SubAgentStreamAggregator streamAggregator;
+
+    /** 运行中的流式订阅句柄：agentId → Disposable（取消时先断流，再 interrupt 线程） */
+    private final ConcurrentHashMap<String, reactor.core.Disposable> agentStreams = new ConcurrentHashMap<>();
+
+    /** 子Agent实时消息流（2026-12-08，P3）：运行中把正文/思考增量推给详情页 */
+    private final SubAgentStreamHub streamHub;
 
     /**
      * 创建子 Agent 线程池。
@@ -180,6 +196,9 @@ public class AgentForkManager {
             log.warn("关闭收集线程池失败: {}", e.getMessage());
         }
         // 跟踪表均为无界 ConcurrentHashMap，关闭时一并清空，避免残留引用阻止回收
+        for (String agentId : new ArrayList<>(agentStreams.keySet())) {
+            disposeStream(agentId);
+        }
         agentFutures.clear();
         agentThreads.clear();
         runningAgents.clear();
@@ -199,7 +218,9 @@ public class AgentForkManager {
             DeepSeekAnalyzer deepSeekAnalyzer,
             ToolLoopManager toolLoopManager,
             LLMClientManager llmClientManager,
-            ProjectContextProvider projectContextProvider) {
+            ProjectContextProvider projectContextProvider,
+            SubAgentStreamAggregator streamAggregator,
+            SubAgentStreamHub streamHub) {
         this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
@@ -213,6 +234,8 @@ public class AgentForkManager {
         this.toolLoopManager = toolLoopManager;
         this.llmClientManager = llmClientManager;
         this.projectContextProvider = projectContextProvider;
+        this.streamAggregator = streamAggregator;
+        this.streamHub = streamHub;
     }
 
     // ================================================================
@@ -275,6 +298,8 @@ public class AgentForkManager {
         context.setConversationId(parentConversationId);
         context.setTemperature(request.getTemperature());
         context.setProviderCode(request.getProviderCode());
+        // 思考深度：主Agent在 fork 时显式指定，不继承会话（2026-12-08）
+        context.setThinkingMode(request.getThinkingMode());
         /*
           定时任务链路继承（2026-12-08）：子 Agent 必须跟随主 Agent 的权限档位与无人值守标记。
 
@@ -363,6 +388,9 @@ public class AgentForkManager {
                 PermissionContext.clear();
                 ProjectRootContext.clear();
                 agentThreads.remove(agentId);
+                agentStreams.remove(agentId);
+                // 子Agent结束：给详情页的实时流发完成信号（晚订阅者会改读 /messages）
+                streamHub.complete(agentId);
                 Thread.currentThread().setName(originalThreadName);
                 // M2 修复：清除中断标志——被 cancelByConversation/collectAgent 超时 interrupt 过的线程
                 // 回池复用（30s 内）时，残留的中断标志会让新子Agent的 isInterrupted 检查误命中，
@@ -425,6 +453,9 @@ public class AgentForkManager {
             future.cancel(true);
             // 真正中断执行线程：blockingChat 阻塞在 HTTP 调用上时，cancel 只标记 future，
             // 线程仍会继续运行消耗 token。interrupt 配合 executeSubAgentCycle 的中断检查才能停止。
+            // 先断流再 interrupt：流式订阅不断开时，interrupt 只能打中等待中的线程，
+            // 已排队的帧仍会继续消耗 token（与主链路取消同一套语义）
+            disposeStream(agentId);
             Thread worker = agentThreads.get(agentId);
             if (worker != null) {
                 worker.interrupt();
@@ -575,6 +606,7 @@ public class AgentForkManager {
             CompletableFuture<SubAgentResult> future = agentFutures.get(agentId);
             if (future != null && !future.isDone()) {
                 future.cancel(true);
+                disposeStream(agentId);
                 Thread worker = agentThreads.get(agentId);
                 if (worker != null) {
                     worker.interrupt();
@@ -588,6 +620,27 @@ public class AgentForkManager {
         }
         pendingAgentsByConversation.remove(conversationId);
         return count;
+    }
+
+    /**
+     * 断掉某子Agent的流式订阅（取消/超时/容器关闭共用）。
+     *
+     * <p>流式调用与阻塞调用的中断语义不同：阻塞调用 interrupt 能直接打断等待，
+     * 而流式是「订阅持续推帧」，不断开订阅的话中断只能让等待中的线程退出，
+     * 上游仍会继续消耗 token。所以取消路径必须先 dispose 再 interrupt。</p>
+     */
+    private void disposeStream(String agentId) {
+        reactor.core.Disposable disposable = agentStreams.remove(agentId);
+        if (disposable != null) {
+            try {
+                disposable.dispose();
+                log.debug("子Agent {} 流式订阅已断开", agentId);
+            } catch (Exception e) {
+                log.debug("子Agent {} 断流失败: {}", agentId, e.getMessage());
+            }
+        }
+        // 取消/超时：实时流一并结束，避免详情页挂着一条永远不会完成的流
+        streamHub.complete(agentId);
     }
 
     /**
@@ -670,6 +723,17 @@ public class AgentForkManager {
     }
 
     /**
+     * 获取运行中的子Agent上下文（详情页读内存快照用）。
+     *
+     * <p>返回 null 表示该 agent 不在内存注册表里（从未创建或已被 collect 清理），
+     * 调用方应回落到数据库读取。返回对象的 liveMessages / liveIteration 由执行线程
+     * 整体替换引用，读取方无需加锁。</p>
+     */
+    public SubAgentContext getLiveContext(String agentId) {
+        return agentId == null ? null : runningAgents.get(agentId);
+    }
+
+    /**
      * 获取正在运行中的子Agent数量
      */
     public int getRunningCount() {
@@ -707,6 +771,10 @@ public class AgentForkManager {
 
         for (int iteration = 0; iteration < maxIterations + totalGranted; iteration++) {
 
+            // 详情页快照：每轮开始刷新迭代数与消息（流式改造前，粒度是「每轮一次」）
+            context.setLiveIteration(iteration);
+            snapshotMessages(context, messages);
+
             // 检查线程中断（collectAgent 超时后会发送中断信号），避免孤儿线程继续消耗 token
             if (Thread.currentThread().isInterrupted()) {
                 log.warn("子Agent {} 收到中断信号，停止执行（已迭代 {} 次）", context.getAgentId(), iteration);
@@ -726,7 +794,8 @@ public class AgentForkManager {
             }
 
             // 构建API请求（传入 providerCode，跟随主Agent的Provider选择）
-            Map<String, Object> apiRequest = buildApiRequest(messages, toolsDef, hasTools, context.getTemperature(), context.getProviderCode());
+            Map<String, Object> apiRequest = buildApiRequest(messages, toolsDef, hasTools,
+                    context.getTemperature(), context.getProviderCode(), context.getThinkingMode());
 
             /*
               ★ 2026-11-17（费用泄露修复 · 子Agent通道）：providerCode 为空时不再回退默认 Provider。
@@ -752,36 +821,29 @@ public class AgentForkManager {
                         + " 无法解析 Provider [" + context.getProviderCode() + "]，请检查 Provider 是否已启用");
             }
 
-            // 调用 LLM API（非流式）
-            String response = client.blockingChat(apiRequest, Duration.ofSeconds(300));
-
-            // 使用 Provider 适配层提取内容（兼容 Anthropic/Ollama 等非 OpenAI 格式）
-            String assistantContent = client.extractContentFromBlockingResponse(response);
-            if (assistantContent == null) assistantContent = "";
-
-            // 手动解析 reasoning_content、tool_calls 和 finish_reason（兼容 OpenAI 格式的 Provider）
-            String reasoningContent = "";
-            JsonNode toolCalls = null;
-            String finishReason = "stop";
-            JsonNode responseNode;
+            // 调用 LLM API（流式聚合，2026-12-08）：
+            //   子Agent 的工具循环仍需「一次性拿到完整结果」，聚合器负责收帧/合并/超时；
+            //   实时增量留给 P3 的订阅通道（listener 传 null）。
+            SubAgentStreamAggregator.StreamResult streamResult;
             try {
-                responseNode = objectMapper.readTree(response);
-                JsonNode choice = responseNode.path("choices").get(0);
-                JsonNode messageNode = choice.path("message");
-                // OpenAI 格式的 reasoning_content
-                String openaiReasoning = messageNode.path("reasoning_content").asText("");
-                if (!openaiReasoning.isEmpty()) reasoningContent = openaiReasoning;
-                // OpenAI 格式的 tool_calls
-                toolCalls = messageNode.path("tool_calls");
-                // 【完成判定】本轮停止原因：stop=正常结束 / length=被截断 / tool_calls=发起了工具调用
-                finishReason = choice.path("finish_reason").asText("stop");
+                streamResult = streamAggregator.aggregate(client, apiRequest, Duration.ofSeconds(300),
+                        (channel, text) -> streamHub.push(context.getAgentId(), channel, text),
+                        disposable -> agentStreams.put(context.getAgentId(), disposable));
             } catch (Exception e) {
-                log.warn("子Agent API响应解析失败: {}", e.getMessage());
+                log.warn("子Agent流式调用失败: agentId={}, err={}", context.getAgentId(), e.getMessage());
                 result.setCompileResult("failed");
-                result.setErrorMessage("API响应解析失败: " + e.getMessage());
-                result.setCompletionSuspicious(true); // 【退出路径收口】结果不完整，统一打疑似未完成标记
+                result.setErrorMessage("LLM流式调用失败: " + e.getMessage());
+                result.setCompletionSuspicious(true);
                 break;
+            } finally {
+                agentStreams.remove(context.getAgentId());
             }
+
+            String assistantContent = streamResult.content() != null ? streamResult.content() : "";
+            String reasoningContent = streamResult.reasoning() != null ? streamResult.reasoning() : "";
+            JsonNode toolCalls = streamResult.toolCalls();
+            // 【完成判定】本轮停止原因：stop=正常结束 / length=被截断 / tool_calls=发起了工具调用
+            String finishReason = streamResult.finishReason() != null ? streamResult.finishReason() : "stop";
 
             // 构建assistant消息并加入历史
             // 【强制回传】assistant 消息一律携带 reasoning_content 字段（缺失即 400，见 ReasoningPassback）：
@@ -853,6 +915,7 @@ public class AgentForkManager {
                     log.info("[完成判定] 子Agent {} 收到完成标记，正常完成（iteration={}）", context.getAgentId(), iteration);
                 }
 
+                snapshotMessages(context, messages);
                 result.setSummary(summaryText);
                 result.setIterationsUsed(iteration + 1);
                 result.setModifiedFiles(modifiedFiles);
@@ -947,6 +1010,9 @@ public class AgentForkManager {
                     extractFileChanges(toolName, content, modifiedFiles, createdFiles);
                 }
             }
+
+            // 工具执行完：刷新快照（详情页能看到最新的工具结果）
+            snapshotMessages(context, messages);
 
             // 检查是否有受限工具需要用户授权
             boolean hasRestricted = false;
@@ -1107,6 +1173,8 @@ public class AgentForkManager {
 
         fullMessagesJson.append("]");
         result.setFullMessagesJson(fullMessagesJson.toString());
+        // 收尾快照：覆盖「重复调用/评委终止/用户拒绝」等 break 路径，保证详情页能看到最后状态
+        snapshotMessages(context, messages);
 
         // 兜底：如果summary为空（可能在重复调用/评委终止/用户拒绝等路径中未设置），
         // 从最后一条助手消息的内容中提取
@@ -1239,11 +1307,43 @@ public class AgentForkManager {
     }
 
     /**
+     * 写入运行中消息快照（详情页读取）。
+     *
+     * <p>只保留最近 {@link #LIVE_SNAPSHOT_LIMIT} 条，工具/正文超长内容截断。
+     * 先构造副本再整体替换引用：读方要么看到旧的一份完整快照，要么看到新的一份，
+     * 不会读到「正在被修改」的中间态。</p>
+     */
+    private void snapshotMessages(SubAgentContext context, List<Map<String, Object>> messages) {
+        try {
+            int from = Math.max(0, messages.size() - LIVE_SNAPSHOT_LIMIT);
+            List<Map<String, Object>> copy = new ArrayList<>(messages.size() - from);
+            for (int i = from; i < messages.size(); i++) {
+                copy.add(truncateForSnapshot(messages.get(i)));
+            }
+            context.setLiveMessages(copy);
+        } catch (Exception e) {
+            // 快照失败不能影响主流程：详情页最多看到旧的一份
+            log.debug("子Agent {} 消息快照失败: {}", context.getAgentId(), e.getMessage());
+        }
+    }
+
+    /** 快照单条消息：只截断字符串内容，其余字段（tool_calls 等）原样保留 */
+    private Map<String, Object> truncateForSnapshot(Map<String, Object> message) {
+        Map<String, Object> copy = new HashMap<>(message);
+        Object content = copy.get("content");
+        if (content instanceof String text && text.length() > LIVE_CONTENT_LIMIT) {
+            copy.put("content", text.substring(0, LIVE_CONTENT_LIMIT) + "\n…（已截断）");
+        }
+        return copy;
+    }
+
+    /**
      * 构建API请求体（使用默认 Provider 的 LLMClient）
      */
     private Map<String, Object> buildApiRequest(List<Map<String, Object>> messages,
                                                 ArrayNode toolsDef, boolean hasTools,
-                                                Double temperature, String providerCode) {
+                                                Double temperature, String providerCode,
+                                                String thinkingMode) {
         // ★ 2026-11-17（费用泄露修复）：子Agent 请求构建同样拒绝回退默认 Provider
         if (providerCode == null || providerCode.isEmpty()) {
             throw new IllegalStateException("子Agent buildApiRequest 缺少 providerCode：拒绝回退默认 Provider（会扣到另一个账户余额）");
@@ -1263,8 +1363,15 @@ public class AgentForkManager {
 
         // 使用 LLMClient 构建请求体（thinking 参数跟随 Provider 默认值）
         String model = llmClientManager.getDefaultModel(client.getProviderCode());
+        // 思考深度透传：auto/空 → null（跟随 Provider 默认），其余交给适配器归一化
+        String effectiveThinking = (thinkingMode == null || thinkingMode.isBlank()
+                || "auto".equalsIgnoreCase(thinkingMode)) ? null : thinkingMode;
+        // stream=true（2026-12-08 实测修复）：子Agent 已改为流式聚合，必须让服务端真的发 SSE。
+        // 传 false 时服务端返回完整 JSON（object=chat.completion + choices[0].message），
+        // 聚合器按 delta 解析会拿到空正文/空工具调用（实测两次子Agent 全是空回复、
+        // 被空回合重试提示反复打回，最后 2 轮就「完成」但没有任何产出）。
         return client.buildRequestBody(messages, model, temperature != null ? temperature : 0.3,
-                null, false, toolsList);
+                effectiveThinking, true, toolsList);
     }
 
     /**
@@ -1686,30 +1793,4 @@ public class AgentForkManager {
         sb.append("═══════════════════════════════════════════\n");
         return sb.toString();
     }
-}
-
-// ================================================================
-//  子Agent上下文（内部类）
-// ================================================================
-
-@Data
-class SubAgentContext {
-    private Long logId;
-    private String agentId;
-    private String name;
-    private String status;
-    private List<Map<String, Object>> messages;
-    private List<String> tools;
-    private int maxIterations;
-    private SubAgentResult result;
-    private String error;
-    private Long userId;
-    private String mode;
-    private Long conversationId;
-    private Double temperature;
-    private String providerCode;
-    /** 权限档位（定时任务链路继承）：read / workspace / full；普通会话为 null */
-    private String permissionLevel;
-    /** 无人值守标记（定时任务链路继承）：子 Agent 同样不弹确认框 */
-    private boolean unattended;
 }

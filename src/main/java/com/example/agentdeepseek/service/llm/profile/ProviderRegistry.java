@@ -569,6 +569,7 @@ public final class ProviderRegistry {
         list.add(buildOpenAI());
         list.add(buildAnthropic());
         list.add(buildOllama());
+        list.add(buildMistral());
         list.add(buildCustom());
         return List.copyOf(list);
     }
@@ -937,6 +938,39 @@ public final class ProviderRegistry {
         p.setFilesApi(new FilesApiSpec());
         p.setPricingMode(PricingMode.FREE);
         p.setDisplay(display("Ollama", "is-local", 7));
+        return p;
+    }
+
+    /**
+     * Mistral AI（2026-12-08，P4 新增）。
+     *
+     * <p><b>为什么只需建档、不需新适配器</b>：Mistral 的 {@code /v1/chat/completions}
+     * 是 OpenAI 兼容协议（{@code choices[].delta} + {@code tools/functions}），
+     * 复用 {@link AdapterType#OPENAI} 即可；区别只在 baseUrl（{@code api.mistral.ai}）
+     * 与模型名。单独建档的价值：前端下拉能选、认证头有据可依、视觉规则可查。
+     * 若将来 Mistral 推出专有参数（如 {@code safe_prompt}），再单独建适配器。</p>
+     */
+    private static ProviderProfile buildMistral() {
+        ProviderProfile p = new ProviderProfile();
+        p.setTemplate("mistral");
+        p.setAliases(new LinkedHashSet<>(List.of("mistralai")));
+        p.setUsageProtocol(UsageProtocols.OPENAI);
+        p.setAdapterType(AdapterType.OPENAI);
+        p.setAuth(new AuthSpec("Authorization", "Bearer "));
+
+        VisionSpec vision = new VisionSpec();
+        vision.setHasModelRule(false);
+        vision.setDefaultAllow(true);
+        // Pixtral 系列走 image_url，与 OpenAI 一致
+        vision.setBlockFormat(ImageBlockFormat.IMAGE_URL);
+        p.setVision(vision);
+
+        p.setSearch(new SearchSpec());
+        p.setBalance(new BalanceSpec());
+        p.setFilesApi(new FilesApiSpec());
+        p.setPricingMode(PricingMode.TOKEN);
+        // iconTone 复用 is-openai：前端没有 mistral 专用配色时也不至于无样式
+        p.setDisplay(display("Mistral", "is-openai", 6));
         return p;
     }
 

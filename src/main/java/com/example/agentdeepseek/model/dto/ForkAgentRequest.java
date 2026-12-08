@@ -38,4 +38,10 @@ public class ForkAgentRequest {
     private Double temperature;
     /** LLM Provider Code（可选）：指定子Agent使用的LLM平台，为空则跟随主Agent配置 */
     private String providerCode;
+
+    /**
+     * 思考深度（可选，2026-12-08）：由主Agent在派活时显式指定，
+     * 取值 auto / none / low / medium / high / max；空或 auto 等同于跟随 Provider 默认。
+     */
+    private String thinkingMode;
 }

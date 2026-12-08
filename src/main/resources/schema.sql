@@ -835,3 +835,29 @@ CREATE INDEX IF NOT EXISTS idx_file_asset_provider ON file_asset (provider_code)
 -- ③ 定时任务扫描（每 30 秒一次）：WHERE status='ENABLED' AND execute_time <= NOW() ORDER BY execute_time
 --    只有 status 单列索引，排序阶段要额外 sort；execute_time 建索引后可顺带消除排序。
 CREATE INDEX IF NOT EXISTS idx_task_execute_time ON schedule_task (execute_time);
+
+-- ============================================================
+-- 2026-12-08：跨智能体委托记录（agent_invoke 历史回看）
+--   之前调用记录只存在内存注册表（30 分钟 TTL），进程重启/会话切走就查不到；
+--   本表持久化「哪一轮、谁委托了谁、B 的会话是哪个、本次产出的消息边界在哪」。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS agent_invoke_log (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+  call_id VARCHAR(64) NOT NULL COMMENT '调用ID（agent_invoke 返回的 callId）',
+  caller_conversation_id BIGINT NOT NULL COMMENT '发起方 A 的会话ID',
+  caller_turn_id VARCHAR(50) COMMENT '发起该委托的轮次ID，用于消息级固定入口',
+  caller_agent_config_id BIGINT COMMENT '发起方 A 的智能体ID',
+  target_agent_config_id BIGINT COMMENT '目标智能体 B 的配置ID',
+  target_agent_name VARCHAR(200) COMMENT '目标智能体名称（列表展示用）',
+  target_session_id BIGINT COMMENT 'B 的会话ID（查看聊天记录的入口）',
+  baseline_message_id BIGINT COMMENT '本次委托开始前的最后一条消息ID（用于截取本次产出）',
+  mode VARCHAR(20) COMMENT 'create_session / continue_session',
+  status VARCHAR(20) NOT NULL DEFAULT 'INVOKED' COMMENT 'INVOKED / RUNNING / PENDING / COMPLETED / FAILED / CANCELLED / TIMEOUT',
+  error_message TEXT COMMENT '失败原因',
+  elapsed_sec INT DEFAULT 0 COMMENT '耗时（秒）',
+  created_at DATETIME NOT NULL COMMENT '创建时间',
+  updated_at DATETIME NOT NULL COMMENT '更新时间'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_agent_invoke_log_call ON agent_invoke_log (call_id);
+CREATE INDEX IF NOT EXISTS idx_agent_invoke_log_conv ON agent_invoke_log (caller_conversation_id);
+CREATE INDEX IF NOT EXISTS idx_agent_invoke_log_turn ON agent_invoke_log (caller_turn_id);

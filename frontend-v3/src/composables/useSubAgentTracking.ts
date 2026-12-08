@@ -2,31 +2,23 @@ import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { getBrowserSessions, showBrowserSession, closeBrowserSession, type BrowserTab } from '../api/browser'
 import { listSubAgents } from '../api/sub-agent'
-import {
-  isDelegateStale,
-  mergeDelegateCall,
-  toDelegateCall,
-  toSubAgentRuns,
-  type DelegateCall,
-  type SubAgentRun
-} from '../utils/agent-event'
+import { toSubAgentRuns, type SubAgentRun } from '../utils/agent-event'
 import { toast } from '../utils/toast'
 
 /**
- * 聊天页「子Agent / 浏览器 / 委托心跳」三套轮询（从 App.vue 拆出，2026-12-05）。
+ * 聊天页「子Agent / 浏览器」两套轮询（从 App.vue 拆出，2026-12-05；
+ * 委托心跳已于 2026-12-08 再拆到 useDelegateTracking）。
  *
- * <p><b>为什么拆</b>：App.vue 8000+ 行、20+ 页面状态集中，这三块各自持有独立定时器、
+ * <p><b>为什么拆</b>：App.vue 8000+ 行、20+ 页面状态集中，这几块各自持有独立定时器、
  * 只依赖「当前会话 key」，是「先拆数据、再拆页面」的第二块（第一步是 useChatUsage）。</p>
  *
- * <p><b>为什么它们是三套而不是一套</b>：</p>
+ * <p><b>为什么它们是两套而不是一套</b>：</p>
  * <ul>
  *   <li><b>子Agent</b>：后端 fork 从不发 SSE 事件，只能读库 + 3s 轮询（有 running 才跑）；</li>
- *   <li><b>浏览器</b>：窗口是 Electron 进程级资源，4s 轮询（本会话有标签才跑）；</li>
- *   <li><b>委托心跳</b>：delegate_progress 事件驱动，不是轮询；但「过期剔除」靠一个 1s 时钟，
- *       否则委托结束后旧记录永远不会消失（历史 bug：子Agent浮层一直挂着）。</li>
+ *   <li><b>浏览器</b>：窗口是 Electron 进程级资源，4s 轮询（本会话有标签才跑）。</li>
  * </ul>
  *
- * <p><b>行为不变</b>：轮询间隔、静默失败策略、过期判定阈值与拆前完全一致；
+ * <p><b>行为不变</b>：轮询间隔、静默失败策略与拆前完全一致；
  * 组件卸载时统一清理所有定时器（拆前散落在 App.vue，靠组件整体卸载兜底）。</p>
  */
 export interface UseSubAgentTrackingOptions {
@@ -216,90 +208,6 @@ export function useSubAgentTracking(options: UseSubAgentTrackingOptions) {
     void loadBrowserSessions()
   }
 
-  /* ============================ 委托调用心跳（delegate_progress） ============================ */
-
-  /**
-   * 会话 → 委托调用列表。
-   *
-   * <p>不落库、不持久化：每次心跳刷新已等待秒数，超过 DELEGATE_STALE_MS 视为已结束。
-   * 刷新页面后靠新的心跳重建，历史委托不再回显。</p>
-   *
-   * <p>⚠️ 必须主动剔除过期记录：原先只 addLast 从不删除，委托结束、心跳停止后
-   * 旧记录永久留在 map 里 —— 状态栏的「子Agent」按钮和浮层一直挂着，用户怎么关都关不掉，
-   * 只有刷新页面才能清掉。</p>
-   */
-  const delegateMap = ref<Record<string, DelegateCall[]>>({})
-
-  /*
-    ⚠️ 过期判定必须有响应式时钟驱动。
-
-    isDelegateStale 依赖 Date.now()，而 Date.now() 不是响应式数据 —— 即使 computed 里
-    做了 filter，只要没有响应式依赖变化，Vue 就不会重新求值：委托结束后不再有新心跳，
-    delegateMap 不变，computed 永远返回上一次结果，按钮和浮层照样挂着。
-    所以必须引入一个会「自己走」的时钟 ref，让过期判定有时间维度。
-    只在确实存在委托项时才启动定时器（无委托时 0 成本），1s 粒度足够。
-  */
-  const delegateClock = ref(Date.now())
-  let delegateClockTimer: number | undefined
-
-  function stopDelegateClock() {
-    if (delegateClockTimer !== undefined) {
-      window.clearInterval(delegateClockTimer)
-      delegateClockTimer = undefined
-    }
-  }
-
-  /** 按当前所有会话的委托项数量，决定是否维持时钟运转 */
-  function syncDelegateClock() {
-    const hasAny = Object.values(delegateMap.value).some(list => list.length > 0)
-    if (!hasAny) {
-      stopDelegateClock()
-      return
-    }
-    if (delegateClockTimer !== undefined) return
-    delegateClockTimer = window.setInterval(() => {
-      delegateClock.value = Date.now()
-      // 时钟每走一格顺手清理已过期的历史记录，避免 map 无限增长（会话 key 也不会被回收）
-      pruneStaleDelegates()
-    }, 1000)
-  }
-
-  /** 清掉所有会话里心跳已过期的委托记录；有实际删除才写回，避免无意义的重渲染 */
-  function pruneStaleDelegates() {
-    const now = delegateClock.value
-    let changed = false
-    const next: Record<string, DelegateCall[]> = {}
-    for (const [key, list] of Object.entries(delegateMap.value)) {
-      const alive = list.filter(call => !isDelegateStale(call, now))
-      if (alive.length !== list.length) changed = true
-      if (alive.length > 0) next[key] = alive
-    }
-    if (changed) delegateMap.value = next
-    if (Object.keys(next).length === 0) stopDelegateClock()
-  }
-
-  const chatDelegates = computed<DelegateCall[]>(() => {
-    const list = delegateMap.value[activeConversationId.value] ?? []
-    // 读数时也过滤一次（时钟驱动的 prune 是滞后的，这里保证「展示即准确」）
-    const now = delegateClock.value
-    return list.filter(call => !isDelegateStale(call, now))
-  })
-
-  /** 记录一条委托进度心跳（同一 callId 只保留最新一条） */
-  function noteDelegateProgress(
-    key: string,
-    data: { callId?: string; targetSessionId?: number; targetAgent?: string; status?: string; elapsedSec?: number }
-  ) {
-    if (!key) return
-    const call = toDelegateCall(data)
-    if (!call) return
-    const current = delegateMap.value[key] ?? []
-    delegateMap.value = { ...delegateMap.value, [key]: mergeDelegateCall(current, call) }
-    // 有新心跳 = 存在活跃委托：确保过期判定时钟在走（否则记录永远不会被剔除）
-    delegateClock.value = Date.now()
-    syncDelegateClock()
-  }
-
   /* ============================ 会话生命周期钩子 ============================ */
 
   /** 删除会话：停掉该会话的子Agent轮询并清缓存 */
@@ -314,11 +222,6 @@ export function useSubAgentTracking(options: UseSubAgentTrackingOptions) {
       const next = { ...browserTabsMap.value }
       delete next[key]
       browserTabsMap.value = next
-    }
-    if (key in delegateMap.value) {
-      const next = { ...delegateMap.value }
-      delete next[key]
-      delegateMap.value = next
     }
   }
 
@@ -336,12 +239,6 @@ export function useSubAgentTracking(options: UseSubAgentTrackingOptions) {
       delete next[from]
       browserTabsMap.value = next
     }
-    if (from in delegateMap.value) {
-      const next = { ...delegateMap.value }
-      next[to] = delegateMap.value[from]
-      delete next[from]
-      delegateMap.value = next
-    }
     if (subAgentTimers.has(from)) {
       stopSubAgentPolling(from)
       startSubAgentPolling(to)
@@ -352,7 +249,6 @@ export function useSubAgentTracking(options: UseSubAgentTrackingOptions) {
   onBeforeUnmount(() => {
     for (const key of Array.from(subAgentTimers.keys())) stopSubAgentPolling(key)
     stopBrowserPoll()
-    stopDelegateClock()
   })
 
   return {
@@ -369,9 +265,6 @@ export function useSubAgentTracking(options: UseSubAgentTrackingOptions) {
     onBrowserShow,
     onBrowserClose,
     refreshBrowserOnToolCall,
-    delegateMap,
-    chatDelegates,
-    noteDelegateProgress,
     dropTrackingState,
     migrateTrackingKey
   }

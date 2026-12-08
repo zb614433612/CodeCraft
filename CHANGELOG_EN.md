@@ -5,6 +5,52 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.3] - 2026-12-08
+
+> **Sub-agent collaboration goes from “it runs” to “you can see it, follow it, and it no longer drops out”**: this release turns the full lifecycle of forked sub-agents and cross-agent delegations into first-class, reviewable citizens — live message streams while running, a dedicated detail page after they finish, and a permanent per-turn entry on the message row.
+> It also removes the long-standing root cause behind “the task mysteriously aborted”: when the model writes invalid JSON parameters, the task is no longer declared dead — the error is fed back so the model can regenerate the parameters, and execution continues.
+> Also included: Mistral provider support, a clear SSE idle-timeout notice, a no-connection guard for iteration confirmation, and several stability fixes.
+
+### 🤖 Full observability for sub-agents and delegations
+
+- **Domain package refactor**: `AgentForkManager`, `SubAgentContext`, the query service and the event types all moved into `service/subagent/`; `SubAgentController` now only handles protocol conversion, shrinking from 188 to 63 lines with no direct Mapper dependency.
+- **Two new endpoints**: `GET /api/sub-agents/{agentId}/detail` (in-memory snapshot while running, database after completion) and `/messages` (system messages filtered, body truncated at 8000 chars) — late subscribers never lose history.
+- **Delegation persistence**: new `agent_invoke_log` table, INSERT on start and UPDATE on terminal/timeout; after a page refresh or switching conversations you can still see who was delegated and what came back. The B-side session id and baseline message id are stored together, so the delegation detail page shows only this run’s output.
+- **Permanent message-row entry**: shows `🤖 SubAgent: xxx` / `⇄ Delegation: xxx` on the same row as the skill-hit tag, with a status dot while running and no disappearance after completion; clicking opens the per-turn collaboration list first, then the detail page.
+- **Realtime channel**: new `SubAgentStreamHub` (one event stream per agent, `replay(200)` for late subscribers) and `GET /api/sub-agents/{agentId}/stream` (fail-closed permission checks, 404 for conversations that are not yours); the detail page auto-subscribes while running, batches updates at 150ms, and switches back to persisted messages when the stream ends.
+- **Frontend consolidation**: delegation heartbeats moved from `useSubAgentTracking` into `useDelegateTracking`; new `collaboration.ts` unifies the presentation model and status vocabulary for both fork and invoke items.
+
+### 🩺 Tool-parameter self-healing: no more mysterious aborts
+
+- **Root cause**: the model (observed with deepseek-flash) sometimes emits invalid JSON tool arguments, e.g. `{"ranges": 240-360}` without quotes; the old pipeline used “can it be parsed as JSON” as the completeness check, so a syntax error was misread as “stream incomplete”, the `[DONE]` handler took the abort path, and the whole tool-call round was discarded with a misleading “connection interrupted” notice.
+- **Separated checks**: `ToolLoopManager` now exposes `checkToolCallsStatus` returning 7 states (complete / missing function / missing name / missing id / empty arguments / invalid JSON / nothing accumulated); `isToolCallsComplete` only accepts “complete”, so invalid JSON and genuine truncation are handled differently.
+- **Automatic continuation**: the abort path no longer kills the task — invalid JSON sets `_finishReason=tool_args_invalid_json`, other incomplete states set `tool_args_incomplete`, and the outer continuation channel appends a “re-issue the tool call, quote string values” instruction and re-enters the tool loop with `iteration+1`; the model fixes its own parameters and the task continues. It shares the same retry channel as `length`/`empty` and is still bounded by `maxIterations`.
+- **Better diagnostics**: logs now print `reason=<state>, finishReason, accumulated data`, plus the exact JSON parse error when invalid, so troubleshooting no longer points at the network.
+
+### 🛡️ Stability fixes
+
+- **Iteration confirmation without a connection**: before asking the user to continue/stop at the iteration limit, the backend checks whether a frontend SSE connection exists; if not, it stops immediately with a clear “task paused (iteration limit)” notice instead of waiting 5 minutes for a timeout.
+- **SSE idle timeout**: 90s → 120s (8x the heartbeat interval); a notice is emitted before disconnecting (“idle timeout; the task may still be running in the background; refresh to reconnect”) instead of ending silently.
+- **Deleting a conversation now cascades delegation records**: `deleteConversation` also clears `agent_invoke_log`, leaving no orphaned records.
+- **Stuck live-stream guard on the sub-agent detail page**: if the subscription starts after the agent finished, the backend returns a stream that never completes; the frontend now aborts after 60 seconds without deltas and treats the run as finished.
+
+### 🔌 Providers and logging
+
+- **Mistral support**: new capability profile in `ProviderRegistry` (`template=mistral`, OpenAI protocol, reusing `OpenAIClient`); provider dropdown, auth headers and vision rules are inherited automatically. Configure baseUrl `https://api.mistral.ai/v1` and a model such as `mistral-large-latest`.
+- **Hot-path log demotion**: `[Perf] LLM request` dropped to debug; TTFB logging is now sampled (info only when TTFB ≥ 5s / local prep ≥ 1s / network ≥ 5s), removing roughly 60 info lines from a 30-round task.
+- **Anthropic / Ollama tool-call completion**: Anthropic request side maps `tool_calls`→`tool_use` and `tool`→`tool_result`, response side extracts `tool_use`, concatenates `input_json_delta` and maps `stop_reason`; Ollama parses `message.tool_calls` and assigns stable ids to calls without one.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.3.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 23 files / 34 places: README badges (both languages), header version tags across 11 architecture docs, packaging command examples and the FAQ sample.
+
+### ⬆️ Upgrade notes
+
+- Database: new `agent_invoke_log` table (created automatically at startup via `CREATE TABLE IF NOT EXISTS`); no breaking changes.
+- Overwrite install is fine, but **the backend must be restarted** (the sub-agent realtime channel and new endpoints live there).
+- Sub-agent entries are additive; existing chat, tool-loop and delegation semantics are unchanged.
+
 ## [4.8.1] - 2026-12-08
 
 > **Everyday polish for the editor and the terminal**: this release smooths out the friction you hit most

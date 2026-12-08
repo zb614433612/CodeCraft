@@ -27,6 +27,7 @@ import com.example.agentdeepseek.model.entity.ProviderConfig;
 import com.example.agentdeepseek.model.entity.Skill;
 
 import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
+import com.example.agentdeepseek.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.SupplementStore;
@@ -3047,7 +3048,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                           的任何计数，续写仍受 maxIterations 与既有守卫约束，不会无限循环。
                          */
                         String finishMarker = String.valueOf(apiRequest.get("_finishReason"));
-                        boolean needContinue = "length".equals(finishMarker) || "empty".equals(finishMarker);
+                        /*
+                           tool_args_incomplete（2026-12-08）：工具参数在流结束前没收完整。
+                           与 length / empty 走同一条续写通道——追加「重新发起工具调用」指令后重入工具循环，
+                           任务不再被判死（用户反馈「以前不会中断」）。
+                         */
+                        boolean invalidJsonCase = "tool_args_invalid_json".equals(finishMarker);
+                        boolean toolArgsCase = "tool_args_incomplete".equals(finishMarker) || invalidJsonCase;
+                        boolean needContinue = "length".equals(finishMarker) || "empty".equals(finishMarker)
+                                || toolArgsCase;
                         if (needContinue) {
                             apiRequest.remove("_finishReason");
                             boolean emptyCase = "empty".equals(finishMarker);
@@ -3076,6 +3085,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     ? "【系统自动续写】上一次回复为空（你只输出了思考过程，正文与工具调用都是空的）。"
                                     + "请现在**直接**输出面向用户的正文，或直接发起工具调用；"
                                     + "不要再复述思考过程，也不要重新开始任务。"
+                                    : toolArgsCase
+                                    ? (invalidJsonCase
+                                    ? "【系统自动续写】上一次工具调用的参数不是合法 JSON"
+                                    + (apiRequest.get("_toolArgsJsonError") == null ? "" : "（错误：" + apiRequest.get("_toolArgsJsonError") + "）")
+                                    + "，本次未执行。请重新生成完整合法的 JSON 参数后再发起该工具调用"
+                                    + "（字符串值必须加引号，例如 ranges 要写 \"240-360\"），不要重复已完成的步骤。"
+                                    : "【系统自动续写】上一次工具调用的参数没有接收完整（流在参数生成过程中结束），本轮工具未执行。"
+                                    + "请重新发起该工具调用：参数必须是完整合法的 JSON（字符串值必须加引号，例如 ranges 要写 \"240-360\"），"
+                                    + "也不要把多个大参数挤在一次调用里。不要重复已完成的步骤。")
                                     : "【系统自动续写】上一次输出因长度上限被截断，请从中断处**继续**完成任务，"
                                     + "不要重复已输出的内容，也不要重新开始。"
                                     + "如果还需要调用工具，请直接发起工具调用。");
@@ -3093,7 +3111,10 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                             storageConversationId, continueContent, continueTurnId));
                             log.warn("检测到 {}，追加续写请求并重新进入工具循环: " +
                                             "conversationId={}, iteration={}, provider={}",
-                                    emptyCase ? "_finishReason=empty（空回复）" : "finish_reason=length（输出被截断）",
+                                    emptyCase ? "_finishReason=empty（空回复）"
+                                            : invalidJsonCase ? "_finishReason=tool_args_invalid_json（工具参数非法 JSON）"
+                                            : toolArgsCase ? "_finishReason=tool_args_incomplete（工具参数未收完整）"
+                                            : "finish_reason=length（输出被截断）",
                                     conversationId, iteration, resolveProviderCode(apiRequest));
                             /*
                               ⚠️ iteration 必须 +1（2026-11-16 修复）。
@@ -4199,6 +4220,29 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         sb.append("请选择「结束任务」，或「继续执行」并指定本次扩容的迭代次数。");
         String question = sb.toString();
 
+        /*
+           无 SSE 通道（2026-12-08 修复「卡住一直等待」）。
+
+           前端已经断开（页面关闭 / 应用重启 / 切换会话后未重连）时，ask_user 事件发不出去——
+           用户根本看不到确认框，等待只会白等满 5 分钟超时，期间会话看起来像「卡死」。
+           这与「无人值守」是同一类问题：没有能回答问题的人，就不要等。
+
+           处理：不落 pending_question（避免用户回来看到点不动的过期确认框），
+           直接按「结束任务」收尾，并把原因写进事件，用户回来能看到为什么停。
+         */
+        if (!agentEventBus.hasSink(conversationId)) {
+            log.warn("无 SSE 通道，跳过迭代确认等待（用户看不到确认框）: conversationId={}, title={}, iteration={}/{}",
+                    conversationId, title, iteration, maxIterations);
+            return Flux.just(createReasoningSSEEvent(
+                    "**🛑 任务已暂停（到达轮次上限）**\n\n"
+                            + "**原因：** " + title + "\n\n"
+                            + "**说明：** 当前没有已连接的前端会话，无法弹出「继续 / 结束」确认框，"
+                            + "因此按结束处理（不会白等 5 分钟超时）。\n\n"
+                            + (judgeReason != null && !judgeReason.isBlank() ? "**评委意见：** " + judgeReason + "\n\n" : "")
+                            + "**迭代：** " + iteration + " / " + maxIterations + "\n\n"
+                            + "如需继续，请重新发送消息（会从当前进度接着做）。"));
+        }
+
         String uuid = java.util.UUID.randomUUID().toString();
         com.example.agentdeepseek.model.dto.PendingQuestion pq =
                 new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
@@ -4338,64 +4382,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     /**
-     * 合并工具调用delta数据
-     * @param accumulatedToolCalls 已累积的工具调用映射（index -> toolCall节点）
-     * @param deltaToolCalls 当前delta中的tool_calls数组
-     * @return 更新后的累积映射
+     * 合并工具调用增量：委托 {@link ToolLoopManager#mergeToolCalls}（2026-12-08 抽公共，唯一写法）。
+     * 主链路与子Agent 流式聚合器共用同一份实现，避免两份副本漂移。
      */
     private Map<Integer, ObjectNode> mergeToolCalls(Map<Integer, ObjectNode> accumulatedToolCalls, JsonNode deltaToolCalls) {
-        if (!deltaToolCalls.isArray()) {
-            return accumulatedToolCalls;
-        }
-
-        for (int i = 0; i < deltaToolCalls.size(); i++) {
-            JsonNode toolCallDelta = deltaToolCalls.get(i);
-            int index = toolCallDelta.path("index").asInt(-1);
-            if (index < 0) {
-                // 没有index，使用数组位置作为索引（假设与初始delta顺序一致）
-                index = i;
-            }
-
-            ObjectNode existing = accumulatedToolCalls.get(index);
-            if (existing == null) {
-                existing = objectMapper.createObjectNode();
-                accumulatedToolCalls.put(index, existing);
-            }
-
-            // 合并字段：id、type、function
-            // 注意：NullNode 不是 MissingNode，必须显式排除，否则 JSON null 值会被写入对象
-            JsonNode id = toolCallDelta.path("id");
-            if (!id.isMissingNode() && !id.isNull()) {
-                existing.set("id", id);
-            }
-            JsonNode type = toolCallDelta.path("type");
-            if (!type.isMissingNode() && !type.isNull()) {
-                existing.set("type", type);
-            }
-            JsonNode functionDelta = toolCallDelta.path("function");
-            if (!functionDelta.isMissingNode()) {
-                JsonNode existingFunction = existing.path("function");
-                ObjectNode functionNode;
-                if (existingFunction.isMissingNode()) {
-                    functionNode = objectMapper.createObjectNode();
-                    existing.set("function", functionNode);
-                } else {
-                    functionNode = (ObjectNode) existingFunction;
-                }
-                JsonNode name = functionDelta.path("name");
-                if (!name.isMissingNode() && !name.isNull()) {
-                    functionNode.set("name", name);
-                }
-                JsonNode arguments = functionDelta.path("arguments");
-                if (!arguments.isMissingNode()) {
-                    // 追加arguments字符串
-                    String currentArgs = functionNode.path("arguments").asText("");
-                    String newArgs = arguments.asText("");
-                    functionNode.put("arguments", currentArgs + newArgs);
-                }
-            }
-        }
-        return accumulatedToolCalls;
+        return toolLoopManager.mergeToolCalls(accumulatedToolCalls, deltaToolCalls);
     }
 
     /**
@@ -4405,6 +4396,11 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      */
     private boolean isToolCallsComplete(Map<Integer, ObjectNode> accumulatedToolCalls) {
         return toolLoopManager.isToolCallsComplete(accumulatedToolCalls);
+    }
+
+    /** 工具调用累积状态（2026-12-08：区分「参数写错」与「流被截断」，委托 ToolLoopManager 唯一实现） */
+    private ToolLoopManager.ToolCallCheckStatus checkToolCallsStatus(Map<Integer, ObjectNode> accumulatedToolCalls) {
+        return toolLoopManager.checkToolCallsStatus(accumulatedToolCalls);
     }
 
     /**
@@ -4638,7 +4634,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         int requestBodySize = requestBody.toString().length();
         phaseNanos[1] = System.nanoTime();
         String turnPart = (String) apiRequest.get("_turnId");
-        log.info("[Perf] conversationId={}, iteration={}, 发起LLM请求, requestBodySize={} chars",
+        // 2026-12-08 P4 降级：每轮一条、信息量低于「首字节」日志，30 轮任务能省 30 条 info
+        log.debug("[Perf] conversationId={}, iteration={}, 发起LLM请求, requestBodySize={} chars",
                 conversationId, iteration, requestBodySize);
         // ★ 上下文转储（排查取证）：把本次「真正出站」的消息落盘，一轮一个文件、只保留最近 3 轮；
         //   一轮内首次全量、后续只输出新增与变化（带长度变化），开关 -Dllm.context-dump.enabled=false。
@@ -4725,14 +4722,22 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                 : (phaseNanos[2] - phaseNanos[1]) / 1_000_000;
                         long p3 = (phaseNanos[2] == 0L || phaseNanos[3] == 0L) ? -1L
                                 : (phaseNanos[3] - phaseNanos[2]) / 1_000_000;
-                        log.info("[Perf] conversationId={}, iteration={}, LLM首字节到达, TTFB={}ms"
-                                        + " | 本地准备={}ms[动态块={} 净化序列化={} 指纹={} 兜底={}]"
-                                        + " | 网络+服务端={}ms{}",
-                                conversationId, iteration, ttfbMs,
-                                localMs, p0, p1, p2, p3, netMs,
-                                netMs >= 5000
-                                        ? "  ⚠️ 网络段异常(疑似建连超时/服务端排队，对照 CONNECT_TIMEOUT_MILLIS=10000)"
-                                        : "");
+                        // 2026-12-08 P4 降采样：常规轮次走 debug，只有「慢」才升 info
+                        // （TTFB≥5s / 本地准备≥1s / 网络段≥5s），保留线上排障可用性
+                        boolean slowTurn = ttfbMs >= 5000 || localMs >= 1000 || netMs >= 5000;
+                        String perfMsg = "[Perf] conversationId={}, iteration={}, LLM首字节到达, TTFB={}ms"
+                                + " | 本地准备={}ms[动态块={} 净化序列化={} 指纹={} 兜底={}]"
+                                + " | 网络+服务端={}ms{}";
+                        String perfHint = netMs >= 5000
+                                ? "  ⚠️ 网络段异常(疑似建连超时/服务端排队，对照 CONNECT_TIMEOUT_MILLIS=10000)"
+                                : "";
+                        if (slowTurn) {
+                            log.info(perfMsg, conversationId, iteration, ttfbMs,
+                                    localMs, p0, p1, p2, p3, netMs, perfHint);
+                        } else if (log.isDebugEnabled()) {
+                            log.debug(perfMsg, conversationId, iteration, ttfbMs,
+                                    localMs, p0, p1, p2, p3, netMs, perfHint);
+                        }
                     }
                     // 成本可观测：捕获 usage 帧（OpenAI 一帧完整；Anthropic 需跨帧合并，
                     // 故用 parseFrame 承接上一帧结果，避免输入侧 token 被后到的输出帧冲掉）
@@ -5397,7 +5402,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         return Flux.empty();
                     }
 
-                    // 过滤 [DONE] 标记，由链路的完成信号（concatWith / onComplete）负责结束
+                    /*
+                      过滤 [DONE] 标记，由链路的完成信号（concatWith / onComplete）负责结束。
+
+                      注意（2026-12-08 审查）：[DONE] 在更上面的 filter 里就已被剔除（见「真正过滤掉 [DONE]
+                      结束标记」那段注释），能到达这里的 [DONE] 帧几乎不存在，本分支只做防御。
+                      真正的「参数不完整自愈」放在 doOnComplete + _finishReason 续写通道里——
+                      那里才能拿到完整的累积数据与状态判定，也能安全地交给外层重新发起请求。
+                     */
                     if (data.trim().equals("[DONE]")) {
                         return Flux.empty();
                     }
@@ -5407,20 +5419,68 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 .doOnComplete(() -> {
                     // 检查是否有未完成的工具调用累积
                     if (accumulatingToolCalls.get()) {
-                        log.warn("流式调用在工具调用参数累积过程中结束，参数可能不完整。累积数据: {}", accumulatedToolCalls);
+                        /*
+                           区分「模型参数写错」与「流真被截断」（2026-12-08 按用户实时日志定位）。
+
+                           实测用户 app.log（conversationId=1605，deepseek-flash）：
+                             arguments = {"action":"read", "file_path":"...", "ranges": 240-360}
+                           —— ranges 的值少写引号，不是合法 JSON。旧实现把它当「流没传完」，
+                           落库成「连接中断」，用户以为网络断了、排查方向被带偏；实际流是完整的，
+                           是模型自己写错了参数。
+
+                           所以这里按状态分流：JSON 非法 → 明确告诉用户「不是网络问题」；
+                           其余（缺 id/name、参数为空）才保留「可能被截断」的口径。
+                         */
+                        ToolLoopManager.ToolCallCheckStatus check = checkToolCallsStatus(accumulatedToolCalls);
+                        String finishReasonNow = finishReasonRef.get();
+                        log.warn("流式调用在工具调用参数累积过程中结束: 原因={}, finishReason={}, 累积数据={}",
+                                check, finishReasonNow, accumulatedToolCalls);
+                        /*
+                          取解析错误详情（每轮最多一次）：既用于日志定位，也随 _toolArgsJsonError
+                          传给外层续写文案。checkToolCallsStatus 为不刷屏而不打异常详情，这里补齐。
+                         */
+                        String jsonError = "";
+                        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
+                            for (ObjectNode tc : accumulatedToolCalls.values()) {
+                                String argsText = tc.path("function").path("arguments").asText("");
+                                try {
+                                    objectMapper.readTree(argsText);
+                                } catch (Exception ex) {
+                                    jsonError = ex.getMessage();
+                                    log.warn("工具参数 JSON 非法位置: name={}, err={}",
+                                            tc.path("function").path("name").asText(""), jsonError);
+                                    break;
+                                }
+                            }
+                        }
                         // P0-4：中断出口只清理追踪（不判账）——同上（异常中断不承接自动验证）
                         clearLessonTracking(storageConversationId);
                         // 尝试将已累积的部分数据作为最后一条消息保存，避免内容丢失
                         String partialContent = contentCollector.toString();
                         String messageContent;
-                        if (!partialContent.isEmpty()) {
-                            messageContent = partialContent + "\n\n⚠️ [注意：工具调用参数累积过程中流中断，部分工具调用可能未执行]";
+                        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
+                            /*
+                              参数语法错：流其实已完整结束，只是模型把 JSON 写坏了（实测 {"ranges": 240-360}）。
+                              不再让用户手动重发——打上 tool_args_invalid_json 标记，
+                              由外层续写通道重新发起（与 length/empty 同一条路）。
+                             */
+                            String tip = "⚠️ 模型生成的工具参数不是合法 JSON（不是网络中断），本次已自动重新发起";
+                            messageContent = partialContent.isEmpty()
+                                    ? tip + (jsonError == null || jsonError.isEmpty() ? "" : "（错误：" + jsonError + "）")
+                                    : partialContent + "\n\n" + tip;
+                            apiRequest.put("_finishReason", "tool_args_invalid_json");
+                            apiRequest.put("_toolArgsJsonError", jsonError);
                         } else {
-                            // 即使没有文本内容，也要保存提示信息，避免用户看不到任何反馈
-                            messageContent = "⚠️ [注意：AI 正在准备工具调用时连接中断，工具调用未执行。请重新发送消息重试]";
+                            /*
+                              其余不完整（缺 id/name、参数为空、没有 [DONE]、流真被截断）：
+                              同样不再判死任务，走 tool_args_incomplete 续写通道重新发起。
+                             */
+                            String tip = "⚠️ 工具调用参数未接收完整（不是网络中断），本次已自动重新发起";
+                            messageContent = partialContent.isEmpty() ? tip : partialContent + "\n\n" + tip;
+                            apiRequest.put("_finishReason", "tool_args_incomplete");
                         }
                         messagePersister.saveAssistantMessage(storageConversationId, messageContent, null);
-                        log.info("已保存中断的工具调用累积内容: len={}", partialContent.length());
+                        log.info("已保存中断的工具调用累积内容: len={}, 原因={}", partialContent.length(), check);
                         /*
                           中断出口到此为止（2026-12-07 修复）。
 

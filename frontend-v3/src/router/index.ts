@@ -103,6 +103,9 @@ function buildRoutes(): RouteRecordRaw[] {
     { path: LOGIN_PATH, component: () => import('../views/LoginView.vue'), meta: { title: '登录' } },
     { path: '/', redirect: HOME_PATH },
     ...routes,
+    // 详情页（2026-12-08）：不是导航项，不进 menu.config，直接登记动态参数路由
+    { path: '/sub-agent/:agentId', component: () => import('../views/SubAgentDetailView.vue'), meta: { title: '子Agent详情' } },
+    { path: '/agent-invoke/:callId', component: () => import('../views/AgentInvokeDetailView.vue'), meta: { title: '委托详情' } },
     // 兜底：未知路径回聊天页（未登录时会被守卫再转到登录页）
     { path: '/:pathMatch(.*)*', redirect: HOME_PATH }
   ]

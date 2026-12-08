@@ -3,6 +3,7 @@ package com.example.agentdeepseek.service.agentinvoke;
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.model.dto.DelegationSnapshot;
+import com.example.agentdeepseek.model.vo.AgentInvokeVO;
 
 import java.util.List;
 import java.util.Set;
@@ -96,4 +97,24 @@ public interface AgentInvokeService {
      * @return 被级联取消的委托任务数
      */
     int cancelByCallerConversation(Long callerConversationId, Set<Long> cancelledTaskIds);
+
+    // ==================== 历史回看（2026-12-08） ====================
+
+    /**
+     * 按调用方会话（可选轮次）查询委托历史（只读）。
+     *
+     * @param conversationId 发起方 A 的会话 ID
+     * @param turnId         可选：只返回某一轮发起的委托
+     * @param userId         当前用户（归属校验；为空返回空列表，fail-closed）
+     */
+    List<AgentInvokeVO> listByConversation(Long conversationId, String turnId, Long userId);
+
+    /** 按 callId 查询单条委托记录；不存在或无权返回 null */
+    AgentInvokeVO getByCallId(String callId, Long userId);
+
+    /** 级联删除某轮发起的委托记录（重新生成 / 删除该轮消息时调用） */
+    int deleteByCallerTurnId(String turnId);
+
+    /** 级联删除某个会话下的全部委托记录（删除会话时调用；2026-12-08 审查补漏） */
+    int deleteByCallerConversationId(Long conversationId);
 }
