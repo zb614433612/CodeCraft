@@ -5,6 +5,27 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.4] - 2026-12-08
+
+> **A UX patch for the sub-agent surfaces**: the five UI issues reported after 4.8.3 are fixed in one pass — the collaboration entry collapses from a row of tags into a single summary chip; the collaboration popover and both detail pages get proper dark-theme support (they previously used non-existent style variables, so dark mode fell back to white backgrounds and faint text); and the sub-agent live output is now rendered in layers — a collapsible thinking block plus markdown body — instead of one raw text blob.
+
+### 🎨 Sub-agent UI fixes
+
+- **Single collaboration entry**: when a turn dispatches multiple sub-agents / delegations, the message row shows one summary chip — `🤖 Collaboration: SubAgent N / Delegation M` (a single item shows its name) — and clicking still opens the full list. The previous `v-for` rendered one tag per item, which overflowed the row.
+- **Dark theme (popover + both detail pages)**: the root cause was style rules using non-existent variables (`--bg-elevated` / `--border-1` / `--bg-hover`), which only hit white fallbacks. They now use the tokens.css semantic variables (`--card` / `--bg-sub` / `--border`); status colors move from hard-coded light backgrounds to `--accent` / `--ok` / `--danger`, and secondary text moves from `--text-3` to `--text-2` for contrast.
+- **Layered live rendering**: on the sub-agent detail page, thinking is now a collapsible block (collapsed by default, showing only the character count) and the body uses the same `.cc-md` + `renderMarkdownLight` pipeline as normal chat bubbles. Previously both were dumped into `<pre>`, so tool-call descriptions and prose blurred together.
+- **Collaboration chip feedback**: added `cursor: pointer` plus hover (inverted accent background, white text, 1px lift, shadow) and active states, fixing the “doesn’t look clickable” problem.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.4.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 23 files / 34 places: README badges (both languages), header version tags across 11 architecture docs, packaging command examples and the FAQ sample.
+
+### ⬆️ Upgrade notes
+
+- Frontend-only fixes plus version sync — **no backend or database changes**; an overwrite install is enough.
+- Sub-agent behavior is unchanged from 4.8.3; no API or data semantics were modified.
+
 ## [4.8.3] - 2026-12-08
 
 > **Sub-agent collaboration goes from “it runs” to “you can see it, follow it, and it no longer drops out”**: this release turns the full lifecycle of forked sub-agents and cross-agent delegations into first-class, reviewable citizens — live message streams while running, a dedicated detail page after they finish, and a permanent per-turn entry on the message row.
