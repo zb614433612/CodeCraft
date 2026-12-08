@@ -5,6 +5,43 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.5] - 2026-12-08
+
+> **Closing the loop on interrupted fragments and the sub-agent detail page**: two issues surfaced after 4.8.4 — when a run was interrupted (insufficient balance / manual stop), the chat history was rewritten as a string of reversed fragments; and the sub-agent detail page's live output remained visually detached from the main agent.
+> This release collapses interrupted fragments to a single deepest-layer record that neither feeds context nor renders, and merges the detail page's live deltas into the message stream (the exact same render path as the main agent);
+> it also adds a hard cap to command start readiness waits, plus tool-loop instrumentation and restored request-exit logging so a future stall is never silent.
+
+### 🩹 Interrupted fragments no longer repeat in reverse order
+
+- **Root cause**: the “persist partial reply on cancel/exception” hook added on 2026-12-07 sits on `doFinally`, and the tool loop is a recursively nested Flux — on interrupt, every unfinished layer fires (inner first, outer last), writing 10 fragments per interruption with ids in exactly reverse order (measured: 10 rows inside one second at 15:07:01); the UI sorts by id, producing “reversed + duplicated” history.
+- **Fix**: a shared `AtomicBoolean` on `initialApiRequest` (all layer-local copies share the same instance) with `compareAndSet` lets only the deepest layer persist — its body is the only one never written before; the other 9 layers had already persisted their content before each tool call.
+- **Type marker**: fragments are stored with `message_type=interrupted_partial`; `ContextBuilder` skips them when rebuilding context, and the frontend skips them in history rendering (half sentences are not rendered; tool result messages remain, so the execution trace is still reviewable).
+- **Historical migration**: on startup, existing fragments are marked once by their fixed suffix (idempotent; only rows with an empty message_type), so the 10 stray rows in old conversations disappear after upgrade.
+
+### 🖼️ Sub-agent detail page now streams exactly like the main agent
+
+- **The standalone live-output panel is gone**: thinking/body deltas are appended directly to the last assistant message in the stream (`streaming` flag + `.cc-proc` collapsible thinking + markdown body) — the same render path as the main agent. The old detached panel sat below the history and was repeatedly reported as “not like the main agent”.
+- **Task user bubble restored**: the backend's `full_messages` only stores assistant/tool entries and never the initial user message (the fork instruction), so the task was invisible on the detail page. The frontend now synthesizes a user bubble from the detail endpoint's `instructions`; nudge messages (“your last reply was truncated…”) are also user-role but are recognized and skipped.
+- **Duplicate task block removed**: the page used to render both a grey task-description block and the user bubble, showing the same requirement twice; only the user bubble remains.
+- **Unified thinking label**: the collapsible title switches from the default “思考过程” to “思考 N 字”, matching the main agent; multi-round reasoning is merged into one block instead of one “思考” chip per round.
+- **Compaction elapsed time fixed**: `getCompactionDetail` now maps backend `elapsedSeconds` / `circuitRemainingSeconds` to the frontend's `elapsedSec` / `circuitRemainingSec`, fixing the panel's “已用 undefineds”.
+
+### 🛠️ command start and tool-loop observability
+
+- **Hard cap on readiness waits**: the fixed-delay branch of `waitForReady` used to `Thread.sleep(s*1000)` verbatim — a `wait_for` of 600/3000 genuinely slept that long. It is now clamped to 120 s (with an explicit note in the result when truncated) and startup taking over 90 s logs a WARN.
+- **Tool-loop checkpoints**: INFO logs at postEvents start / after tool results are persisted / at iteration entry, so a “stalled after a tool finished” report can be narrowed to a stage.
+- **Request-exit logging restored**: v4.8.3 downgraded “发起LLM请求” to debug, and the slow-request `[Perf]` line only fires when the first byte arrives — if it never does, the whole chain is silent. The request-exit INFO line is back (one per iteration).
+
+### 🔢 Version synchronization
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version + `code-craft-4.8.5.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 23 files / 34 places: bilingual README badges, version headers of 11 architecture docs, packaging command examples, FAQ sample.
+
+### ⬆️ Upgrade notes
+
+- **No database schema changes**; the `interrupted_partial` migration runs automatically on startup (idempotent).
+- Both backend and frontend changed; **an over-the-top install is enough**. The new sub-agent detail page and interrupted-fragment behavior take effect after upgrading.
+
 ## [4.8.4] - 2026-12-08
 
 > **A UX patch for the sub-agent surfaces**: the five UI issues reported after 4.8.3 are fixed in one pass — the collaboration entry collapses from a row of tags into a single summary chip; the collaboration popover and both detail pages get proper dark-theme support (they previously used non-existent style variables, so dark mode fell back to white backgrounds and faint text); and the sub-agent live output is now rendered in layers — a collapsible thinking block plus markdown body — instead of one raw text blob.
