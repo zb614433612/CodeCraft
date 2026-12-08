@@ -61,7 +61,8 @@ public class ProviderCapabilityServiceTest {
         System.out.println("\n--- A. 模板级档案 ---");
 
         List<ProviderCapabilityVO> templates = SERVICE.templates();
-        check("A 模板数量（10 个档案全部可选）", 10, templates.size());
+        // 2026-12-08 v4.8.3：新增 Mistral 档案后总数 10 → 11（与 ProviderRegistrySelfCheck 的 A3 断言同步）
+        check("A 模板数量（11 个档案全部可选）", 11, templates.size());
 
         // 每个模板都必须有中文标签与排序（前端下拉直接用，不再本地维护）
         for (ProviderCapabilityVO vo : templates) {
