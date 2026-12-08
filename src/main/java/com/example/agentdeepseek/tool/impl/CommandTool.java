@@ -956,6 +956,7 @@ public class CommandTool implements Tool {
         pb.redirectErrorStream(true);
 
         try {
+            long startedAt = System.currentTimeMillis();
             Process process = pb.start();
             int sid = SERVICE_ID_SEQ.getAndIncrement();
             ServiceInfo info = new ServiceInfo(sid, commandStr, workDir, process, System.currentTimeMillis(), useShell);
@@ -963,6 +964,11 @@ public class CommandTool implements Tool {
 
             startServiceOutputReader(sid, process);
             String readyResult = waitForReady(sid, waitFor);
+            long elapsedMs = System.currentTimeMillis() - startedAt;
+            // 慢启动可观测（2026-12-08）：启动耗时长但工具没卡时，日志能区分是就绪等待还是进程本身慢
+            if (elapsedMs > 90_000) {
+                log.warn("start 耗时较长: {}ms, command={}, waitFor={}", elapsedMs, commandStr, waitFor);
+            }
 
             log.info("启动后台服务 #{}: {} (Shell={})", sid, commandStr, useShell);
 
@@ -1303,12 +1309,28 @@ public class CommandTool implements Tool {
         reader.start();
     }
 
+    /** 就绪检测硬上限（秒）：wait_for 填超大数字也不能让工具卡死几十分钟 */
+    private static final int WAIT_READY_MAX_SECONDS = 120;
+
     private String waitForReady(int sid, String waitFor) {
         if (waitFor == null || waitFor.isBlank()) return null;
         ServiceInfo info = SERVICES.get(sid);
         if (info == null) return null;
 
-        try { int s = Integer.parseInt(waitFor.trim()); Thread.sleep(s * 1000L); return "就绪等待：" + s + " 秒（固定延时）"; }
+        try {
+            int s = Integer.parseInt(waitFor.trim());
+            /*
+              硬上限（2026-12-08 防卡死）：旧实现直接 Thread.sleep(s * 1000L)，
+              wait_for 填 600 / 3000 这类数字时工具会真实睡满——用户侧表现为
+              「工具执行中」长时间无响应，只能手动结束生成，不结束就卡一辈子。
+              就绪等待只是辅助手段，超过 2 分钟应当直接把控制权交还。
+             */
+            int clamped = Math.min(Math.max(s, 0), WAIT_READY_MAX_SECONDS);
+            Thread.sleep(clamped * 1000L);
+            return clamped < s
+                    ? "就绪等待：" + s + " 秒已按上限截断为 " + clamped + " 秒（固定延时）"
+                    : "就绪等待：" + clamped + " 秒（固定延时）";
+        }
         catch (NumberFormatException ignored) {}
         catch (InterruptedException e) { Thread.currentThread().interrupt(); return "就绪检测：等待被中断。"; }
 
