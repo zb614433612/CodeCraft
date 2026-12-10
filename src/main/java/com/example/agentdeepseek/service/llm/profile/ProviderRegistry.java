@@ -182,6 +182,14 @@ public final class ProviderRegistry {
             List.of("volcengine", "deepseek", "minimax", "mimo", "qwen");
 
     /**
+     * 订阅制 / 不属云账单体系的域名：余额查询直接判「不支持」。
+     *
+     * <p>千问AI平台（qianwenaiapi.com）的额度在自己工作台里，没有对外账单接口；
+     * 套餐（Token Plan）与按量计费都需去工作台看，而不是阿里云 BssOpenApi。</p>
+     */
+    private static final List<String> NO_BALANCE_HOST_SUFFIXES = List.of("qianwenaiapi.com");
+
+    /**
      * 按「历史 if 链顺序」解析该 Provider 实际应使用的余额档案。
      *
      * <p>判定条件与旧实现逐字等价：<b>{@code 模板命中 OR baseUrl 主机命中}</b>。
@@ -227,6 +235,17 @@ public final class ProviderRegistry {
      */
     public static ProviderProfile balanceCandidateFor(String template, String code, String baseUrl) {
         String host = hostOf(baseUrl);
+        /*
+          订阅制平台前置拦截（2026-12-10）。
+
+          为什么不能只靠档案的 hostDetection：本方法是「模板命中 OR 域名命中」，
+          只要用户把模板选成千问，就会无条件走阿里云 BssOpenApi —— 用 Token Plan 的 key
+          配上阿里云 AK/SK 时，界面会显示出**操作者自己的阿里云账户余额**（几百块或 0），
+          用户很容易把它当成套餐剩余额度。这比直接显示「不支持余量查询」有害得多。
+        */
+        if (host != null && matchesHostSuffix(host, NO_BALANCE_HOST_SUFFIXES)) {
+            return null;
+        }
         for (String name : BALANCE_DETECTION_ORDER) {
             ProviderProfile profile = BY_NAME.get(name);
             if (profile == null) {
@@ -257,6 +276,23 @@ public final class ProviderRegistry {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * host 是否以任一后缀结尾。
+     *
+     * <p>按点边界判定（{@code a.qianwenaiapi.com} 命中，{@code fakeqianwenaiapi.com} 不命中），
+     * 避免子串包含导致无关域名被当成订阅平台。</p>
+     */
+    private static boolean matchesHostSuffix(String host, List<String> suffixes) {
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        for (String suffix : suffixes) {
+            String s = suffix.trim().toLowerCase(Locale.ROOT);
+            if (h.equals(s) || h.endsWith("." + s)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /*
@@ -571,7 +607,35 @@ public final class ProviderRegistry {
         list.add(buildOllama());
         list.add(buildMistral());
         list.add(buildCustom());
+        applyModelListSpecs(list);
         return List.copyOf(list);
+    }
+
+    /**
+     * 给各档案声明「模型列表拉取方式」。
+     *
+     * <p><b>为什么集中在这里</b>：拉取方式只取决于「协议形态」，与 auth / vision / balance 无关；
+     * 散进 11 个 {@code buildXxx()} 会让「哪些平台支持在线拉模型」变得要翻 11 处才能答上来。
+     * 集中一处，新增平台时只需在这里加一个 case。</p>
+     *
+     * <p><b>为什么火山与 MiniMax 留 NONE</b>：
+     * 火山方舟的模型清单走的是 OpenAPI（{@code ListFoundationModels}，POST + AK/SK 签名），
+     * 不是 REST 的 {@code /models}；MiniMax 目前没有公开的模型列表接口。
+     * 两者都留给「手动填写」，界面会明确提示，而不是让用户对着一个必然失败的按钮点。</p>
+     */
+    private static void applyModelListSpecs(List<ProviderProfile> list) {
+        for (ProviderProfile p : list) {
+            ProviderProfile.ModelListProvider provider = switch (p.getTemplate()) {
+                case "anthropic" -> ProviderProfile.ModelListProvider.ANTHROPIC_STYLE;
+                case "ollama" -> ProviderProfile.ModelListProvider.OLLAMA_TAGS;
+                case "deepseek", "qwen", "gpt", "openai", "mistral", "custom", "mimo" ->
+                        ProviderProfile.ModelListProvider.OPENAI_STYLE;
+                default -> ProviderProfile.ModelListProvider.NONE;
+            };
+            ProviderProfile.ModelListSpec spec = new ProviderProfile.ModelListSpec();
+            spec.setProvider(provider);
+            p.setModelList(spec);
+        }
     }
 
     /**
@@ -804,6 +868,21 @@ public final class ProviderRegistry {
         VisionSpec vision = new VisionSpec();
         vision.setHasModelRule(true);
         vision.setIncludeKeywords(list("-vl", "vl-", "omni", "vision", "plus"));
+        /*
+          按型号精确放行（2026-12-10）：千问AI平台官方能力表里 qwen4-max / qwen3.8-max /
+          qwen3.8-flash / qwen3.6-flash 都写明「视觉理解」，但名字里没有 vl / omni，
+          qwen3.8-max 连 plus 都没有 —— 只靠关键词会把它们全判成纯文本，用户贴图直接被拦。
+          同理不能把 max / flash 塞进关键词：qwen3.7-max 与阿里云百炼的 qwen-max 确实是纯文本，
+          放宽会把「界面说能发图、图片被静默丢弃」这个老坑重新打开。
+          ⚠️ 前端 utils/provider-capability.ts 持有同一份名单，改一处必须同步另一处。
+        */
+        vision.setIncludeModels(list(
+                "qwen4-max",
+                "qwen3.8-max",
+                "qwen3.8-flash",
+                "qwen3.6-flash",
+                "qwen3.8-omni-flash"
+        ));
         vision.setDefaultAllow(false);
         vision.setStripImageDetail(true);
         vision.setBlockFormat(ImageBlockFormat.IMAGE_URL);
@@ -825,6 +904,15 @@ public final class ProviderRegistry {
         p.setFilesApi(files);
 
         p.setPricingMode(PricingMode.TOKEN);
+        /*
+          计费形态按 baseUrl 区分（2026-12-10）：
+          千问AI平台的 Token Plan 是 Credits 订阅套餐（额度按订阅月重置、用尽即阻断），
+          不存在「元 / 百万 token」单价 —— 套单价算出来的金额与真实消耗无关，所以判为 QUOTA
+          （语义：套餐制，永不估算金额）。同一个适配器连按量计费端点
+          （maas.qianwenaiapi.com / dashscope.aliyuncs.com）时仍按 TOKEN：那确实是按 token 扣费的。
+          ⚠️ 关键字只写 token-plan：按量计费的千问AI平台域名里没有它，不会误判。
+        */
+        p.setQuotaModeUrlKeywords(list("token-plan"));
         p.setHostDetection(new HostSpec(null, list("aliyuncs.com")));
         p.setDisplay(display("通义千问", "", 6));
         return p;

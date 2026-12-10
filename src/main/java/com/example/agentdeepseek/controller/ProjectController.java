@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
+import com.example.agentdeepseek.model.dto.FileInspectDto;
 import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
@@ -20,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -78,8 +80,20 @@ public class ProjectController {
         return ApiResponse.success(children);
     }
 
+    @GetMapping("/inspect")
+    @Operation(summary = "检查文件能否按文本打开",
+            description = "读取内容前先问一次：二进制文件（Office / PDF / 压缩包 / 可执行文件）与超大文件不应按文本读，"
+                    + "否则只会得到乱码。返回是否存在 / 字节数 / 能否按文本打开 / 类别 / 提示文案")
+    public ApiResponse<FileInspectDto> inspectFile(
+            @Parameter(description = "文件路径（相对或绝对路径）")
+            @RequestParam String path) {
+        log.debug("检查文件: {}", path);
+        return ApiResponse.success(projectService.inspectFile(path));
+    }
+
     @GetMapping("/read")
-    @Operation(summary = "读取文件内容", description = "读取指定文件的内容，返回文件文本")
+    @Operation(summary = "读取文件内容", description = "读取指定文件的内容，返回文件文本。"
+            + "二进制文件与超大文件会返回失败（body.message 说明原因），不会返回乱码文本")
     public ApiResponse<String> readFile(
             @Parameter(description = "文件路径（相对或绝对路径）")
             @RequestParam String path) {
@@ -228,5 +242,25 @@ public class ProjectController {
         log.debug("写入文件: {}", path);
         projectService.writeFile(path, content);
         return ApiResponse.success(null);
+    }
+
+    // ==================== 类内异常处理（仅作用于本控制器，body.code 与项目惯例一致） ====================
+
+    /**
+     * 参数类错误（路径为空 / 文件不存在 / 二进制文件不能按文本读）。
+     *
+     * <p>此前这些异常没有兜底处理，前端拿到的是 Spring 默认错误页（没有 code / message），
+     * 于是「为什么读不到这个文件」的原因全部丢失，只能看到一个笼统的 500。</p>
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ApiResponse<Void> handleBadRequest(IllegalArgumentException e) {
+        log.warn("项目文件接口参数错误: {}", e.getMessage());
+        return ApiResponse.error(400, e.getMessage());
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ApiResponse<Void> handleServiceError(IllegalStateException e) {
+        log.error("项目文件接口服务错误: {}", e.getMessage());
+        return ApiResponse.error(500, e.getMessage());
     }
 }

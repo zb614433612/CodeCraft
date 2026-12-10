@@ -1274,8 +1274,29 @@ let completionSeq = 0
  * <p>350ms 是取舍：更短会在打字中间疯狂发请求（每次都白花钱）；
  * 更长用户会觉得自己已经打完才看到灰字。VS Code 的默认值也在 300~400ms 区间。</p>
  */
+/**
+ * 文档里是否含 NUL 字节（二进制内容最可靠的特征）。
+ *
+ * <p>只抽查前 8KB：真正的文本文件不会带 NUL，带 NUL 的也不需要看得更深；
+ * 而全文扫描在几 MB 的文档上等于每次按键都遍历一遍。</p>
+ */
+function hasNulBytes(): boolean {
+  const instance = view
+  if (!instance) return false
+  const doc = instance.state.doc
+  return doc.sliceString(0, Math.min(doc.length, 8192)).includes('\u0000')
+}
+
 function scheduleCompletion(): void {
   if (effectiveReadonly.value) return
+  /*
+   * 二进制内容一律不请求补全。
+   *
+   * <p>正常路径上 Office / 压缩包这类文件已经被后端拦在编辑器之外（见 /project/inspect），
+   * 走到这里的只可能是「扩展名认不出来 + 字节探测漏掉」的边缘文件。
+   * 对这种乱码文档做补全既白花一次模型调用，回来的灰字也只会把内容搅得更乱。</p>
+   */
+  if (hasNulBytes()) return
   /*
    * 手动模式：输入完全不触发补全，只有 Alt+Q 才请求。
    *

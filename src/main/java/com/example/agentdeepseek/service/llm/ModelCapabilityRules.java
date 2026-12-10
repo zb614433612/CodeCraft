@@ -163,8 +163,8 @@ public final class ModelCapabilityRules {
      * 新模型上线（如 Qwen4-VL、MiMo v3）必须改代码；现在只需改配置。
      * </p>
      * <p>判定顺序：模型名为空 → 放行；命中 exclude（关键词/前缀）→ 不支持；
-     * 命中 include 关键词 → 支持；都未命中 → 该 Provider 规则的 defaultAllow；
-     * 该 Provider 无规则 → 全局 defaultAllowVision。</p>
+     * 命中 includeModels（型号前缀）→ 支持；命中 include 关键词 → 支持；
+     * 都未命中 → 该 Provider 规则的 defaultAllow；该 Provider 无规则 → 全局 defaultAllowVision。</p>
      *
      * @param providerCode Provider 编码（如 deepseek / volcengine / qwen / minimax）
      * @param model        模型名（大小写不敏感）
@@ -183,6 +183,14 @@ public final class ModelCapabilityRules {
         // 排除项优先（如方舟上的 deepseek 文本模型、MiniMax 的 M2.x 纯文本）
         if (containsAny(m, rule.getExcludeKeywords()) || startsWithAny(m, rule.getExcludePrefixes())) {
             return false;
+        }
+        /*
+          精确型号名单排在关键词之前（2026-12-10）：关键词是「包含」匹配，粒度太粗。
+          千问的例子：qwen3.8-max / qwen3.8-flash 官方写明支持视觉理解，但 qwen3.7-max 和百炼的
+          qwen-max 是纯文本 —— 往关键词里加 max 会一起放行（图片被静默丢弃），只能按型号登记。
+        */
+        if (startsWithAny(m, rule.getIncludeModels())) {
+            return true;
         }
         if (containsAny(m, rule.getIncludeKeywords())) {
             return true;

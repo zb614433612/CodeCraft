@@ -110,6 +110,48 @@ export async function getProviderBalance(code: string) {
   return request<ProviderBalance>(`/llm-providers/${code}/balance`, { method: 'GET' })
 }
 
+/* ==================== 在线拉取模型列表（2026-12-10） ==================== */
+
+/**
+ * 试拉模型列表用的配置。
+ *
+ * <p>允许携带<b>尚未保存</b>的 baseUrl / apiKey —— 编辑抽屉里最常见的场景就是
+ * 「刚填完地址、还没点保存」，此时库里查不到这条记录，或还是上一次的旧地址。</p>
+ */
+export interface ModelListProbePayload {
+  /** Provider 编码（可选）：用于识别平台；apiKey 传掩码时也靠它回落库里的真实值 */
+  code?: string
+  /** 请求模板（可选）：为空时后端按 code / baseUrl 兜底识别 */
+  requestTemplate?: string
+  /** Base URL（必填） */
+  baseUrl: string
+  /** API Key（可选）：传空或 **** 表示「用库里已保存的」 */
+  apiKey?: string
+}
+
+/**
+ * 按给定配置试拉模型列表（支持未保存的配置）。
+ *
+ * <p>失败时后端返回 400 + 可直接展示的中文原因（如「认证失败」「该地址没有模型列表接口」），
+ * 调用方读 {@code message} 展示即可，不要自己再编一套文案 —— 两套说法迟早会互相矛盾。</p>
+ */
+export async function probeModelList(payload: ModelListProbePayload) {
+  return request<string[]>(
+    '/llm-providers/models/probe',
+    { method: 'POST', body: JSON.stringify(payload) },
+    /* 超时要放宽到 30 秒：后端 OpenAI 风格可能要依次试 /models 与 /v1/models 两条路径，
+       默认 15 秒会在慢平台上先触发前端超时，把后端算好的具体原因（认证失败等）盖掉。 */
+    30_000
+  )
+}
+
+/**
+ * 拉取已保存 Provider 的模型列表（列表页「刷新模型列表」用）。
+ */
+export async function fetchProviderModels(code: string) {
+  return request<string[]>(`/llm-providers/${encodeURIComponent(code)}/models`, { method: 'GET' })
+}
+
 /** 解析 JSON 模型列表为 string[] */
 export function parseModelList(modelList?: string): string[] {
   if (!modelList) return []

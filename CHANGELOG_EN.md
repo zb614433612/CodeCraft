@@ -5,6 +5,77 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [4.8.7] - 2026-12-10
+
+> **Three everyday annoyances cleared in one release: no visible progress while waiting on the AI, garbled text where a file preview should be, and a model list you had to hand-write as JSON.**
+> Chat now shows real elapsed time and a live output rate, and both the conversation list and every AI reply carry a timestamp.
+> The editor asks "can this be opened as text?" before loading a file, so binaries and oversized files get a readable explanation instead of a screen of mojibake.
+> A provider's model list is now a tag-style input instead of a bare JSON textarea, and it can be pulled straight from the platform.
+> Also corrects three capability/billing verdicts on Qwen Token Plan that were previously wrong.
+
+### ⏱ Task timer and live output rate
+
+- **Why the timer lives on the App layer**: ChatView is genuinely unmounted when the route changes, taking the start timestamp with it — leaving the page and coming back restarted the timer at zero (that measures page lifetime, not task duration). The start point now lives on App, so switching pages keeps counting; after a page refresh it is restored from the task table's creation time for that turn.
+- **No longer a "whole-turn average"**: cumulative tokens ÷ cumulative duration is an average, so on a task running ten minutes the number barely moves and tells you nothing about the current speed. Replaced with a 3-second sliding window that keeps only in-window delta samples.
+- **Tool waiting is excluded from the denominator**: a gap over 2.5 seconds between two frames does not count toward the denominator (that is tool execution / waiting on the API), while its tokens still count — output on both sides of a gap was genuinely generated. After 2.5 seconds of silence the rate is cleared, so users do not stare at a frozen number assuming the model is still producing.
+- **One shared measurement**: token estimation reuses the same helper as message usage and context statistics instead of inventing a second formula; both reasoning and answer text count.
+- Rendered as small accent-coloured text after the elapsed time (e.g. `42.3 tok/s`), with tabular-nums so 9.8 → 10.2 does not shift neighbouring elements.
+
+### 🗂 Conversation list and message completion time
+
+- **Last-activity time is always visible**: today `10:12`, within 30 days `5d`, older `Dec 4`, with the year when it crosses into another year. Always visible rather than hover-only — "which conversation was I just in" is the first thing people scan for.
+- **Fixed a dropped field**: the time-grouping helper was supposed to only bucket conversations, but the old implementation silently dropped the timestamp, so rows could never show it.
+- **AI reply completion time sits at the far right of the footer**: one reply can be assembled from several assistant and tool messages, and the real finish moment belongs to the last one — so the timestamp refreshes on each arriving message. It is only written on the first finalisation, because the finish path can run twice during stream resumption and would keep pushing the time later.
+- User messages and system hints carry no timestamp — they have no "completion" concept. The IDE sidebar uses the same rules, since two layouts should not disagree about when a conversation happened.
+
+### 📂 Inspect a file before opening it as text
+
+- **Root cause**: the read endpoint decoded the entire byte array with a guessed charset, so binaries came out as mojibake (an xlsx rendered as `PK` / `docProps` / `xl/worksheets` fragments) — unusable, and it wasted a full copy of memory plus JSON payload.
+- **The decision order is deliberate**: ① existence → ② extension (Office / image / archive / executable / media / PDF, decidable without touching the disk) → ③ size → ④ byte sniffing. Extension comes before size so a 20 MB xlsx is reported as "this is an Excel document" rather than "file too large", which would tell the user nothing useful.
+- **8 MB text ceiling**: beyond that it is no longer "take a quick look at a file" but pulling the whole thing into memory, serialising it to JSON and keeping three copies in the editor — a few hundred MB of logs is enough to stall both the backend heap and the renderer.
+- **UTF-16 must be recognised by BOM first**: UTF-16 text has a NUL in every other byte, so NUL-ratio binary detection inevitably misfiles it. A BOM is an explicit declaration of text and must be exempted, otherwise perfectly valid Chinese UTF-16 files are rejected by the editor.
+- **The raw-byte channel is deliberately not guarded**: image and PDF preview need binary data, so only the "open as text" entry point is restricted. The read method also re-checks, covering direct callers such as tab previews and search-result previews.
+- **Path resolution consolidated**: the "relative paths resolve against the working directory" rule was copy-pasted across read-text / read-bytes / write-file; now one helper guarantees the same argument points at the same file in all three.
+- The frontend asks the new endpoint for the same verdict before opening, and shows a placeholder with two exits ("open with default app", "reveal in folder") instead of dumping mojibake into the editor.
+
+### 🎯 Qwen Token Plan capability and billing verdicts
+
+- **Vision detection switched to an exact model allow-list**: the official capability table lists `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash` and `qwen3.6-flash` as vision-capable, but none of them carry vl/omni in the name and `qwen3.8-max` lacks even plus — keyword matching alone classified them all as text-only and blocked image attachments. Adding max/flash as keywords is equally wrong: `qwen3.7-max` and Bailian's `qwen-max` really are text-only, and loosening this reopens the old "UI says images are supported, they get silently dropped" trap.
+- **Evaluation order**: exclusions → exact model list → keywords → fallback. The list matches by prefix, so snapshot variants such as `qwen3.8-max-0902` are covered.
+- **Billing mode is keyed on the domain**: Token Plan is a Credits subscription (quota resets monthly, hard-blocks when exhausted) with no "per-million-token" unit price. Computing an amount from a unit price yields a number unrelated to the real charge, so it is marked as quota-based and never estimates money; the same adapter pointed at a pay-as-you-go endpoint still bills by token.
+- **Balance lookup is short-circuited**: Token Plan is a Qwen AI platform subscription and is not part of Alibaba Cloud billing, so the Alibaba Cloud account balance shown after entering AK/SK would be mistaken for remaining plan quota. Requests to that domain now return "not supported", with a boundary check so `fakeqianwenaiapi.com` does not match.
+- The frontend capability checker keeps the same model list; both sides must change together.
+
+### 🔌 Model list: fetch from the platform, enter as tags
+
+- **New fetch capability on the backend**: three protocol families — OpenAI style `GET /models`, Anthropic style `GET /v1/models` (protocol-version header required) and Ollama `GET /api/tags`. Platforms without a public endpoint (Volcengine Ark, MiniMax) explicitly say "no public endpoint, please fill in manually" instead of pretending to succeed.
+- **Endpoints are probed, not hardcoded**: try `/models` first and only fall through to `/v1/models` on 404/405; a 401 or timeout fails immediately — a different path will not fix a bad key and retrying only wastes the user's time.
+- **The chat connection cache is not reused**: that cache is keyed by provider code, so probing with an unsaved address and key would poison subsequent chat requests; each probe builds its own short-lived connection.
+- **Masked keys handled**: when editing an existing provider the form holds `****`, and the backend falls back to the real stored key.
+- **Tag-style input replaces the bare textarea**: the model list used to require hand-writing `["a","b"]`. Typing a name and pressing Enter now creates a tag, and comma / semicolon do the same; pasting a multi-line or comma-separated list splits it into tags automatically; the × on a tag removes it, and Backspace in an empty field removes the last one.
+- **Legacy hand-written values still load**: the reader parses JSON first and falls back to splitting on newlines / commas / semicolons, so old values such as `gpt-4o, gpt-4o-mini` — or JSON missing half a bracket — are recovered instead of showing empty and being silently wiped on the next save.
+- **Pending input is committed before saving**: a name typed but not confirmed with Enter is swept into the list on save rather than being lost.
+- **Timeouts aligned**: 8 seconds per candidate path on the backend and 30 seconds for this specific request on the frontend, so two 10-second paths cannot hit the default 15-second frontend timeout and turn a precise "authentication failed" into "request timed out".
+
+### 🐞 Fixes found during self-review
+
+- **The Ollama path never worked**: the path resolver only had branches for the two OpenAI-style paths, so the `/api/tags` passed in for Ollama matched nothing and was silently discarded — the request always went to `/models` then `/v1/models`, and every local Ollama reported "no model-list endpoint at this address". Compilation, type checking, startup and routing were all green; only clicking the button exposed it.
+- **Stale candidates when switching providers**: after fetching once, opening a different provider still showed the previous list, making it easy to save platform A's models onto platform B. The list is now cleared every time the drawer opens.
+- **Clicking a candidate could wipe hand-written content**: when parsing produced an empty array, clicking a tag wrote back "empty array + this one model" and destroyed whatever the user had typed. Format is now validated before selection.
+- **Drawer white-screen hazard**: the reset logic must live in its own watcher rather than being folded into the immediately-executed form-filling watcher — the new refs are declared below it, and referencing them there throws a temporal-dead-zone error that surfaces as a blank drawer while compiling and type checking stay clean.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version plus `code-craft-4.8.7.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 24 files / 52 places: bilingual README badges, 15 document headers (version plus updated date), packaging command and artefact examples (`DEV_QUICKREF`, `RELEASE_CHECKLIST`, `BUILD_AND_RUN` in both languages), FAQ sample.
+- Dependency versions (Spring Boot parent, PDFBox, `plist` in the electron lockfile, etc.) and historical changelog entries are untouched.
+
+### ⬆️ Upgrade notes
+
+- **No database schema change**; a straight overwrite install is fine.
+- The backend adds three endpoints (`GET /api/llm-providers/{code}/models`, `POST /api/llm-providers/models/probe`, `GET /api/project/inspect`), so **a backend restart is required**; the frontend bundle has been rebuilt into `src/main/resources/v3-static`.
+- The stored format of the model list is unchanged (still a JSON array string); providers with hand-written values simply show them as tags once opened, with no migration needed.
+
 ## [4.8.6] - 2026-12-08
 
 > **Post-release self-audit fixes**: a full audit of the ten commits shipped between v4.8.1 and v4.8.5 (concurrency, lifecycle, observability, release sync) surfaced seven issues that compile fine but behave wrong.

@@ -478,6 +478,15 @@
             <span class="cc-runbar__pulse" />
             <span class="cc-runbar__text">{{ streamStatusText }}</span>
             <span v-if="elapsedMs > 0" class="cc-runbar__elapsed">{{ elapsedText }}</span>
+            <!--
+              实时输出速率（token/s）：只统计模型正在吐字的时段。
+              工具执行、等外部接口期间没有 token 产出，不会把速率拉低。
+            -->
+            <span
+              v-if="rateText"
+              class="cc-runbar__rate"
+              title="近期输出速率（已排除工具执行与等待时间）"
+            >{{ rateText }}</span>
             <button
               v-if="!supplementOpen"
               class="cc-runbar__supp"
@@ -916,6 +925,21 @@ const props = withDefaults(
     /** 是否生成中（由 SSE 状态决定） */
     isStreaming?: boolean
     /**
+     * 本轮任务的真实开始时间（epoch 毫秒，0 = 未知）。
+     *
+     * <p>由 App.vue 持有：新发起的任务取「点发送那一刻」，切走再切回 / 刷新页面重连
+     * 则取后端 agent_task.created_at 回传的真实开始时间。组件内不允许自己 Date.now() 起算
+     * —— 那样切页卸载后再回来就从 0 重新计时，显示的就不再是「这个任务跑了多久」。</p>
+     */
+    runStartedAt?: number
+    /**
+     * 实时输出速率（token/s，0 = 暂无数据）。
+     *
+     * <p>由 App.vue 按 SSE 增量事件统计，只累加模型真实吐字的时段；
+     * 工具执行、等待外部接口这些「没有 token 产出」的空档不计入分母。</p>
+     */
+    streamRate?: number
+    /**
      * 上下文压缩状态（2026-11-26）。
      *
      * <p>running 时输入区展示「正在整理历史上下文…」状态条并锁定发送；
@@ -1031,6 +1055,8 @@ const props = withDefaults(
     approval: null,
     attachments: () => [],
     isStreaming: false,
+    runStartedAt: 0,
+    streamRate: 0,
     projectRoot: '',
     supplementState: 'idle',
     userAvatar: '',
@@ -2096,12 +2122,12 @@ function onMessageExpand() {
 /**
  * 本次执行耗时（ms）。
  * ----------------------------------------------------------------------------
- * 对齐旧项目 `CodeAssistantView.elapsedTime`：流式开始清零并每秒累加，结束后归零。
- * 状态栏整行只在 isStreaming 时出现，所以不需要保留「上一次跑了多久」。
+ * 起点来自 props.runStartedAt，本组件只负责「按秒把差值刷到界面上」。
+ * 起点为什么必须上提到父级：ChatView 随路由真实卸载，本地 Date.now() 一起消失，
+ * 用户切到别的页面再回来看到的就是「从 0 开始」——那不是任务用时，是页面存活时长。
  */
 const elapsedMs = ref(0)
 let elapsedTimer: number | null = null
-let runStartAt = 0
 
 function stopElapsedTimer() {
   if (elapsedTimer != null) {
@@ -2110,25 +2136,24 @@ function stopElapsedTimer() {
   }
 }
 
-function startElapsedTimer() {
-  stopElapsedTimer()
-  runStartAt = Date.now()
-  elapsedMs.value = 0
-  // 1s 粒度足够（「13m 31s」这个量级），避免状态栏每帧重渲染
-  elapsedTimer = window.setInterval(() => {
-    if (runStartAt) elapsedMs.value = Date.now() - runStartAt
-  }, 1000)
+/** 按 props.runStartedAt 重算一次（立即喂一次，避免出现 1 秒空窗） */
+function syncElapsed() {
+  const start = Number(props.runStartedAt) || 0
+  elapsedMs.value = start > 0 ? Math.max(0, Date.now() - start) : 0
 }
 
 watch(
-  () => props.isStreaming,
-  streaming => {
-    if (streaming) {
-      startElapsedTimer()
-    } else {
-      stopElapsedTimer()
+  // 起点与流式状态任一变化都要重算：起点后到（刷新页面后才从后端拿到）是很常见的时序
+  () => [props.isStreaming, props.runStartedAt] as const,
+  ([streaming]) => {
+    stopElapsedTimer()
+    if (!streaming) {
       elapsedMs.value = 0
+      return
     }
+    syncElapsed()
+    // 1s 粒度足够（「13m 31s」这个量级），避免状态栏每帧重渲染
+    elapsedTimer = window.setInterval(syncElapsed, 1000)
   },
   { immediate: true }
 )
@@ -2147,6 +2172,19 @@ function formatElapsed(ms: number): string {
 }
 
 const elapsedText = computed(() => formatElapsed(elapsedMs.value))
+
+/**
+ * 输出速率文案。
+ *
+ * <p>低于 0.1 tok/s 不显示：刚开始输出、或长时间在跑工具时本来就没有速率可言，
+ * 顶着「0.0 tok/s」反而像故障。保留一位小数是因为个位数速率下 3 与 3.4
+ * 的体感差异明显，取整会把不同模型的快慢压成同一个数字。</p>
+ */
+const rateText = computed(() => {
+  const rate = Number(props.streamRate) || 0
+  if (rate < 0.1) return ''
+  return rate >= 100 ? `${Math.round(rate)} tok/s` : `${rate.toFixed(1)} tok/s`
+})
 
 /**
  * 执行状态文案（启发式推断）。

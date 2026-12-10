@@ -104,6 +104,11 @@
           >
             <span class="cc-conv__name" :title="conv.title">{{ conv.title }}</span>
             <!--
+              会话最后活动时间（2026-12-08）：今天 HH:mm，往前 N天。
+              常驻显示而不是 hover 才出 ——「哪条是刚才聊的」是扫列表时的第一需求。
+            -->
+            <span v-if="conv.updatedAt" class="cc-conv__time">{{ formatConversationTime(conv.updatedAt) }}</span>
+            <!--
               任务清单进度徽章（多任务并行）：别的会话在跑任务时，只有这里能看出它完成了多少。
               与运行圆点/感叹号并列：徽章表达「有多少活」，圆点表达「是否在动」。
             -->
@@ -224,6 +229,8 @@ import { isImageAvatar } from '../utils/avatar'
 import ChatAgentPicker, { type AgentPickerItem } from './ChatAgentPicker.vue'
 import type { AgentActivitySummary } from '../utils/agent-activity'
 import { PRIMARY_NAV, type ConversationGroup, type MenuItem } from '../menu.config'
+/* 会话行的时间口径（今天 HH:mm / 往前 N天）与消息完成时间共用同一份实现 */
+import { formatConversationTime } from '../utils/time-text'
 
 const props = withDefaults(
   defineProps<{

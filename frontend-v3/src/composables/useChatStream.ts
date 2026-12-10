@@ -50,6 +50,13 @@ export interface ChatStreamDeps {
   ) => void
   startCompactionPoll: (key: string) => void
   refreshRealContextTokens: (key: string) => Promise<void> | void
+  /**
+   * 记录一次流式增量，用于统计实时输出速率（token/s）。
+   *
+   * <p>思考与正文都要记：推理模型的 token 大头常在思考里，只统正文会把速率算得残缺。
+   * 工具结果回灌到 thinking 通道的那些包装文本不记 —— 那不是模型生成的。</p>
+   */
+  noteStreamDelta: (key: string, text: string) => void
 }
 
 export function useChatStream(deps: ChatStreamDeps) {
@@ -285,6 +292,8 @@ export function useChatStream(deps: ChatStreamDeps) {
             refreshLabel()
           } else {
             thinking += data
+            // 纯思考增量才计入输出速率（走上面工具包装分支的 data 是工具结果回灌，不是模型生成的）
+            deps.noteStreamDelta(key, data)
             /*
               存全文（不截断）：折叠态只显示标题，展开即看完整推理过程。
 
@@ -303,6 +312,7 @@ export function useChatStream(deps: ChatStreamDeps) {
           if (!data) continue
           if (lastType === 'thinking' && assistant.content) assistant.content += '\n'
           assistant.content += data
+          deps.noteStreamDelta(key, data)
           lastType = 'content'
           // 流式正文节流渲染 markdown（轻量版），收尾时再完整渲染一次
           contentRender.schedule()
@@ -551,6 +561,11 @@ export function useChatStream(deps: ChatStreamDeps) {
       }
     } finally {
       assistant.streaming = false
+      /*
+        完成时间（2026-12-08）：这条回复「跑完」的时刻。
+        只在首次收尾时写 —— 续流场景下 finally 可能进两次，每次都写会让时间越刷越晚。
+      */
+      if (!assistant.finishedAt) assistant.finishedAt = Date.now()
       // 收尾：正文与思考都用完整版 markdown 渲染一次，补齐代码高亮 / diff 着色 / 表格等
       flushAllRender()
       refreshLabel()

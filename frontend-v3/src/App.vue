@@ -169,6 +169,8 @@ import AppShell from './layouts/AppShell.vue'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmHost from './components/ConfirmHost.vue'
 import { toast } from './utils/toast'
+/* 输出速率的 token 口径与消息用量、上下文统计共用一套，不另立公式 */
+import { estimateTokenCount } from './utils/tokenCalculator'
 import { confirm, confirmDelete } from './utils/confirm'
 import { prompt } from './utils/prompt'
 import PromptHost from './components/PromptHost.vue'
@@ -303,7 +305,7 @@ import { useAgentList, type AgentRow } from './composables/useAgentList'
 import { fetchAgentActivity } from './api/agent-activity'
 import type { AgentActivityItem, AgentActivitySnapshot } from './api/agent-activity'
 import { summarizeAgentActivity, type AgentActivitySummary } from './utils/agent-activity'
-import { mayForkSubAgent } from './utils/agent-event'
+import { mayForkSubAgent, parseServerTime } from './utils/agent-event'
 /* ---- L4 逐页接线：技能（按 userId 隔离的 CRUD） ---- */
 import { listSkills } from './api/skill'
 /* ---- L4 逐页接线：MCP 服务器（2026-12-05 容器化：API 调用已下沉到 useMcpPage） ---- */
@@ -816,10 +818,148 @@ function agentMetaOf(agentConfigId?: number | null): { name?: string; avatar?: s
   }
 }
 
-/** 写某个会话的流式状态 */
+/* ==================== 任务计时与实时输出速率 ==================== */
+
+/**
+ * 会话 → 本轮任务真实开始时间（epoch 毫秒）。
+ *
+ * <p>为什么挂在 App 上：ChatView 随路由真实卸载，组件里记的 Date.now() 跟着消失，
+ * 用户切到別的页面再回来就会看到计时从 0 重来 —— 那是页面存活时长，不是任务用时。
+ * 这个值还必须能被「刷新页面后从后端恢复」写入（checkChatActiveTask 用 agent_task.created_at）。</p>
+ */
+const runStartedAtMap = ref<Record<string, number>>({})
+
+/** 会话 → 实时输出速率（token/s）；0 = 暂无数据 */
+const streamRateMap = ref<Record<string, number>>({})
+
+/**
+ * 速率统计中间量（普通 Map，不参与渲染）。
+ *
+ * <p>存的是**最近几秒的增量样本**，而不是「本轮累计」：累计平均会被开头的慢速段
+ * 长期拖住 —— 跑了十分钟的任务，数字几乎不动，根本看不出「现在快不快」。
+ * 样本滑出窗口就丢弃，算出来的才是真实时速率。</p>
+ */
+const streamRateStat = new Map<string, { samples: Array<{ at: number; tokens: number }>; lastAt: number; pushedAt: number }>()
+
+/** 相邻两帧间隔超过它即视为「不在生成」（工具执行 / 等接口 / 网络空闲） */
+const GEN_GAP_LIMIT = 2500
+/** 速率滑动窗口（毫秒）：3 秒足够平滑，又不至于迟钝到看不出变化 */
+const RATE_WINDOW = 3000
+/** 速率写回响应式的节流间隔：增量帧可达每秒数十次，没必要每帧都触发渲染 */
+const RATE_PUSH_INTERVAL = 300
+
+/**
+ * 用滑动窗口算当前速率（token/s）。
+ *
+ * <p>先后两帧间隔 > GEN_GAP_LIMIT 的那一段不进分母（那是工具执行 / 等接口的空档），
+ * 分子仍然计 tokens —— 空档前后的产出都是模型真的生成的。</p>
+ */
+function currentRate(samples: Array<{ at: number; tokens: number }>): number {
+  if (samples.length < 2) return 0
+  let tokens = 0
+  let genMs = 0
+  for (let i = 0; i < samples.length; i += 1) {
+    tokens += samples[i].tokens
+    if (i > 0) {
+      const gap = samples[i].at - samples[i - 1].at
+      if (gap <= GEN_GAP_LIMIT) genMs += gap
+    }
+  }
+  if (genMs <= 0) return 0
+  return tokens / (genMs / 1000)
+}
+/**
+ * 会话 → 「很久没有增量了」的定时器。
+ *
+ * <p>速率是「近期输出速度」，不是「历史平均速度」：模型去跑工具时 SSE 会安静下来，
+ * 如果不把旧数字抹掉，用户会看到一个不动的 45 tok/s 而以为模型还在吐字。
+ * 静默超过 GEN_GAP_LIMIT 就把该会话的速率清空（runbar 不再显示这一项）。</p>
+ */
+const rateIdleTimers = new Map<string, number>()
+
+/**
+ * 记录一次流式增量，更新该会话的输出速率。
+ *
+ * @param text 本次增量文本（思考与正文都算 —— 推理模型的 token 大头常在思考里）
+ */
+function noteStreamDelta(key: string, text: string) {
+  if (!key || !text) return
+  const now = Date.now()
+  const tokens = estimateTokenCount(text)
+  let stat = streamRateStat.get(key)
+  if (!stat) {
+    stat = { samples: [], lastAt: now, pushedAt: 0 }
+    streamRateStat.set(key, stat)
+  }
+  /*
+    丢弃滑出窗口的样本，但至少保留 1 个更早的：
+    只留窗口内的样本时，首尾两个间隔算不出来，窗口越短误差越大。
+  */
+  const cutoff = now - RATE_WINDOW
+  while (stat.samples.length > 1 && stat.samples[0].at < cutoff) stat.samples.shift()
+  stat.samples.push({ at: now, tokens })
+  stat.lastAt = now
+  /*
+    静默抹除：超过 GEN_GAP_LIMIT 没有任何增量，就当成「不在生成」。
+    每次增量重置一次定时器，等价于一个「最后活动时刻」监视器，但不用额外维护时间戳比较。
+  */
+  const idleTimer = rateIdleTimers.get(key)
+  if (idleTimer) window.clearTimeout(idleTimer)
+  rateIdleTimers.set(
+    key,
+    window.setTimeout(() => {
+      rateIdleTimers.delete(key)
+      if (key in streamRateMap.value) {
+        const next = { ...streamRateMap.value }
+        delete next[key]
+        streamRateMap.value = next
+      }
+    }, GEN_GAP_LIMIT)
+  )
+  if (now - stat.pushedAt < RATE_PUSH_INTERVAL) return
+  stat.pushedAt = now
+  streamRateMap.value = {
+    ...streamRateMap.value,
+    [key]: currentRate(stat.samples)
+  }
+}
+
+/** 清理某个会话的计时与速率（流结束 / 会话被删时调用） */
+function clearRunMetrics(key: string) {
+  if (!key) return
+  streamRateStat.delete(key)
+  const idleTimer = rateIdleTimers.get(key)
+  if (idleTimer) {
+    window.clearTimeout(idleTimer)
+    rateIdleTimers.delete(key)
+  }
+  if (key in streamRateMap.value) {
+    const nextRate = { ...streamRateMap.value }
+    delete nextRate[key]
+    streamRateMap.value = nextRate
+  }
+  if (key in runStartedAtMap.value) {
+    const nextStart = { ...runStartedAtMap.value }
+    delete nextStart[key]
+    runStartedAtMap.value = nextStart
+  }
+}
+
+/** 写某个会话的流式状态；顺带维护本轮任务的开始时间 */
 function setStreaming(key: string, value: boolean) {
   if (!key) return
   streamingMap.value = { ...streamingMap.value, [key]: value }
+  if (value) {
+    /*
+      起点只建一次：同一轮里 setStreaming(true) 可能被调多次（发送编排 + 恢复流），
+      每次覆盖会把手动刷新时从后端取回的真实起点冲成「刚才」。
+    */
+    if (!runStartedAtMap.value[key]) {
+      runStartedAtMap.value = { ...runStartedAtMap.value, [key]: Date.now() }
+    }
+  } else {
+    clearRunMetrics(key)
+  }
 }
 
 /** 写某个会话的审批卡片（同时维护「等待确认」标记与 uuid） */
@@ -929,6 +1069,8 @@ function dropConversationState(key: string) {
   const m23 = dropKey(compactionMap.value)
   if (m23) compactionMap.value = m23 as Record<string, { running: boolean; elapsedSec: number; phase?: string; message?: string }>
   stopCompactionPoll(key)
+  // 计时与速率同样是按会话分片的临时状态，会话没了必须一起清（否则 id 被复用时继承旧计时）
+  clearRunMetrics(key)
 }
 
 /**
@@ -1009,6 +1151,21 @@ function migrateConversationKey(from: string, to: string) {
   if (compactionPollTimers.has(from)) {
     stopCompactionPoll(from)
     startCompactionPoll(to)
+  }
+
+  /*
+    任务计时与输出速率也挂在会话 key 上（2026-12-08 新增）。
+    草稿 key 在首个 SSE 事件后才转正；漏迁会表现为「新会话第一轮计时消失、速率归零」——
+    起跑线挂在 draft-xxx 上，界面读的却是真实 id。
+  */
+  const m24 = move(runStartedAtMap.value)
+  if (m24) runStartedAtMap.value = m24 as Record<string, number>
+  const m25 = move(streamRateMap.value)
+  if (m25) streamRateMap.value = m25 as Record<string, number>
+  const rateStat = streamRateStat.get(from)
+  if (rateStat) {
+    streamRateStat.delete(from)
+    streamRateStat.set(to, rateStat)
   }
 
   const abort = streamAborts.get(from)
@@ -1199,6 +1356,10 @@ watch(skillNameMap, map => {
 const streamingMap = ref<Record<string, boolean>>({})
 /** 当前会话是否在生成中 */
 const isStreaming = computed(() => !!streamingMap.value[activeConversationId.value])
+/** 当前会话本轮任务的真实开始时间（0 = 未知，组件按「不显示计时」处理） */
+const chatRunStartedAt = computed(() => runStartedAtMap.value[activeConversationId.value] ?? 0)
+/** 当前会话的实时输出速率（token/s） */
+const chatStreamRate = computed(() => streamRateMap.value[activeConversationId.value] ?? 0)
 /** 哪些会话在等 ask_user 回执（侧栏黄色感叹号） */
 const pendingMap = ref<Record<string, boolean>>({})
 /**
@@ -2559,7 +2720,8 @@ const { consumeChatStream } = useChatStream({
   noteDelegateProgress,
   setCompactionState,
   startCompactionPoll,
-  refreshRealContextTokens
+  refreshRealContextTokens,
+  noteStreamDelta
 })
 
 /* 聊天发送编排（2026-12-05 拆出到 composables/useChatSend.ts） */
@@ -3451,6 +3613,15 @@ async function checkChatActiveTask(conversationId: number, waitForMessages?: Pro
 
     const abort = new AbortController()
     streamAborts.set(key, abort)
+    /*
+      恢复计时：这一轮可能在我们切页 / 刷新之前就已经在跑，起点必须取后端 agent_task.created_at。
+      必须先于 setStreaming(true) 写入 —— 那边的逻辑是「没有起点才用当前时间兜底」，
+      顺序反过来会把真实起点冲成「刚才」。
+    */
+    const resumedStart = parseServerTime(task.startedAt)
+    if (resumedStart) {
+      runStartedAtMap.value = { ...runStartedAtMap.value, [key]: resumedStart }
+    }
     setStreaming(key, true)
     // 僵尸探测放后台（不阻塞流恢复，也不中断流）：只提示，避免误杀长工具调用
     probeStaleTask(key, conversationId, firstSeq, firstEvents)
@@ -3949,6 +4120,9 @@ const pageView = computed((): PageBinding => {
           approval,
           attachments,
           isStreaming,
+          // 本轮任务真实开始时间（切页 / 刷新后仍准确）与实时输出速率
+          runStartedAt: chatRunStartedAt,
+          streamRate: chatStreamRate,
           // 任务中断的错误文案（2026-12-05 修 D2）：ChatView 在消息流末尾渲染成持久错误卡
           errorMessage: chatError,
           // 上下文压缩状态（2026-11-26）：running 时 ChatView 显示状态条并锁定输入

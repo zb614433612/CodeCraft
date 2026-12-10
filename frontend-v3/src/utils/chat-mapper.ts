@@ -227,6 +227,16 @@ export function toChatMessages(
       tools: tools.length ? tools : undefined,
       // 任务清单快照（历史回放用）：App.vue restoreTasksFromMessages 优先取它
       taskSnapshot,
+      /*
+        完成时间（2026-12-08）：分组阶段的 timestamp 记的是「该轮最后一条 assistant / tool 消息」
+        的时间，也就是这轮跑完的时刻。用户消息与轻提示不标 —— 它们没有「完成」这个概念。
+      */
+      finishedAt:
+        isUser || isNotice
+          ? undefined
+          : Number.isFinite(group.timestamp) && group.timestamp > 0
+            ? group.timestamp
+            : undefined,
 
       // 轮次 id：回滚按钮据此匹配代码快照（见 App.vue matchSnapshotsForMessages）
       turnId

@@ -92,6 +92,13 @@ public class ModelCapabilityConfig {
     public static class VisionRule {
         /** 命中任一关键词（contains，小写）→ 支持视觉 */
         private List<String> includeKeywords = new ArrayList<>();
+        /**
+         * 精确型号名单（startsWith，小写）→ 支持视觉。
+         *
+         * <p>用于「同系列只有部分型号支持视觉」且名字里没有 vl/omni 标记的情况：
+         * 关键词是包含匹配，写 {@code max} 会连带把纯文本的 {@code qwen-max} / {@code qwen3.7-max} 误放行。</p>
+         */
+        private List<String> includeModels = new ArrayList<>();
         /** 命中任一关键词（contains，小写）→ 不支持视觉（优先级高于 include） */
         private List<String> excludeKeywords = new ArrayList<>();
         /** 命中任一前缀（startsWith，小写）→ 不支持视觉（优先级高于 include） */
@@ -145,6 +152,7 @@ public class ModelCapabilityConfig {
             }
             VisionRule rule = new VisionRule();
             rule.setIncludeKeywords(new ArrayList<>(vision.getIncludeKeywords()));
+            rule.setIncludeModels(new ArrayList<>(vision.getIncludeModels()));
             rule.setExcludeKeywords(new ArrayList<>(vision.getExcludeKeywords()));
             rule.setExcludePrefixes(new ArrayList<>(vision.getExcludePrefixes()));
             rule.setDefaultAllow(vision.isDefaultAllow());

@@ -172,6 +172,13 @@ export async function checkActiveTask(conversationId: number): Promise<{
   status?: string
   iteration?: number
   eventCount?: number
+  /**
+   * 本轮任务真实开始时间（后端 agent_task.created_at，`yyyy-MM-dd HH:mm:ss`）。
+   *
+   * <p>刷新页面 / 切页回来时用它恢复「执行用时」，而不是从 0 重新计时。
+   * 无活跃任务时后端显式返回 null。</p>
+   */
+  startedAt?: string | null
   /** 当前最新事件序号：重连时作为 cursor 传给 taskStream，只接收增量事件 */
   seq?: number
   pendingQuestionUuid?: string

@@ -78,6 +78,8 @@
               @click="onSelectConv(conv.id)"
             >
               <span class="cc-ide-conv__name" :title="conv.title">{{ conv.title }}</span>
+              <!-- 最后活动时间：与主侧栏口径一致（今天 HH:mm / 往前 N天） -->
+              <span v-if="conv.updatedAt" class="cc-ide-conv__time">{{ formatConversationTime(conv.updatedAt) }}</span>
               <span
                 v-if="conv.taskTotal"
                 class="cc-ide-conv__tasks"
@@ -107,6 +109,8 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
+/* 会话行的时间口径与主侧栏共用一份实现 */
+import { formatConversationTime } from '../../utils/time-text'
 import ProjectFileTree from '../ProjectFileTree.vue'
 import GitChangePanel from '../GitChangePanel.vue'
 import ChatAgentPicker from '../ChatAgentPicker.vue'

@@ -112,6 +112,13 @@ export interface ConversationItem {
   taskDone?: number
   /** 该会话的 task_manager 清单进度：总数（0 / 不传表示没有清单） */
   taskTotal?: number
+  /**
+   * 会话最后活动时间（epoch 毫秒，来自后端 updated_at）。
+   *
+   * <p>侧栏用它显示「今天 10:12 / 5天」这类短时间。分组时必须原样保留 ——
+   * 分组函数只负责归类，顺手丢掉这个字段会让列表行再也拿不到时间。</p>
+   */
+  updatedAt?: number
 }
 
 /**
@@ -146,7 +153,9 @@ export function groupConversationsByTime(
       running: item.running,
       pending: item.pending,
       taskDone: item.taskDone,
-      taskTotal: item.taskTotal
+      taskTotal: item.taskTotal,
+      // 时间统一成毫秒数字：入参允许 ISO 字符串，行组件不该再各自 new Date 一遍
+      updatedAt: item.updatedAt == null ? undefined : new Date(item.updatedAt).getTime() || undefined
     })
   }
 

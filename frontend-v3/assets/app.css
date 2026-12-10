@@ -546,6 +546,30 @@ html.cc-electron .cc-login { padding-top: 32px; }
   background: var(--warn);
 }
 /*
+ * 会话最后活动时间（2026-12-08）。
+ * 常驻显示：「哪条是刚才聊的」是扫列表时的第一需求，藏进 hover 等于没有；
+ * tabular-nums 让 10:12 / 5天 / 12月4日 这几种宽度不同的文本右边缘不抖。
+ */
+.cc-conv__time {
+  flex: none;
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cc-conv.is-active .cc-conv__time { color: var(--accent); opacity: .75; }
+/* IDE 视角的会话行用同一套时间口径（两套布局不该对「什么时候聊的」给出不同答案） */
+.cc-ide-conv__time {
+  flex: none;
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/*
  * 会话任务进度徽章（多任务并行）。
  * 常驻显示（不像 more 按钮 hover 才出）：那是别的会话的状态，鼠标不会悬停在它上面。
  */
@@ -1360,6 +1384,19 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
   实际用下来常驻的红色胶囊在每条 AI 回复下面都很扎眼，视觉噪音远大于可见性收益。
   现在统一 hover 渐显；键盘用户用 :focus-within 兜住，触屏设备（hover:none）仍然常显。
 */
+/*
+ * 完成时间（2026-12-08）：消息底栏最右。
+ * 常显、不用 hover：它是「这条回复什么时候跑完」的客观信息，
+ * 与用量同一类「应该被看见」的数据，不是操作按钮。
+ */
+.cc-msg-ai__time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .cc-msg-ai__actions {
   display: flex;
   align-items: center;
@@ -3323,6 +3360,60 @@ body.cc-resizing { user-select: none; }
   color: var(--accent);
   font-weight: 600;
 }
+/*
+ * 在线拉取模型列表（2026-12-10）
+ * ① is-action：按钮型 chip（「获取模型列表」）。复用 chip 外观，但要抹掉 button 的默认字体；
+ * ② is-pick：可勾选的候选模型标签，选中态直接复用上面的 .is-on，不另造一套颜色。
+ */
+.cc-chip.is-action {
+  font: inherit;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text-2);
+}
+.cc-chip.is-action:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text-1); }
+.cc-chip.is-action:disabled { opacity: .55; cursor: default; }
+.cc-chip.is-pick { user-select: none; }
+
+/*
+ * 模型列表标签式录入（2026-12-10 改交互）
+ *
+ * 背景：原来是一个裸 textarea 让用户手写 JSON 数组，没人知道该写什么格式。
+ * 现在改成「输入名字回车变标签 + 点 × 删除」，textarea 已移除。
+ *
+ * 两个细节：
+ * ① 标签外层高度锁死 26px（.cc-chip 定的），删除按钮必须做成 16px 圆形并靠右贴边，
+ *    否则会把整行撑高、和上面的输入框对不齐；
+ * ② 输入行的输入框 flex:1 + min-width:0 —— 少了 min-width 在窄抽屉里会被长模型名撑破。
+ */
+.cc-model-chip { padding-right: 4px; cursor: default; }
+.cc-model-chip__name {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-model-chip__x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--tr), color var(--tr);
+}
+.cc-model-chip__x:hover { background: var(--danger-lt); color: var(--danger); }
+.cc-model-input { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.cc-model-input .cc-input { flex: 1; min-width: 0; height: 34px; }
+.cc-model-input .cc-btn { flex: none; height: 34px; padding: 0 12px; }
 
 /* 工具选择器（F18）：分组 + 搜索 + 组内全选，替换原来的一排写死 chip */
 .cc-toolsel {
@@ -7911,6 +8002,18 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   font-size: 12px;
 }
 .cc-runbar__elapsed { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+/*
+ * 实时输出速率（token/s）。
+ * 用主色而不是灰字：它是「模型正在动」的活性指标，与旁边的总耗时不是一个语义层级；
+ * tabular-nums 避免 9.8 → 10.2 时数字宽度变化把后面元素推来推去。
+ */
+.cc-runbar__rate {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  opacity: .85;
+}
 .cc-runbar__supp {
   display: inline-flex;
   align-items: center;
@@ -10041,6 +10144,8 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 .cc-wsv__state-text { max-width: 380px; line-height: 1.6; white-space: pre-line; word-break: break-all; }
 /* 错误态的动作区（重试 / 用默认程序打开 / 在文件夹中显示）：窄面板下允许换行 */
 .cc-wsv__state-ops { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--sp-2); }
+/* 二进制 / Office 文档占位：标题要压过正文的弱色，让人先看到「为什么打不开」 */
+.cc-wsv__blocked-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
 
 .cc-wimg { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--sp-4); overflow: auto; }
 .cc-wimg__btn { display: block; border-radius: var(--r-sm); cursor: zoom-in; }

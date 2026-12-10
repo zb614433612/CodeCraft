@@ -355,6 +355,13 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
         }
       }
 
+      /*
+        「完成时间」口径（2026-12-08）：一条 AI 回复可能是「多条 assistant + 多条 tool」拼出来的，
+        真正跑完的时刻在最后一条上。所以每来一条都刷新一次 timestamp，
+        而不是只在「无正文」分支里刷 —— 旧写法下「以正文结尾」的回复永远只剩开始时间。
+      */
+      currentAssistantMsg.timestamp = timestamp
+
       if (msg.content) {
         // 拼接多个内容段（不立即flush，让同一轮对话的多次回答合并为一条消息）
         if (currentAssistantMsg.content) {
@@ -370,9 +377,10 @@ export function processMessageGroups(messages: MessageResponse[]): any[] {
         if (msg.reasoning) {
           pendingThinking.push({ text: msg.reasoning })
         }
-        currentAssistantMsg.timestamp = timestamp
       }
     } else if (role === 'tool') {
+      // 工具结果是这一轮里最晚发生的事：它可能才是真正的「跑完」时刻
+      if (currentAssistantMsg) currentAssistantMsg.timestamp = timestamp
       if (msg.reasoning) {
         // 工具消息：把后端落的真实状态带进片段，供历史卡片直接使用（不再靠文本猜）
         pendingThinking.push({

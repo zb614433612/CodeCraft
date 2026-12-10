@@ -61,7 +61,14 @@ import java.util.Map;
 public class AnthropicClient extends AbstractLLMClient {
 
     private static final String MESSAGES_SUFFIX = "/messages";
-    private static final String API_VERSION = "2023-06-01";
+    /**
+     * Anthropic 协议版本头。
+     *
+     * <p>可见性从 {@code private} 提升为 {@code public}（2026-12-10）：模型列表拉取
+     * （{@code ModelListService}）走的是 {@code GET /v1/models}，同样必须带这个头。
+     * 再写一份常量会让「协议版本」出现两个真相源，升级时必然漏改一处。</p>
+     */
+    public static final String API_VERSION = "2023-06-01";
     private static final String DEFAULT_BASE_URL = "https://api.anthropic.com";
 
     /** 默认输出上限（普通模式） */

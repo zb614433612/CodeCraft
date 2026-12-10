@@ -34,6 +34,19 @@
         <button v-if="canReveal" class="cc-btn cc-btn--ghost" @click="revealInFolder">在文件夹中显示</button>
       </div>
     </div>
+    <!--
+      二进制 / Office 文档占位：
+      「xlsx」「docx」「压缩包」这类文件按文本打开只会得到一屏乱码（ZIP 头里的 PK、docProps 等），
+      与其把乱码塞进编辑器（还可能被误保存、把原文件写坏），不如直接告诉用户该怎么办。
+    -->
+    <div v-else-if="blocked" class="cc-wsv__state">
+      <p class="cc-wsv__blocked-title">无法以文本方式打开</p>
+      <p class="cc-wsv__state-text">{{ blocked.hint }}</p>
+      <div class="cc-wsv__state-ops">
+        <button v-if="canSystem" class="cc-btn cc-btn--ghost" @click="openInSystem">用默认程序打开</button>
+        <button v-if="canReveal" class="cc-btn cc-btn--ghost" @click="revealInFolder">在文件夹中显示</button>
+      </div>
+    </div>
     <CodeEditor
       v-else
       v-model="content"
@@ -113,7 +126,8 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
  */
 const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
 
-import { readProjectFile, statProjectFile, writeProjectFile } from '../api/project'
+import { inspectProjectFile, readProjectFile, statProjectFile, writeProjectFile } from '../api/project'
+import type { ProjectFileInspect } from '../api/project'
 import { absolutizePath, describeMissingFile, isPathInside, resolveFileTarget } from '../utils/file-path'
 import { loadJumpSymbols } from '../utils/jump-symbols'
 import { canOpenWithSystem, canRevealInFolder, openPathWithSystem, revealInFileManager } from '../utils/shell'
@@ -195,6 +209,13 @@ function onGoDefinition(payload: { symbol: string; line: number }) {
 
 const loading = ref(false)
 const error = ref('')
+/**
+ * 不能按文本打开的判定结果（二进制 / Office 文档 / 超大文件）。
+ *
+ * <p>有值时模板用占位卡片代替编辑器：乱码不但看不了，还可能被用户误编辑后保存回去。
+ * 判定由后端统一给出（/project/inspect），前端不自己按扩展名猜 —— 否则两边口径迟早分叉。</p>
+ */
+const blocked = ref<ProjectFileInspect | null>(null)
 /** 根元素：轮询据此判断「这个标签当前是不是真的显示着」 */
 const rootRef = ref<HTMLElement | null>(null)
 const content = ref('')
@@ -281,6 +302,7 @@ async function load(options: { silent?: boolean } = {}): Promise<boolean> {
    */
   if (!silent) loading.value = true
   error.value = ''
+  blocked.value = null
   /** 是否真的应用了读到的内容：finally 里的脏标记清理要看它 */
   let applied = false
   try {
@@ -293,6 +315,18 @@ async function load(options: { silent?: boolean } = {}): Promise<boolean> {
     resolvedPath.value = target.path
     if (!target.found) {
       error.value = describeMissingFile(target.raw || props.path, props.root || '', target.candidates)
+      return false
+    }
+    /*
+     * 二进制 / Office 文档 / 超大文件不进编辑器：先问后端一次，命中就换占位卡片。
+     * 先问再读而不是直接读，是因为读接口只能回一段文本（乱码）或一句报错，
+     * 而占位卡片需要「类别 + 体积 + 该怎么办」这三样信息才能给出有用的出路。
+     */
+    const inspect = await inspectProjectFile(target.path)
+    if (silent && dirty.value) return false
+    const info = inspect.data
+    if (info && !info.textOpenable) {
+      blocked.value = info
       return false
     }
     const res = await readProjectFile(target.path)

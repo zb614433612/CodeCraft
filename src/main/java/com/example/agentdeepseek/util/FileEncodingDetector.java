@@ -60,6 +60,29 @@ public final class FileEncodingDetector {
     }
 
     /**
+     * 判断文件是否带 UTF-16 BOM（FF FE / FE FF）。
+     *
+     * <p>为什么要单独判定：UTF-16 文本每两个字节里就有一个 NUL，按「NUL 字节占比」做二进制探测时
+     * 必然把它误判成二进制文件。带 BOM 等于明确声明了「这是文本」，必须先豁免，
+     * 否则正常的中文 UTF-16 文本会被编辑器拒之门外。</p>
+     *
+     * @param filePath 文件路径
+     * @return true = 带 UTF-16 BOM
+     */
+    public static boolean hasUtf16Bom(Path filePath) {
+        try (InputStream is = Files.newInputStream(filePath)) {
+            byte[] head = new byte[2];
+            if (is.read(head) < 2) return false;
+            int b0 = head[0] & 0xFF;
+            int b1 = head[1] & 0xFF;
+            return (b0 == 0xFE && b1 == 0xFF) || (b0 == 0xFF && b1 == 0xFE);
+        } catch (IOException e) {
+            log.debug("读取 BOM 失败: {}", filePath, e);
+            return false;
+        }
+    }
+
+    /**
      * 检测字节样本的字符编码
      * <p>
      * 4 层递进检测策略：

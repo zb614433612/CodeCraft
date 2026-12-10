@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.service;
 
+import com.example.agentdeepseek.model.dto.FileInspectDto;
 import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
@@ -33,6 +34,17 @@ public interface ProjectService {
      * @param includeFiles 是否包含文件，默认 false
      */
     List<DirectoryEntry> listChildren(String parentPath, boolean includeFiles);
+
+    /**
+     * 检查文件能否按文本打开（编辑器 / 预览的二进制守卫）。
+     *
+     * <p>调用方在读内容<b>之前</b>先问一次：二进制文件（Office / PDF / 压缩包 / 可执行文件）
+     * 和超大文件不该按文本读——按文本读出来只有乱码，还白占内存与传输体积。</p>
+     *
+     * @param filePath 文件路径（相对于项目根目录或绝对路径）
+     * @return 判定结果（存在性 / 体积 / 能否按文本打开 / 类别 / 提示文案）
+     */
+    FileInspectDto inspectFile(String filePath);
 
     /**
      * 读取文件内容

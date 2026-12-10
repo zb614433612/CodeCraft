@@ -21,6 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 import jakarta.servlet.http.HttpServletRequest;
 import reactor.core.publisher.Flux;
 
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -245,6 +246,17 @@ public class DeepSeekController {
             result.put("eventCount", task.getEventCount());
             // 当前最新事件序号：前端重连时作为 cursor，后端只推 seq > cursor 的增量事件
             result.put("seq", deepSeekService.getLatestEventSeq(conversationId));
+            /*
+              本轮任务的真实开始时间（agent_task.created_at）。
+
+              前端「执行用时」原先只在页面里 Date.now() 起算，切走再回来就从 0 重来；
+              刷新页面重连时更是完全拿不到起点。把库里的开始时间回给前端，
+              计时就变成「这条任务跑了多久」，与页面生命周期无关。
+              格式对齐前端 parseServerTime 的 yyyy-MM-dd HH:mm:ss。
+             */
+            result.put("startedAt", task.getCreatedAt() == null
+                    ? null
+                    : task.getCreatedAt().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
             if (task.getPendingQuestionUuid() != null) {
                 result.put("pendingQuestionUuid", task.getPendingQuestionUuid());
                 result.put("pendingQuestionText", task.getPendingQuestionText());
@@ -255,6 +267,8 @@ public class DeepSeekController {
         // （仅异常停止的 failed 任务返回；用户手动停止 cancelled / 正常完成 completed 不返回）
         Map<String, Object> result = new HashMap<>();
         result.put("active", false);
+        // 前端用同一份类型定义解析，无活跃任务时显式给 null，避免字段缺失导致的类型分叉
+        result.put("startedAt", null);
         Map<String, Object> lastTask = deepSeekService.getLastTaskSummary(conversationId);
         if (lastTask != null) {
             result.put("lastTask", lastTask);

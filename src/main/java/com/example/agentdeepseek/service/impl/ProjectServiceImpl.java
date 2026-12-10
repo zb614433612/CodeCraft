@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.service.impl;
 
+import com.example.agentdeepseek.model.dto.FileInspectDto;
 import com.example.agentdeepseek.model.dto.FileStatDto;
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
@@ -7,6 +8,7 @@ import com.example.agentdeepseek.model.vo.ProjectTreeNode;
 import com.example.agentdeepseek.model.vo.TextMatchVO;
 import com.example.agentdeepseek.service.ProjectService;
 import com.example.agentdeepseek.service.codeindex.CodeIndexService;
+import com.example.agentdeepseek.tool.impl.readfile.FileReadEngine;
 import com.example.agentdeepseek.util.FileEncodingDetector;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import lombok.RequiredArgsConstructor;
@@ -337,18 +339,155 @@ public class ProjectServiceImpl implements ProjectService {
         return text.length() > 200 ? text.substring(0, 200) + "…" : text;
     }
 
-    @Override
-    public String readFile(String filePath) {
+    /**
+     * 按文本方式打开时的字节上限。
+     *
+     * <p>超过这个体积就不再是「看一眼文件」，而是把整份内容搬进内存、序列化成 JSON、
+     * 再塞进编辑器三个地方各存一份 —— 几百 MB 的日志足以让后端堆与渲染进程一起卡死。</p>
+     */
+    private static final long MAX_TEXT_FILE_BYTES = 8L * 1024 * 1024;
+
+    /** 扩展名一眼能判定的非文本类别（不读盘：为一个 20MB 的安装包做字节嗅探是白费 IO） */
+    private static final Set<String> OFFICE_EXTENSIONS = Set.of(
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps", "odt", "ods", "odp");
+    private static final Set<String> IMAGE_EXTENSIONS = Set.of(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "psd", "heic");
+    private static final Set<String> ARCHIVE_EXTENSIONS = Set.of(
+            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "jar", "war", "ear", "iso");
+    private static final Set<String> EXECUTABLE_EXTENSIONS = Set.of(
+            "exe", "dll", "so", "dylib", "class", "o", "obj", "bin", "msi", "dmg", "apk", "deb", "rpm");
+    private static final Set<String> MEDIA_EXTENSIONS = Set.of(
+            "mp4", "mp3", "wav", "flac", "mov", "avi", "mkv", "wmv", "flv", "m4a", "ogg", "aac", "webm");
+
+    /**
+     * 把入参路径解析成真实路径：绝对路径原样使用，相对路径以 Agent 工作目录为基准。
+     *
+     * <p>此前 {@code readFile} / {@code readFileBytes} / {@code writeFile} 各自复制了一遍这段逻辑，
+     * 收敛成一处才能保证「同一个入参在三个接口里指向同一个文件」。</p>
+     */
+    private Path resolvePath(String filePath) {
         if (filePath == null || filePath.trim().isEmpty()) {
             throw new IllegalArgumentException("文件路径不能为空");
         }
+        Path path = Paths.get(filePath);
+        if (!path.isAbsolute()) {
+            path = Paths.get(ProjectRootContext.get(), filePath);
+        }
+        return path;
+    }
+
+    @Override
+    public FileInspectDto inspectFile(String filePath) {
+        return inspectResolved(resolvePath(filePath));
+    }
+
+    /**
+     * 判断「这个文件能不能按文本打开」。
+     *
+     * <p>为什么必须在读取之前判定：{@code readFile} 会把整份字节按猜出来的编码转成字符串，
+     * 二进制文件转出来就是一屏乱码（xlsx 显示成 PK / docProps / xl/worksheets 的碎片）——
+     * 既看不了，又白占一份内存与 JSON 体积。</p>
+     *
+     * <p>判定顺序有意为之：① 存在性 → ② 扩展名（Office / 图片 / 压缩包 / 可执行 / 音视频
+     * 不读盘就能判）→ ③ 体积 → ④ 字节嗅探（只有扩展名认不出来时才读前 4KB）。
+     * 扩展名排在体积之前，是为了让「一个 20MB 的 xlsx」给出「这是 Excel 文档」而不是
+     * 「文件太大」——后者对用户没有指导意义。</p>
+     */
+    private FileInspectDto inspectResolved(Path path) {
+        if (!Files.isRegularFile(path)) {
+            return new FileInspectDto(false, 0L, false, "missing", "文件不存在或不是普通文件：" + path);
+        }
+        long size;
         try {
-            // 如果是绝对路径，直接读取
-            Path path = Paths.get(filePath);
-            if (!path.isAbsolute()) {
-                // 相对路径，基于项目根目录（优先使用 ProjectRootContext，与工具层保持一致）
-                path = Paths.get(ProjectRootContext.get(), filePath);
+            size = Files.size(path);
+        } catch (IOException e) {
+            log.warn("读取文件大小失败: {}", path, e);
+            return new FileInspectDto(false, 0L, false, "missing", "无法读取文件信息：" + e.getMessage());
+        }
+
+        String fileName = path.getFileName().toString();
+        String binaryKind = classifyBinaryByExtension(fileName);
+        if (binaryKind != null) {
+            return new FileInspectDto(true, size, false, binaryKind, describeBinary(binaryKind, fileName, size));
+        }
+
+        if (size > MAX_TEXT_FILE_BYTES) {
+            return new FileInspectDto(true, size, false, "too-large",
+                    fileName + "（" + formatSize(size) + "）超过按文本打开的上限 "
+                            + formatSize(MAX_TEXT_FILE_BYTES)
+                            + "，请用「用默认程序打开」，或在终端里用命令行工具定位需要的内容。");
+        }
+
+        try {
+            // UTF-16 文本同样满是 NUL，必须先认 BOM 再嗅探，否则正常文本会被误杀
+            if (FileEncodingDetector.hasUtf16Bom(path)) {
+                return new FileInspectDto(true, size, true, "text", "");
             }
+            if (FileReadEngine.isBinaryFile(path)) {
+                return new FileInspectDto(true, size, false, "binary",
+                        fileName + "（" + formatSize(size) + "）的内容不是文本（探测到大量二进制字节），"
+                                + "按文本打开只会得到乱码，请用「用默认程序打开」查看。");
+            }
+        } catch (IOException e) {
+            // 探测失败不该阻断阅读：按文本处理，最坏情况是显示乱码（与改动之前一致）
+            log.warn("二进制探测失败，按文本处理: {}", path, e);
+        }
+        return new FileInspectDto(true, size, true, "text", "");
+    }
+
+    /** 扩展名 → 非文本类别；返回 null 表示扩展名认不出来（交给字节嗅探） */
+    private String classifyBinaryByExtension(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) return null;
+        String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+        if (OFFICE_EXTENSIONS.contains(ext)) return "office";
+        if (IMAGE_EXTENSIONS.contains(ext)) return "image";
+        if (ARCHIVE_EXTENSIONS.contains(ext)) return "archive";
+        if (EXECUTABLE_EXTENSIONS.contains(ext)) return "executable";
+        if (MEDIA_EXTENSIONS.contains(ext)) return "media";
+        if ("pdf".equals(ext)) return "pdf";
+        return null;
+    }
+
+    /** 非文本文件的提示文案：说清「为什么打不开」以及「该怎么办」 */
+    private String describeBinary(String kind, String fileName, long size) {
+        String what = switch (kind) {
+            case "office" -> "本质是 ZIP 压缩包";
+            case "pdf" -> "是二进制格式";
+            case "image" -> "是二进制图片数据";
+            case "archive" -> "是压缩包 / 归档文件";
+            case "executable" -> "是可执行文件 / 程序库";
+            case "media" -> "是音视频数据";
+            default -> "不是文本文件";
+        };
+        return fileName + "（" + formatSize(size) + "）" + what
+                + "，按文本打开只会得到乱码。请用「用默认程序打开」查看，或「在文件夹中显示」定位它。";
+    }
+
+    /** 字节数 → 人类可读（提示文案里不出现 8388608 这种数） */
+    private static String formatSize(long bytes) {
+        if (bytes >= 1024L * 1024) {
+            return String.format(Locale.ROOT, "%.1f MB", bytes / 1024.0 / 1024.0);
+        }
+        if (bytes >= 1024) {
+            return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        }
+        return bytes + " B";
+    }
+
+    @Override
+    public String readFile(String filePath) {
+        Path path = resolvePath(filePath);
+        /*
+         * 二进制 / 超大文件守卫：宁可回一句明确的原因，也不要把乱码塞给编辑器。
+         * 前端打开文件前会先调 /inspect 拿同样的判定，这里再判一次是兜底 ——
+         * 其他调用方（标签预览、历史搜索预览）直接调本方法时同样受保护。
+         */
+        FileInspectDto inspect = inspectResolved(path);
+        if (!inspect.textOpenable()) {
+            throw new IllegalArgumentException(inspect.hint());
+        }
+        try {
             log.debug("读取文件: {}", path);
             return FileEncodingDetector.readString(path);
         } catch (java.io.IOException e) {
@@ -359,14 +498,9 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public byte[] readFileBytes(String filePath) {
-        if (filePath == null || filePath.trim().isEmpty()) {
-            throw new IllegalArgumentException("文件路径不能为空");
-        }
+        // 注意：这是「原始字节」通道（图片 / PDF 预览），刻意不做二进制拦截 —— 二进制正是它的用途
+        Path path = resolvePath(filePath);
         try {
-            Path path = Paths.get(filePath);
-            if (!path.isAbsolute()) {
-                path = Paths.get(ProjectRootContext.get(), filePath);
-            }
             log.debug("读取文件字节: {}", path);
             return Files.readAllBytes(path);
         } catch (java.io.IOException e) {
@@ -377,14 +511,8 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public void writeFile(String filePath, String content) {
-        if (filePath == null || filePath.trim().isEmpty()) {
-            throw new IllegalArgumentException("文件路径不能为空");
-        }
+        Path path = resolvePath(filePath);
         try {
-            Path path = Paths.get(filePath);
-            if (!path.isAbsolute()) {
-                path = Paths.get(ProjectRootContext.get(), filePath);
-            }
             log.debug("写入文件: {}", path);
             // 确保父目录存在
             Files.createDirectories(path.getParent());

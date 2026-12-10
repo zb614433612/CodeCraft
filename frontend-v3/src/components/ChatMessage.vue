@@ -272,6 +272,14 @@
           回滚改动
         </button>
       </div>
+      <!--
+        完成时间（2026-12-08）：放在操作按钮之后（最右侧）。
+        只在 AI 消息上出现 —— 用户消息的发送时间没有标注价值，
+        每条都标一遍只会让消息区更吵。
+      -->
+      <span v-if="message.finishedAt" class="cc-msg-ai__time">
+        {{ formatMessageTime(message.finishedAt) }}
+      </span>
     </div>
   </div>
 </template>
@@ -279,6 +287,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { renderMarkdown, renderMarkdownLight } from '../utils/markdown'
+/* 完成时间展示口径（今天 HH:mm，往前 M月D日 HH:mm）与侧栏会话时间共用 utils/time-text */
+import { formatMessageTime } from '../utils/time-text'
 import { isImageAvatar, avatarFallback } from '../utils/avatar'
 import { toolHeadline } from '../utils/tool-render'
 /* 工具来源（MCP / 内置）：MCP 工具名无统一前缀，渲染策略必须靠注册表给的 source 分流 */
@@ -362,6 +372,13 @@ export interface ChatMessageModel {
   agentName?: string
   model?: string
   streaming?: boolean
+  /**
+   * 生成完成时间（epoch 毫秒）。
+   *
+   * <p>历史消息取后端 created_at（该轮最后一条消息的时间），实时消息在流收尾时写入。
+   * 两者都是「这一轮跑完的时刻」而不是开始时刻；notice / 用户消息不标注。</p>
+   */
+  finishedAt?: number
   /** 过程摘要（折叠展示，只含思考） */
   process?: ProcessItem[]
   /** 过程折叠标题，如「思考 1234 字」 */

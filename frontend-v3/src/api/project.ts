@@ -47,6 +47,33 @@ export async function readProjectFile(path: string): Promise<ApiResponse<string>
 }
 
 /**
+ * 文件能不能按文本打开的判定结果（编辑器二进制守卫）。
+ *
+ * <p>为什么要在读取前单独问一次：按文本读接口会把整份字节按猜出来的编码转成字符串，
+ * 二进制文件（xlsx / docx / 压缩包 / 可执行）转出来就是一屏乱码。先问一次就能
+ * 换成「占位卡片 + 用默认程序打开」，而不是把乱码塞进编辑器。</p>
+ */
+export interface ProjectFileInspect {
+  /** 文件是否存在 */
+  exists: boolean
+  /** 字节数 */
+  size: number
+  /** 能否按文本打开（false 时不要进编辑器） */
+  textOpenable: boolean
+  /** 类别：text / office / pdf / image / archive / executable / media / binary / too-large / missing */
+  kind: string
+  /** 不能按文本打开的原因与替代做法（可直接展示给用户；能打开时为空串） */
+  hint: string
+}
+
+/** 读取前先问一次「这个文件能不能按文本打开」（二进制 / 超大文件返回 textOpenable=false） */
+export async function inspectProjectFile(path: string): Promise<ApiResponse<ProjectFileInspect>> {
+  const params = new URLSearchParams()
+  params.set('path', path)
+  return request<ProjectFileInspect>(`/project/inspect?${params}`)
+}
+
+/**
  * 解析"不完整文件路径"（LLM 常输出省略前缀的短路径，如 api/appearance.ts）：
  * 后端在项目内按"路径后缀"匹配真实文件，返回候选的相对路径列表（精确匹配在前，最多 50 个）
  */

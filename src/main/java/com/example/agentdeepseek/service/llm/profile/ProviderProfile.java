@@ -135,6 +135,9 @@ public class ProviderProfile {
     /** Files API（云端文件上传）能力 */
     private FilesApiSpec filesApi = new FilesApiSpec();
 
+    /** 在线拉取模型列表的能力 */
+    private ModelListSpec modelList = new ModelListSpec();
+
     /**
      * 计费模式（决定「要不要估算金额」）。
      * <p>默认 {@link PricingMode#TOKEN}：需要配单价才显示金额。
@@ -489,6 +492,19 @@ public class ProviderProfile {
         /** 命中任一关键词（包含匹配，小写）→ 支持视觉 */
         private List<String> includeKeywords = new ArrayList<>();
 
+        /**
+         * 精确型号名单（小写，<b>前缀匹配</b>：{@code qwen3.8-max} 也能命中快照版 {@code qwen3.8-max-0902}）。
+         *
+         * <p><b>为什么还要这一层</b>：关键词是「包含匹配」，表达不了「同一系列里只有部分型号支持视觉」。
+         * 千问的例子最典型 —— 千问AI平台官方能力表里 {@code qwen4-max} / {@code qwen3.8-max} /
+         * {@code qwen3.8-flash} / {@code qwen3.6-flash} 都写明「视觉理解」，但 {@code qwen3.7-max}
+         * 只有文本；而阿里云百炼的 {@code qwen-max} 同样是纯文本。往关键词里加 {@code max} 会把后两者
+         * 一起误放行（表现为「界面说能发图，图片被静默丢弃」），所以必须按具体型号登记。</p>
+         *
+         * <p>优先级：exclude &gt; includeModels &gt; includeKeywords &gt; defaultAllow。</p>
+         */
+        private List<String> includeModels = new ArrayList<>();
+
         /** 命中任一关键词（包含匹配，小写）→ 不支持视觉（<b>优先级高于 include</b>） */
         private List<String> excludeKeywords = new ArrayList<>();
 
@@ -675,6 +691,49 @@ public class ProviderProfile {
 
         /** Anthropic Files API（{@code /v1/files} + {@code anthropic-beta} 头） */
         ANTHROPIC
+    }
+
+    /**
+     * 在线拉取模型列表的规格。
+     *
+     * <p><b>为什么放进档案</b>：「哪个平台有 /models 接口、路径长什么样、要不要额外协议头」
+     * 与 auth / vision / balance 是同一层平台事实。收进档案后，新增平台只改本类，
+     * 拉取链路（{@code ModelListService}）完全不动。
+     *
+     * <p><b>为什么要探测而不是拼死路径</b>：同为 OpenAI 风格，OpenAI 官方要 {@code /v1/models}，
+     * DeepSeek 官方要 {@code /models}，千问兼容层是 {@code /compatible-mode/v1/models}——
+     * baseUrl 里有没有版本段完全看用户怎么填。所以由服务层按「先 /models、不行再 /v1/models」
+     * 的顺序试一次，以实际能力为准，而不是靠猜。</p>
+     */
+    @Data
+    public static class ModelListSpec {
+        /** 拉取方式；{@link ModelListProvider#NONE} 表示该平台无公开接口（界面提示手填） */
+        private ModelListProvider provider = ModelListProvider.NONE;
+
+        /**
+         * 自定义端点路径（以 {@code /} 开头，相对 baseUrl）。
+         *
+         * <p>为空时由服务层按 provider 类型给默认值；非空则<b>直接用它</b>（不适配、不重试），
+         * 用于个别平台路径与众不同的情况。</p>
+         */
+        private String path = "";
+    }
+
+    /**
+     * 模型列表拉取方式。
+     */
+    public enum ModelListProvider {
+        /** 无公开接口（MiniMax / MiMo / 火山方舟 OpenAPI 等） */
+        NONE,
+
+        /** OpenAI 风格：{@code GET {baseUrl}/models} → {@code {data:[{id}]}} */
+        OPENAI_STYLE,
+
+        /** Anthropic 风格：{@code GET {baseUrl}/v1/models} → {@code {data:[{id}]}}，需 {@code anthropic-version} 头 */
+        ANTHROPIC_STYLE,
+
+        /** Ollama：{@code GET {baseUrl}/api/tags} → {@code {models:[{name}]}} */
+        OLLAMA_TAGS
     }
 
     /**

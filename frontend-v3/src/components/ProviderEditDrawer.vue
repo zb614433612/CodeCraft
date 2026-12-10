@@ -14,7 +14,8 @@
     balance        -> 余额查询结果（父组件持有）
     emit('save')          -> POST / PUT
     emit('query-balance') -> GET /{code}/balance
-  校验：modelList 必须为 JSON 数组、extraConfig 必须为合法 JSON，否则不允许保存（与旧页面一致）。
+  交互（2026-12-10 改版）：模型列表改为标签式录入 —— 输入名字回车即变标签，
+    粘贴多行/逗号分隔自动拆分，不再要求用户手写 JSON；提交时统一序列化成 JSON 数组字符串。
 -->
 <template>
   <aside class="cc-drawer" :class="{ 'is-open': open }" style="--drawer-w: 560px">
@@ -86,19 +87,73 @@
 
         <div class="cc-field">
           <label class="cc-field__label">模型列表</label>
-          <textarea
-            v-model="form.modelList"
-            class="cc-textarea"
-            placeholder='["doubao-seed-1-6-250615","doubao-seed-1-6-flash-250715"]'
-          />
+
+          <!-- 已选模型：点 × 移除 -->
+          <div v-if="parsedModels.length" class="cc-chips cc-model-list">
+            <span v-for="m in parsedModels" :key="m" class="cc-chip is-on cc-model-chip">
+              <span class="cc-model-chip__name">{{ m }}</span>
+              <button
+                type="button"
+                class="cc-model-chip__x"
+                :title="`移除 ${m}`"
+                @click="removeModel(m)"
+              >×</button>
+            </span>
+          </div>
+          <div v-else class="cc-chips">
+            <span class="cc-prov-cap">还没有模型 —— 在下面输入名字按回车，或用「获取模型列表」自动拉取</span>
+          </div>
+
+          <!--
+            输入区（2026-12-10 改交互）：不再要求手写 JSON。
+            回车 / 逗号 / 分号都能添加；粘贴多行或逗号分隔的清单会自动拆成多个标签；
+            输入框为空时按退格删掉最后一个，和常见标签输入框手感一致。
+          -->
+          <div class="cc-model-input">
+            <input
+              v-model="modelInput"
+              class="cc-input"
+              placeholder="输入模型名，回车添加（支持一次粘贴多个）"
+              @keydown="onModelKeydown"
+              @paste="onModelPaste"
+            />
+            <button
+              type="button"
+              class="cc-btn cc-btn--sm"
+              :disabled="!modelInput.trim()"
+              @click="commitModelInput"
+            >添加</button>
+          </div>
+
+          <!--
+            在线拉取：用表单当前值就能拉，不必先保存。
+            拉回来的清单只是「候选」，点击才写进模型列表 ——
+            form.modelList 始终是唯一数据源，手填与点选不会变成两套状态。
+          -->
+          <div class="cc-chips">
+            <button
+              type="button"
+              class="cc-chip is-action"
+              :disabled="fetchingModels"
+              @click="onFetchModels"
+            >{{ fetchingModels ? '拉取中…' : '获取模型列表' }}</button>
+            <span v-if="fetchError" class="cc-prov-cap is-warn">{{ fetchError }}</span>
+            <span v-else-if="fetchHint" class="cc-prov-cap">{{ fetchHint }}</span>
+          </div>
+          <div v-if="remoteModels.length" class="cc-chips">
+            <span
+              v-for="m in remoteModels"
+              :key="m"
+              class="cc-chip is-pick"
+              :class="{ 'is-on': selectedModels.includes(m) }"
+              :title="selectedModels.includes(m) ? '点击从模型列表移除' : '点击加入模型列表'"
+              @click="toggleModel(m)"
+            >{{ m }}</span>
+          </div>
           <div class="cc-chips">
             <span v-if="modelError" class="cc-prov-cap is-warn">{{ modelError }}</span>
-            <template v-else-if="parsedModels.length">
-              <span v-for="m in parsedModels" :key="m" class="cc-chip">{{ m }}</span>
-            </template>
-            <span v-else class="cc-prov-cap">暂无模型</span>
+            <span v-else class="cc-prov-cap">共 {{ parsedModels.length }} 个模型；模型选择器据此渲染</span>
           </div>
-          <div class="cc-field__hint">JSON 数组字符串，模型选择器据此渲染；非法 JSON 不允许保存</div>
         </div>
 
         <div class="cc-field">
@@ -250,6 +305,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { getTemplateCapabilities } from '../api/provider-capability'
 import { capabilityHintOf, deriveCapabilities, primeCapabilities, searchHint, searchLabel, visionHint } from '../utils/provider-capability'
 import type { ProviderItem } from './ProviderRow.vue'
+/* 在线拉取模型列表（2026-12-10）：支持用「表单里尚未保存」的配置试拉 */
+import { probeModelList } from '../api/llm-provider'
 
 /** 单币种余额明细（与后端 ProviderBalanceVO.BalanceInfo 对应） */
 export interface ProviderBalanceInfoModel {
@@ -434,6 +491,8 @@ const form = reactive({
 const isNew = computed(() => !props.provider)
 const modelError = ref('')
 const extraError = ref('')
+/** 模型输入框的当前内容（未提交成标签的半成品） */
+const modelInput = ref('')
 
 watch(
   () => [props.open, props.provider] as const,
@@ -452,19 +511,191 @@ watch(
     form.sortOrder = p?.sortOrder ?? 0
     modelError.value = ''
     extraError.value = ''
+    // 切了编辑对象就不能留着上一个 Provider 输了一半的模型名
+    modelInput.value = ''
   },
   { immediate: true }
 )
 
-/** 模型列表预览（非法 JSON 时置空，由 modelError 展示提示） */
+/* ==================== 模型列表：标签式录入（2026-12-10 改交互） ==================== */
+
+/**
+ * 把任意文本拆成模型名数组。
+ *
+ * <p>分隔符覆盖换行、半角/全角逗号、分号，并顺手剥掉首尾的引号与方括号——
+ * 用户从文档里复制 {@code ["a","b"]} 或 {@code a, b} 都能直接用。
+ * 这是「不再要求手写 JSON」的关键：输入层接受一切常见写法，输出层统一产出规范 JSON。</p>
+ */
+function splitModels(text: string): string[] {
+  return text
+    .split(/[\n\r,，;；]+/)
+    .map(s => s.trim().replace(/^[\["'\s]+/, '').replace(/[\]"'\s]+$/, '').trim())
+    .filter(Boolean)
+}
+
+/** 去重（保序） */
+function dedupe(list: string[]): string[] {
+  return Array.from(new Set(list))
+}
+
+/**
+ * 读当前模型清单。
+ *
+ * <p>优先按 JSON 数组解析（新数据都是这个形态）；解析不了就按分隔符兜底拆分——
+ * 老数据里手写的 {@code gpt-4o, gpt-4o-mini} 甚至少了半边括号的 JSON 都能救回来，
+ * 不至于在界面上显示成空白、然后被一次保存清空。</p>
+ */
 const parsedModels = computed<string[]>(() => {
+  const raw = (form.modelList || '').trim()
+  if (!raw) return []
   try {
-    const parsed = JSON.parse(form.modelList.trim() || '[]')
-    return Array.isArray(parsed) ? parsed.map(String) : []
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return dedupe(parsed.map(m => String(m).trim()).filter(Boolean))
+    }
   } catch {
-    return []
+    /* 落到下面的分隔符兜底 */
   }
+  return dedupe(splitModels(raw))
 })
+
+/** 写回唯一数据源：永远产出合法 JSON 数组 */
+function writeModels(list: string[]) {
+  form.modelList = JSON.stringify(dedupe(list))
+  modelError.value = ''
+}
+
+/** 把输入框里的内容转成标签（回车 / 逗号 / 按钮 / 保存前都会走这里） */
+function commitModelInput() {
+  const incoming = splitModels(modelInput.value)
+  modelInput.value = ''
+  if (!incoming.length) return
+  writeModels([...parsedModels.value, ...incoming])
+}
+
+function onModelKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    commitModelInput()
+    return
+  }
+  // 逗号 / 分号当「添加」用：连续输入时不会攒成一个长串
+  if (e.key === ',' || e.key === '，' || e.key === ';') {
+    e.preventDefault()
+    commitModelInput()
+    return
+  }
+  // 空输入框按退格：删掉最后一个（标签输入的标准手感）
+  if (e.key === 'Backspace' && !modelInput.value && parsedModels.value.length) {
+    removeModel(parsedModels.value[parsedModels.value.length - 1])
+  }
+}
+
+/** 粘贴：一次粘多个时接管；单个模型名保持默认行为（还能接着改字） */
+function onModelPaste(e: ClipboardEvent) {
+  const text = e.clipboardData?.getData('text') ?? ''
+  if (!text) return
+  const incoming = splitModels(text)
+  if (incoming.length > 1 || /[\n\r]/.test(text)) {
+    e.preventDefault()
+    modelInput.value = ''
+    writeModels([...parsedModels.value, ...incoming])
+  }
+}
+
+function removeModel(model: string) {
+  writeModels(parsedModels.value.filter(m => m !== model))
+}
+
+/* ==================== 在线拉取模型列表（2026-12-10） ==================== */
+
+/**
+ * 拉回来的候选模型。
+ *
+ * <p>刻意与 {@code form.modelList} 解耦：它只表示「这次接口返回了什么」，
+ * 是否采用由用户点选决定。若直接写回 textarea，用户手改的内容会被一次误点冲掉。</p>
+ */
+const remoteModels = ref<string[]>([])
+
+/** 拉取中（按钮禁用，防连点反复打平台接口） */
+const fetchingModels = ref(false)
+/** 失败原因 / 成功提示（两者互斥展示在按钮右侧） */
+const fetchError = ref('')
+const fetchHint = ref('')
+
+/** 当前已在 modelList 里的模型（决定候选标签的勾选态） */
+const selectedModels = computed<string[]>(() => parsedModels.value)
+
+/**
+ * 每次打开 / 切换编辑对象时清空上一次的拉取结果。
+ *
+ * <p>⚠️ 必须单独一个 watch，不能并进上面那个「回填表单」的 watch：
+ * 那个 watch 带 {@code immediate: true}，会在本文件第 486 行之前就执行，
+ * 而 {@code remoteModels} 等 ref 定义在它下面 —— 在里面引用会直接触发 TDZ 报错。
+ * 症状是抽屉一打开就白屏，但编译/类型检查都通过，很难一眼看出。</p>
+ */
+watch(
+  () => [props.open, props.provider] as const,
+  () => {
+    remoteModels.value = []
+    fetchError.value = ''
+    fetchHint.value = ''
+    fetchingModels.value = false
+  }
+)
+
+/**
+ * 点击候选模型：加入 / 移出模型列表。
+ *
+ * <p>写入统一走 {@link writeModels}（永远产出合法 JSON 数组），
+ * 因此这里不需要再校验「原值是不是合法 JSON」——旧实现那道防御是为了防覆盖，
+ * 现在非法历史数据在读取时就被兜底拆成标签了，不存在「解析为空再覆盖」的路径。</p>
+ */
+function toggleModel(model: string) {
+  if (parsedModels.value.includes(model)) {
+    removeModel(model)
+  } else {
+    writeModels([...parsedModels.value, model])
+  }
+}
+
+/**
+ * 用表单当前值试拉模型列表（不必先保存）。
+ *
+ * <p>失败文案直接用后端返回的 {@code message}：它对 401 / 404 / 超时已经分了类，
+ * 前端再包一层只会让「API Key 无效」变成含糊的「拉取失败」。</p>
+ */
+async function onFetchModels() {
+  if (!form.baseUrl.trim()) {
+    fetchError.value = '请先填写 Base URL'
+    fetchHint.value = ''
+    baseUrlInput.value?.focus()
+    return
+  }
+  fetchingModels.value = true
+  fetchError.value = ''
+  fetchHint.value = ''
+  remoteModels.value = []
+  try {
+    const res = await probeModelList({
+      code: form.code.trim() || undefined,
+      requestTemplate: form.requestTemplate,
+      baseUrl: form.baseUrl.trim(),
+      // 编辑态下 form.apiKey 已被清空（详情只回掩码），传 undefined 让后端回落库里的真实 key
+      apiKey: form.apiKey.trim() || undefined
+    })
+    if (res.code !== 200 || !res.data) {
+      fetchError.value = res.message || '拉取失败'
+      return
+    }
+    remoteModels.value = res.data
+    fetchHint.value = `拉到 ${res.data.length} 个模型，点击下方标签加入列表`
+  } catch (e) {
+    fetchError.value = e instanceof Error ? e.message : '拉取失败'
+  } finally {
+    fetchingModels.value = false
+  }
+}
 
 /**
  * 能力预览：与列表徽章同口径。
@@ -570,15 +801,11 @@ function submit() {
     return
   }
 
+  // 输入框里打了名字但没回车就点保存 —— 先把这段收下，否则用户白填
+  if (modelInput.value.trim()) commitModelInput()
+
   let models: string[] = []
-  try {
-    const parsed = JSON.parse(form.modelList.trim() || '[]')
-    if (!Array.isArray(parsed)) throw new Error('not array')
-    models = parsed.map(String)
-  } catch {
-    modelError.value = '模型列表必须是 JSON 数组，例如 ["model-a","model-b"]'
-    return
-  }
+  models = parsedModels.value
 
   const extra = form.extraConfig.trim() || '{}'
   try {

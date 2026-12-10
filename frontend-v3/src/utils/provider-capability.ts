@@ -148,7 +148,15 @@ function visionStateOf(key: string, model: string): CapabilityState | null {
   if (matchesAnyPrefix(key, QWEN_TEMPLATES)) {
     // Qwen-VL / Qwen3-VL / Omni 支持图像；Plus 系列自 qwen3.6-plus 起官方声明支持图片理解
     // （百炼文档：「推荐模型：qwen3.7-plus（支持图片理解）、qwen3.6-plus（支持图片理解）」）。
-    // qwen-max 各代差异较大，不确定时不放行，避免「界面说能发图、实际图片被丢弃」。
+    /*
+      2026-12-10：新增「按型号放行」。
+      千问AI平台（Token Plan / 按量计费）官方模型能力表里 qwen4-max、qwen3.8-max、qwen3.8-flash、
+      qwen3.6-flash 都写明「视觉理解」，但它们名字里没有 vl/omni/vision，qwen3.8-max 连 plus 都没有，
+      只靠关键词会被全部判成纯文本 —— 用户贴图直接被拦。
+      反过来不能把 max / flash 加进正则：qwen3.7-max 与百炼的 qwen-max 确实是纯文本。
+      与后端 ModelCapabilityRules.includeModels 保持同一份名单，改一处必须同步另一处。
+    */
+    if (/^(qwen4-max|qwen3\.8-max|qwen3\.8-flash|qwen3\.6-flash|qwen3\.8-omni-flash)/.test(model)) return 'on'
     return /-vl|vl-|omni|vision|plus/.test(model) ? 'on' : 'warn'
   }
   if (key === 'ollama') {
