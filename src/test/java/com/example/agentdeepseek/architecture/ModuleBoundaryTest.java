@@ -31,9 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 就全红的话，团队会开始到处加豁免，规则直接废掉。严格模式用
  * {@code -Dmodule.boundary.strict=true} 打开，建议在批次 2 试点通过后再挂到构建上。</p>
  *
- * <p><b>白名单外置</b>：{@code src/test/resources/module-boundary-allowlist.txt}，
- * 一行一条「规则码|文件相对路径|原因|计划移除批次」。每批重构完成后必须清掉该域条目，
- * 不允许长期豁免。</p>
+ * <p><b>白名单</b>：{@link ModuleBoundaryAllowlist}，每条包含「规则码 / 文件路径 / 原因 / 计划移除批次」。
+ * 每批重构完成后必须清掉该域条目，不允许长期豁免。</p>
  *
  * <p><b>为什么不用 ArchUnit</b>：本测试只用 JDK 自带 API 扫源码，零新增依赖；
  * 且项目 {@code AGENTS.md} 明确「不允许引入与现有能力重复的新库」。</p>
@@ -42,8 +41,6 @@ class ModuleBoundaryTest {
 
     /** 源码根目录（surefire 的工作目录是项目根） */
     private static final Path SOURCE_ROOT = Paths.get("src", "main", "java");
-    /** 豁免清单 */
-    private static final Path ALLOWLIST = Paths.get("src", "test", "resources", "module-boundary-allowlist.txt");
     /** 报告输出位置（构建产物目录，不污染仓库） */
     private static final Path REPORT = Paths.get("target", "module-boundary-report.txt");
 
@@ -207,21 +204,10 @@ class ModuleBoundaryTest {
         return result;
     }
 
-    private Set<String> loadAllowlist() throws IOException {
+    private Set<String> loadAllowlist() {
         Set<String> result = new LinkedHashSet<>();
-        if (!Files.isRegularFile(ALLOWLIST)) {
-            return result;
-        }
-        for (String raw : Files.readAllLines(ALLOWLIST, StandardCharsets.UTF_8)) {
-            String line = raw.trim();
-            if (line.isEmpty() || line.startsWith("#")) {
-                continue;
-            }
-            String[] parts = line.split("\\|");
-            if (parts.length < 2) {
-                continue;
-            }
-            result.add(parts[0].trim() + "|" + parts[1].trim());
+        for (ModuleBoundaryAllowlist.Entry entry : ModuleBoundaryAllowlist.ENTRIES) {
+            result.add(entry.key());
         }
         return result;
     }
