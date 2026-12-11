@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.model.vo.FileAssetVO;
-import com.example.agentdeepseek.service.files.FileAssetService;
+import com.example.agentdeepseek.asset.model.vo.FileAssetVO;
+import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.browser.BrowserBridgeClient;
 import com.example.agentdeepseek.tool.browser.BrowserConfig;

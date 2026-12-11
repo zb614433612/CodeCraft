@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service.llm.profile;
 
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.service.llm.ModelCapabilityRules;
 import com.example.agentdeepseek.service.llm.profile.ProviderProfile.AdapterType;
 import com.example.agentdeepseek.service.llm.profile.ProviderProfile.BalanceProvider;

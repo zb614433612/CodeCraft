@@ -2,7 +2,7 @@ package com.example.agentdeepseek.service.llm;
 
 import com.example.agentdeepseek.model.entity.ProviderConfig;
 import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;

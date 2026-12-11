@@ -1,11 +1,11 @@
 package com.example.agentdeepseek.p2p.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.mapper.P2pKnownPeerMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.example.agentdeepseek.model.entity.P2pChatMessage;
 import com.example.agentdeepseek.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.agent.P2pAgentService;
+import com.example.agentdeepseek.p2p.service.P2pPeerService;
 import com.example.agentdeepseek.p2p.auth.P2pConnectionAuthService;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.connection.PeerInfo;
@@ -58,7 +58,7 @@ public class P2pController {
     private P2pChatService chatService;
 
     @Autowired
-    private P2pKnownPeerMapper knownPeerMapper;
+    private P2pPeerService peerService;
 
     @Autowired
     private P2pAgentService agentService;
@@ -229,7 +229,7 @@ public class P2pController {
         // 3. 删除聊天记录
         chatService.deleteByPeerId(peerId);
         // 4. 删除已知节点记录
-        knownPeerMapper.deleteByPeerId(peerId);
+        peerService.deleteByPeerId(peerId);
         // 5. 清理该节点的接收文件
         try {
             Path peerDir = FileTransferManager.resolveReceivedPath(peerId, "");
@@ -251,7 +251,7 @@ public class P2pController {
      */
     @PostMapping("/reconnect/{peerId}")
     public ApiResponse<Map<String, Object>> reconnect(@PathVariable String peerId) {
-        P2pKnownPeer known = knownPeerMapper.findByPeerId(peerId);
+        P2pKnownPeer known = peerService.findByPeerId(peerId);
         if (known == null) {
             return ApiResponse.error(404, "节点信息不存在，请重新添加");
         }
@@ -312,7 +312,7 @@ public class P2pController {
 
         // 2. 合并数据库中的已知节点（离线节点）
         try {
-            List<P2pKnownPeer> knownPeers = knownPeerMapper.findAll();
+            List<P2pKnownPeer> knownPeers = peerService.findAll();
             for (P2pKnownPeer kp : knownPeers) {
                 if (!onlinePeerIds.contains(kp.getPeerId())) {
                     Map<String, Object> map = new HashMap<>();
@@ -764,7 +764,7 @@ public class P2pController {
     public ApiResponse<Map<String, Object>> setRemark(@PathVariable String peerId,
                                                        @RequestBody Map<String, String> body) {
         String remark = body.getOrDefault("remark", "");
-        knownPeerMapper.updateRemark(peerId, remark);
+        peerService.updateRemark(peerId, remark);
         return ApiResponse.success(Map.of("status", "ok", "peerId", peerId, "remark", remark));
     }
 
@@ -870,7 +870,7 @@ public class P2pController {
     /** 获取显示名称：备注 > AI配置名称 > 握手名称 > "未知" */
     private String getDisplayName(String peerId, String fallbackName) {
         try {
-            P2pKnownPeer known = knownPeerMapper.findByPeerId(peerId);
+            P2pKnownPeer known = peerService.findByPeerId(peerId);
             if (known != null) {
                 if (known.getRemark() != null && !known.getRemark().isEmpty()) return known.getRemark();
                 if (known.getName() != null && !known.getName().isEmpty()) return known.getName();
@@ -881,7 +881,7 @@ public class P2pController {
 
     private String getRemark(String peerId) {
         try {
-            P2pKnownPeer known = knownPeerMapper.findByPeerId(peerId);
+            P2pKnownPeer known = peerService.findByPeerId(peerId);
             if (known != null && known.getRemark() != null) return known.getRemark();
         } catch (Exception ignored) {}
         return "";

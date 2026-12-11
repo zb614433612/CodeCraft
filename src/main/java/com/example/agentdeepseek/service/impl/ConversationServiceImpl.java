@@ -3,8 +3,7 @@ package com.example.agentdeepseek.service.impl;
 import com.example.agentdeepseek.mapper.CompactionMapper;
 import com.example.agentdeepseek.mapper.ConversationMapper;
 import com.example.agentdeepseek.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.mapper.FileReferenceMapper;
-import com.example.agentdeepseek.mapper.LlmTokenUsageMapper;
+import com.example.agentdeepseek.cost.service.TokenUsageService;
 import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
 import com.example.agentdeepseek.service.subagent.SubAgentQueryService;
 import com.example.agentdeepseek.model.entity.CompactionRecord;
@@ -12,11 +11,12 @@ import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.LlmTokenUsage;
+import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
+import com.example.agentdeepseek.model.vo.TurnPromptVO;
 import com.example.agentdeepseek.service.ConversationService;
-import com.example.agentdeepseek.service.files.FileAssetService;
+import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -53,17 +54,13 @@ public class ConversationServiceImpl implements ConversationService {
     @Autowired
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
-    /** M2：文件引用关联（会话删除时级联清理） */
-    @Autowired
-    private FileReferenceMapper fileReferenceMapper;
-
-    /** M2：文件资产服务（删除会话后"引用归零"级联清理） */
+    /** M2：文件资产服务（删除会话后"引用归零"级联清理 + 引用关系读写，经 asset 门面） */
     @Autowired
     private FileAssetService fileAssetService;
 
-    /** 成本可观测：会话删除时级联清理该会话的用量记录（用户要求） */
+    /** 成本可观测：会话删除时级联清理该会话的用量记录（走 cost 域门面，不再直连 Mapper） */
     @Autowired
-    private LlmTokenUsageMapper llmTokenUsageMapper;
+    private TokenUsageService tokenUsageService;
 
     /** 上下文压缩记录（供分页接口回传「上下文重建起点」，前端上下文口径需要它） */
     @Autowired
@@ -79,6 +76,45 @@ public class ConversationServiceImpl implements ConversationService {
      */
     @Autowired
     private DeepSeekConfig deepSeekConfig;
+
+    /**
+     * 按 ID 取会话并校验归属（控制器不再直连数据访问层）。
+     *
+     * <p>归属校验放在服务层：控制器只需要知道「能拿到用于后续操作的会话实例」或「拿不到」，
+     * 不该自己拼 userId 比对——同一段校验以前在 6 个接口里各写一遍，口径漂移过一次。</p>
+     */
+    @Override
+    public Conversation getOwnedConversation(Long conversationId, Long userId) {
+        Conversation conversation = conversationMapper.selectById(conversationId).orElse(null);
+        if (conversation == null) {
+            return null;
+        }
+        if (conversation.getUserId() == null || !conversation.getUserId().equals(userId)) {
+            return null;
+        }
+        return conversation;
+    }
+
+    @Override
+    public boolean renameConversation(Long conversationId, String name) {
+        Conversation conversation = conversationMapper.selectById(conversationId).orElse(null);
+        if (conversation == null) {
+            log.warn("重命名会话失败，会话不存在: conversationId={}", conversationId);
+            return false;
+        }
+        conversation.setName(name);
+        conversation.setUpdatedAt(LocalDateTime.now());
+        conversationMapper.update(conversation);
+        return true;
+    }
+
+    @Override
+    public List<TurnPromptVO> getUserPromptsByTurnIds(Long conversationId, List<String> turnIds) {
+        if (turnIds == null || turnIds.isEmpty()) {
+            return List.of();
+        }
+        return conversationMessageMapper.selectUserPromptsByTurnIds(conversationId, new ArrayList<>(turnIds));
+    }
 
     @jakarta.annotation.PostConstruct
     public void init() {
@@ -275,7 +311,7 @@ public class ConversationServiceImpl implements ConversationService {
                 page.setContextMode(mode.value());
             }
             // 对照值：最近一次真实请求的 prompt_tokens（含 tools，即「上一次实际发了多少」）
-            LlmTokenUsage latestUsage = llmTokenUsageMapper.selectLatestUsage(conversationId);
+            LlmTokenUsage latestUsage = tokenUsageService.latestUsage(conversationId);
             if (latestUsage != null && latestUsage.getPromptTokens() > 0) {
                 page.setLastPromptTokens(latestUsage.getPromptTokens());
             }
@@ -426,14 +462,14 @@ public class ConversationServiceImpl implements ConversationService {
         // 最后删除会话
         int affectedRows = conversationMapper.delete(conversationId);
         // M2：删除该会话的全部文件引用
-        fileReferenceMapper.deleteByConversationId(conversationId);
+        fileAssetService.clearReferences(conversationId);
         /*
           成本记录级联清理（用户要求：删会话即删它的成本记录）。
           独立 try/catch：llm_token_usage 是观测旁路表，任何异常都不该让「删会话」这个主操作失败
           （例如老库缺表 / 缺列时）。失败只留 warn，用户可以到成本看板手工确认残留。
         */
         try {
-            int removedUsage = llmTokenUsageMapper.deleteByConversationId(conversationId);
+            int removedUsage = tokenUsageService.deleteByConversationId(conversationId);
             if (removedUsage > 0) {
                 log.info("会话删除联动清理成本记录: conversationId={}, 删除={}条", conversationId, removedUsage);
             }
@@ -505,7 +541,7 @@ public class ConversationServiceImpl implements ConversationService {
      * 收集会话引用的文件资产ID（失败返回空列表：不阻塞会话删除主链路）
      */
     private List<Long> collectReferencedAssetIds(Long conversationId) {        try {
-            List<Long> ids = fileReferenceMapper.selectAssetIdsByConversationId(conversationId);
+            List<Long> ids = fileAssetService.referencedAssetIds(conversationId);
             return ids == null ? Collections.emptyList() : ids;
         } catch (Exception e) {
             log.warn("收集会话文件引用失败（跳过级联清理）: conversationId={} - {}", conversationId, e.getMessage());

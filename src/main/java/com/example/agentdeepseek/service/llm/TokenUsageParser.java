@@ -4,7 +4,7 @@ import com.example.agentdeepseek.config.TokenPricingConfig;
 import com.example.agentdeepseek.config.pricing.HolidayCalendar;
 import com.example.agentdeepseek.config.pricing.PeakPeriodPolicy;
 import com.example.agentdeepseek.config.pricing.PeakPeriodProperties;
-import com.example.agentdeepseek.model.entity.LlmTokenUsage;
+import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.model.entity.ProviderConfig;
 import com.example.agentdeepseek.service.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.service.llm.profile.ProviderProfile.PeakPricingSpec;

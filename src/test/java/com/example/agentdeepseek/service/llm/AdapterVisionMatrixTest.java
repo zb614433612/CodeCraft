@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service.llm;
 
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;

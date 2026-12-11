@@ -350,7 +350,7 @@ public class ProviderResolveConsistencyTest {
 
         // 执行侧判定：档案主名 + v4-pro → 命中 exclude → 不支持
         check("F2 执行侧判定 v4-pro 不支持发图",
-                false, com.example.agentdeepseek.service.files.FileVisionService
+                false, com.example.agentdeepseek.asset.support.FileVisionService
                         .supportsVisionModel(resolved == null ? null : resolved.getTemplate(), "deepseek-v4-pro"));
 
         // 展示侧必须同样判 warn（模型不支持），不能因为名字识别不出就显示 on

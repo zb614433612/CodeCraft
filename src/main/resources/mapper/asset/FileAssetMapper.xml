@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  文件资产数据访问（asset 域）
+
+  批次 4 从「注解 SQL」迁到 XML：12 条语句与迁移前逐条等价。
+  动态条件（状态/类型/关键字/会话/游标）保持原判定顺序与大小写，未做语义调整。
+-->
+<mapper namespace="com.example.agentdeepseek.asset.mapper.FileAssetMapper">
+
+    <resultMap id="fileAssetResultMap" type="com.example.agentdeepseek.asset.model.entity.FileAsset">
+        <id property="id" column="id"/>
+        <result property="fileId" column="file_id"/>
+        <result property="providerCode" column="provider_code"/>
+        <result property="userId" column="user_id"/>
+        <result property="filename" column="filename"/>
+        <result property="displayName" column="display_name"/>
+        <result property="mimeType" column="mime_type"/>
+        <result property="size" column="size"/>
+        <result property="localPath" column="local_path"/>
+        <result property="storageType" column="storage_type"/>
+        <result property="source" column="source"/>
+        <result property="status" column="status"/>
+        <result property="orphanRetryCount" column="orphan_retry_count"/>
+        <result property="expiresAt" column="expires_at"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <sql id="columns">
+        id, file_id, provider_code, user_id, filename, display_name, mime_type, size, local_path,
+        storage_type, source, status, orphan_retry_count, expires_at, created_at
+    </sql>
+
+    <!-- 列表 / 计数 / 占用统计共用的筛选条件：三者口径必须完全一致，改这里就是改三处 -->
+    <sql id="filterClause">
+        <if test="status != null and status != ''">
+            AND status = #{status}
+        </if>
+        <if test="storageType != null and storageType != ''">
+            AND COALESCE(storage_type, 'cloud') = #{storageType}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (filename LIKE CONCAT('%', #{keyword}, '%') OR display_name LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="conversationId != null">
+            AND id IN (SELECT DISTINCT file_asset_id FROM file_reference WHERE conversation_id = #{conversationId})
+        </if>
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.asset.model.entity.FileAsset">
+        INSERT INTO file_asset (file_id, provider_code, user_id, filename, display_name, mime_type, size,
+            local_path, storage_type, source, status, expires_at, created_at)
+        VALUES (#{fileId}, #{providerCode}, #{userId}, #{filename}, #{displayName}, #{mimeType}, #{size},
+            #{localPath}, #{storageType}, #{source}, #{status}, #{expiresAt}, #{createdAt})
+    </insert>
+
+    <select id="selectById" resultMap="fileAssetResultMap">
+        SELECT <include refid="columns"/> FROM file_asset WHERE id = #{id}
+    </select>
+
+    <!-- 游标翻页与页码分页共存：afterId 与 offset 二选一，两者并存时 SQL 均兼容 -->
+    <select id="selectByUser" resultMap="fileAssetResultMap">
+        SELECT <include refid="columns"/>
+        FROM file_asset WHERE user_id = #{userId}
+        <include refid="filterClause"/>
+        <if test="afterId != null and orderDesc">
+            AND id &lt; #{afterId}
+        </if>
+        <if test="afterId != null and !orderDesc">
+            AND id &gt; #{afterId}
+        </if>
+        <choose>
+            <when test="orderDesc">ORDER BY id DESC</when>
+            <otherwise>ORDER BY id ASC</otherwise>
+        </choose>
+        LIMIT #{limit}
+        <if test="offset != null">
+            OFFSET #{offset}
+        </if>
+    </select>
+
+    <select id="countByUser" resultType="long">
+        SELECT COUNT(*) FROM file_asset WHERE user_id = #{userId}
+        <include refid="filterClause"/>
+    </select>
+
+    <select id="sumSizeByUser" resultType="java.lang.Long">
+        SELECT COALESCE(SUM(size), 0) FROM file_asset WHERE user_id = #{userId}
+        <include refid="filterClause"/>
+    </select>
+
+    <update id="updateDisplayName">
+        UPDATE file_asset SET display_name = #{displayName} WHERE id = #{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE file_asset SET status = #{status} WHERE id = #{id}
+    </update>
+
+    <!-- orphan 补偿任务扫描：全用户范围，按 id 升序保证处理顺序稳定 -->
+    <select id="selectByStatus" resultMap="fileAssetResultMap">
+        SELECT <include refid="columns"/>
+        FROM file_asset WHERE status = #{status} ORDER BY id ASC LIMIT #{limit}
+    </select>
+
+    <!-- 云端文件视图：跨用户全量比对（Files API 为账号级空间），仅取有远端 ID 的记录 -->
+    <select id="selectByProvider" resultMap="fileAssetResultMap">
+        SELECT <include refid="columns"/>
+        FROM file_asset WHERE provider_code = #{providerCode} AND file_id IS NOT NULL ORDER BY id ASC
+    </select>
+
+    <select id="selectByProviderAndFileId" resultMap="fileAssetResultMap">
+        SELECT <include refid="columns"/>
+        FROM file_asset WHERE provider_code = #{providerCode} AND file_id = #{fileId} ORDER BY id ASC
+    </select>
+
+    <update id="incrementOrphanRetry">
+        UPDATE file_asset SET orphan_retry_count = COALESCE(orphan_retry_count, 0) + 1 WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM file_asset WHERE id = #{id}
+    </delete>
+
+</mapper>

@@ -4,13 +4,13 @@ import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.mapper.ConversationMapper;
 import com.example.agentdeepseek.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.mapper.FileReferenceMapper;
+import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.FileReference;
+import com.example.agentdeepseek.asset.model.entity.FileReference;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.service.LatestReminderService;
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.service.llm.LLMClient;
 import com.example.agentdeepseek.service.llm.LLMClientManager;
 import com.example.agentdeepseek.service.llm.ToolCallSequenceSanitizer;
@@ -108,8 +108,8 @@ public class ContextBuilder {
     private final DeepSeekConfig deepSeekConfig;
     /** 工具结果体积预算（与 ToolExecutor 共用同一份规则，保证截断幂等、前缀稳定） */
     private final ToolResultBudget toolResultBudget;
-    /** 桌面截图消息重建：按消息查 file_reference，再补回与内存一致的 file 块 */
-    private final FileReferenceMapper fileReferenceMapper;
+    /** 桌面截图消息重建：按消息查文件引用，再补回与内存一致的 file 块（经 asset 门面） */
+    private final FileAssetService fileAssetService;
     private final FileVisionService fileVisionService;
     /** 当前 Provider 能力解析：latest_reminder 只对 DeepSeek 适配器生成 */
     private final LLMClientManager llmClientManager;
@@ -122,7 +122,7 @@ public class ContextBuilder {
                           CompactionService compactionService,
                           DeepSeekConfig deepSeekConfig,
                           ToolResultBudget toolResultBudget,
-                          FileReferenceMapper fileReferenceMapper,
+                          FileAssetService fileAssetService,
                           FileVisionService fileVisionService,
                           LLMClientManager llmClientManager,
                           LatestReminderService latestReminderService) {
@@ -131,7 +131,7 @@ public class ContextBuilder {
         this.compactionService = compactionService;
         this.deepSeekConfig = deepSeekConfig;
         this.toolResultBudget = toolResultBudget;
-        this.fileReferenceMapper = fileReferenceMapper;
+        this.fileAssetService = fileAssetService;
         this.fileVisionService = fileVisionService;
         this.llmClientManager = llmClientManager;
         this.latestReminderService = latestReminderService;
@@ -658,11 +658,11 @@ public class ContextBuilder {
      * 不影响主流程（最多损失一次前缀命中）。</p>
      */
     private Map<Long, List<Long>> loadMessageAssetIds(Long conversationId, Long userId) {
-        if (conversationId == null || userId == null || fileReferenceMapper == null) {
+        if (conversationId == null || userId == null || fileAssetService == null) {
             return Collections.emptyMap();
         }
         try {
-            List<FileReference> references = fileReferenceMapper.selectByConversationId(conversationId);
+            List<FileReference> references = fileAssetService.referencesByConversation(conversationId);
             if (references == null || references.isEmpty()) {
                 return Collections.emptyMap();
             }

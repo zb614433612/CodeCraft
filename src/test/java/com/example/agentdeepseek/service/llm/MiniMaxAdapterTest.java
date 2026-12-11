@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.llm;
 
 import com.example.agentdeepseek.model.entity.ProviderConfig;
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 

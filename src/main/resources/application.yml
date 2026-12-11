@@ -101,6 +101,8 @@ spring:
 mybatis:
   # 类型别名包路径
   type-aliases-package: com.example.agentdeepseek
+  # XML 映射文件位置（批次 2 起：SQL 一律外置 XML，禁止注解 SQL）
+  mapper-locations: classpath*:mapper/**/*.xml
   # MyBatis配置项
   configuration:
     # 下划线转驼峰命名映射

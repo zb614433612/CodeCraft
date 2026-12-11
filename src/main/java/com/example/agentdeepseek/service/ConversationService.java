@@ -3,6 +3,7 @@ package com.example.agentdeepseek.service;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
+import com.example.agentdeepseek.model.vo.TurnPromptVO;
 
 import java.util.List;
 
@@ -107,4 +108,37 @@ public interface ConversationService {
      * @return 删除是否成功
      */
     boolean deleteConversation(Long conversationId);
+
+    /**
+     * 按 ID 取会话并校验归属（控制器不再直连数据访问层）。
+     *
+     * <p>「不存在」与「不属于当前用户」合并为同一个返回值，避免对外泄露
+     * 「该会话存在但不归你」这种信息。</p>
+     *
+     * @param conversationId 会话 ID
+     * @param userId         当前登录用户 ID
+     * @return 会话；不存在或不属于该用户时返回 {@code null}
+     */
+    Conversation getOwnedConversation(Long conversationId, Long userId);
+
+    /**
+     * 修改会话名称。
+     *
+     * @param conversationId 会话 ID
+     * @param name           新名称
+     * @return 会话不存在时返回 {@code false}
+     */
+    boolean renameConversation(Long conversationId, String name);
+
+    /**
+     * 批量取若干轮次的用户提问原文（快照面板展示用）。
+     *
+     * <p>只要用户提问、不要 AI 回复：快照列表按轮次展示「这一轮问了什么」，
+     * 取全文会包含代码块，响应体过大；超长由调用方截断。</p>
+     *
+     * @param conversationId 会话 ID
+     * @param turnIds        轮次 ID 集合
+     * @return 轮次与提问原文的对应关系（顺序不保证）
+     */
+    List<TurnPromptVO> getUserPromptsByTurnIds(Long conversationId, List<String> turnIds);
 }

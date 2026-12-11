@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  外部数据库连接配置数据访问（datasource 域）
+
+  批次 3 从「注解 SQL」迁到 XML：6 条语句与迁移前逐条等价（列清单原样保留，未做增删）。
+-->
+<mapper namespace="com.example.agentdeepseek.datasource.mapper.DbConnectionMapper">
+
+    <resultMap id="dbConnectionResultMap"
+               type="com.example.agentdeepseek.datasource.model.entity.DbConnection">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="dbType" column="db_type"/>
+        <result property="host" column="host"/>
+        <result property="port" column="port"/>
+        <result property="databaseName" column="database_name"/>
+        <result property="username" column="username"/>
+        <result property="passwordEncrypted" column="password_encrypted"/>
+        <result property="extraParams" column="extra_params"/>
+        <result property="enabled" column="enabled"/>
+        <result property="userId" column="user_id"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="columns">
+        id, name, db_type, host, port, database_name, username, password_encrypted, extra_params,
+        enabled, user_id, created_at, updated_at
+    </sql>
+
+    <select id="selectById" resultMap="dbConnectionResultMap">
+        SELECT <include refid="columns"/> FROM db_connection WHERE id = #{id}
+    </select>
+
+    <!-- 可见连接：系统级（user_id 为空）+ 本人；userId 为 null 时返回全部 -->
+    <select id="selectVisible" resultMap="dbConnectionResultMap">
+        SELECT <include refid="columns"/> FROM db_connection
+        WHERE user_id IS NULL OR user_id = #{userId} OR #{userId} IS NULL
+        ORDER BY created_at DESC
+    </select>
+
+    <select id="selectAll" resultMap="dbConnectionResultMap">
+        SELECT <include refid="columns"/> FROM db_connection ORDER BY created_at DESC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.datasource.model.entity.DbConnection">
+        INSERT INTO db_connection (name, db_type, host, port, database_name, username, password_encrypted,
+            extra_params, enabled, user_id, created_at, updated_at)
+        VALUES (#{name}, #{dbType}, #{host}, #{port}, #{databaseName}, #{username}, #{passwordEncrypted},
+            #{extraParams}, #{enabled}, #{userId}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.agentdeepseek.datasource.model.entity.DbConnection">
+        UPDATE db_connection SET name = #{name}, db_type = #{dbType}, host = #{host}, port = #{port},
+            database_name = #{databaseName}, username = #{username},
+            password_encrypted = #{passwordEncrypted}, extra_params = #{extraParams},
+            enabled = #{enabled}, updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM db_connection WHERE id = #{id}
+    </delete>
+
+</mapper>

@@ -1,7 +1,7 @@
 package com.example.agentdeepseek;
 
-import com.example.agentdeepseek.model.vo.SqlExecuteResult;
-import com.example.agentdeepseek.service.dbconnection.SqlExecutor;
+import com.example.agentdeepseek.datasource.model.vo.SqlExecuteResult;
+import com.example.agentdeepseek.datasource.support.SqlExecutor;
 
 import java.sql.Connection;
 import java.sql.DriverManager;

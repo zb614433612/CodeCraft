@@ -2,7 +2,7 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.ChatAttachmentConfig;
 import com.example.agentdeepseek.service.AttachmentStore;
-import com.example.agentdeepseek.service.files.FileAssetService;
+import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.impl.document.ParserFactory;
 import com.example.agentdeepseek.tool.impl.document.ParsedDocument;

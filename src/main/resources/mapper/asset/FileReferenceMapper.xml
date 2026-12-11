@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  文件引用关联数据访问（asset 域）
+
+  批次 4 从「注解 SQL」迁到 XML：8 条语句与迁移前逐条等价。
+-->
+<mapper namespace="com.example.agentdeepseek.asset.mapper.FileReferenceMapper">
+
+    <resultMap id="fileReferenceResultMap"
+               type="com.example.agentdeepseek.asset.model.entity.FileReference">
+        <id property="id" column="id"/>
+        <result property="fileAssetId" column="file_asset_id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="messageId" column="message_id"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <sql id="columns">
+        id, file_asset_id, conversation_id, message_id, created_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.asset.model.entity.FileReference">
+        INSERT INTO file_reference (file_asset_id, conversation_id, message_id, created_at)
+        VALUES (#{fileAssetId}, #{conversationId}, #{messageId}, #{createdAt})
+    </insert>
+
+    <select id="selectByConversationId" resultMap="fileReferenceResultMap">
+        SELECT <include refid="columns"/> FROM file_reference WHERE conversation_id = #{conversationId}
+    </select>
+
+    <select id="selectByAssetId" resultMap="fileReferenceResultMap">
+        SELECT <include refid="columns"/> FROM file_reference WHERE file_asset_id = #{fileAssetId}
+    </select>
+
+    <!-- 按引用创建顺序返回，供重建桌面截图多模态消息 -->
+    <select id="selectAssetIdsByMessageId" resultType="java.lang.Long">
+        SELECT file_asset_id FROM file_reference WHERE message_id = #{messageId} ORDER BY id ASC
+    </select>
+
+    <!-- 级联删除时"引用归零"判定 -->
+    <select id="countByAssetId" resultType="int">
+        SELECT COUNT(*) FROM file_reference WHERE file_asset_id = #{fileAssetId}
+    </select>
+
+    <select id="selectAssetIdsByConversationId" resultType="java.lang.Long">
+        SELECT DISTINCT file_asset_id FROM file_reference WHERE conversation_id = #{conversationId}
+    </select>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM file_reference WHERE conversation_id = #{conversationId}
+    </delete>
+
+    <delete id="deleteByAssetId">
+        DELETE FROM file_reference WHERE file_asset_id = #{fileAssetId}
+    </delete>
+
+</mapper>

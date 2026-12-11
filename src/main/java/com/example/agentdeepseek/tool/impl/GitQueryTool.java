@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.git.support.GitCommandExecutor;
+
 import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

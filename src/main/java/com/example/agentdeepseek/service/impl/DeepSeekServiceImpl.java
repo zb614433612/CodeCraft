@@ -10,8 +10,8 @@ import com.example.agentdeepseek.service.llm.LLMErrorFormatter;
 import com.example.agentdeepseek.service.llm.TokenUsageParser;
 import com.example.agentdeepseek.service.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.service.llm.profile.ProviderRegistry;
-import com.example.agentdeepseek.mapper.LlmTokenUsageMapper;
-import com.example.agentdeepseek.model.entity.LlmTokenUsage;
+import com.example.agentdeepseek.cost.service.TokenUsageService;
+import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
 import com.example.agentdeepseek.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
@@ -21,7 +21,7 @@ import com.example.agentdeepseek.model.entity.AgentTask;
 import com.example.agentdeepseek.model.entity.AgentConfig;
 import com.example.agentdeepseek.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.FileAsset;
+import com.example.agentdeepseek.asset.model.entity.FileAsset;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.model.entity.ProviderConfig;
 import com.example.agentdeepseek.model.entity.Skill;
@@ -37,8 +37,8 @@ import com.example.agentdeepseek.service.SnapshotService;
 import com.example.agentdeepseek.service.ConfigService;
 import com.example.agentdeepseek.service.LatestReminderService;
 import com.example.agentdeepseek.service.AttachmentStore;
-import com.example.agentdeepseek.service.files.FileAssetService;
-import com.example.agentdeepseek.service.files.FileVisionService;
+import com.example.agentdeepseek.asset.service.FileAssetService;
+import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.model.entity.Lesson;
 import com.example.agentdeepseek.service.lesson.FailureNormalizer;
 import com.example.agentdeepseek.service.lesson.LessonService;
@@ -349,7 +349,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                      CaptureContextRegistry captureContextRegistry,
                                      @Lazy AgentInvokeService agentInvokeService,
                                      TokenUsageParser tokenUsageParser,
-                                     LlmTokenUsageMapper llmTokenUsageMapper,
+                                     TokenUsageService tokenUsageService,
                                      ContextFingerprint contextFingerprint,
                                      LatestReminderService latestReminderService) {
         this.webClient = deepSeekWebClient;
@@ -382,7 +382,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         this.captureContextRegistry = captureContextRegistry;
         this.agentInvokeService = agentInvokeService;
         this.tokenUsageParser = tokenUsageParser;
-        this.llmTokenUsageMapper = llmTokenUsageMapper;
+        this.tokenUsageService = tokenUsageService;
         this.contextFingerprint = contextFingerprint;
         this.latestReminderService = latestReminderService;
     }
@@ -404,8 +404,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     /** 成本可观测：Provider usage 解析与计费估算 */
     private final TokenUsageParser tokenUsageParser;
 
-    /** 成本可观测：用量明细落库 */
-    private final LlmTokenUsageMapper llmTokenUsageMapper;
+    /** 成本可观测：用量明细经 cost 域门面落库（不再直连 Mapper） */
+    private final TokenUsageService tokenUsageService;
 
     /** 缓存保护：系统提示词 / 工具定义的前缀指纹监控 */
     private final ContextFingerprint contextFingerprint;
@@ -5946,7 +5946,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             LlmTokenUsage entity = tokenUsageParser.toEntity(
                     conversationId, turnId, null, iteration, provider, model, snapshot, requestStartedAt);
             try {
-                llmTokenUsageMapper.insert(entity);
+                tokenUsageService.recordUsage(entity);
             } catch (Exception insertError) {
                 /*
                   老库兜底：llm_token_usage.turn_id 可能没迁移成功（方言差异 / 手工改过表）。
@@ -5954,7 +5954,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                   比「按轮信息缺失」严重得多。这里降级为不带 turn_id 写入：本轮仍计入会话/时间汇总。
                 */
                 entity.setTurnId(null);
-                llmTokenUsageMapper.insertWithoutTurn(entity);
+                tokenUsageService.recordUsageWithoutTurn(entity);
                 log.warn("turn_id 列不可用，用量已降级写入（本轮成本不参与按轮展示）: conversationId={}, err={}",
                         conversationId, insertError.getMessage());
             }

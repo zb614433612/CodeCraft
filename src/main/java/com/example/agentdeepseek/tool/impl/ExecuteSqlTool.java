@@ -1,10 +1,10 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.model.entity.DbConnection;
-import com.example.agentdeepseek.model.vo.SqlExecuteResult;
-import com.example.agentdeepseek.service.dbconnection.DbConnectionManager;
-import com.example.agentdeepseek.service.dbconnection.DbConnectionService;
-import com.example.agentdeepseek.service.dbconnection.SqlExecutor;
+import com.example.agentdeepseek.datasource.model.entity.DbConnection;
+import com.example.agentdeepseek.datasource.model.vo.SqlExecuteResult;
+import com.example.agentdeepseek.datasource.support.DbConnectionManager;
+import com.example.agentdeepseek.datasource.service.DbConnectionService;
+import com.example.agentdeepseek.datasource.support.SqlExecutor;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

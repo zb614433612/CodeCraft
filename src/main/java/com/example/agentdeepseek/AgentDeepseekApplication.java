@@ -1,5 +1,6 @@
 package com.example.agentdeepseek;
 
+import org.apache.ibatis.annotations.Mapper;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -11,7 +12,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * 启动整个应用程序
  */
 @SpringBootApplication
-@MapperScan("com.example.agentdeepseek.mapper")
+// 域优先重构后 Mapper 会分散到 <域>/mapper/：扫描根包 + 只注册标了 @Mapper 的接口。
+// 若仍写死顶层 mapper 包，新域的 Mapper 不会被注册，启动报 "required a bean ... that could not be found"
+@MapperScan(basePackages = "com.example.agentdeepseek", annotationClass = Mapper.class)
 @EnableScheduling
 public class AgentDeepseekApplication {
 

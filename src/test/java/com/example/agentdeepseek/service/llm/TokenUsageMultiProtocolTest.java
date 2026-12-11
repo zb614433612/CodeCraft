@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.llm;
 
 import com.example.agentdeepseek.config.TokenPricingConfig;
-import com.example.agentdeepseek.model.entity.LlmTokenUsage;
+import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;

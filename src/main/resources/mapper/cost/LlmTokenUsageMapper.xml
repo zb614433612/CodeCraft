@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  LLM 调用用量数据访问（cost 域）
+
+  批次 2 从「注解 SQL」迁到 XML：语句与迁移前逐条等价，唯一差异是
+  selectLatestUsage 原本用 SELECT *，这里改为显式列（符合「禁止 SELECT *」规范，语义不变）。
+-->
+<mapper namespace="com.example.agentdeepseek.cost.mapper.LlmTokenUsageMapper">
+
+    <!-- 实体映射：列与属性逐一显式对应，不依赖隐式推断 -->
+    <resultMap id="tokenUsageResultMap" type="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="turnId" column="turn_id"/>
+        <result property="messageId" column="message_id"/>
+        <result property="iteration" column="iteration"/>
+        <result property="provider" column="provider"/>
+        <result property="model" column="model"/>
+        <result property="promptTokens" column="prompt_tokens"/>
+        <result property="completionTokens" column="completion_tokens"/>
+        <result property="totalTokens" column="total_tokens"/>
+        <result property="cacheHitTokens" column="cache_hit_tokens"/>
+        <result property="cacheMissTokens" column="cache_miss_tokens"/>
+        <result property="reasoningTokens" column="reasoning_tokens"/>
+        <result property="costEstimate" column="cost_estimate"/>
+        <result property="pricingPeriod" column="pricing_period"/>
+        <result property="pricingVersion" column="pricing_version"/>
+        <result property="unitPriceSnapshot" column="unit_price_snapshot"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <!-- 全字段列清单（含 turn_id） -->
+    <sql id="usageColumns">
+        id, conversation_id, turn_id, message_id, iteration, provider, model,
+        prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+        reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
+    </sql>
+
+    <!-- 最近明细列清单（不含 turn_id，与迁移前的显式列一致） -->
+    <sql id="recentColumns">
+        id, conversation_id, message_id, iteration, provider, model,
+        prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+        reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
+        INSERT INTO llm_token_usage (conversation_id, turn_id, message_id, iteration, provider, model,
+            prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+            reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at)
+        VALUES (#{conversationId}, #{turnId}, #{messageId}, #{iteration}, #{provider}, #{model},
+            #{promptTokens}, #{completionTokens}, #{totalTokens}, #{cacheHitTokens}, #{cacheMissTokens},
+            #{reasoningTokens}, #{costEstimate}, #{pricingPeriod}, #{pricingVersion}, #{unitPriceSnapshot},
+            #{createdAt})
+    </insert>
+
+    <!-- 降级写入：老库缺 turn_id 列时使用，代价只是「本轮无法按轮展示」 -->
+    <insert id="insertWithoutTurn" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
+        INSERT INTO llm_token_usage (conversation_id, message_id, iteration, provider, model,
+            prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+            reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at)
+        VALUES (#{conversationId}, #{messageId}, #{iteration}, #{provider}, #{model},
+            #{promptTokens}, #{completionTokens}, #{totalTokens}, #{cacheHitTokens}, #{cacheMissTokens},
+            #{reasoningTokens}, #{costEstimate}, #{pricingPeriod}, #{pricingVersion}, #{unitPriceSnapshot},
+            #{createdAt})
+    </insert>
+
+    <!-- COUNT(列) 只数非空值：= 0 表示这批记录都没有单价，金额不可用（≠ 花了 0 元） -->
+    <select id="summarizeByConversation"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsageSummaryVO">
+        SELECT COUNT(*) AS request_count,
+            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COALESCE(SUM(cost_estimate), 0) AS cost_estimate,
+            COUNT(cost_estimate) AS priced_request_count
+        FROM llm_token_usage WHERE conversation_id = #{conversationId}
+    </select>
+
+    <select id="selectLatestUsage" resultMap="tokenUsageResultMap">
+        SELECT <include refid="usageColumns"/>
+        FROM llm_token_usage WHERE conversation_id = #{conversationId}
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <select id="summarizeByTimeRange"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsageSummaryVO">
+        SELECT COUNT(*) AS request_count,
+            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COALESCE(SUM(cost_estimate), 0) AS cost_estimate,
+            COUNT(cost_estimate) AS priced_request_count
+        FROM llm_token_usage
+        WHERE created_at &gt;= #{from} AND created_at &lt; #{to}
+    </select>
+
+    <select id="selectDistinctProviders" resultType="java.lang.String">
+        SELECT DISTINCT provider FROM llm_token_usage
+        WHERE created_at &gt;= #{from} AND created_at &lt; #{to}
+    </select>
+
+    <select id="summarizeByModel"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsageGroupVO">
+        SELECT model AS group_key, COUNT(*) AS request_count,
+            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(cost_estimate), 0) AS cost_estimate,
+            COUNT(cost_estimate) AS priced_request_count
+        FROM llm_token_usage WHERE created_at &gt;= #{from}
+        GROUP BY model ORDER BY SUM(cost_estimate) DESC
+    </select>
+
+    <select id="summarizeTopConversations"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsageGroupVO">
+        SELECT CONCAT('', conversation_id) AS group_key, COUNT(*) AS request_count,
+            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(cost_estimate), 0) AS cost_estimate,
+            COUNT(cost_estimate) AS priced_request_count
+        FROM llm_token_usage WHERE created_at &gt;= #{from}
+        GROUP BY conversation_id ORDER BY SUM(cost_estimate) DESC LIMIT #{limit}
+    </select>
+
+    <!-- 历史数据（pricing_period 上线前）统一归入 off-peak：它们本来就按基准价算 -->
+    <select id="summarizeBreakdownByConversation"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsagePeriodBreakdownVO">
+        SELECT model, COALESCE(pricing_period, 'off-peak') AS pricing_period,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+        FROM llm_token_usage WHERE conversation_id = #{conversationId}
+        GROUP BY model, COALESCE(pricing_period, 'off-peak')
+    </select>
+
+    <select id="summarizeBreakdownByRange"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsagePeriodBreakdownVO">
+        SELECT model, COALESCE(pricing_period, 'off-peak') AS pricing_period,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens
+        FROM llm_token_usage
+        WHERE created_at &gt;= #{from} AND created_at &lt; #{to}
+        GROUP BY model, COALESCE(pricing_period, 'off-peak')
+    </select>
+
+    <select id="selectByConversationId" resultMap="tokenUsageResultMap">
+        SELECT <include refid="usageColumns"/>
+        FROM llm_token_usage WHERE conversation_id = #{conversationId} ORDER BY id ASC
+    </select>
+
+    <!-- 排序用 MIN(id) 而非 turn_id：turn_id 是「时间戳-随机串」，跨天按字符串排序不可靠 -->
+    <select id="summarizeByTurn"
+            resultType="com.example.agentdeepseek.cost.model.vo.TokenUsageTurnVO">
+        SELECT turn_id AS turn_id, COUNT(*) AS request_count,
+            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+            COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COALESCE(SUM(cost_estimate), 0) AS cost_estimate,
+            COUNT(cost_estimate) AS priced_request_count
+        FROM llm_token_usage
+        WHERE conversation_id = #{conversationId} AND turn_id IS NOT NULL
+        GROUP BY turn_id ORDER BY MIN(id) ASC
+    </select>
+
+    <select id="selectRecentByConversationId" resultMap="tokenUsageResultMap">
+        SELECT <include refid="recentColumns"/>
+        FROM llm_token_usage WHERE conversation_id = #{conversationId}
+        ORDER BY id DESC LIMIT #{limit}
+    </select>
+
+    <delete id="deleteBefore">
+        DELETE FROM llm_token_usage WHERE created_at &lt; #{before}
+    </delete>
+
+    <!-- 会话删除时级联清理：否则成本看板会出现「会话#42（已删除）」的幽灵分组 -->
+    <delete id="deleteByConversationId">
+        DELETE FROM llm_token_usage WHERE conversation_id = #{conversationId}
+    </delete>
+
+</mapper>

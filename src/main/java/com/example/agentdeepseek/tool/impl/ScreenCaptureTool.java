@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DesktopConfig;
-import com.example.agentdeepseek.model.vo.FileAssetVO;
-import com.example.agentdeepseek.service.files.FileAssetService;
+import com.example.agentdeepseek.asset.model.vo.FileAssetVO;
+import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
