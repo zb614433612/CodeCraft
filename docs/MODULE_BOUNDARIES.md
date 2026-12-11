@@ -91,7 +91,7 @@ controller → service → mapper
 
 ### 4.1 ArchUnit 方案（推荐）
 
-> **已落地说明（2026-12-11）**：实际采用**零依赖**方案 —— `src/test/java/com/example/agentdeepseek/architecture/ModuleBoundaryTest.java` 用 JDK 自带 API 扫源码，**未引入 ArchUnit**（遵循 `AGENTS.md`「不允许引入与现有能力重复的新库」）。默认报告模式，`-Dmodule.boundary.strict=true` 开启拦截；豁免清单在 `src/test/resources/module-boundary-allowlist.txt`，报告输出 `target/module-boundary-report.txt`。
+> **已落地说明（2026-12-11）**：实际采用**零依赖**方案 —— `src/test/java/com/example/agentdeepseek/architecture/ModuleBoundaryTest.java` 用 JDK 自带 API 扫源码，**未引入 ArchUnit**（遵循 `AGENTS.md`「不允许引入与现有能力重复的新库」）。默认报告模式，`-Dmodule.boundary.strict=true` 开启拦截；豁免清单在同包 `ModuleBoundaryAllowlist`（结构化常量，每条含规则码 / 路径 / 原因 / 计划移除批次），报告输出 `target/module-boundary-report.txt`。
 > 当前覆盖规则：R1 控制器禁引数据访问层、R2 跨域禁引他域 mapper / impl、R3 数据访问层禁引服务层、R4 数据访问接口禁写 SQL 注解、R5 实现类必须在 `impl` 子包。R2 只对「已迁入域包的 mapper / impl」生效，未迁移的顶层包不参与判定（随批次推进自动生效）。
 
 在 `src/test/java` 下新增 `ModuleBoundaryTest`，用 3 个规则类对应上面三条规则 + 一张允许依赖矩阵表；测试失败信息需打印「违规源包 → 违规目标包 + 类名」，便于直接修。
