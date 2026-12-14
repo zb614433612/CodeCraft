@@ -2,6 +2,7 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonAdminService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
@@ -28,11 +29,14 @@ public class LessonTool implements Tool {
 
     private final ObjectMapper objectMapper;
     private final LessonService lessonService;
+    private final LessonAdminService lessonAdminService;
     private final FailureNormalizer normalizer;
 
-    public LessonTool(ObjectMapper objectMapper, LessonService lessonService, FailureNormalizer normalizer) {
+    public LessonTool(ObjectMapper objectMapper, LessonService lessonService,
+                      LessonAdminService lessonAdminService, FailureNormalizer normalizer) {
         this.objectMapper = objectMapper;
         this.lessonService = lessonService;
+        this.lessonAdminService = lessonAdminService;
         this.normalizer = normalizer;
     }
 
@@ -321,7 +325,7 @@ public class LessonTool implements Tool {
     private String handleList(JsonNode args) {
         String projectKey = resolveProjectKey(args);
         int limit = args.path("limit").asInt(10);
-        return lessonService.listLessons(projectKey, limit);
+        return lessonAdminService.listLessons(projectKey, limit);
     }
 
     // ============================================================

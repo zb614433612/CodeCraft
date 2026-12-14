@@ -3,6 +3,7 @@ package com.example.agentdeepseek.knowledge.service.lesson;
 import com.example.agentdeepseek.knowledge.mapper.LessonMapper;
 import com.example.agentdeepseek.knowledge.mapper.LessonRuleMapper;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.support.LessonMergeSelector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -670,7 +671,7 @@ public class LessonService {
             return null;
         }
         // 选合并目标：有可用解法优先 → 命中高 → id 小（P2：与 mergeGroup 共用 pickMergeTarget）
-        Lesson target = pickMergeTarget(existing);
+        Lesson target = LessonMergeSelector.pick(existing);
         // 只补空（不覆盖既有内容）
         String newRc = isBlankText(target.getRootCause()) && !isBlankText(rootCause) ? truncate(rootCause, 1024) : null;
         String newSol = !target.hasUsableSolution() && !isBlankText(solution)
@@ -1119,235 +1120,37 @@ public class LessonService {
     // 列表（巡检/管理）
     // ============================================================
 
-    /**
-     * 列出项目最近经验（按有效优先 + 命中次数排序）
-     */
-    public String listLessons(String projectKey, int limit) {
-        if (projectKey == null || projectKey.isBlank()) projectKey = normalizer.extractProjectKey();
-        int capped = Math.max(1, Math.min(limit <= 0 ? 10 : limit, 20));
-        List<Lesson> lessons = lessonMapper.selectRecent(projectKey, capped);
-        if (lessons.isEmpty()) {
-            return "📭 当前项目「" + projectKey + "」暂无踩坑经验。\n"
-                    + "提示: 工具执行失败会自动捕获草稿经验，也可用 lesson action=record 主动记录。";
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("📚 当前项目「").append(projectKey).append("」经验库共 ").append(lessons.size()).append(" 条（按有效/命中排序）:\n");
-        for (int i = 0; i < lessons.size(); i++) {
-            Lesson l = lessons.get(i);
-            String verified = l.getStatus() == Lesson.STATUS_ACTIVE
-                    ? "✅已验证" : (l.getSuccessCount() + l.getFailCount() > 0 ? "⏳验证中" : "🆕新记录");
-            sb.append("[").append(i + 1).append("] ID:").append(l.getId())
-                    .append(" [").append(l.getErrorCategory()).append("/").append(l.getErrorCode()).append("] ")
-                    .append(verified).append(", 命中").append(l.getHitCount())
-                    .append("次, 有效").append(l.getSuccessCount()).append("/")
-                    .append(l.getSuccessCount() + l.getFailCount()).append("\n");
-            if (l.getSymptom() != null && !l.getSymptom().isBlank()) {
-                String symptom = l.getSymptom();
-                sb.append("  现象: ").append(symptom.length() > 100 ? symptom.substring(0, 100) + "…" : symptom).append("\n");
-            }
-            if (l.getSolution() != null && !l.getSolution().isBlank()) {
-                String solution = l.getSolution();
-                sb.append("  解法: ").append(solution.length() > 120 ? solution.substring(0, 120) + "…" : solution).append("\n");
-            }
-            sb.append("  工具: ").append(l.getToolName())
-                    .append(" | 来源: ").append(l.getSource())
-                    .append(" | 更新: ").append(l.getUpdatedAt()).append("\n");
-        }
-        sb.append("提示: 对某条经验可用 lesson action=search 查看完整内容，或 action=complete 补全草稿。");
-        return sb.toString();
-    }
 
     // ============================================================
     // Phase 3：管理 API（分页 / 统计 / 删除）
     // ============================================================
 
-    /**
-     * 分页查询（管理页面）：project_key 必填，status/tool_name/error_code/type/zeroHit 可选过滤
-     *
-     * @return Map 含 items（当前页列表）与 total（总条数）
-     */
-    public Map<String, Object> pageQuery(String projectKey, Integer status, String toolName,
-                                         String errorCode, String type, Boolean zeroHit, int page, int size) {
-        // 管理页面：projectKey 留空 = 查询全部项目（管理通道不受项目隔离限制，
-        // 避免 LLM 记录经验的项目（根目录名）与页面默认查询不一致导致查不到数据）
-        if (projectKey != null && projectKey.isBlank()) projectKey = null;
-        int safePage = Math.max(page, 1);
-        int safeSize = Math.max(1, Math.min(size <= 0 ? 10 : size, 100));
-        int offset = (safePage - 1) * safeSize;
 
-        List<Lesson> items = lessonMapper.selectPage(projectKey, status,
-                (toolName == null || toolName.isBlank()) ? null : toolName,
-                (errorCode == null || errorCode.isBlank()) ? null : errorCode,
-                type, zeroHit, offset, safeSize);
-        long total = lessonMapper.countByFilter(projectKey, status,
-                (toolName == null || toolName.isBlank()) ? null : toolName,
-                (errorCode == null || errorCode.isBlank()) ? null : errorCode,
-                type, zeroHit);
 
-        Map<String, Object> result = new HashMap<>();
-        result.put("items", items);
-        result.put("total", total);
-        result.put("page", safePage);
-        result.put("size", safeSize);
-        return result;
-    }
-
-    /**
-     * 经验库统计（成长看板）：总数 / 各状态 / 总命中 / 成功率 / 来源分布 / 近7天新增
-     */
-    public Map<String, Object> getStats(String projectKey) {
-        // 管理页面：projectKey 留空 = 统计全部项目（与 pageQuery 的查全部口径一致）
-        if (projectKey != null && projectKey.isBlank()) projectKey = null;
-        Map<String, Object> raw = lessonMapper.selectStats(projectKey, LocalDateTime.now().minusDays(7));
-
-        long total = toLong(raw.get("total"));
-        long totalSuccess = toLong(raw.get("total_success"));
-        long totalFail = toLong(raw.get("total_fail"));
-        long verified = totalSuccess + totalFail;
-
-        Map<String, Object> stats = new HashMap<>();
-        stats.put("projectKey", projectKey == null ? "all" : projectKey);
-        stats.put("total", total);
-        stats.put("draftCount", toLong(raw.get("draft_count")));
-        stats.put("activeCount", toLong(raw.get("active_count")));
-        stats.put("hiddenCount", toLong(raw.get("hidden_count")));
-        stats.put("totalHits", toLong(raw.get("total_hits")));
-        stats.put("totalSuccess", totalSuccess);
-        stats.put("totalFail", totalFail);
-        // 验证成功率（贝叶斯平滑，防除零）：已验证 ≥1 次的经验中有效的比例
-        stats.put("successRate", verified == 0 ? 0.0 : Math.round(totalSuccess * 1000.0 / verified) / 10.0);
-        stats.put("autoCount", toLong(raw.get("auto_count")));
-        stats.put("llmCount", toLong(raw.get("llm_count")));
-        stats.put("manualCount", toLong(raw.get("manual_count")));
-        stats.put("recent7d", toLong(raw.get("recent_count")));
-        // P0 归一化管线指标（规则通道增强 + LLM 兜底效果）
-        stats.put("ruleMatchCount", normalizer.getRuleMatchCount());
-        stats.put("normLlmCallCount", normalizerService.getLlmCallCount());
-        stats.put("normCacheHitCount", normalizerService.getCacheHitCount());
-        stats.put("normBackfillCount", normalizerService.getBackfillCount());
-        // P2 规则自学习闭环（容量检查 + 候选/转正/使用度统计；替代时间淘汰）
-        try {
-            long ruleTotal = ruleMapper.count();
-            if (ruleTotal > ruleMaxSize) {
-                int removed = ruleMapper.deleteUnusedCandidates((int) (ruleTotal - ruleMaxSize));
-                if (removed > 0) {
-                    log.info("看板触发规则容量淘汰未使用候选: {} 条", removed);
-                }
-            }
-            stats.put("ruleTotalCount", ruleMapper.count());
-            // L1 修复：候选数用 countCandidates（status=0 且非 manual），与容量淘汰语义一致
-            stats.put("ruleCandidateCount", ruleMapper.countCandidates());
-            stats.put("ruleActiveCount", ruleMapper.countActive());
-            stats.put("ruleMatchHitTotal", ruleMapper.sumMatchHits());
-        } catch (Exception e) {
-            log.debug("规则统计失败（不影响看板）: {}", e.getMessage());
-            stats.put("ruleTotalCount", 0L);
-            stats.put("ruleCandidateCount", 0L);
-            stats.put("ruleActiveCount", 0L);
-            stats.put("ruleMatchHitTotal", 0L);
-        }
-        return stats;
-    }
-
-    /**
-     * 删除经验（物理删除，管理操作：确认误录/废弃）
-     */
-    public boolean deleteLesson(Long id) {
-        if (id == null) return false;
-        return lessonMapper.deleteById(id) > 0;
-    }
 
     // ============================================================
     // P2：聚类查询 + 归并执行（管理页人工治理入口）
     // ============================================================
 
-    /**
-     * P2：聚类查询——返回重复组列表（条数 ≥2，排除 DETOUR），供管理页归并入口。
-     */
-    public List<Map<String, Object>> listClusters(String projectKey, int limit) {
-        if (projectKey != null && projectKey.isBlank()) projectKey = null;
-        int capped = Math.max(1, Math.min(limit <= 0 ? 50 : limit, 200));
-        return lessonMapper.selectClusterGroups(projectKey, capped);
-    }
 
-    /**
-     * P2：归并重复组——同 project+tool+category+code 的多条记录合并为一条：
-     * 选主（有解法 → 命中高 → id 小）→ 删除其余（计数汇聚）→ 主记录 canonical 码 + 新指纹重算。
-     * 管理操作（人工触发），与 P1 存量迁移同一套规则。
-     */
-    public String mergeGroup(String projectKey, String toolName, String errorCategory, String errorCode) {
-        if (projectKey == null || projectKey.isBlank()
-                || toolName == null || toolName.isBlank()
-                || errorCategory == null || errorCategory.isBlank()
-                || errorCode == null || errorCode.isBlank()) {
-            return "参数不足：需要 projectKey / toolName / errorCategory / errorCode";
-        }
-        List<Lesson> group = lessonMapper.selectByScope(projectKey, toolName, errorCategory, errorCode,
-                        null, 100).stream()
-                .filter(l -> projectKey.equals(l.getProjectKey()))
-                .collect(java.util.stream.Collectors.toList());
-        if (group.size() < 2) {
-            return "无需合并：组内仅 " + group.size() + " 条";
-        }
-        Lesson main = pickMergeTarget(group);
-        int sumHit = 0, sumSuccess = 0, sumFail = 0;
-        for (Lesson l : group) {
-            sumHit += nz(l.getHitCount());
-            sumSuccess += nz(l.getSuccessCount());
-            sumFail += nz(l.getFailCount());
-        }
-        // 先删非主（避免主记录更新签名时撞唯一索引）
-        int removed = 0;
-        for (Lesson l : group) {
-            if (!l.getId().equals(main.getId())) {
-                removed += lessonMapper.deleteById(l.getId());
-            }
-        }
-        // 主记录：canonical 码 + 新指纹（与代码现行规则一致）+ 计数汇聚
-        String canonCode = normalizer.canonicalizeCode(errorCode);
-        FailureNormalizer.NormalizedFailure nf = new FailureNormalizer.NormalizedFailure();
-        nf.toolName = toolName;
-        nf.errorCategory = errorCategory;
-        nf.errorCode = canonCode;
-        nf.paramsJson = main.getParamsJson();
-        String newSig = normalizer.fingerprint(projectKey, nf);
-        lessonMapper.updateMerged(main.getId(), sumHit, sumSuccess, sumFail, canonCode, newSig, LocalDateTime.now());
-        log.info("经验归并完成: project={}, tool={}, code={} → 保留 id={}, 合并 {} 条, hit {}→{}",
-                projectKey, toolName, canonCode, main.getId(), removed, nz(main.getHitCount()), sumHit);
-        return "已归并 " + group.size() + " 条 → 保留 ID:" + main.getId()
-                + "（删除 " + removed + " 条，命中汇聚为 " + sumHit + "）";
-    }
 
-    /**
-     * P2：归并选主——有可用解法优先 → 命中高 → id 小。
-     * 包级可见静态方法：mergeIntoExisting / mergeGroup 共用，且供验证类直测（⑫）。
-     */
-    static Lesson pickMergeTarget(List<Lesson> group) {
-        return group.stream()
-                .min(Comparator.comparingInt((Lesson l) -> (l.hasUsableSolution() ? -1_000_000 : 0))
-                        .thenComparingInt(l -> -(l.getHitCount() == null ? 0 : l.getHitCount()))
-                        .thenComparingLong(Lesson::getId))
-                .orElse(group.get(0));
-    }
 
-    /** 查询单条经验详情 */
-    public Optional<Lesson> getLesson(Long id) {
-        return id == null ? Optional.empty() : lessonMapper.selectById(id);
-    }
 
-    private long toLong(Object value) {
-        if (value == null) return 0L;
-        if (value instanceof Number number) return number.longValue();
-        try {
-            return Long.parseLong(value.toString());
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
-    }
 
     // ============================================================
     // 工具方法
     // ============================================================
+
+    /**
+     * 查询单条经验详情。
+     *
+     * <p><b>与 {@link LessonAdminService#getLesson} 是同源实现</b>：对话引擎（反馈流程）已持有本服务，
+     * 为一个 3 行查询去改那个 400KB 量级类的构造器不划算，所以这里保留一份。
+     * 改动查询口径时两处必须同步。</p>
+     */
+    public Optional<Lesson> getLesson(Long id) {
+        return id == null ? Optional.empty() : lessonMapper.selectById(id);
+    }
 
     private String truncate(String s, int maxLen) {
         if (s == null) return "";

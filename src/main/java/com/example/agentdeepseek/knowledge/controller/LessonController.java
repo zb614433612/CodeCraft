@@ -2,6 +2,7 @@ package com.example.agentdeepseek.knowledge.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonAdminService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -24,9 +25,11 @@ import java.util.Optional;
 public class LessonController {
 
     private final LessonService lessonService;
+    private final LessonAdminService lessonAdminService;
 
-    public LessonController(LessonService lessonService) {
+    public LessonController(LessonService lessonService, LessonAdminService lessonAdminService) {
         this.lessonService = lessonService;
+        this.lessonAdminService = lessonAdminService;
     }
 
     /**
@@ -46,7 +49,7 @@ public class LessonController {
             @RequestParam(required = false) Boolean zeroHit,
             @RequestParam(required = false, defaultValue = "1") int page,
             @RequestParam(required = false, defaultValue = "10") int size) {
-        return ApiResponse.success(lessonService.pageQuery(projectKey, status, toolName, errorCode, type, zeroHit, page, size));
+        return ApiResponse.success(lessonAdminService.pageQuery(projectKey, status, toolName, errorCode, type, zeroHit, page, size));
     }
 
     /**
@@ -55,7 +58,7 @@ public class LessonController {
     @GetMapping("/{id}")
     @Operation(summary = "查询踩坑经验详情")
     public ApiResponse<Lesson> getLesson(@PathVariable Long id) {
-        Optional<Lesson> lesson = lessonService.getLesson(id);
+        Optional<Lesson> lesson = lessonAdminService.getLesson(id);
         return lesson.map(l -> ApiResponse.success(l))
                 .orElseGet(() -> ApiResponse.error(404, "经验 ID=" + id + " 不存在"));
     }
@@ -68,7 +71,7 @@ public class LessonController {
     @Operation(summary = "踩坑经验库统计（成长看板）")
     public ApiResponse<Map<String, Object>> getStats(
             @RequestParam(required = false) String projectKey) {
-        return ApiResponse.success(lessonService.getStats(projectKey));
+        return ApiResponse.success(lessonAdminService.getStats(projectKey));
     }
 
     /**
@@ -79,7 +82,7 @@ public class LessonController {
     public ApiResponse<List<Map<String, Object>>> listClusters(
             @RequestParam(required = false) String projectKey,
             @RequestParam(required = false, defaultValue = "50") int limit) {
-        return ApiResponse.success(lessonService.listClusters(projectKey, limit));
+        return ApiResponse.success(lessonAdminService.listClusters(projectKey, limit));
     }
 
     /**
@@ -88,7 +91,7 @@ public class LessonController {
     @PostMapping("/merge")
     @Operation(summary = "归并重复经验组")
     public ApiResponse<String> mergeGroup(@RequestBody Map<String, String> body) {
-        String result = lessonService.mergeGroup(body.get("projectKey"), body.get("toolName"),
+        String result = lessonAdminService.mergeGroup(body.get("projectKey"), body.get("toolName"),
                 body.get("errorCategory"), body.get("errorCode"));
         if (result.startsWith("参数不足") || result.startsWith("无需合并")) {
             return ApiResponse.error(400, result);
@@ -132,7 +135,7 @@ public class LessonController {
     @DeleteMapping("/{id}")
     @Operation(summary = "删除踩坑经验")
     public ApiResponse<Void> deleteLesson(@PathVariable Long id) {
-        if (lessonService.deleteLesson(id)) {
+        if (lessonAdminService.deleteLesson(id)) {
             return ApiResponse.success(null, "经验 ID=" + id + " 已删除");
         }
         return ApiResponse.error(404, "经验 ID=" + id + " 不存在");
