@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.knowledge.service.lesson;
 
+import com.example.agentdeepseek.knowledge.support.KeywordSplitter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -96,7 +97,7 @@ public class QueryAliasExpander {
         if (target == null || target.isBlank()) {
             return List.of();
         }
-        List<String> tokens = LessonService.splitFuzzyKeywords(target);
+        List<String> tokens = KeywordSplitter.split(target);
         if (tokens.isEmpty()) {
             return List.of(target.toLowerCase(Locale.ROOT).trim());
         }

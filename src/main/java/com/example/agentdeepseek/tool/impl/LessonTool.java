@@ -3,6 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonAdminService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonSearchService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
@@ -30,13 +31,16 @@ public class LessonTool implements Tool {
     private final ObjectMapper objectMapper;
     private final LessonService lessonService;
     private final LessonAdminService lessonAdminService;
+    private final LessonSearchService lessonSearchService;
     private final FailureNormalizer normalizer;
 
     public LessonTool(ObjectMapper objectMapper, LessonService lessonService,
-                      LessonAdminService lessonAdminService, FailureNormalizer normalizer) {
+                      LessonAdminService lessonAdminService, LessonSearchService lessonSearchService,
+                      FailureNormalizer normalizer) {
         this.objectMapper = objectMapper;
         this.lessonService = lessonService;
         this.lessonAdminService = lessonAdminService;
+        this.lessonSearchService = lessonSearchService;
         this.normalizer = normalizer;
     }
 
@@ -212,13 +216,13 @@ public class LessonTool implements Tool {
         String projectKey = resolveProjectKey(args);
         String paramsJson = args.has("params") ? args.path("params").toString() : null;
         String type = args.path("type").asText("");
-        LessonService.SearchOutcome outcome = lessonService.searchLessonsForTool(
+        LessonSearchService.SearchOutcome outcome = lessonSearchService.searchLessonsForTool(
                 projectKey, toolName, errorCode, keyword, paramsJson, type);
         // P1-D：命中投递——供主循环并入 F3 追踪（无会话上下文/无命中时静默跳过）
         if (outcome.hits != null && !outcome.hits.isEmpty()) {
             Long conversationId = ToolContext.getConversationId();
             if (conversationId != null) {
-                lessonService.registerSearchHits(conversationId, outcome.hits);
+                lessonSearchService.registerSearchHits(conversationId, outcome.hits);
             }
         }
         return outcome.text;

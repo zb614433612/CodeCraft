@@ -41,6 +41,7 @@ import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonSearchService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonReviewService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonDetourService;
@@ -132,6 +133,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private final AttachmentStore attachmentStore;
     private final LLMClientManager llmClientManager;
     private final LessonService lessonService;
+    private final LessonSearchService lessonSearchService;
     private final FailureNormalizer failureNormalizer;
     /** DeepSeek latest_reminder 用户元信息（日期/位置/平台/语言） */
     private final LatestReminderService latestReminderService;
@@ -343,6 +345,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                    AttachmentStore attachmentStore,
                                    LLMClientManager llmClientManager,
                                     LessonService lessonService,
+                                LessonSearchService lessonSearchService,
                                     FailureNormalizer failureNormalizer,
                                      FileAssetService fileAssetService,
                                      FileVisionService fileVisionService,
@@ -376,6 +379,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         this.attachmentStore = attachmentStore;
         this.llmClientManager = llmClientManager;
         this.lessonService = lessonService;
+        this.lessonSearchService = lessonSearchService;
         this.failureNormalizer = failureNormalizer;
         this.fileAssetService = fileAssetService;
         this.fileVisionService = fileVisionService;
@@ -3280,14 +3284,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         result.getToolName(), argumentsJson, result.getContent());
                 String projectKey = failureNormalizer.extractProjectKey(projectRoot);
                 // 检索提示（F1 双通道：SOLUTION + HINT）
-                List<LessonService.LessonHint> hints = lessonService.retrieveLessonHints(
+                List<LessonSearchService.LessonHint> hints = lessonSearchService.retrieveLessonHints(
                         projectKey, nf.toolName, nf.errorCode, nf.paramsJson, result.getContent());
                 if (hints.isEmpty()) {
                     continue;
                 }
                 // 注入当前失败对应的提示（最多 SOLUTION 1 条 + HINT 1 条，均由 retrieveLessonHints 保证）
                 boolean injectedAny = false;
-                for (LessonService.LessonHint hint : hints) {
+                for (LessonSearchService.LessonHint hint : hints) {
                     if (hint == null || hint.text == null || hint.text.isBlank()) {
                         continue;
                     }
@@ -3301,7 +3305,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     hintMsg.put("role", "system");
                     // 标记注入类型：压缩时据此识别并丢弃旧提示，避免与 DB 水位线覆盖后的重建态不一致
                     hintMsg.put("_messageType", MessagePersister.TYPE_INJECT_LESSON);
-                    if (LessonService.HINT_TYPE_SOLUTION.equals(hint.type)) {
+                    if (LessonSearchService.HINT_TYPE_SOLUTION.equals(hint.type)) {
                         // 措辞刻意弱化为「可选参考」：
                         // 旧文案「请判断是否适用当前场景后参考执行」是对模型的强制指令，
                         // 一旦这条经验与本轮任务无关，模型就会专门输出一段
@@ -3409,7 +3413,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * 登记追踪：SOLUTION 类型经验注入成功后，记录该会话该经验（含计数基线）。
      * 只有「解法」被注入才登记（引导≠应用，不自动验证）。
      */
-    private void trackLessonInjected(Long conversationId, LessonService.LessonHint hint) {
+    private void trackLessonInjected(Long conversationId, LessonSearchService.LessonHint hint) {
         if (conversationId == null || hint == null || hint.lessonId == null) {
             return;
         }
@@ -3753,7 +3757,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             if (hintText == null) {
                 String keyword = userText.length() > 300 ? userText.substring(0, 300) : userText;
                 String projectKey = failureNormalizer.extractProjectKey(projectRoot);
-                String result = lessonService.searchLessons(projectKey, null, null, keyword, null, Lesson.TYPE_DETOUR);
+                String result = lessonSearchService.searchLessons(projectKey, null, null, keyword, null, Lesson.TYPE_DETOUR);
                 if (result == null || !result.startsWith("📚")) {
                     detourHintCacheStore.put(conversationId, "");
                     return null;
@@ -3967,14 +3971,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         if (conversationId == null || storageConversationId == null || lessonService == null) {
             return;
         }
-        List<LessonService.SearchHitTrack> hits = lessonService.drainSearchHits(conversationId);
+        List<LessonSearchService.SearchHitTrack> hits = lessonSearchService.drainSearchHits(conversationId);
         if (hits.isEmpty()) {
             return;
         }
         java.util.concurrent.ConcurrentHashMap<Long, LessonTrackEntry> sessionTracks =
                 lessonTrackTable.computeIfAbsent(storageConversationId,
                         k -> new java.util.concurrent.ConcurrentHashMap<>());
-        for (LessonService.SearchHitTrack h : hits) {
+        for (LessonSearchService.SearchHitTrack h : hits) {
             if (h.lessonId == null || h.errorSignature == null || h.errorSignature.isBlank()) {
                 continue;
             }

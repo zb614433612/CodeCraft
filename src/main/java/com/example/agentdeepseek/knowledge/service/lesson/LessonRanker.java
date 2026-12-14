@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.knowledge.service.lesson;
 
+import com.example.agentdeepseek.knowledge.support.LessonParams;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
