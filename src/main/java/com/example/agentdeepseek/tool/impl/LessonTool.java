@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.model.entity.Lesson;
-import com.example.agentdeepseek.service.lesson.FailureNormalizer;
-import com.example.agentdeepseek.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

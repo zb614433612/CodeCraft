@@ -2,7 +2,7 @@ package com.example.agentdeepseek.tool;
 
 import com.example.agentdeepseek.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.service.SnapshotService;
-import com.example.agentdeepseek.service.lesson.LessonRecorder;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRecorder;
 import com.example.agentdeepseek.tool.task.TaskProgressConfig;
 import com.example.agentdeepseek.tool.task.TaskProgressSupport;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;

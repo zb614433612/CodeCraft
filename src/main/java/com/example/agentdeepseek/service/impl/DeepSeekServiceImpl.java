@@ -24,28 +24,28 @@ import com.example.agentdeepseek.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileAsset;
 import com.example.agentdeepseek.model.entity.MessageRole;
 import com.example.agentdeepseek.model.entity.ProviderConfig;
-import com.example.agentdeepseek.model.entity.Skill;
+import com.example.agentdeepseek.knowledge.model.entity.Skill;
 
 import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
 import com.example.agentdeepseek.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.SupplementStore;
-import com.example.agentdeepseek.service.SkillCatalogBuilder;
-import com.example.agentdeepseek.service.SkillService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillCatalogBuilder;
+import com.example.agentdeepseek.knowledge.service.skill.SkillService;
 import com.example.agentdeepseek.service.SnapshotService;
 import com.example.agentdeepseek.service.ConfigService;
 import com.example.agentdeepseek.service.LatestReminderService;
 import com.example.agentdeepseek.service.AttachmentStore;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.asset.support.FileVisionService;
-import com.example.agentdeepseek.model.entity.Lesson;
-import com.example.agentdeepseek.service.lesson.FailureNormalizer;
-import com.example.agentdeepseek.service.lesson.LessonService;
-import com.example.agentdeepseek.service.lesson.LessonReviewService;
-import com.example.agentdeepseek.service.lesson.LessonDetourService;
+import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonReviewService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonDetourService;
 import com.example.agentdeepseek.service.support.DetourHintCacheStore;
-import com.example.agentdeepseek.service.lesson.DetourBlockParser;
+import com.example.agentdeepseek.knowledge.service.lesson.DetourBlockParser;
 import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.util.TokenEstimator;
 import com.example.agentdeepseek.tool.ExecutionTokenManager;
@@ -3928,7 +3928,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
         for (LessonTrackEntry entry : sessionTracks.values()) {
             try {
-                com.example.agentdeepseek.model.entity.Lesson current =
+                com.example.agentdeepseek.knowledge.model.entity.Lesson current =
                         lessonService.getLesson(entry.lessonId).orElse(null);
                 if (current == null) {
                     continue; // 经验已被删除

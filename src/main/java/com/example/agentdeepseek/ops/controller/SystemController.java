@@ -3,7 +3,7 @@ package com.example.agentdeepseek.ops.controller;
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.service.DataTransferService;
-import com.example.agentdeepseek.service.SkillAssetService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
 import com.example.agentdeepseek.service.UserService;
 import com.example.agentdeepseek.service.llm.LLMClientManager;
 import com.fasterxml.jackson.core.type.TypeReference;

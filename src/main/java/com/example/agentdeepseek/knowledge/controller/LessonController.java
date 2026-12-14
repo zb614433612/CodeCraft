@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.knowledge.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.Lesson;
-import com.example.agentdeepseek.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

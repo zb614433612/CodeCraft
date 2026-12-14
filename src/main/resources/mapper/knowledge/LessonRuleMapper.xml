@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  归一化规则数据访问（knowledge 域）
+
+  批次 6a 从「注解 SQL」迁到 XML：11 条语句与迁移前逐条等价。
+  容量淘汰语义（不可改）：只淘汰「候选 + 从未被提取命中 + 非人工」的规则，
+  转正规则与被使用过的候选永不因容量淘汰 —— 这是「使用度替代时间」的淘汰策略。
+-->
+<mapper namespace="com.example.agentdeepseek.knowledge.mapper.LessonRuleMapper">
+
+    <resultMap id="lessonRuleResultMap"
+               type="com.example.agentdeepseek.knowledge.model.entity.LessonRule">
+        <id property="id" column="id"/>
+        <result property="textPattern" column="text_pattern"/>
+        <result property="errorCategory" column="error_category"/>
+        <result property="errorCode" column="error_code"/>
+        <result property="hitCount" column="hit_count"/>
+        <result property="matchHitCount" column="match_hit_count"/>
+        <result property="source" column="source"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="columns">
+        id, text_pattern, error_category, error_code, hit_count, match_hit_count, source, status, created_at, updated_at
+    </sql>
+
+    <!-- 全量规则（数据量小，Service 内存 contains 匹配；候选 + 转正都参与） -->
+    <select id="selectAll" resultMap="lessonRuleResultMap">
+        SELECT <include refid="columns"/> FROM lesson_rule
+    </select>
+
+    <!-- 按文本片段精确查重（插入前判断：同 pattern 已存在则计数转正，不重复插入） -->
+    <select id="selectByPattern" resultMap="lessonRuleResultMap">
+        SELECT <include refid="columns"/> FROM lesson_rule WHERE text_pattern = #{textPattern} LIMIT 1
+    </select>
+
+    <!-- 插入候选规则（match_hit_count 初始 0，status 初始 0=候选） -->
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.knowledge.model.entity.LessonRule">
+        INSERT INTO lesson_rule (text_pattern, error_category, error_code, hit_count, match_hit_count, source, status, created_at, updated_at)
+        VALUES (#{textPattern}, #{errorCategory}, #{errorCode}, 1, 0, #{source}, 0, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <!--
+      同 pattern 再次沉淀：hit_count+1；≥2 次自动转正 status=1。
+      同步用本次非空的 category/code 覆盖更新（模型升级后同 pattern 产出更准结果时，规则不保留陈旧信息）。
+    -->
+    <update id="incrementHit">
+        UPDATE lesson_rule SET hit_count = hit_count + 1,
+            status = CASE WHEN hit_count + 1 &gt;= 2 THEN 1 ELSE status END,
+            error_category = CASE WHEN #{errorCategory} IS NOT NULL AND #{errorCategory} != ''
+                THEN #{errorCategory} ELSE error_category END,
+            error_code = CASE WHEN #{errorCode} IS NOT NULL AND #{errorCode} != ''
+                THEN #{errorCode} ELSE error_code END,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <!-- 使用度追踪：归一化提取时实际命中该规则 → match_hit_count+1（被命中过就永不因容量淘汰） -->
+    <update id="incrementMatchHit">
+        UPDATE lesson_rule SET match_hit_count = match_hit_count + 1, updated_at = #{updatedAt} WHERE id = #{id}
+    </update>
+
+    <!--
+      容量淘汰：仅当规则表超上限时触发，只清「候选 + 从未被提取命中 + 非人工 + 最旧」。
+      转正规则（status=1）、被使用过的候选（match_hit_count>0）、人工规则永不因容量淘汰。
+    -->
+    <delete id="deleteUnusedCandidates">
+        DELETE FROM lesson_rule WHERE id IN
+        (SELECT id FROM (SELECT id FROM lesson_rule WHERE status = 0 AND match_hit_count = 0
+            AND source != 'manual' ORDER BY updated_at ASC LIMIT #{n}) t)
+    </delete>
+
+    <!-- 规则总数（看板：候选 + 转正） -->
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM lesson_rule
+    </select>
+
+    <!-- 转正规则数 -->
+    <select id="countActive" resultType="long">
+        SELECT COUNT(*) FROM lesson_rule WHERE status = 1
+    </select>
+
+    <!-- 候选规则数（与容量淘汰语义一致：不含人工规则） -->
+    <select id="countCandidates" resultType="long">
+        SELECT COUNT(*) FROM lesson_rule WHERE status = 0 AND source != 'manual'
+    </select>
+
+    <!-- 提取命中总次数（看板：规则使用度） -->
+    <select id="sumMatchHits" resultType="long">
+        SELECT COALESCE(SUM(match_hit_count), 0) FROM lesson_rule
+    </select>
+
+    <!-- 物理删除（管理操作/验证清理） -->
+    <delete id="deleteById">
+        DELETE FROM lesson_rule WHERE id = #{id}
+    </delete>
+
+</mapper>

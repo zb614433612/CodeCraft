@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  技能数据访问（knowledge 域）
+
+  批次 6a 从「注解 SQL」迁到 XML：9 条语句与迁移前逐条等价。
+  ⚠ 列清单必须分两份：columns（含 id，供 SELECT）与 insertColumns（不含 id，供 INSERT）。
+    历史坑：曾复用含 id 的列清单做 INSERT，VALUES 只有 17 个参数 → H2 报
+    「Column count does not match」，创建技能 100% 失败。自增主键不能进 INSERT 列清单。
+-->
+<mapper namespace="com.example.agentdeepseek.knowledge.mapper.SkillMapper">
+
+    <resultMap id="skillResultMap" type="com.example.agentdeepseek.knowledge.model.entity.Skill">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="description" column="description"/>
+        <result property="toolNames" column="tool_names"/>
+        <result property="instructions" column="instructions"/>
+        <result property="triggerWords" column="trigger_words"/>
+        <result property="confidence" column="confidence"/>
+        <result property="usageCount" column="usage_count"/>
+        <result property="successCount" column="success_count"/>
+        <result property="failCount" column="fail_count"/>
+        <result property="userId" column="user_id"/>
+        <result property="agentType" column="agent_type"/>
+        <result property="agentConfigId" column="agent_config_id"/>
+        <result property="license" column="license"/>
+        <result property="compatibility" column="compatibility"/>
+        <result property="metadata" column="metadata"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- SELECT 用：含 id。末尾三项 license / compatibility / metadata 是 Agent Skills 开放标准字段 -->
+    <sql id="columns">
+        id, name, description, tool_names, instructions, trigger_words, confidence,
+        usage_count, success_count, fail_count, user_id, agent_type, agent_config_id,
+        license, compatibility, metadata, created_at, updated_at
+    </sql>
+
+    <!-- INSERT 用：不含 id（自增主键不能出现在列清单里，否则列数与值数不匹配） -->
+    <sql id="insertColumns">
+        name, description, tool_names, instructions, trigger_words, confidence,
+        usage_count, success_count, fail_count, user_id, agent_type, agent_config_id,
+        license, compatibility, metadata, created_at, updated_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.knowledge.model.entity.Skill">
+        INSERT INTO skill (<include refid="insertColumns"/>)
+        VALUES (#{name}, #{description}, #{toolNames}, #{instructions}, #{triggerWords}, #{confidence},
+            #{usageCount}, #{successCount}, #{failCount}, #{userId}, #{agentType}, #{agentConfigId},
+            #{license}, #{compatibility}, #{metadata}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <select id="selectById" resultMap="skillResultMap">
+        SELECT <include refid="columns"/> FROM skill WHERE id = #{id}
+    </select>
+
+    <select id="selectByUserAndAgent" resultMap="skillResultMap">
+        SELECT <include refid="columns"/> FROM skill
+        WHERE user_id = #{userId} AND agent_type = #{agentType}
+        ORDER BY confidence DESC, usage_count DESC
+    </select>
+
+    <!-- 活跃技能：confidence >= 0.1（低于阈值的技能不再参与匹配） -->
+    <select id="selectActiveByUserAndAgent" resultMap="skillResultMap">
+        SELECT <include refid="columns"/> FROM skill
+        WHERE user_id = #{userId} AND agent_type = #{agentType} AND confidence &gt;= 0.1
+        ORDER BY confidence DESC, usage_count DESC
+    </select>
+
+    <select id="selectByUserId" resultMap="skillResultMap">
+        SELECT <include refid="columns"/> FROM skill WHERE user_id = #{userId} ORDER BY created_at DESC
+    </select>
+
+    <!-- 按 agentConfigId 查询活跃技能：包含未绑定具体配置的通用技能（agent_config_id IS NULL） -->
+    <select id="selectActiveByAgentConfigId" resultMap="skillResultMap">
+        SELECT <include refid="columns"/> FROM skill
+        WHERE (agent_config_id = #{agentConfigId} OR agent_config_id IS NULL) AND confidence &gt;= 0.1
+        ORDER BY confidence DESC, usage_count DESC
+    </select>
+
+    <!--
+      更新可编辑字段：只覆盖「用户/模型能改的内容」，不动置信度与三组计数——
+      那些由 atomicReportResult 在 SQL 层原子维护，放进这里会造成并发覆盖。
+    -->
+    <update id="update" parameterType="com.example.agentdeepseek.knowledge.model.entity.Skill">
+        UPDATE skill SET name = #{name}, description = #{description},
+            tool_names = #{toolNames}, instructions = #{instructions},
+            trigger_words = #{triggerWords},
+            license = #{license}, compatibility = #{compatibility}, metadata = #{metadata}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM skill WHERE id = #{id}
+    </delete>
+
+    <!--
+      原子化报告执行结果（无竞态）：SQL 层原子更新避免并发读写导致计数丢失。
+      confidence 采用贝叶斯先验 Beta(1,1) Laplace 平滑：(成功数 + 1) / (总次数 + 2)；
+      注：这里分母用 usage_count + 3.0，与「已用次数 +1 后」的总次数 +2 等价。
+    -->
+    <update id="atomicReportResult">
+        UPDATE skill SET
+            usage_count = usage_count + 1,
+            success_count = success_count + #{successInc},
+            fail_count = fail_count + #{failInc},
+            confidence = ROUND((success_count + #{successInc} + 1.0) / (usage_count + 3.0), 4)
+        WHERE id = #{id}
+    </update>
+
+</mapper>

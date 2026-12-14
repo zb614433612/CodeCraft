@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.model.entity.Skill;
+import com.example.agentdeepseek.knowledge.model.entity.Skill;
 import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
-import com.example.agentdeepseek.service.SkillAssetService;
-import com.example.agentdeepseek.service.SkillService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.ToolRegistry;
 import com.example.agentdeepseek.tool.permission.OperationCategory;

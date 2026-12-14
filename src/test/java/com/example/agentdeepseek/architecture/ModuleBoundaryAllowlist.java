@@ -49,11 +49,7 @@ final class ModuleBoundaryAllowlist {
     //  批次 4 已外置：asset 域 FileAssetMapper + FileReferenceMapper（20 条 → resources/mapper/asset/）
 
     static final List<Entry> ENTRIES = List.of(
-            // ---- 批次 6：knowledge 域（经验库 + 技能，43 条语句）----
-            entry("R4", "mapper/LessonMapper.java", "注解 SQL 待外置 XML", "批次6"),
-            entry("R4", "mapper/LessonNormCacheMapper.java", "注解 SQL 待外置 XML", "批次6"),
-            entry("R4", "mapper/LessonRuleMapper.java", "注解 SQL 待外置 XML", "批次6"),
-            entry("R4", "mapper/SkillMapper.java", "注解 SQL 待外置 XML", "批次6"),
+            // ---- 批次 6 已外置：knowledge 域 LessonMapper / LessonNormCacheMapper / LessonRuleMapper / SkillMapper（43 条语句）----
 
             // ---- 批次 7：模型接入域 ----
             entry("R4", "mapper/ProviderConfigMapper.java", "注解 SQL 待外置 XML", "批次7"),

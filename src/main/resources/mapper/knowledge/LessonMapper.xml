@@ -1,0 +1,257 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  踩坑经验数据访问（knowledge 域）
+
+  批次 6a 从「注解 SQL」迁到 XML：17 条语句与迁移前逐条等价。
+  注意两处易错点：
+    1. 全局共享池标识原来是 Java 常量拼接（Lesson.GLOBAL_PROJECT_KEY），XML 里抽成 globalPool 片段；
+    2. 模糊检索的 ESCAPE '\' 与 CONCAT 大小写处理必须原样保留，否则关键字里的 % _ 会变成通配符。
+-->
+<mapper namespace="com.example.agentdeepseek.knowledge.mapper.LessonMapper">
+
+    <!-- 全局共享池项目标识：通用坑（与项目无关）记到这里，所有项目检索兜底可见 -->
+    <sql id="globalPool">'__global__'</sql>
+
+    <sql id="columns">
+        id, project_key, tool_name, error_category, error_code, error_signature,
+        symptom, root_cause, solution, params_json, applicable_cond, keywords,
+        status, source, hit_count, success_count, fail_count, type, goal, env_params, created_at, updated_at
+    </sql>
+
+    <resultMap id="lessonResultMap" type="com.example.agentdeepseek.knowledge.model.entity.Lesson">
+        <id property="id" column="id"/>
+        <result property="projectKey" column="project_key"/>
+        <result property="toolName" column="tool_name"/>
+        <result property="errorCategory" column="error_category"/>
+        <result property="errorCode" column="error_code"/>
+        <result property="errorSignature" column="error_signature"/>
+        <result property="symptom" column="symptom"/>
+        <result property="rootCause" column="root_cause"/>
+        <result property="solution" column="solution"/>
+        <result property="paramsJson" column="params_json"/>
+        <result property="applicableCond" column="applicable_cond"/>
+        <result property="keywords" column="keywords"/>
+        <result property="status" column="status"/>
+        <result property="source" column="source"/>
+        <result property="hitCount" column="hit_count"/>
+        <result property="successCount" column="success_count"/>
+        <result property="failCount" column="fail_count"/>
+        <result property="type" column="type"/>
+        <result property="goal" column="goal"/>
+        <result property="envParams" column="env_params"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.knowledge.model.entity.Lesson">
+        INSERT INTO lesson (project_key, tool_name, error_category, error_code, error_signature,
+            symptom, root_cause, solution, params_json, applicable_cond, keywords,
+            status, source, hit_count, success_count, fail_count, type, goal, env_params, created_at, updated_at)
+        VALUES (#{projectKey}, #{toolName}, #{errorCategory}, #{errorCode}, #{errorSignature},
+            #{symptom}, #{rootCause}, #{solution}, #{paramsJson}, #{applicableCond}, #{keywords},
+            #{status}, #{source}, #{hitCount}, #{successCount}, #{failCount}, #{type}, #{goal}, #{envParams},
+            #{createdAt}, #{updatedAt})
+    </insert>
+
+    <select id="selectById" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson WHERE id = #{id}
+    </select>
+
+    <!-- 指纹查重：同坑不重复入库 -->
+    <select id="selectBySignature" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson WHERE error_signature = #{signature} LIMIT 1
+    </select>
+
+    <!--
+      第一级硬过滤：project_key 必填 + tool_name/error_category/error_code/type 可选精确匹配
+      error_code 大小写不敏感（UPPER 化）；项目内经验优先，全局经验兜底
+      排序：项目内优先 → 有效优先 → 成功率（贝叶斯平滑，防除零）→ 命中次数
+    -->
+    <select id="selectByScope" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson
+        WHERE project_key IN (#{projectKey}, <include refid="globalPool"/>) AND status IN (0, 1)
+        <if test="toolName != null and toolName != ''">
+            AND tool_name = #{toolName}
+        </if>
+        <if test="errorCategory != null and errorCategory != ''">
+            AND error_category = #{errorCategory}
+        </if>
+        <if test="errorCode != null and errorCode != ''">
+            AND UPPER(error_code) = UPPER(#{errorCode})
+        </if>
+        <if test="type != null and type != ''">
+            AND type = #{type}
+        </if>
+        ORDER BY CASE WHEN project_key = #{projectKey} THEN 0 ELSE 1 END,
+            status DESC, (success_count + 1.0) / (success_count + fail_count + 2.0) DESC,
+            hit_count DESC
+        LIMIT #{limit}
+    </select>
+
+    <!--
+      第三级兜底模糊检索：多词 OR 匹配 + 大小写不敏感
+      每词跨 symptom/root_cause/solution/keywords/goal 五字段 OR；
+      词内 % _ \ 由 Service 层 escapeLikeKeyword 转义，配合 ESCAPE '\' 防通配符注入
+    -->
+    <select id="selectFuzzy" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson
+        WHERE project_key IN (#{projectKey}, <include refid="globalPool"/>) AND status IN (0, 1)
+        <if test="toolName != null and toolName != ''">
+            AND tool_name = #{toolName}
+        </if>
+        <if test="type != null and type != ''">
+            AND type = #{type}
+        </if>
+        <if test="keywords != null and keywords.size() &gt; 0">
+            AND (
+            <foreach collection="keywords" item="w" separator=" OR ">
+                (LOWER(symptom) LIKE CONCAT('%', LOWER(#{w}), '%') ESCAPE '\'
+                 OR LOWER(root_cause) LIKE CONCAT('%', LOWER(#{w}), '%') ESCAPE '\'
+                 OR LOWER(solution) LIKE CONCAT('%', LOWER(#{w}), '%') ESCAPE '\'
+                 OR LOWER(keywords) LIKE CONCAT('%', LOWER(#{w}), '%') ESCAPE '\'
+                 OR LOWER(goal) LIKE CONCAT('%', LOWER(#{w}), '%') ESCAPE '\')
+            </foreach>
+            )
+        </if>
+        ORDER BY CASE WHEN project_key = #{projectKey} THEN 0 ELSE 1 END,
+            status DESC, (success_count + 1.0) / (success_count + fail_count + 2.0) DESC,
+            hit_count DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 检索命中计数（原子） -->
+    <update id="incrementHitCount">
+        UPDATE lesson SET hit_count = hit_count + 1, updated_at = #{updatedAt} WHERE id = #{id}
+    </update>
+
+    <!-- 反馈有效：success_count+1；草稿且成功 ≥2 次 → 自动转正 status=1 -->
+    <update id="feedbackSuccess">
+        UPDATE lesson SET success_count = success_count + 1,
+            status = CASE WHEN status = 0 AND success_count + 1 &gt;= 2 THEN 1 ELSE status END,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <!-- 反馈失败：fail_count+1；连续失败 ≥5 次 → 自动隐藏 status=2 -->
+    <update id="feedbackFail">
+        UPDATE lesson SET fail_count = fail_count + 1,
+            status = CASE WHEN fail_count + 1 &gt;= 5 THEN 2 ELSE status END,
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <!-- 补全经验内容：只更新非空字段，status 保持草稿（转正仍由反馈闭环驱动） -->
+    <update id="updateContent">
+        UPDATE lesson SET updated_at = #{updatedAt}
+        <if test="rootCause != null">, root_cause = #{rootCause}</if>
+        <if test="solution != null">, solution = #{solution}</if>
+        <if test="paramsJson != null">, params_json = #{paramsJson}</if>
+        <if test="applicableCond != null">, applicable_cond = #{applicableCond}</if>
+        <if test="keywords != null">, keywords = #{keywords}</if>
+        <if test="goal != null">, goal = #{goal}</if>
+        WHERE id = #{id}
+    </update>
+
+    <!-- 列出项目最近经验（巡检/管理用） -->
+    <select id="selectRecent" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson
+        WHERE project_key IN (#{projectKey}, <include refid="globalPool"/>) AND status IN (0, 1)
+        ORDER BY CASE WHEN project_key = #{projectKey} THEN 0 ELSE 1 END,
+            status DESC, hit_count DESC, updated_at DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 管理页分页：project_key 可选 + status/tool_name/error_code/type/zeroHit 过滤 -->
+    <select id="selectPage" resultMap="lessonResultMap">
+        SELECT <include refid="columns"/> FROM lesson
+        WHERE 1=1
+        <if test="projectKey != null and projectKey != ''">
+            AND project_key IN (#{projectKey}, <include refid="globalPool"/>)
+        </if>
+        <if test="status != null">AND status = #{status}</if>
+        <if test="toolName != null and toolName != ''">AND tool_name = #{toolName}</if>
+        <if test="errorCode != null and errorCode != ''">AND error_code = #{errorCode}</if>
+        <if test="type != null and type != ''">AND type = #{type}</if>
+        <if test="zeroHit != null and zeroHit">AND hit_count = 0</if>
+        ORDER BY status DESC, hit_count DESC, updated_at DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <!-- 分页总数（筛选条件必须与 selectPage 完全一致） -->
+    <select id="countByFilter" resultType="long">
+        SELECT COUNT(*) FROM lesson
+        WHERE 1=1
+        <if test="projectKey != null and projectKey != ''">
+            AND project_key IN (#{projectKey}, <include refid="globalPool"/>)
+        </if>
+        <if test="status != null">AND status = #{status}</if>
+        <if test="toolName != null and toolName != ''">AND tool_name = #{toolName}</if>
+        <if test="errorCode != null and errorCode != ''">AND error_code = #{errorCode}</if>
+        <if test="type != null and type != ''">AND type = #{type}</if>
+        <if test="zeroHit != null and zeroHit">AND hit_count = 0</if>
+    </select>
+
+    <!-- 经验库统计（成长看板）：单行聚合，无数据时返回一行全 0 -->
+    <select id="selectStats" resultType="java.util.LinkedHashMap">
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END), 0) AS draft_count,
+            COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS active_count,
+            COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0) AS hidden_count,
+            COALESCE(SUM(hit_count), 0) AS total_hits,
+            COALESCE(SUM(success_count), 0) AS total_success,
+            COALESCE(SUM(fail_count), 0) AS total_fail,
+            COALESCE(SUM(CASE WHEN source = 'auto' THEN 1 ELSE 0 END), 0) AS auto_count,
+            COALESCE(SUM(CASE WHEN source = 'llm' THEN 1 ELSE 0 END), 0) AS llm_count,
+            COALESCE(SUM(CASE WHEN source = 'manual' THEN 1 ELSE 0 END), 0) AS manual_count,
+            COALESCE(SUM(CASE WHEN type = 'DETOUR' THEN 1 ELSE 0 END), 0) AS detour_count,
+            COALESCE(SUM(CASE WHEN created_at &gt;= #{since} THEN 1 ELSE 0 END), 0) AS recent_count
+        FROM lesson WHERE 1=1
+        <if test="projectKey != null and projectKey != ''">
+            AND project_key IN (#{projectKey}, <include refid="globalPool"/>)
+        </if>
+    </select>
+
+    <!-- 聚类查询：同 project+tool+category+code 的重复组（排除 DETOUR，其去重为 goal 维度） -->
+    <select id="selectClusterGroups" resultType="java.util.LinkedHashMap">
+        SELECT project_key, tool_name, error_category, error_code, COUNT(*) AS cnt, MIN(id) AS sample_id
+        FROM lesson WHERE (type IS NULL OR type != 'DETOUR')
+        <if test="projectKey != null and projectKey != ''">AND project_key = #{projectKey}</if>
+        GROUP BY project_key, tool_name, error_category, error_code
+        HAVING COUNT(*) &gt; 1
+        ORDER BY cnt DESC, project_key, tool_name, error_code
+        LIMIT #{limit}
+    </select>
+
+    <!-- 归并结果回写（计数汇聚 + canonical 码 + 新签名） -->
+    <update id="updateMerged">
+        UPDATE lesson SET hit_count = #{hitCount}, success_count = #{successCount},
+            fail_count = #{failCount}, error_code = #{errorCode}, error_signature = #{signature},
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <!-- 物理删除（管理操作：确认误录/废弃经验） -->
+    <delete id="deleteById">
+        DELETE FROM lesson WHERE id = #{id}
+    </delete>
+
+    <!--
+      归一化管线回写：只补空不覆盖。
+      并发安全：WHERE error_code = 'UNKNOWN' 保证只更新「规则通道落空」的草稿——
+      若其他通道已补全，本更新影响 0 行，不会覆盖。
+      error_code 变动时同步重算 error_signature，保证内容与指纹一致、防同坑双条。
+    -->
+    <update id="updateNormalized">
+        UPDATE lesson SET
+            error_category = CASE WHEN error_category IN ('OTHER','UNKNOWN') THEN #{errorCategory} ELSE error_category END,
+            error_code = CASE WHEN error_code = 'UNKNOWN' THEN #{errorCode} ELSE error_code END,
+            root_cause = CASE WHEN root_cause IS NULL OR root_cause = '' THEN #{rootCause} ELSE root_cause END,
+            error_signature = CASE WHEN error_code = 'UNKNOWN' THEN #{signature} ELSE error_signature END,
+            updated_at = #{updatedAt}
+        WHERE id = #{id} AND error_code = 'UNKNOWN'
+    </update>
+
+</mapper>

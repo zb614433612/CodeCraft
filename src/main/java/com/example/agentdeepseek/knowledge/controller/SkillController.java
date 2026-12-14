@@ -1,11 +1,11 @@
 package com.example.agentdeepseek.knowledge.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.Skill;
-import com.example.agentdeepseek.service.SkillAssetService;
-import com.example.agentdeepseek.service.SkillExportService;
-import com.example.agentdeepseek.service.SkillImportService;
-import com.example.agentdeepseek.service.SkillService;
+import com.example.agentdeepseek.knowledge.model.entity.Skill;
+import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillExportService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillImportService;
+import com.example.agentdeepseek.knowledge.service.skill.SkillService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
