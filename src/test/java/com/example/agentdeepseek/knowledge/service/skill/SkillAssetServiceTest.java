@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.knowledge.service.skill;
 
+import com.example.agentdeepseek.knowledge.service.skill.impl.SkillAssetServiceImpl;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -61,7 +63,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
 
             Path root = service.skillsRoot();
             check("A1 根目录取 app.userdata/skills",
@@ -82,7 +84,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.clearProperty("app.userdata");
-            Path root = new SkillAssetService().skillsRoot();
+            Path root = new SkillAssetServiceImpl().skillsRoot();
             check("A2 缺省时退化到 runtime/skills",
                     root.endsWith(java.nio.file.Paths.get("runtime", "skills")),
                     "实际=" + root);
@@ -97,7 +99,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
             long skillId = 7L;
 
             writeAsset(service, skillId, "scripts/rotate.py", "print('hi')");
@@ -133,7 +135,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
 
             SkillAssetService.AssetListing listing = service.list(999L);
 
@@ -151,7 +153,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
             long skillId = 3L;
 
             writeAsset(service, skillId, "scripts/.gitkeep", "");
@@ -175,7 +177,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
             long skillId = 4L;
 
             writeAsset(service, skillId, "scripts/lib/util.py", "def f(): pass");
@@ -198,7 +200,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
             long skillId = 5L;
 
             int total = SkillAssetService.MAX_FILES_PER_CATEGORY + 5;
@@ -235,7 +237,7 @@ public class SkillAssetServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService service = new SkillAssetService();
+            SkillAssetService service = new SkillAssetServiceImpl();
             long skillId = 8L;
 
             check("D1 创建目录成功", service.ensureDir(skillId), "ensureDir 返回 false");

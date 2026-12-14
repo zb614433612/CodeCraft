@@ -1,5 +1,9 @@
 package com.example.agentdeepseek.knowledge.service.skill;
 
+import com.example.agentdeepseek.knowledge.service.skill.impl.SkillAssetServiceImpl;
+
+import com.example.agentdeepseek.knowledge.service.skill.impl.SkillImportServiceImpl;
+
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 
 import java.io.IOException;
@@ -97,7 +101,7 @@ public class SkillImportServiceTest {
         write(src.resolve("assets/tpl.json"), "{}");
 
         FakeSkillService fake = new FakeSkillService();
-        SkillImportService service = new SkillImportService(fake, new SkillAssetService());
+        SkillImportService service = new SkillImportServiceImpl(fake, new SkillAssetServiceImpl());
         SkillImportService.ImportResult result = service.importFromDir(src.toString(), 1L);
 
         Skill saved = fake.saved.isEmpty() ? null : fake.saved.get(0);
@@ -123,7 +127,7 @@ public class SkillImportServiceTest {
         check("A1 result 带 skillId", result.skillId() == saved.getId(), result.skillId() + " vs " + saved.getId());
 
         // 附件真的落盘了
-        Path skillDir = new SkillAssetService().skillDir(saved.getId());
+        Path skillDir = new SkillAssetServiceImpl().skillDir(saved.getId());
         check("A1 脚本落盘", Files.isRegularFile(skillDir.resolve("scripts/rotate.py")), "缺失");
         check("A1 参考文档落盘", Files.isRegularFile(skillDir.resolve("references/api.md")), "缺失");
         check("A1 素材落盘", Files.isRegularFile(skillDir.resolve("assets/tpl.json")), "缺失");
@@ -149,7 +153,7 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
 
         check("A3 BOM/CRLF 能解析", "bom-test".equals(result.name()), result.name());
         check("A3 正文正确", fake.saved.get(0).getInstructions().contains("正文内容"),
@@ -175,7 +179,7 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         check("B1 还原中文原名", "代码审查".equals(result.name()), result.name());
 
         // 没有 original_name 时回落到标准 name
@@ -184,7 +188,7 @@ public class SkillImportServiceTest {
                 "---", "name: plain-skill", "description: 普通技能", "---", "正文"));
         FakeSkillService fake2 = new FakeSkillService();
         SkillImportService.ImportResult r2 =
-                new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+                new SkillImportServiceImpl(fake2, new SkillAssetServiceImpl()).importFromDir(src2.toString(), 1L);
         check("B1 无原名时用标准 name", "plain-skill".equals(r2.name()), r2.name());
     }
 
@@ -201,7 +205,7 @@ public class SkillImportServiceTest {
                 "正文"));
 
         FakeSkillService fake = new FakeSkillService();
-        new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         check("B2 metadata 触发词被还原",
                 "[\"审查代码\",\"CR\"]".equals(fake.saved.get(0).getTriggerWords()),
                 String.valueOf(fake.saved.get(0).getTriggerWords()));
@@ -219,7 +223,7 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
 
         check("B3 description 触发词被解析",
                 "[\"审查\",\"CR\",\"代码检查\"]".equals(fake.saved.get(0).getTriggerWords()),
@@ -240,7 +244,7 @@ public class SkillImportServiceTest {
         existing.setName("代码审查");
         fake.existing.add(existing);
 
-        SkillImportService service = new SkillImportService(fake, new SkillAssetService());
+        SkillImportService service = new SkillImportServiceImpl(fake, new SkillAssetServiceImpl());
 
         Path src1 = newDir();
         write(src1.resolve("SKILL.md"), String.join("\n",
@@ -277,7 +281,7 @@ public class SkillImportServiceTest {
                 "正文"));
 
         FakeSkillService fake = new FakeSkillService();
-        new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         String meta = String.valueOf(fake.saved.get(0).getMetadata());
 
         check("B5 平铺键保留", meta.contains("me"), meta);
@@ -301,9 +305,9 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
 
-        Path skillDir = new SkillAssetService().skillDir(result.skillId());
+        Path skillDir = new SkillAssetServiceImpl().skillDir(result.skillId());
         check("C1 .env 未导入", !Files.exists(skillDir.resolve(".env")), "竟然导入了");
         check("C1 隐藏脚本未导入", !Files.exists(skillDir.resolve("scripts/.hidden")), "竟然导入了");
         check("C1 正常脚本已导入", Files.isRegularFile(skillDir.resolve("scripts/ok.py")), "缺失");
@@ -322,7 +326,7 @@ public class SkillImportServiceTest {
                 "正文"));
 
         FakeSkillService fake = new FakeSkillService();
-        new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         // 多个空格也要正确切分，不能产出空串
         check("C2 多空格也能正确切分",
                 "[\"file_explorer\",\"file_writer\",\"command\"]".equals(fake.saved.get(0).getToolNames()),
@@ -333,7 +337,7 @@ public class SkillImportServiceTest {
         write(src2.resolve("SKILL.md"), String.join("\n",
                 "---", "name: no-tools", "description: d", "---", "正文"));
         FakeSkillService fake2 = new FakeSkillService();
-        new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+        new SkillImportServiceImpl(fake2, new SkillAssetServiceImpl()).importFromDir(src2.toString(), 1L);
         check("C2 无工具时存 []", "[]".equals(fake2.saved.get(0).getToolNames()),
                 String.valueOf(fake2.saved.get(0).getToolNames()));
     }
@@ -381,9 +385,9 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
 
-        Path skillDir = new SkillAssetService().skillDir(result.skillId());
+        Path skillDir = new SkillAssetServiceImpl().skillDir(result.skillId());
         check("C5 docs 目录未复制", !Files.exists(skillDir.resolve("docs")), "竟然复制了");
         check("C5 examples 目录未复制", !Files.exists(skillDir.resolve("examples")), "竟然复制了");
         check("C5 标准子目录正常复制",
@@ -413,7 +417,7 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         Skill saved = fake.saved.get(0);
 
         check("C6 license 截断到 100",
@@ -447,7 +451,7 @@ public class SkillImportServiceTest {
                 "metadata:", "  codecraft.original_name: " + longName, "---", "正文"));
 
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
 
         check("C7 重名后缀后不超 100 字符", result.name().length() <= 100,
                 "长度=" + result.name().length());
@@ -487,7 +491,7 @@ public class SkillImportServiceTest {
                 "---",
                 "正文"));
         FakeSkillService fake = new FakeSkillService();
-        new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+        new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         check("C9 置信度被还原", Double.valueOf(0.87).equals(fake.saved.get(0).getConfidence()),
                 String.valueOf(fake.saved.get(0).getConfidence()));
 
@@ -496,7 +500,7 @@ public class SkillImportServiceTest {
         write(src2.resolve("SKILL.md"), String.join("\n",
                 "---", "name: conf-none", "description: d", "---", "正文"));
         FakeSkillService fake2 = new FakeSkillService();
-        new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+        new SkillImportServiceImpl(fake2, new SkillAssetServiceImpl()).importFromDir(src2.toString(), 1L);
         check("C9 无置信度时用 0.5", Double.valueOf(0.5).equals(fake2.saved.get(0).getConfidence()),
                 String.valueOf(fake2.saved.get(0).getConfidence()));
 
@@ -507,7 +511,7 @@ public class SkillImportServiceTest {
                 "metadata:", "  codecraft.confidence: abc", "---", "正文"));
         FakeSkillService fake3 = new FakeSkillService();
         SkillImportService.ImportResult r3 =
-                new SkillImportService(fake3, new SkillAssetService()).importFromDir(src3.toString(), 1L);
+                new SkillImportServiceImpl(fake3, new SkillAssetServiceImpl()).importFromDir(src3.toString(), 1L);
         check("C9 非法置信度回落 0.5", Double.valueOf(0.5).equals(fake3.saved.get(0).getConfidence()),
                 String.valueOf(fake3.saved.get(0).getConfidence()));
         check("C9 非法置信度有提示",
@@ -534,7 +538,7 @@ public class SkillImportServiceTest {
 
         FakeSkillService fake = new FakeSkillService();
         SkillImportService.ImportResult result =
-                new SkillImportService(fake, new SkillAssetService()).importFromDir(src.toString(), 1L);
+                new SkillImportServiceImpl(fake, new SkillAssetServiceImpl()).importFromDir(src.toString(), 1L);
         check("C10 900 字描述完整保留", longDesc.equals(result.description()),
                 "长度=" + result.description().length());
         check("C10 未触发截断提示",
@@ -547,7 +551,7 @@ public class SkillImportServiceTest {
                 "---", "name: too-long-desc", "description: " + "描".repeat(1200), "---", "正文"));
         FakeSkillService fake2 = new FakeSkillService();
         SkillImportService.ImportResult r2 =
-                new SkillImportService(fake2, new SkillAssetService()).importFromDir(src2.toString(), 1L);
+                new SkillImportServiceImpl(fake2, new SkillAssetServiceImpl()).importFromDir(src2.toString(), 1L);
         check("C10 超过 1024 才截断", r2.description().length() == 1024,
                 "长度=" + r2.description().length());
     }
@@ -557,7 +561,7 @@ public class SkillImportServiceTest {
     /** 期望导入失败，返回异常消息；成功返回 null */
     private static String expectFailure(Path src) {
         try {
-            new SkillImportService(new FakeSkillService(), new SkillAssetService())
+            new SkillImportServiceImpl(new FakeSkillService(), new SkillAssetServiceImpl())
                     .importFromDir(src.toString(), 1L);
             return null;
         } catch (IllegalArgumentException e) {

@@ -1,5 +1,9 @@
 package com.example.agentdeepseek.knowledge.service.skill;
 
+import com.example.agentdeepseek.knowledge.service.skill.impl.SkillAssetServiceImpl;
+
+import com.example.agentdeepseek.knowledge.service.skill.impl.SkillExportServiceImpl;
+
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -377,7 +381,7 @@ public class SkillExportServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService assetService = new SkillAssetService();
+            SkillAssetService assetService = new SkillAssetServiceImpl();
             Skill skill = sampleSkill();
 
             // 在技能目录里造三类附件
@@ -390,7 +394,7 @@ public class SkillExportServiceTest {
 
             Path out = newDir();
             SkillExportService.ExportResult result =
-                    new SkillExportService(null, assetService).export(skill, 1L, "code-review", out.toString());
+                    new SkillExportServiceImpl(null, assetService).export(skill, 1L, "code-review", out.toString());
             Path exported = Path.of(result.outputDir());
 
             check("D2 脚本被复制", Files.isRegularFile(exported.resolve("scripts/rotate.py")), "缺失");
@@ -472,7 +476,7 @@ public class SkillExportServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService assetService = new SkillAssetService();
+            SkillAssetService assetService = new SkillAssetServiceImpl();
             Skill skill = sampleSkill();
             Path skillDir = assetService.skillDir(skill.getId());
             int total = SkillAssetService.IMPORT_MAX_FILE_COUNT + 1;
@@ -482,7 +486,7 @@ public class SkillExportServiceTest {
             Path out = newDir();
 
             SkillExportService.ExportResult result =
-                    new SkillExportService(null, assetService).export(skill, 1L, "many-assets", out.toString());
+                    new SkillExportServiceImpl(null, assetService).export(skill, 1L, "many-assets", out.toString());
 
             check("E3 全量导出（一个都不少）", result.assetCount() == total,
                     "实际=" + result.assetCount() + "，期望=" + total);
@@ -507,7 +511,7 @@ public class SkillExportServiceTest {
         String original = System.getProperty("app.userdata");
         try {
             System.setProperty("app.userdata", appData.toString());
-            SkillAssetService assetService = new SkillAssetService();
+            SkillAssetService assetService = new SkillAssetServiceImpl();
             Skill skill = sampleSkill();
             // 模拟用户把一份来路不明的 SKILL.md 放进了技能附件目录根下
             write(assetService.skillDir(skill.getId()).resolve("SKILL.md"),
@@ -515,7 +519,7 @@ public class SkillExportServiceTest {
             Path out = newDir();
 
             SkillExportService.ExportResult result =
-                    new SkillExportService(null, assetService).export(skill, 1L, "fresh-skill", out.toString());
+                    new SkillExportServiceImpl(null, assetService).export(skill, 1L, "fresh-skill", out.toString());
 
             String content = Files.readString(Path.of(result.outputDir()).resolve("SKILL.md"),
                     StandardCharsets.UTF_8);
@@ -533,7 +537,7 @@ public class SkillExportServiceTest {
     // ==================== 辅助 ====================
 
     private static SkillExportService service() {
-        return new SkillExportService(null, new SkillAssetService());
+        return new SkillExportServiceImpl(null, new SkillAssetServiceImpl());
     }
 
     /** 构造一个用于导出的样例技能 */

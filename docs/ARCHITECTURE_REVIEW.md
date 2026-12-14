@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.15 | 批次 6b 完成（skill 子域规范收敛）：SkillAssetService / SkillExportService / SkillImportService 三个无接口类全部拆为「接口 + impl」；SkillCatalogBuilder 无多实现需求，归入 `knowledge/support/`；接口承接常量、静态方法与 record，调用方引用形式不变；新增 SkillServiceImplTest 6 个用例（字段兜底、补丁语义、越权保护、计数路由、相似度对称）。177 个用例全绿 + 启动成功 |
 | v1.14 | 批次 6a 完成（knowledge 域整体归位）：4 Mapper + 4 Entity + 18 Service（含 5 个同包依赖类）全部迁入 `knowledge/`，43 条注解 SQL 外置为 4 个 XML；补 `KnowledgeMapperXmlTest` 7 个用例（项目内优先排序、反馈状态机阈值、归一化只补空、规则淘汰边界、技能置信度公式）。R4 从 199 降至 156，白名单 21 条；171 个用例全绿 + 启动成功 |
 | v1.13 | 批次 5b 完成（git 控制器全部抽 service）：新增 6 个领域服务（凭据 / 储备 / 分支与同步 / 标签 / 远程配置 / 历史与还原）+ 对应实现与 6 个测试类（40 用例）；控制器整体重写为纯协议转换，978 → 353 行；抽前先补护栏、每组独立验证。验证：164 个用例全绿 + 启动成功。**行为变更声明**：分支/标签的 switch/create/delete/merge 新增「名字不能以 '-' 开头」拦截（原仅在 checkout-remote 有），属安全加固 |
 | v1.12 | 批次 5b-1：从 `GitController` 抽出 `GitWorkspaceService`（状态/差异/暂存/提交/历史），新增 `GitResults` 统一结果封装；控制器 978 → 779 行（-199），新增 `GitWorkspaceServiceImplTest` 10 个用例（非仓库提前返回、构建产物过滤、空提交防护、分支/远程字段聚合）；全量 124 个用例全绿 + 启动成功 |
@@ -398,7 +399,7 @@ platform/
 
 **结论**：P0 与 P1 **全局一次做完**；从 P2 起改为**一次一个域、域内把搬迁 + 测试 + SQL 外置 + 注入收敛一次做完**（垂直切片），而不是「P2 全量搬完、再 P2.5 全量外置、再 P3 拆中枢」这种按阶段横向推。
 
-> **执行进度（2026-12-14）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、**6a（`knowledge` 域整体归位 + 43 条 SQL 外置）✅**。验证：编译通过；171 个用例全绿；守卫未豁免违规 0；实际启动成功。knowledge 域已形成完整结构（controller / service / mapper / model），下一步 6b（skill 子域拆接口 + 补测试）。
+> **执行进度（2026-12-14 晚）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a（`knowledge` 域整体归位）✅、**6b（`skill` 子域规范收敛）✅**。验证：编译通过；177 个用例全绿；守卫未豁免违规 0；实际启动成功。下一步 6c（`lesson` 子域：`LessonService` 拆接口 + 核心链路测试）。
 
 **为什么不按阶段全量横向推**：
 
@@ -422,7 +423,7 @@ platform/
 | **5b-1** ✅ | `git` 第一组抽 service：`GitWorkspaceService`（状态/差异/暂存/提交/历史 5 个方法）+ `GitResults` 结果封装；控制器 978 → 779 行 | 无测试先补 10 个用例；只搬不走样 | 0.5 天（已完成） | 5 |
 | **5b** ✅ | `git` 控制器全部抽 service：7 个领域服务（工作区/凭据/储藏/分支与同步/标签/远程/历史与还原）、控制器 978 → 353 行、补 40 个用例 | 按能力分组，每组配测试；顺手给分支/标签名补了 '-' 前缀拦截 | 1.5 天（已完成） | 5 |
 | **6a** ✅ | `knowledge` 域整体归位：4 Mapper + 4 Entity + 18 Service 全部迁入 `knowledge/`；43 条 SQL 外置 XML；补 7 个数据访问用例 | 数据层与 service 同批搬，否则会出现 7 处跨域引 mapper 的临时违规 | 1 天（已完成） | 5 |
-| **6b** ⬜ | `skill` 子域：拆接口/实现规范收敛 + service 层测试补全 | 先有护栏再动逻辑 | 0.5~1 天 | 6a |
+| **6b** ✅ | `skill` 子域规范收敛：3 个无接口服务拆为接口 + impl；`SkillCatalogBuilder` 归入 `support/`；补 6 个 service 层用例 | 纯构建器抽接口无收益，归 support | 0.5 天（已完成） | 6a |
 | **6c** ⬜ | `lesson` 子域：`LessonService`（70.9 KB）拆接口 + 核心链路测试 | 经验库是 AI 自我成长核心，需先补测试再拆 | 1.5~2 天 | 6b |
 | **7** | `llm` 模型接入 | 已是域包，主要做「接口/实现分包 + 注入收敛」；测试覆盖最好，风险低 | 1~2 天 | 6 |
 | **8** | `workspace` 项目工作区 | 含索引 / 补全 / 格式化 / 快照 / 构建，中等体量 | 1~2 天 | 7 |

@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.knowledge.service.skill;
+package com.example.agentdeepseek.knowledge.support;
 
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 import com.fasterxml.jackson.databind.ObjectMapper;

@@ -31,7 +31,7 @@ import com.example.agentdeepseek.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.SupplementStore;
-import com.example.agentdeepseek.knowledge.service.skill.SkillCatalogBuilder;
+import com.example.agentdeepseek.knowledge.support.SkillCatalogBuilder;
 import com.example.agentdeepseek.knowledge.service.skill.SkillService;
 import com.example.agentdeepseek.service.SnapshotService;
 import com.example.agentdeepseek.service.ConfigService;
