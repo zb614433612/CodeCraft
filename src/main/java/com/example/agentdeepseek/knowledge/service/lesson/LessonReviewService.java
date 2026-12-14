@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
 @Component
 public class LessonReviewService {
 
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final FailureNormalizer normalizer;
     private final ObjectMapper objectMapper;
     private final LLMClientManager llmClientManager;
@@ -102,10 +102,10 @@ public class LessonReviewService {
     // 构造与线程池
     // ============================================================
 
-    public LessonReviewService(LessonService lessonService, FailureNormalizer normalizer,
+    public LessonReviewService(LessonRecordService lessonRecordService, FailureNormalizer normalizer,
                                ObjectMapper objectMapper, LLMClientManager llmClientManager,
                                LessonNormalizerService normalizerService) {
-        this.lessonService = lessonService;
+        this.lessonRecordService = lessonRecordService;
         this.normalizer = normalizer;
         this.objectMapper = objectMapper;
         this.llmClientManager = llmClientManager;
@@ -442,7 +442,7 @@ public class LessonReviewService {
                 String category = effCategory != null ? effCategory : nf.errorCategory;
                 String code = (effCode != null && !effCode.isBlank()) ? effCode : nf.errorCode;
                 String symptom = "工具[" + nf.toolName + "] 执行失败: " + nf.symptom;
-                Lesson merged = lessonService.mergeIntoExisting(
+                Lesson merged = lessonRecordService.mergeIntoExisting(
                         projectKey, nf.toolName, category, code,
                         rootCause, solution, nf.paramsJson, applicableCond, keywords);
                 Lesson lesson;
@@ -451,7 +451,7 @@ public class LessonReviewService {
                     log.info("对话复盘命中既有经验（浅查重复用，不新建）: id={}, conversationId={}, tool={}, code={}",
                             lesson.getId(), conversationId, nf.toolName, code);
                 } else {
-                    lesson = lessonService.recordLessonWithResult(
+                    lesson = lessonRecordService.recordLessonWithResult(
                             projectKey, nf.toolName, category, code,
                             symptom, rootCause, solution, nf.paramsJson, applicableCond, keywords,
                             Lesson.SOURCE_REVIEW, null, null).lesson;

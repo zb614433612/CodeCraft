@@ -1,13 +1,17 @@
-package com.example.agentdeepseek.knowledge.service.lesson;
+package com.example.agentdeepseek.knowledge.service.lesson.impl;
 
 import com.example.agentdeepseek.knowledge.mapper.LessonMapper;
 import com.example.agentdeepseek.knowledge.mapper.LessonRuleMapper;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
+import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonNormalizerService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRanker;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRecordService;
+import com.example.agentdeepseek.knowledge.service.lesson.QueryAliasExpander;
 import com.example.agentdeepseek.knowledge.support.LessonMergeSelector;
 import com.example.agentdeepseek.knowledge.support.LessonParams;
 import com.example.agentdeepseek.knowledge.support.OsDetector;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -16,50 +20,35 @@ import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
- * 踩坑经验服务
- * 核心能力：
- * 1. 写入查重（error_signature 指纹去重，同坑不重复入库）
- * 2. 三级确定性检索漏斗（硬过滤 → 参数等值比对 → LIKE 兜底）
- * 3. 反馈闭环（成功转正 / 连续失败自动隐藏）
+ * 经验写入与反馈实现（批次 6c-3 从 LessonService 拆出，也是该类的最后一块）。
  *
- * 设计原则：踩坑经验是「确定性知识」，检索靠结构化字段精确匹配，
- * 不引入向量语义（参数差一个值就是两条不同的坑，向量反而分不清）。
+ * <p>写入闭环的三条硬规则见 {@link LessonRecordService} 接口注释：
+ * 同坑不重复入库、只补空不覆盖、转正靠验证而非时间。</p>
+ *
+ * <p>本类保留了记录组所需的全部私有辅助（指纹计算、目标归一化、环境参数、文本截断），
+ * 这些只服务于写入路径，不属于跨组共用口径，因此不下沉 support。</p>
  */
 @Slf4j
 @Service
-public class LessonService {
-
-
+public class LessonRecordServiceImpl implements LessonRecordService {
 
     private final LessonMapper lessonMapper;
     private final FailureNormalizer normalizer;
     private final ObjectMapper objectMapper;
-    /** P0：LLM 语义归一化兜底（指标：LLM 调用/缓存命中/回写次数） */
     private final LessonNormalizerService normalizerService;
-    /** P2：规则自学习表（看板统计候选/转正数 + 惰性淘汰） */
     private final LessonRuleMapper ruleMapper;
-    /** P0-1：检索排序器（相关度优先的加权总分；关闭时回退旧的环境兼容排序） */
     private final LessonRanker ranker;
-    /** P0-2：查询侧同义扩展（中文描述 ↔ 英文报错的跨语言召回） */
     private final QueryAliasExpander aliasExpander;
-    /** P2：规则表容量上限（超限时淘汰「候选+从未被提取命中」的最旧规则；替代时间淘汰） */
-    @org.springframework.beans.factory.annotation.Value("${lesson.rule.max-size:10000}")
-    private long ruleMaxSize;
 
-    public LessonService(LessonMapper lessonMapper, FailureNormalizer normalizer, ObjectMapper objectMapper,
-                         LessonNormalizerService normalizerService, LessonRuleMapper ruleMapper,
-                         LessonRanker ranker, QueryAliasExpander aliasExpander) {
+    public LessonRecordServiceImpl(LessonMapper lessonMapper, FailureNormalizer normalizer,
+                                   ObjectMapper objectMapper, LessonNormalizerService normalizerService,
+                                   LessonRuleMapper ruleMapper, LessonRanker ranker,
+                                   QueryAliasExpander aliasExpander) {
         this.lessonMapper = lessonMapper;
         this.normalizer = normalizer;
         this.objectMapper = objectMapper;
@@ -69,27 +58,6 @@ public class LessonService {
         this.aliasExpander = aliasExpander;
     }
 
-    // ============================================================
-    // 写入：指纹去重，同坑不重复入库
-    // ============================================================
-
-    /**
-     * 记录结果：含入库经验、是否新增、是否发生解法合并（供调用方区分三种情况）
-     */
-    public static class RecordResult {
-        public final Lesson lesson;
-        /** true=本次新增入库；false=同坑已存在（hit_count+1 后返回已有记录） */
-        public final boolean created;
-        /** true=旧草稿无解法，已用新记录的解法/根因等补全（F2 解法合并） */
-        public final boolean merged;
-
-        public RecordResult(Lesson lesson, boolean created, boolean merged) {
-            this.lesson = lesson;
-            this.created = created;
-            this.merged = merged;
-        }
-    }
-
     /**
      * 记录一条踩坑经验。
      * 同指纹（同项目+同工具+同错误码+同参数）已存在时：不新增行，命中次数 +1，返回已有记录。
@@ -97,6 +65,7 @@ public class LessonService {
      *
      * @return 入库（或命中已有）的 lesson，含 id
      */
+    @Override
     public Lesson recordLesson(String projectKey, String toolName, String errorCategory, String errorCode,
                                String symptom, String rootCause, String solution,
                                String paramsJson, String applicableCond, String keywords,
@@ -117,6 +86,7 @@ public class LessonService {
      * @param type 经验类型：Lesson.TYPE_FAILURE（默认）/ Lesson.TYPE_DETOUR；null/空白按 FAILURE
      * @param goal DETOUR 专用：任务目标（检索维度 + 指纹维度）；FAILURE 忽略
      */
+    @Override
     public RecordResult recordLessonWithResult(String projectKey, String toolName, String errorCategory, String errorCode,
                                                String symptom, String rootCause, String solution,
                                                String paramsJson, String applicableCond, String keywords,
@@ -251,40 +221,13 @@ public class LessonService {
         return updated;
     }
 
-    // ============================================================
-    // 检索：三级确定性漏斗
-    // ============================================================
-
-
-
-
-
-
-
-
-
-
-
-
-    // ============================================================
-    // P0 检索增强：入口错误码归一化对齐 + 多词拆解模糊检索
-    // ============================================================
-
-
-
-
-
-
-    // ============================================================
-    // P1-C：入库前浅查重（review 通道降压——相似合并优先于新建）
-    // ============================================================
-
     /**
      * P1-C：同坑浅查重——同 project+tool+category+code 已有「项目内」条目时，
      * 把新提炼内容「补空合并」进既有条目（只补空不覆盖），返回合并目标；
      * 无既有条目返回 null（调用方走正常新建/签名去重）。
      * 用于高产的复盘通道：经验库中已有同类坑时不再新建条目，防碎片累积。
      */
+    @Override
     public Lesson mergeIntoExisting(String projectKey, String toolName, String category, String code,
                                     String rootCause, String solution, String paramsJson,
                                     String applicableCond, String keywords) {
@@ -325,14 +268,6 @@ public class LessonService {
         return s == null || s.isBlank();
     }
 
-    // ============================================================
-    // P1-D：LLM 主动 search 命中追踪（工具线程投递 → 主循环登记 F3）
-    // ============================================================
-
-
-
-
-
     /**
      * P1：DETOUR 弯路经验指纹 = md5(projectKey|detour|normalizedGoal)。
      * goal 维度去重（同一目标的弯路经验只保留一条，方案迭代时 hit+1 合并）。
@@ -355,11 +290,6 @@ public class LessonService {
                 .replaceAll("[\\s\\p{Punct}\\u3000-\\u303F\\uFF00-\\uFFEF]+", "");
     }
 
-    // ============================================================
-    // P2 环境参数（记录时自动附加 os；检索异环境降权不淘汰，避免误杀通用经验）
-    // ============================================================
-
-
     /** 构建环境参数 JSON（当前 os） */
     private String buildEnvParams() {
         try {
@@ -371,18 +301,12 @@ public class LessonService {
         }
     }
 
-
-
-
-    // ============================================================
-    // 反馈闭环
-    // ============================================================
-
     /**
      * 反馈经验应用结果：
      * effective=true → success_count+1，草稿且成功≥2 次自动转正
      * effective=false → fail_count+1，连续失败≥5 次自动隐藏
      */
+    @Override
     public String feedbackLesson(Long id, boolean effective) {
         Optional<Lesson> exist = lessonMapper.selectById(id);
         if (exist.isEmpty()) {
@@ -411,16 +335,13 @@ public class LessonService {
         return "经验 (ID:" + id + ") 反馈完成: " + outcome + "。" + statusText;
     }
 
-    // ============================================================
-    // 补全（LLM 模板提炼）：把自动捕获的草稿完善成「模板+变量」
-    // ============================================================
-
     /**
      * 补全草稿经验内容。
      * 只更新非空字段，status 保持草稿（转正仍由反馈闭环驱动）。
      *
      * @return 补全结果提示文本
      */
+    @Override
     public String completeLesson(Long id, String rootCause, String solution,
                                  String paramsJson, String applicableCond, String keywords) {
         Optional<Lesson> exist = lessonMapper.selectById(id);
@@ -474,44 +395,9 @@ public class LessonService {
         return sb.toString();
     }
 
-    // ============================================================
-    // 被动提示（供工具循环失败时自动注入，零常驻成本）
-    // ============================================================
-
-
-
-
-
-
-
     private int nz(Integer v) {
         return v == null ? 0 : v;
     }
-
-    // ============================================================
-    // 列表（巡检/管理）
-    // ============================================================
-
-
-    // ============================================================
-    // Phase 3：管理 API（分页 / 统计 / 删除）
-    // ============================================================
-
-
-
-
-    // ============================================================
-    // P2：聚类查询 + 归并执行（管理页人工治理入口）
-    // ============================================================
-
-
-
-
-
-
-    // ============================================================
-    // 工具方法
-    // ============================================================
 
     /**
      * 查询单条经验详情。
@@ -520,6 +406,7 @@ public class LessonService {
      * 为一个 3 行查询去改那个 400KB 量级类的构造器不划算，所以这里保留一份。
      * 改动查询口径时两处必须同步。</p>
      */
+    @Override
     public Optional<Lesson> getLesson(Long id) {
         return id == null ? Optional.empty() : lessonMapper.selectById(id);
     }

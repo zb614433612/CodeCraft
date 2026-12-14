@@ -42,7 +42,7 @@ import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonSearchService;
-import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRecordService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonReviewService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonDetourService;
 import com.example.agentdeepseek.service.support.DetourHintCacheStore;
@@ -132,7 +132,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private final SupplementStore supplementStore;
     private final AttachmentStore attachmentStore;
     private final LLMClientManager llmClientManager;
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final LessonSearchService lessonSearchService;
     private final FailureNormalizer failureNormalizer;
     /** DeepSeek latest_reminder 用户元信息（日期/位置/平台/语言） */
@@ -344,7 +344,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                    SupplementStore supplementStore,
                                    AttachmentStore attachmentStore,
                                    LLMClientManager llmClientManager,
-                                    LessonService lessonService,
+                                    LessonRecordService lessonRecordService,
                                 LessonSearchService lessonSearchService,
                                     FailureNormalizer failureNormalizer,
                                      FileAssetService fileAssetService,
@@ -378,7 +378,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         this.supplementStore = supplementStore;
         this.attachmentStore = attachmentStore;
         this.llmClientManager = llmClientManager;
-        this.lessonService = lessonService;
+        this.lessonRecordService = lessonRecordService;
         this.lessonSearchService = lessonSearchService;
         this.failureNormalizer = failureNormalizer;
         this.fileAssetService = fileAssetService;
@@ -3269,7 +3269,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                   String projectRoot,
                                   Long conversationId,
                                   String turnId) {
-        if (lessonService == null || failureNormalizer == null) {
+        if (lessonRecordService == null || failureNormalizer == null) {
             return;
         }
         try {
@@ -3477,7 +3477,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private void checkLessonTracking(Long conversationId,
                                      List<ToolExecutor.ToolCallResult> toolResults,
                                      JsonNode completeToolCalls) {
-        if (conversationId == null || lessonService == null || failureNormalizer == null) {
+        if (conversationId == null || lessonRecordService == null || failureNormalizer == null) {
             return;
         }
         java.util.concurrent.ConcurrentHashMap<Long, LessonTrackEntry> sessionTracks =
@@ -3503,7 +3503,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 for (LessonTrackEntry entry : sessionTracks.values()) {
                     if (curSignature.equals(entry.errorSignature)) {
                         // 同坑再次失败 → 经验无效（客观事实，即使 LLM 之前反馈过也以再次失败为准）
-                        lessonService.feedbackLesson(entry.lessonId, false);
+                        lessonRecordService.feedbackLesson(entry.lessonId, false);
                         sessionTracks.remove(entry.lessonId);
                         log.info("F3 自动反馈(无效): conversationId={}, lessonId={}, signature={}",
                                 conversationId, entry.lessonId, curSignature);
@@ -3749,7 +3749,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * 构建本轮弯路预警文本（复用会话级缓存，落库后再注入）。
      */
     private String buildDetourHintForTurn(Long conversationId, String userText, String projectRoot) {
-        if (lessonService == null || conversationId == null || userText == null || userText.isBlank()) {
+        if (lessonRecordService == null || conversationId == null || userText == null || userText.isBlank()) {
             return null;
         }
         try {
@@ -3922,7 +3922,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     private void settleLessonTracking(Long conversationId) {
-        if (conversationId == null || lessonService == null) {
+        if (conversationId == null || lessonRecordService == null) {
             return;
         }
         java.util.concurrent.ConcurrentHashMap<Long, LessonTrackEntry> sessionTracks =
@@ -3933,7 +3933,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         for (LessonTrackEntry entry : sessionTracks.values()) {
             try {
                 com.example.agentdeepseek.knowledge.model.entity.Lesson current =
-                        lessonService.getLesson(entry.lessonId).orElse(null);
+                        lessonRecordService.getLesson(entry.lessonId).orElse(null);
                 if (current == null) {
                     continue; // 经验已被删除
                 }
@@ -3944,7 +3944,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     log.debug("F3 清算跳过（LLM 已主动反馈）: lessonId={}", entry.lessonId);
                     continue;
                 }
-                lessonService.feedbackLesson(entry.lessonId, true);
+                lessonRecordService.feedbackLesson(entry.lessonId, true);
                 log.info("F3 自动反馈(有效): conversationId={}, lessonId={}", conversationId, entry.lessonId);
             } catch (Exception e) {
                 log.warn("F3 清算单条失败（不影响其余）: lessonId={}, err={}", entry.lessonId, e.getMessage());
@@ -3968,7 +3968,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * 已追踪过的条目保留原有基线，不覆盖）。登记后由既有「再犯检查/结束清算」自动验证。
      */
     private void drainSearchHitsToTrack(Long conversationId, Long storageConversationId) {
-        if (conversationId == null || storageConversationId == null || lessonService == null) {
+        if (conversationId == null || storageConversationId == null || lessonRecordService == null) {
             return;
         }
         List<LessonSearchService.SearchHitTrack> hits = lessonSearchService.drainSearchHits(conversationId);

@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class LessonRecorder {
 
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final FailureNormalizer normalizer;
     /** P0：LLM 语义归一化兜底（规则通道落空时异步增强草稿，不阻塞主流程） */
     private final LessonNormalizerService normalizerService;
@@ -30,9 +30,9 @@ public class LessonRecorder {
     /** 单线程 + 有界队列（500），队列满时静默丢弃（记录日志），绝不阻塞工具返回 */
     private final ExecutorService executor;
 
-    public LessonRecorder(LessonService lessonService, FailureNormalizer normalizer,
+    public LessonRecorder(LessonRecordService lessonRecordService, FailureNormalizer normalizer,
                           LessonNormalizerService normalizerService) {
-        this.lessonService = lessonService;
+        this.lessonRecordService = lessonRecordService;
         this.normalizer = normalizer;
         this.normalizerService = normalizerService;
         this.executor = new ThreadPoolExecutor(
@@ -94,7 +94,7 @@ public class LessonRecorder {
             // 现象里带上工具名上下文，方便检索时理解
             String symptom = "工具[" + nf.toolName + "] 执行失败: " + nf.symptom;
 
-            Lesson lesson = lessonService.recordLesson(
+            Lesson lesson = lessonRecordService.recordLesson(
                     projectKey, nf.toolName, nf.errorCategory, nf.errorCode,
                     symptom, null, Lesson.PLACEHOLDER_SOLUTION,
                     nf.paramsJson, null, null, Lesson.SOURCE_AUTO);

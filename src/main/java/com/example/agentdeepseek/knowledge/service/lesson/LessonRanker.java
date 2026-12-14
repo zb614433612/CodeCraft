@@ -21,7 +21,7 @@ import java.util.Set;
 /**
  * P0-1 经验检索排序器：相关度优先的加权总分排序。
  *
- * <p><b>解决的历史缺陷</b>：旧链路最终排序键是 {@code LessonService.sortByEnvCompat}
+ * <p><b>解决的历史缺陷</b>：旧链路最终排序键是 {@code LessonRecordService.sortByEnvCompat}
  * （环境兼容的 3 档离散分：异环境 0 / 通用 1 / 同环境 2）。它带来两个后果：
  * <ul>
  *   <li>环境兼容一票压过相关度——「异环境的同一个坑」会被排到「同环境的弱相关条目」之后；</li>

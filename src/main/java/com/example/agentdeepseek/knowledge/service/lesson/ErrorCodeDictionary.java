@@ -94,7 +94,7 @@ public class ErrorCodeDictionary {
 
     /**
      * 规范化错误码：命中别名映射时返回 canonical 码，否则原样返回（null 透传）。
-     * 应用点：归一化输出（FailureNormalizer）/ 记录入库（LessonService）/ 检索入口。
+     * 应用点：归一化输出（FailureNormalizer）/ 记录入库（LessonRecordService）/ 检索入口。
      */
     public String canonicalize(String code) {
         if (code == null || code.isBlank() || canonicalAliases.isEmpty()) {

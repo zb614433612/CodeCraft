@@ -400,7 +400,7 @@ public class FailureNormalizer {
         return cache;
     }
 
-    /** P1：错误码 canonical 化桥接（供 LessonService 等复用字典别名映射） */
+    /** P1：错误码 canonical 化桥接（供 LessonRecordService 等复用字典别名映射） */
     public String canonicalizeCode(String code) {
         return dictionary.canonicalize(code);
     }

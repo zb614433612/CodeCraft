@@ -51,7 +51,7 @@ public class LessonDetourService {
             + "\"keywords\": \"3~5 个检索标签，空格分隔\"}\n"
             + "4. worthRecord=false 时，其他字段全部为 null";
 
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final DetourSignalDetector signalDetector;
     private final ObjectMapper objectMapper;
     private final LLMClientManager llmClientManager;
@@ -78,10 +78,10 @@ public class LessonDetourService {
     private static final int DEDUP_MAX = 2000;
     private static final long DEDUP_TTL_MS = 2 * 60 * 60 * 1000L;
 
-    public LessonDetourService(LessonService lessonService, DetourSignalDetector signalDetector,
+    public LessonDetourService(LessonRecordService lessonRecordService, DetourSignalDetector signalDetector,
                                ObjectMapper objectMapper, LLMClientManager llmClientManager,
                                @org.springframework.beans.factory.annotation.Value("${lesson.detour.queue-size:200}") int queueSize) {
-        this.lessonService = lessonService;
+        this.lessonRecordService = lessonRecordService;
         this.signalDetector = signalDetector;
         this.objectMapper = objectMapper;
         this.llmClientManager = llmClientManager;
@@ -188,7 +188,7 @@ public class LessonDetourService {
                     + (block.getAbandonReason() == null ? "" : block.getAbandonReason()) + "），改用 "
                     + block.getAdoptedApproach();
             String applicableCond = "目标为: " + block.getGoal() + " 时";
-            lessonService.recordLessonWithResult(
+            lessonRecordService.recordLessonWithResult(
                     projectKey, "detour", "DETOUR", "DETOUR",
                     symptom, block.getAbandonReason(),
                     block.getSolution() == null ? Lesson.PLACEHOLDER_SOLUTION : block.getSolution(),
@@ -248,7 +248,7 @@ public class LessonDetourService {
             // 3. 入库 DETOUR（goal 维度指纹去重；symptom 组装弯路叙事）
             String symptom = "方案绕路: " + abandoned + " 不可行（" + reason + "），改用 " + adopted;
             String applicableCond = "目标为: " + goal + " 时";
-            Lesson lesson = lessonService.recordLessonWithResult(
+            Lesson lesson = lessonRecordService.recordLessonWithResult(
                     projectKey, "detour", "DETOUR", "DETOUR",
                     symptom, reason, solution == null ? Lesson.PLACEHOLDER_SOLUTION : solution,
                     "[]", applicableCond, keywords,

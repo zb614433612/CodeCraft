@@ -3,7 +3,7 @@ package com.example.agentdeepseek.knowledge.controller;
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonAdminService;
-import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRecordService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
@@ -24,11 +24,11 @@ import java.util.Optional;
 @Tag(name = "踩坑经验管理", description = "成长体系：踩坑经验的查看、编辑、反馈、删除、统计")
 public class LessonController {
 
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final LessonAdminService lessonAdminService;
 
-    public LessonController(LessonService lessonService, LessonAdminService lessonAdminService) {
-        this.lessonService = lessonService;
+    public LessonController(LessonRecordService lessonRecordService, LessonAdminService lessonAdminService) {
+        this.lessonRecordService = lessonRecordService;
         this.lessonAdminService = lessonAdminService;
     }
 
@@ -106,7 +106,7 @@ public class LessonController {
     @PutMapping("/{id}")
     @Operation(summary = "编辑/补全踩坑经验")
     public ApiResponse<String> updateLesson(@PathVariable Long id, @RequestBody Lesson lesson) {
-        String result = lessonService.completeLesson(id,
+        String result = lessonRecordService.completeLesson(id,
                 lesson.getRootCause(), lesson.getSolution(),
                 lesson.getParamsJson(), lesson.getApplicableCond(), lesson.getKeywords());
         if (result.startsWith("错误") || result.startsWith("参数不足")) {
@@ -122,7 +122,7 @@ public class LessonController {
     @PostMapping("/{id}/feedback")
     @Operation(summary = "反馈经验验证结果")
     public ApiResponse<String> feedback(@PathVariable Long id, @RequestParam boolean effective) {
-        String result = lessonService.feedbackLesson(id, effective);
+        String result = lessonRecordService.feedbackLesson(id, effective);
         if (result.startsWith("错误")) {
             return ApiResponse.error(404, result);
         }

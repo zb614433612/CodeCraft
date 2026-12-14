@@ -10,7 +10,7 @@ import java.util.List;
  * <p><b>设计原则：踩坑经验是「确定性知识」</b>。检索靠结构化字段精确匹配，
  * 不引入向量语义——参数差一个值就是两条不同的坑，向量相似度反而分不清。</p>
  *
- * <p>从 {@code LessonService} 拆出的第二批（批次 6c-2）：这块与记录/反馈链路的区别在于
+ * <p>从 {@code LessonRecordService} 拆出的第二批（批次 6c-2）：这块与记录/反馈链路的区别在于
  * 「只读」，它只需要读取器与排序器，不参与写入闭环，因此可以独立演进。</p>
  */
 public interface LessonSearchService {

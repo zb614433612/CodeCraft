@@ -10,7 +10,7 @@ import java.util.Optional;
  * 经验库管理：列表、分页、看板统计、删除、聚类与归并。
  *
  * <p>这组能力的共同点是「面向管理页面与巡检」，与检索/记录链路互不依赖——
- * 从 {@code LessonService} 拆出来的第一批就是为了先切走这块低风险逻辑。</p>
+ * 从 {@code LessonRecordService} 拆出来的第一批就是为了先切走这块低风险逻辑。</p>
  *
  * <p><b>口径约定</b>：管理通道的 projectKey 传空串等于「查全部项目」，
  * 不受项目隔离限制。原因是 LLM 记录经验时用的 projectKey 是项目根目录名，

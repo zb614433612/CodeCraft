@@ -4,7 +4,7 @@ import com.example.agentdeepseek.knowledge.model.entity.Lesson;
 import com.example.agentdeepseek.knowledge.service.lesson.FailureNormalizer;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonAdminService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonSearchService;
-import com.example.agentdeepseek.knowledge.service.lesson.LessonService;
+import com.example.agentdeepseek.knowledge.service.lesson.LessonRecordService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -29,16 +29,16 @@ import org.springframework.stereotype.Component;
 public class LessonTool implements Tool {
 
     private final ObjectMapper objectMapper;
-    private final LessonService lessonService;
+    private final LessonRecordService lessonRecordService;
     private final LessonAdminService lessonAdminService;
     private final LessonSearchService lessonSearchService;
     private final FailureNormalizer normalizer;
 
-    public LessonTool(ObjectMapper objectMapper, LessonService lessonService,
+    public LessonTool(ObjectMapper objectMapper, LessonRecordService lessonRecordService,
                       LessonAdminService lessonAdminService, LessonSearchService lessonSearchService,
                       FailureNormalizer normalizer) {
         this.objectMapper = objectMapper;
-        this.lessonService = lessonService;
+        this.lessonRecordService = lessonRecordService;
         this.lessonAdminService = lessonAdminService;
         this.lessonSearchService = lessonSearchService;
         this.normalizer = normalizer;
@@ -254,7 +254,7 @@ public class LessonTool implements Tool {
         String keywords = args.path("keywords").asText("");
         String paramsJson = args.has("params") ? args.path("params").toString() : null;
 
-        LessonService.RecordResult recordResult = lessonService.recordLessonWithResult(
+        LessonRecordService.RecordResult recordResult = lessonRecordService.recordLessonWithResult(
                 projectKey, toolName, errorCategory, errorCode,
                 symptom, rootCause, solution, paramsJson, applicableCond, keywords,
                 Lesson.SOURCE_LLM, null, null);
@@ -296,7 +296,7 @@ public class LessonTool implements Tool {
         }
         long lessonId = args.path("lesson_id").asLong();
         boolean effective = args.path("effective").asBoolean();
-        return lessonService.feedbackLesson(lessonId, effective);
+        return lessonRecordService.feedbackLesson(lessonId, effective);
     }
 
     // ============================================================
@@ -314,7 +314,7 @@ public class LessonTool implements Tool {
         String keywords = args.path("keywords").asText("");
         String paramsJson = args.has("params") ? args.path("params").toString() : null;
 
-        return lessonService.completeLesson(lessonId,
+        return lessonRecordService.completeLesson(lessonId,
                 rootCause.isBlank() ? null : rootCause,
                 solution.isBlank() ? null : solution,
                 paramsJson,

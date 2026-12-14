@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.18 | 批次 6c-3 完成，**批次 6（knowledge 域）全部结束**：从 `LessonService` 拆出 `LessonRecordService`（写入与反馈闭环，6 个方法 + RecordResult），原类删除；1160→531→0。记录组三条硬规则（同坑不重复入库 / 只补空不覆盖 / 转正靠验证）已写入接口注释；补 5 个用例（新增/去重/并发降级/只补空/反馈容错）。195 个用例全绿 + 启动成功 |
 | v1.17 | 批次 6c-2 完成（lesson 子域第二步）：从 `LessonService` 拆出 `LessonSearchService`（三级检索漏斗 + 相关度排序 + 双通道被动提示，共 25 个方法）；`LessonService` 1160→531 行；分词与操作系统识别提到 support（`KeywordSplitter` / `OsDetector`），参数解析与归一化提到 `LessonParams`；补 4 个用例（类型过滤、命中队列只领一次、多会话隔离、空值不抛）。186 个用例全绿 + 启动成功 |
 | v1.16 | 批次 6c-1 完成（lesson 子域第一步）：从 1357 行的 `LessonService` 拆出 `LessonAdminService`（列表/分页/看板/删除/聚类/归并 7 个方法）；归并选主规则提到 `support/LessonMergeSelector` 供两个入口共用；补 9 个用例（查全部口径、分页夹取、成功率计算、异常降级、选主规则）。186 个用例全绿 + 启动成功 |
 | v1.15 | 批次 6b 完成（skill 子域规范收敛）：SkillAssetService / SkillExportService / SkillImportService 三个无接口类全部拆为「接口 + impl」；SkillCatalogBuilder 无多实现需求，归入 `knowledge/support/`；接口承接常量、静态方法与 record，调用方引用形式不变；新增 SkillServiceImplTest 6 个用例（字段兜底、补丁语义、越权保护、计数路由、相似度对称）。177 个用例全绿 + 启动成功 |
@@ -401,7 +402,7 @@ platform/
 
 **结论**：P0 与 P1 **全局一次做完**；从 P2 起改为**一次一个域、域内把搬迁 + 测试 + SQL 外置 + 注入收敛一次做完**（垂直切片），而不是「P2 全量搬完、再 P2.5 全量外置、再 P3 拆中枢」这种按阶段横向推。
 
-> **执行进度（2026-12-14 夜）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a（`knowledge` 域整体归位）✅、6b（`skill` 子域）✅、6c-1（`lesson` 管理组）✅、**6c-2（`lesson` 检索组）✅**。验证：编译通过；190 个用例全绿；守卫未豁免违规 0；实际启动成功。下一步 6c-3（记录与反馈组）。
+> **执行进度（2026-12-14 收尾）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、**6a/6b/6c-1/6c-2/6c-3（`knowledge` 全域）✅**。验证：编译通过；195 个用例全绿；守卫未豁免违规 0；实际启动成功。**批次 6 已完成**，`LessonService`（原 1357 行上帝类）已完全拆解为三个聚焦服务：管理（`LessonAdminService`）、检索（`LessonSearchService`）、写入与反馈（`LessonRecordService`）。下一步为批次 7（模型接入域）。
 
 **为什么不按阶段全量横向推**：
 
@@ -428,7 +429,7 @@ platform/
 | **6b** ✅ | `skill` 子域规范收敛：3 个无接口服务拆为接口 + impl；`SkillCatalogBuilder` 归入 `support/`；补 6 个 service 层用例 | 纯构建器抽接口无收益，归 support | 0.5 天（已完成） | 6a |
 | **6c-1** ✅ | `lesson` 子域第一步：抽 `LessonAdminService`（管理查询/看板/聚类归并 7 个方法），`LessonService` 1357→1160 行；补 9 个用例 | 管理组依赖最少、风险最低，先切走 | 0.5 天（已完成） | 6b |
 | **6c-2** ✅ | `lesson` 子域第二步：抽 `LessonSearchService`（检索/提示/命中追踪 25 个方法），`LessonService` 1160→531 行；分词与 OS 识别提为 support | 检索是只读链路，与写入闭环解耦后可独立演进 | 1 天（已完成） | 6c-1 |
-| **6c-3** ⬜ | `lesson` 子域第三步：记录与反馈组（`recordLesson` / `recordLessonWithResult` / `mergeIntoExisting` / `feedbackLesson` / `completeLesson`） | 经验库写入闭环，影响面最大，放最后 | 1 天 | 6c-2 |
+| **6c-3** ✅ | `lesson` 子域第三步：抽 `LessonRecordService`（写入与反馈闭环 6 个方法），`LessonService` 删除 | 经验库写入闭环，改动影响面最大，放最后 | 1 天（已完成） | 6c-2 |
 | **7** | `llm` 模型接入 | 已是域包，主要做「接口/实现分包 + 注入收敛」；测试覆盖最好，风险低 | 1~2 天 | 6 |
 | **8** | `workspace` 项目工作区 | 含索引 / 补全 / 格式化 / 快照 / 构建，中等体量 | 1~2 天 | 7 |
 | **9** | `conversation` 会话消息 | 有分页测试；Mapper 19.5KB 外置是重点 | 1 天 | 8 |
