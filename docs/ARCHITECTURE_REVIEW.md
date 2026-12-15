@@ -448,6 +448,7 @@ platform/
 | **9b** ✅ | `workspace` 接口化：`SnapshotService`（11 方法 + 9 个静态类）/ `CodeIndexService` / `CodeFormatService` / `FimService` / `ProjectBuildService`（6 方法 + 6 record） | 内部类随接口暴露保证调用方零改动 | 1 天（已完成） | 9a |
 | **8（原）** | `workspace` 项目工作区 | 已拆为 9a/9b 执行 | — | — |
 | ~~9~~ | ~~`conversation` 会话消息~~ | **已并入 8a/8b 完成**（原表把 workspace 编为 8、conversation 编为 9，实际执行时先做了 conversation） | — | — |
+| **10** 🔄 | `agent` 智能体域（共 6 子批，已完成 4） | 归位 + SQL 外置 + 护栏已完成；剩大类拆分 | — | 9b |
 | **10a** ✅ | `agent` 归位：13 service + 3 mapper + 11 model + 3 测试进 `agent/`；实现移入 `impl`，R5 三条豁免清空 | 纯移动，两个大文件不拆 | 0.5 天（已完成） | 9b |
 | **10b** ✅ | `agent` SQL 外置（24 条 / 3 个 Mapper → `resources/mapper/agent/`）+ R2 收口（`P2pAgentService` / `AgentInvokeTool` 改走 `AgentConfigService`） | 白名单 20→15 条，豁免 121→95 处 | 0.5 天（已完成） | 10a |
 | **10c** ✅ | `agent` 补护栏：5 个零测试类 56 用例（Hub 9 / Config 15 / Query 14 / Activity 7 / Invoke 11） | 267 用例全绿；Invoke 主链路留 10d | 1 天（已完成） | 10b |

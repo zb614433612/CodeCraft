@@ -884,39 +884,31 @@ public class AgentForkManager {
             firstMsg = false;
 
             if (toolCalls == null || toolCalls.isMissingNode() || !toolCalls.isArray() || toolCalls.isEmpty()) {
-                // 【完成判定】不再把「无工具调用」无条件等同于「任务完成」：
-                //  - 被截断（finish_reason=length）→ 必须继续，绝不判完成；
-                //  - 未携带完成标记 COMPLETION_SIGNAL → 疑似模型中途停手（打滑），先打回一次给补救机会；
-                //  - 携带标记、或打回一次后再次出现 → 按完成处理（仍未携带标记时在结果上打警告前缀）。
-                // 优先用 assistantContent；如果为空（thinking模式下可能如此），fallback 到 reasoning_content
-                String summaryText = assistantContent;
-                if (summaryText == null || summaryText.isBlank()) {
-                    summaryText = reasoningContent;
-                }
-                boolean truncated = "length".equals(finishReason);
-                boolean signalled = assistantContent != null && assistantContent.contains(COMPLETION_SIGNAL);
+                /*
+                  完成判定抽到 SubAgentCompletionJudge（批次 10d-2）：
+                  四条规则（截断不判完成 / 无标记先打回 / 打回后放行但打疑似 / 有标记正常完成）
+                  已由 SubAgentCompletionJudgeTest 逐条覆盖，这里只负责把结果落进 result。
+                 */
+                SubAgentCompletionJudge.Verdict verdict = SubAgentCompletionJudge.judge(
+                        assistantContent, reasoningContent, finishReason, completionNudged);
 
-                if ((truncated || !signalled) && !completionNudged) {
+                if (verdict.shouldNudge()) {
                     // 疑似中途停手：注入继续提示，给模型一轮补救机会（不退出循环）
                     completionNudged = true;
-                    log.info("[完成判定] 子Agent {} 疑似未完成（finishReason={}, 携带完成标记={}, iteration={}），注入继续提示打回重试",
-                            context.getAgentId(), finishReason, signalled, iteration);
+                    log.info("[完成判定] 子Agent {} 疑似未完成（finishReason={}, iteration={}），注入继续提示打回重试",
+                            context.getAgentId(), finishReason, iteration);
                     Map<String, Object> nudgeMsg = new HashMap<>();
                     nudgeMsg.put("role", "user");
-                    nudgeMsg.put("content", truncated
-                            ? "你上一条回复因长度限制被截断。请从断点继续：若有未完成的步骤，直接调用工具继续执行；不要重复已完成的内容。"
-                            : "你本轮没有调用任何工具。若任务尚未全部完成，请立即继续调用工具执行剩余步骤（后续每一轮都必须包含工具调用，直到任务全部完成）；"
-                                    + "若已全部完成，请重新输出最终报告，且报告第一行必须以【任务完成】开头。");
+                    nudgeMsg.put("content", verdict.nudge());
                     messages.add(nudgeMsg);
                     if (!firstMsg) fullMessagesJson.append(",");
                     fullMessagesJson.append(toMessageJson(nudgeMsg));
                     continue;
                 }
 
-                if (!signalled) {
+                if (verdict.suspicious()) {
                     // 打回后仍未携带完成标记：放行但打上警告，提示主Agent核验（工作不静默丢弃）
-                    summaryText = "⚠️[未检测到完成标记，疑似未完成，请核验目标物] " + (summaryText == null ? "" : summaryText);
-                    result.setCompletionSuspicious(true); // 【第二档·保险丝】结构化标记，供下游在收集结果中提示核验
+                    result.setCompletionSuspicious(true);
                     log.warn("[完成判定] 子Agent {} 连续两轮未携带完成标记（finishReason={}, iteration={}），按疑似未完成放行",
                             context.getAgentId(), finishReason, iteration);
                 } else {
@@ -924,7 +916,7 @@ public class AgentForkManager {
                 }
 
                 snapshotMessages(context, messages);
-                result.setSummary(summaryText);
+                result.setSummary(verdict.summary());
                 result.setIterationsUsed(iteration + 1);
                 result.setModifiedFiles(modifiedFiles);
                 result.setCreatedFiles(createdFiles);
