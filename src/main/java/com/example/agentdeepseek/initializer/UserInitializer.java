@@ -1,30 +1,32 @@
 package com.example.agentdeepseek.initializer;
 
-import com.example.agentdeepseek.ops.mapper.UserMapper;
 import com.example.agentdeepseek.ops.service.UserService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
 /**
- * 用户数据初始化
+ * 用户数据初始化。
+ *
+ * <p>只依赖 ops 域的门面（UserService），不再直连数据访问层 ——
+ * initializer 属平台基础包，直连 ops 域 mapper 会触发跨域违规（R2）。
+ * 建表动作由 {@code userService.ensureTable()} 转发。</p>
  */
 @Component
 @Slf4j
 public class UserInitializer implements CommandLineRunner {
 
-    @Autowired
-    private UserMapper userMapper;
+    private final UserService userService;
 
-    @Autowired
-    private UserService userService;
+    public UserInitializer(UserService userService) {
+        this.userService = userService;
+    }
 
     @Override
     public void run(String... args) {
         try {
             // 创建用户表（如果不存在）
-            userMapper.createTable();
+            userService.ensureTable();
             log.info("用户表初始化完成");
 
             // 创建默认管理员用户（如果不存在）

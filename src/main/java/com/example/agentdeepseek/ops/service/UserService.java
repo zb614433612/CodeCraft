@@ -52,6 +52,14 @@ public interface UserService {
     void logout(String token);
 
     /**
+     * 确保用户表存在（启动初始化用）。
+     *
+     * <p>为什么走门面而不让启动器直接调数据访问层：initializer 属于平台基础包，
+     * 直连 ops 域的 mapper 会触发跨域违规（R2）。</p>
+     */
+    void ensureTable();
+
+    /**
      * 创建默认管理员用户（如果不存在）
      */
     void createDefaultAdminIfNotExists();

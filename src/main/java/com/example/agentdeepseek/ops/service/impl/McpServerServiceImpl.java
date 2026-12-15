@@ -82,6 +82,14 @@ public class McpServerServiceImpl implements McpServerService {
     }
 
     /**
+     * 按 ID 查配置实体（含 headers 等敏感字段）；不存在返回 null。
+     */
+    @Override
+    public McpServerConfig findConfigById(Long id) {
+        return mcpServerMapper.selectById(id);
+    }
+
+    /**
      * 更新服务器配置；启用状态变化时自动重连/断开。
      * 同 create：不加 @Transactional（连接副作用不可回滚）。
      */

@@ -183,6 +183,11 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    public void ensureTable() {
+        userMapper.createTable();
+    }
+
+    @Override
     public void createDefaultAdminIfNotExists() {
         if (userMapper.selectByUsername("admin").isEmpty()) {
             User admin = new User();

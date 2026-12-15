@@ -1,7 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.ops.model.vo.McpServerVO;
-import com.example.agentdeepseek.ops.mapper.McpServerMapper;
 import com.example.agentdeepseek.ops.mcp.client.McpClientManager;
 import com.example.agentdeepseek.ops.mcp.client.McpConnection;
 import com.example.agentdeepseek.ops.model.entity.McpServerConfig;
@@ -36,14 +35,12 @@ public class McpServerManagerTool implements Tool {
 
     private final ObjectMapper objectMapper;
     private final McpServerService mcpServerService;
-    private final McpServerMapper mcpServerMapper;
     private final McpClientManager mcpClientManager;
 
     public McpServerManagerTool(ObjectMapper objectMapper, McpServerService mcpServerService,
-                                McpServerMapper mcpServerMapper, McpClientManager mcpClientManager) {
+                                McpClientManager mcpClientManager) {
         this.objectMapper = objectMapper;
         this.mcpServerService = mcpServerService;
-        this.mcpServerMapper = mcpServerMapper;
         this.mcpClientManager = mcpClientManager;
     }
 
@@ -311,7 +308,7 @@ public class McpServerManagerTool implements Tool {
             return buildError("【缺少参数】update 需要 id。示例：{\"action\": \"update\", \"id\": 1, \"name\": \"新名称\"}");
         }
 
-        McpServerConfig existing = mcpServerMapper.selectById(id);
+        McpServerConfig existing = mcpServerService.findConfigById(id);
         if (existing == null) {
             return buildError("【服务器不存在】未找到 ID=" + id + " 的 MCP 服务器。请用 action=list 查看服务器列表确认正确 ID");
         }
@@ -387,7 +384,7 @@ public class McpServerManagerTool implements Tool {
             return buildError("【缺少参数】delete 需要 id。示例：{\"action\": \"delete\", \"id\": 1}");
         }
 
-        McpServerConfig existing = mcpServerMapper.selectById(id);
+        McpServerConfig existing = mcpServerService.findConfigById(id);
         if (existing == null) {
             return buildError("【服务器不存在】未找到 ID=" + id + " 的 MCP 服务器");
         }

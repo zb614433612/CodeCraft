@@ -26,6 +26,18 @@ public interface McpServerService {
     McpServerVO getById(Long id);
 
     /**
+     * 按 ID 查配置实体（含 headers 等敏感字段）；不存在返回 null。
+     *
+     * <p><b>为什么另开一个方法而不是复用 getById</b>：VO 出于安全只回显 hasHeaders 布尔值，
+     * 而「只传部分字段做更新」的调用方需要读回原值做回填 —— update 内部会先走必填校验
+     * （name / type 非空），不先补全就过不去；动态 SQL 虽对 null 字段保持原值，
+     * 但那是在校验之后才生效的。</p>
+     *
+     * <p>返回值含密钥，请勿直接返回给前端或写进日志。</p>
+     */
+    McpServerConfig findConfigById(Long id);
+
+    /**
      * 新增配置；enabled=1 且 autoRegister=1 时立即尝试连接。
      *
      * @throws IllegalArgumentException 校验失败（名称空、类型非法、名称重复等）
