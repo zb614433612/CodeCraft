@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.32 | 批次 10d-3a 完成（`AgentInvokeServiceImpl` 拆出注册表）：1419 → 1342 行。`InvokeRecord` 提为独立文件，新增 `InvokeRecordRegistry`（容量淘汰 + TTL 清理 + 按会话查找，9 用例）。开放包级构造器（可注入 TTL/ 容量）使清理逻辑首次可测。305 用例全绿；启动成功 |
 | v1.31 | 批次 10d-2 完成（`executeSubAgentCycle` 拆解 3/3）：460 → 约 291 行。③ 高危授权等待抽为 `SubAgentApprovalWaiter`（255 行，10 用例，四条返回路径 + 中断标志必须复位）。`AgentForkManager` 1579 → 1483 行。新增 28 个测试（19 + 10 中前两步 19、第三步 10）；296 用例全绿；启动成功 |
 | v1.30 | 批次 10d-2 进展（`executeSubAgentCycle` 按变化点隔离拆解）：460 → 约 387 行。① 完成判定抽为纯函数 `SubAgentCompletionJudge`（9 用例）；② 工具执行抽为 `SubAgentToolRunner`（10 用例，含授权工具集校验与高危判定两条安全规则）。`AgentForkManager` 1628 → 1579 行。286 用例全绿。未做：高危授权等待（122 行，三返回路径） |
 | v1.29 | 批次 10d-1 完成（`AgentForkManager` 抽辅助类）：1797 → 1636 行，抽出 `SubAgentPromptBuilder`（185 行，提示词与初始消息构建）+ `SubAgentFileChangeExtractor`（93 行，file_writer 结果文本解析）。267 用例全绿。踩坑：大括号配对脚本未跳过字符串字面量，`log.warn("{}…")` 的占位符被当成括号，一个方法吃掉 1453 行，已用 `git checkout` 恢复并改为字符状态机 |
@@ -460,7 +461,10 @@ platform/
 | ✅ 10d-2a | 完成判定抽为纯函数 `SubAgentCompletionJudge`（9 用例） | 零依赖，规则历史反复调过 | 已完成 | 10d-1 |
 | ✅ 10d-2b | 工具执行抽为 `SubAgentToolRunner`（10 用例） | 授权工具集校验 + 高危判定，两条安全规则 | 已完成 | 10d-2a |
 | ✅ 10d-2c | 高危授权等待抽为 `SubAgentApprovalWaiter`（10 用例） | 唯一阻塞 120s 的块；中断标志复位是历史 bug | 已完成 | 10d-2b |
-| **10d-3** ⬜ | `AgentInvokeServiceImpl`（1419 行）拆分 + poll 越权路径补测试 | 需先把内存注册表拆出才能测 | 0.5~1 天 | 10d-2 |
+| **10d-3** 🔄 | `AgentInvokeServiceImpl`（1419 行）拆分 + poll 越权路径补测试 | 按职责分段拆，已完成 1/3 | 已完成 1/3 | 10d-2 |
+| ✅ 10d-3a | 注册表拆为 `InvokeRecordRegistry` + `InvokeRecord` 提独立文件（9 用例） | 解开「poll 越权路径测不了」的结 | 已完成 | 10d-2c |
+| ⬜ 10d-3b | 消息/任务查询抽为 `InvokeMessageQuery`（178 行、9 个 JdbcTemplate 查询） | 纯数据访问，可 H2 测 | 0.5 天 | 10d-3a |
+| ⬜ 10d-3c | 结果打包抽为 `InvokeResultPacker`（184 行，`packResult` + 批量汇总） | 依赖查询与注册表 | 0.5 天 | 10d-3b |
 | **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |

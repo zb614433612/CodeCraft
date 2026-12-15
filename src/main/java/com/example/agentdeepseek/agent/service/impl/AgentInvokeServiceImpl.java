@@ -73,9 +73,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private final ObjectMapper objectMapper;
     /** 委托历史落库（2026-12-08：内存注册表只管运行时，重启/切会话靠本表回看） */
     private final AgentInvokeLogMapper agentInvokeLogMapper;
+    /** 调用记录注册表（批次 10d-3a 抽出，使 poll 越权路径可测） */
+    private final InvokeRecordRegistry registry;
 
-    /** 调用注册表：callId → InvokeRecord（内存溯源，重启丢失可接受——会话 ID 本身持久化） */
-    private final ConcurrentHashMap<String, InvokeRecord> records = new ConcurrentHashMap<>();
+
 
     public AgentInvokeServiceImpl(AgentConfigMapper agentConfigMapper,
                                   ConversationService conversationService,
@@ -83,7 +84,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                                   JdbcTemplate jdbcTemplate,
                                   AgentEventBus agentEventBus,
                                   ObjectMapper objectMapper,
-                                  AgentInvokeLogMapper agentInvokeLogMapper) {
+                                  AgentInvokeLogMapper agentInvokeLogMapper,
+                                  InvokeRecordRegistry registry) {
         this.agentConfigMapper = agentConfigMapper;
         this.conversationService = conversationService;
         this.deepSeekService = deepSeekService;
@@ -91,6 +93,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         this.agentEventBus = agentEventBus;
         this.objectMapper = objectMapper;
         this.agentInvokeLogMapper = agentInvokeLogMapper;
+        this.registry = registry;
     }
 
     // ==================== invoke ====================
@@ -188,7 +191,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 callerAgentName, callerUserId);
         record.baselineMsgId = baselineMsgId;
         record.baselineTaskId = baselineTaskId;
-        registerRecord(record);
+        registry.register(record);
         // 历史回看：先落一条 INVOKED，终态再 UPDATE（写入失败不影响主流程）
         persistStart(record);
 
@@ -474,7 +477,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         // 任务级精确（2026-09-21）：① A 的普通新消息（无活跃任务→集合为空）不牵连任何委托；
         // ② A 的后续任务被打断时，不误杀其更早回合发起的独立后台委托（await=false / 超时后仍在跑的委托）
         List<String> toCancel = new ArrayList<>();
-        for (InvokeRecord rec : records.values()) {
+        for (InvokeRecord rec : registry.snapshot()) {
             if (!callerConversationId.equals(rec.callerConversationId)) {
                 continue;
             }
@@ -493,7 +496,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         int count = 0;
         for (String callId : toCancel) {
-            InvokeRecord rec = records.get(callId);
+            InvokeRecord rec = registry.get(callId);
             if (rec == null) {
                 continue;
             }
@@ -567,7 +570,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private Long resolveContinueSession(AgentInvokeRequest req, AgentConfig target, Long callerAgent) {
         Long sid = req.getSessionId();
         if (sid == null && req.getCallId() != null) {
-            InvokeRecord rec = records.get(req.getCallId());
+            InvokeRecord rec = registry.get(req.getCallId());
             if (rec != null) {
                 sid = rec.sessionId;
             }
@@ -958,37 +961,6 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
 
     // ==================== 内部：注册表 / 工具方法 ====================
 
-    private void registerRecord(InvokeRecord record) {
-        // 容量超限：只淘汰最旧「终态」记录（绝不清活跃委托——级联取消依赖注册表，
-        // 误清会令运行中委托失去 poll/cancel/级联能力而成为孤儿 B 任务）
-        if (records.size() >= RECORD_MAX_SIZE) {
-            long now = System.currentTimeMillis();
-            boolean removed = records.entrySet().removeIf(e -> {
-                String s = e.getValue().status;
-                return (s == null || "COMPLETED".equals(s) || "FAILED".equals(s)
-                        || "CANCELLED".equals(s) || "TIMEOUT".equals(s))
-                        && now - e.getValue().createdAt > RECORD_TTL_MS;
-            });
-            if (!removed) {
-                // 全是活跃记录：删除最旧一条（注册表非正确性来源，会话 ID 持久化兜底）
-                records.entrySet().stream()
-                        .min(java.util.Comparator.comparingLong(e -> e.getValue().createdAt))
-                        .ifPresent(e -> records.remove(e.getKey(), e.getValue()));
-                log.warn("[AgentInvoke] 注册表超容量且无终态可淘汰（{}），已移除最旧记录", RECORD_MAX_SIZE);
-            }
-        }
-        // 惰性清理过期终态记录（活跃记录不受 TTL 影响——30 分钟未跑完的任务仍需可取消）
-        if (records.size() > 500) {
-            long now = System.currentTimeMillis();
-            records.entrySet().removeIf(e -> {
-                String s = e.getValue().status;
-                boolean terminal = s == null || "COMPLETED".equals(s) || "FAILED".equals(s)
-                        || "CANCELLED".equals(s) || "TIMEOUT".equals(s);
-                return terminal && now - e.getValue().createdAt > RECORD_TTL_MS;
-            });
-        }
-        records.put(record.callId, record);
-    }
 
     /**
      * 定位调用记录：内存注册表优先；未命中且给了 sessionId 时按 B 会话直查 DB 降级构建
@@ -998,16 +970,15 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
      */
     private InvokeRecord resolveRecord(String callId, Long sessionId, Long callerConversationId) {
         if (callId != null) {
-            InvokeRecord rec = records.get(callId);
+            InvokeRecord rec = registry.get(callId);
             if (rec != null) {
                 return rec;
             }
         }
         if (sessionId != null) {
-            for (InvokeRecord rec : records.values()) {
-                if (sessionId.equals(rec.sessionId)) {
-                    return rec;
-                }
+            InvokeRecord rec = registry.findBySessionId(sessionId);
+            if (rec != null) {
+                return rec;
             }
             // 内存未命中：降级直查（会话 ID 持久化，不依赖注册表）
             return buildDegradedRecord(sessionId, callerConversationId);
@@ -1223,7 +1194,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     public List<DelegationSnapshot> listActiveDelegations(Long userId, boolean includeRecentTerminal, long recentWindowMs) {
         List<DelegationSnapshot> result = new ArrayList<>();
         long now = System.currentTimeMillis();
-        for (InvokeRecord rec : records.values()) {
+        for (InvokeRecord rec : registry.snapshot()) {
             if (rec == null) {
                 continue;
             }
@@ -1367,53 +1338,4 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
     }
 
-    /** 调用记录（内存溯源） */
-    static class InvokeRecord {
-        final String callId;
-        final Long callerAgentConfigId;
-        final Long callerConversationId;
-        /** 委托发起自哪个任务（agent_task.id；2026-09-21 任务级精确级联取消依据；null=未知则不级联） */
-        final Long callerTaskId;
-        /** 发起该委托的轮次（消息行固定入口按它挂载；可为 null=老链路） */
-        final String callerTurnId;
-        final Long targetAgentConfigId;
-        final String targetAgentName;
-        final Long sessionId;
-        final String mode;
-        final List<Long> trustChain;
-        final long createdAt;
-        Long baselineMsgId;
-        /** dispatch 前会话最大任务 id：await/poll 只认本次调用之后创建的任务行（防 continue_session 读旧行） */
-        Long baselineTaskId;
-        /** 降级记录标记（2026-09-21）：内存注册表缺失时按 session_id 直查 DB 构建，结果中附加提示 */
-        boolean degraded = false;
-        volatile String status = "INVOKED";
-        /** 终态错误信息（落库用；成功时为 null） */
-        volatile String errorMessage;
-        /** 调用方（A）智能体名称（全局活动快照展示用；降级路径可为 null） */
-        final String callerAgentName;
-        /** 调用方（A）归属用户 id（全局活动快照归属过滤用；null=归属未知，快照接口不返回该记录） */
-        final Long callerUserId;
-        /** 终态时间戳（COMPLETED/FAILED/CANCELLED 时写入；全局活动快照的终态窗口按此计算） */
-        volatile Long finishedAt;
-
-        InvokeRecord(String callId, Long callerAgentConfigId, Long callerConversationId, Long callerTaskId,
-                     String callerTurnId,
-                     Long targetAgentConfigId, String targetAgentName, Long sessionId,
-                     String mode, List<Long> trustChain, String callerAgentName, Long callerUserId) {
-            this.callId = callId;
-            this.callerAgentConfigId = callerAgentConfigId;
-            this.callerConversationId = callerConversationId;
-            this.callerTaskId = callerTaskId;
-            this.callerTurnId = callerTurnId;
-            this.targetAgentConfigId = targetAgentConfigId;
-            this.targetAgentName = targetAgentName;
-            this.sessionId = sessionId;
-            this.mode = mode;
-            this.trustChain = trustChain;
-            this.callerAgentName = callerAgentName;
-            this.callerUserId = callerUserId;
-            this.createdAt = System.currentTimeMillis();
-        }
-    }
 }
