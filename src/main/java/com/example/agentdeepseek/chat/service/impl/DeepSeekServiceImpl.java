@@ -4,6 +4,8 @@ import com.example.agentdeepseek.chat.service.ToolLoopManager;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
 import com.example.agentdeepseek.chat.support.ChatPromptFragments;
+import com.example.agentdeepseek.chat.support.ChatRequestFields;
+import com.example.agentdeepseek.chat.support.ChatResultParsing;
 import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
@@ -1083,7 +1085,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         // 2) 技能目录文本（构建提前；工具合并逻辑与原逻辑一致）
         String skillCatalogForTurn = null;
-        List<String> filteredToolNamesForTurn = new ArrayList<>(normalizeToolNames(toolNames));
+        List<String> filteredToolNamesForTurn = new ArrayList<>(ChatResultParsing.normalizeToolNames(toolNames));
         if (userId != null) {
             try {
                 List<Skill> activeSkillsForTurn = agentConfigId != null
@@ -1646,7 +1648,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             Map<String, Object> apiRequest = context.apiRequest();
             List<Map<String, Object>> messages = (List<Map<String, Object>>) apiRequest.get("messages");
             List<Map<String, Object>> toolsList = (List<Map<String, Object>>) apiRequest.get("tools");
-            String providerCode = resolveProviderCode(apiRequest);
+            String providerCode = ChatRequestFields.resolveProviderCode(apiRequest);
 
             int estimated = enforceContextGuard(
                     context.storageConversationId(), messages, toolsList, providerCode);
@@ -1914,7 +1916,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         // 异步预压缩：提前压缩最早的历史，降低下次请求延迟
                         // （带上 tools raw + 本次生效的 contextMode，保证估算与真实请求同口径）
                         compactionService.asyncPrecompress(conversationId, providerCode,
-                                readToolsRawTokens(apiRequest),
+                                ChatRequestFields.readToolsRawTokens(apiRequest),
                                 ContextMode.from((String) apiRequest.get("_contextMode"), ContextMode.DEFAULT));
                     })
                     .onErrorResume(error -> {
@@ -1937,7 +1939,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         persistTokenUsageSafely(
                                 conversationId, (String) apiRequest.get("_turnId"), 0,
                                 providerCode, chatUsageModel, chatUsageRef.get(),
-                                readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
+                                ChatRequestFields.readEstimatedPromptTokens(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
                                 chatRequestStartedAt);
                     }));
         }
@@ -2027,46 +2029,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
     }
 
-    /**
-     * 读取「发送前估算值」（由工具循环/主链路写入 {@code _estimatedPromptTokens}）。
-     *
-     * <p>缺失时返回 0，表示本次不做校准（例如没有埋点的旧路径）。</p>
-     */
-    private static int readEstimatedPromptTokens(Map<String, Object> apiRequest) {
-        if (apiRequest == null) {
-            return 0;
-        }
-        Object value = apiRequest.get("_estimatedPromptTokens");
-        return value instanceof Number number ? number.intValue() : 0;
-    }
-
-    /**
-     * 读取「tools 定义的 raw token 估算」（由 prepareConversationContext 写入 {@code _toolsRawTokens}）。
-     *
-     * <p>异步预压缩用它把统计口径补齐为「messages raw + tools raw」，与请求前守卫、
-     * 工具循环守卫保持一致；缺失时返回 0（退化为仅 messages 口径）。</p>
-     */
-    private int readToolsRawTokens(Map<String, Object> apiRequest) {
-        if (apiRequest == null) {
-            return 0;
-        }
-        Object value = apiRequest.get("_toolsRawTokens");
-        return value instanceof Number number ? number.intValue() : 0;
-    }
-
-    /**
-     * 读取「本次请求体字符数」（由 {@code handleStreamingPhase} 写入 {@code _requestChars}）。
-     *
-     * <p>用于 usage 帧丢失时的兜底校准：{@link TokenEstimator#estimateFromRequestChars(int)}
-     * 把它换算成真实 token 的经验值。缺失时返回 0，表示本条观测不可用。</p>
-     */
-    private static int readRequestChars(Map<String, Object> apiRequest) {
-        if (apiRequest == null) {
-            return 0;
-        }
-        Object value = apiRequest.get("_requestChars");
-        return value instanceof Number number ? number.intValue() : 0;
-    }
 
     // ===== 后台任务管理 =====
 
@@ -2376,7 +2338,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             // 后台异步预压缩：提前压缩最早的历史，降低下次请求延迟
                             // （带上 tools raw + 本次生效的 contextMode，保证估算与真实请求同口径）
                             compactionService.asyncPrecompress(conversationId, providerCode,
-                                    readToolsRawTokens(apiRequest),
+                                    ChatRequestFields.readToolsRawTokens(apiRequest),
                                     ContextMode.from((String) apiRequest.get("_contextMode"), ContextMode.DEFAULT));
                             // 2026-09-21 双写修复：条件注销（仅当总线仍为本任务的 sink），防迟到清理误拆新任务通道
                             agentEventBus.unregisterIfSame(conversationId, sink);
@@ -2594,7 +2556,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                  极可能把摘要请求发到 api.deepseek.com，扣的是官网余额。
           这里能直接拿到 initialApiRequest，取其 _llmClient 的 providerCode 即可。
         */
-        String loopProviderCodeForHistory = resolveProviderCode(initialApiRequest);
+        String loopProviderCodeForHistory = ChatRequestFields.resolveProviderCode(initialApiRequest);
         // contextMode 此处是配置字符串（取自 _contextMode），需转成 ContextMode 才能走带 providerCode 的重载
         ContextMode loopContextMode = ContextMode.from(contextMode, deepSeekConfig.resolveContextMode());
         List<Map<String, Object>> historyMessages = contextBuilder.buildMessagesFromHistory(
@@ -2662,7 +2624,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 弯路预警已随本轮注入块落库，重建时直接从数据库读取，不再重复注入。
 
         // M3：图像块注入（工具循环从 DB 重建消息后需重新注入；幂等：content 已含图片块则跳过）
-        List<Map<String, Object>> imageBlocks = extractImageBlocks(initialApiRequest);
+        List<Map<String, Object>> imageBlocks = ChatRequestFields.extractImageBlocks(initialApiRequest);
         if (!imageBlocks.isEmpty()) {
             FileVisionService.injectBlocksIntoLastUserMessage(messages, imageBlocks);
         }
@@ -2988,7 +2950,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             //
             //   现在改为「压缩并入库」：压缩区间写入 conversation_compaction，
             //   之后每次重建都得到「system + 摘要 + 其后消息」这一稳定前缀。
-            final String loopProviderCode = resolveProviderCode(initialApiRequest);
+            final String loopProviderCode = ChatRequestFields.resolveProviderCode(initialApiRequest);
             int toolLoopGuardLimit = (int) (deepSeekConfig.resolveMaxContextTokens(loopProviderCode) * 0.85);
             /*
               ★ 口径统一（2026-11-17 修复「校准比率顶到 2.0 上限 / 兜底样本被丢弃」）
@@ -3155,7 +3117,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                             : invalidJsonCase ? "_finishReason=tool_args_invalid_json（工具参数非法 JSON）"
                                             : toolArgsCase ? "_finishReason=tool_args_incomplete（工具参数未收完整）"
                                             : "finish_reason=length（输出被截断）",
-                                    conversationId, iteration, resolveProviderCode(apiRequest));
+                                    conversationId, iteration, ChatRequestFields.resolveProviderCode(apiRequest));
                             /*
                               ⚠️ iteration 必须 +1（2026-11-16 修复）。
 
@@ -3569,7 +3531,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             String projectKey = failureNormalizer.extractProjectKey(projectRoot);
 
             // ① 【方案取舍】块：LLM 主动汇报 → 直接入库（source=llm），短路 C3 提炼
-            String finalAnswer = extractFinalAssistantContent(messages);
+            String finalAnswer = ChatResultParsing.extractFinalAssistantContent(messages);
             DetourBlockParser.DetourBlock block = detourBlockParser.parse(finalAnswer);
             if (block != null) {
                 lessonDetourService.recordDetourBlock(projectKey, block);
@@ -3584,31 +3546,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
     }
 
-    /** 提取最后一条 assistant 消息的 content（供【方案取舍】块解析） */
-    private String extractFinalAssistantContent(List<Map<String, Object>> messages) {
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            Map<String, Object> msg = messages.get(i);
-            if ("assistant".equals(msg.get("role"))) {
-                Object content = msg.get("content");
-                if (content != null && !String.valueOf(content).isBlank()) {
-                    return String.valueOf(content);
-                }
-            }
-        }
-        return null;
-    }
-
-    /**
-     * M3：从 API 请求中提取图像块（供工具循环重建消息时复用；不存在/为空返回空列表）
-     */
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> extractImageBlocks(Map<String, Object> apiRequest) {
-        Object obj = apiRequest.get("_imageBlocks");
-        if (obj instanceof List<?> list && !list.isEmpty()) {
-            return (List<Map<String, Object>>) list;
-        }
-        return List.of();
-    }
 
     /**
      * P2 任务启动 DETOUR 自动注入：新用户消息进入工具循环前，
@@ -4057,7 +3994,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     log.error("评委评估调用失败，启用降级判定", e);
                     // 降级判定：评委 API 不可用（网络/DNS/HTTP 等异常）时不直接终止任务，
                     // 参考子 Agent 评委逻辑：检查最近是否有实质进展（成功的工具调用）
-                    boolean hasProgress = judgeFallbackHasProgress(messages);
+                    boolean hasProgress = ChatResultParsing.judgeFallbackHasProgress(messages);
                     if (hasProgress) {
                         // 先看当前累计扩容是否已达上限：达到则交给用户决定（不再自动终止）
                         int totalNow = judgeGrantedIterations.getOrDefault(conversationId, 0);
@@ -4144,7 +4081,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
          */
         if (Boolean.TRUE.equals(initialApiRequest.get("_unattended"))) {
             int totalNow = judgeGrantedIterations.getOrDefault(conversationId, 0);
-            boolean unattendedHasProgress = judgeFallbackHasProgress(messages);
+            boolean unattendedHasProgress = ChatResultParsing.judgeFallbackHasProgress(messages);
             if (unattendedHasProgress && totalNow < MAX_JUDGE_GRANTED_ITERATIONS) {
                 int additional = 10;
                 int newMaxIterations = maxIterations + additional;
@@ -4247,7 +4184,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                 String payload = parts.length > 2 ? parts[2] : "";
                                 if ("approve".equalsIgnoreCase(action)) {
                                     keepGoing = true;
-                                    additional = parseIterationExtendCount(payload);
+                                    additional = ChatResultParsing.parseIterationExtendCount(payload);
                                 }
                             }
 
@@ -4316,39 +4253,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         + "或把未完成部分拆小后重新委托。"));
     }
 
-    /**
-     * 解析用户选择的扩容次数；非法/缺省时给默认值 20（前端按钮传 10/20/50）。
-     */
-    private int parseIterationExtendCount(String payload) {
-        try {
-            if (payload != null && !payload.isBlank()) {
-                return Integer.parseInt(payload.trim());
-            }
-        } catch (Exception e) {
-            log.debug("扩容次数解析失败，使用默认值 20: {}", payload);
-        }
-        return 20;
-    }
-
-    /**
-     * 评委降级判定：检查最近是否有实质进展（成功的工具调用）
-     * <p>
-     * 评委 API 调用失败（DNS/网络/HTTP 异常等）时使用本地启发式逻辑，
-     * 避免一次网络抖动直接终止整个任务。与 AgentForkManager 的子 Agent 评委降级逻辑一致。
-     * </p>
-     */
-    private boolean judgeFallbackHasProgress(List<Map<String, Object>> messages) {
-        for (int i = messages.size() - 1; i >= Math.max(0, messages.size() - 6); i--) {
-            Map<String, Object> msg = messages.get(i);
-            if ("tool".equals(msg.get("role"))) {
-                String content = (String) msg.get("content");
-                if (content != null && !content.contains("错误") && !content.contains("失败")) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
 
     /**
      * 合并工具调用增量：委托 {@link ToolLoopManager#mergeToolCalls}（2026-12-08 抽公共，唯一写法）。
@@ -4372,27 +4276,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         return toolLoopManager.checkToolCallsStatus(accumulatedToolCalls);
     }
 
-    /**
-     * 从 API 请求体中解析本次调用实际使用的 Provider 编码。
-     *
-     * <p>请求体里的 {@code _llmClient} 是内部字段（发送前会被剔除）。选择它的理由：
-     * 它代表「本次真正要请求的平台」，比读全局默认 Provider 更准确——用户可以为
-     * 不同会话/Agent 绑定不同 Provider，只有从这里取到才能正确套用各自的上下文上限
-     * （见 {@link DeepSeekConfig#resolveMaxContextTokens(String)}）。</p>
-     *
-     * @param apiRequest API 请求体（可为 null）
-     * @return Provider 编码；取不到时返回 {@code null}，此时各处回退全局上限
-     */
-    private String resolveProviderCode(Map<String, Object> apiRequest) {
-        if (apiRequest == null) {
-            return null;
-        }
-        Object client = apiRequest.get("_llmClient");
-        if (client instanceof LLMClient llmClient) {
-            return llmClient.getProviderCode();
-        }
-        return null;
-    }
 
     /**
      * 将累积的工具调用映射转换为JsonNode数组
@@ -4623,7 +4506,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         // 一旦变化，后面的历史再稳定也全部未命中（未命中单价约为命中的 120 倍）。
         contextFingerprint.check(conversationId, iteration,
                 extractSystemPromptForFingerprint(messages),
-                extractToolsJsonForFingerprint(requestBody),
+                ChatRequestFields.extractToolsJsonForFingerprint(requestBody),
                 (String) apiRequest.get("_contextMode"));
 
         // ===== 逐消息前缀指纹（只读观测）=====
@@ -5506,7 +5389,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                         if (truncated) {
                             log.warn("本轮输出被截断（finish_reason=length）：provider={}, iteration={}, " +
                                             "已有 content 长度={}。不判定为任务完成，将追加续写请求。",
-                                    resolveProviderCode(apiRequest), iteration,
+                                    ChatRequestFields.resolveProviderCode(apiRequest), iteration,
                                     contentCollector.length());
                             apiRequest.put("_finishReason", "length");
                         }
@@ -5578,7 +5461,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             if (emptyRounds <= MAX_EMPTY_ROUNDS) {
                                 log.warn("检测到空回复（content 为空且无 tool_calls）：provider={}, iteration={}, "
                                                 + "reasoning长度={}, 连续第{}次。不判定任务完成，将追加续写请求。",
-                                        resolveProviderCode(apiRequest), iteration,
+                                        ChatRequestFields.resolveProviderCode(apiRequest), iteration,
                                         reasoning != null ? reasoning.length() : 0, emptyRounds);
                                 apiRequest.put("_finishReason", "empty");
                                 // 本轮的空回复与 reasoning 一并入上下文，模型下轮才能接着写
@@ -5598,7 +5481,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             }
                             log.error("连续 {} 次空回复，放弃续写以免死循环：provider={}, iteration={}，"
                                             + "建议排查 max_tokens 是否过小（思考链可能挤占正文额度）",
-                                    emptyRounds, resolveProviderCode(apiRequest), iteration);
+                                    emptyRounds, ChatRequestFields.resolveProviderCode(apiRequest), iteration);
                         }
 
                         /*
@@ -5625,7 +5508,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     () -> messagePersister.saveConversationMessage(storageConversationId,
                                             MessageRole.ASSISTANT, partialContent, reasoning, null));
                             log.info("截断内容已作为中间 assistant 消息入上下文: content长度={}, provider={}",
-                                    content != null ? content.length() : 0, resolveProviderCode(apiRequest));
+                                    content != null ? content.length() : 0, ChatRequestFields.resolveProviderCode(apiRequest));
                             return;
                         }
 
@@ -5703,7 +5586,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     persistTokenUsageSafely(
                             conversationId, (String) apiRequest.get("_turnId"), iteration,
                             usageProvider, usageModel, usageRef.get(),
-                            readEstimatedPromptTokens(apiRequest), readRequestChars(apiRequest),
+                            ChatRequestFields.readEstimatedPromptTokens(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
                             requestStartedAt);
                 });
     }
@@ -5960,68 +5843,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         return ContextFingerprint.joinLeadingSystemMessages(messages);
     }
 
-    /**
-     * 缓存保护：取本次请求下发的工具定义 JSON（顺序参与指纹，顺序变化即视为变化）
-     */
-    private String extractToolsJsonForFingerprint(Map<String, Object> requestBody) {
-        Object tools = requestBody.get("tools");
-        return tools == null ? "" : tools.toString();
-    }
-
-    /**
-     * 工具名归一化：把历史上独立的工具名映射为合并后的统一工具
-     * <p>
-     * 背景：AgentConfig.toolNames 是落库保存的，早期版本存的是 git_query / git_submit / ...
-     * 六个独立名字。合并为 {@code git} 单工具后，如果不做映射，这些旧配置将彻底看不到 Git 能力。
-     * 同理桌面双工具合并为 {@code desktop}。
-     * </p>
-     * <p>去重并保持首次出现顺序，避免工具定义顺序抖动（顺序影响缓存前缀）。</p>
-     */
-    private List<String> normalizeToolNames(List<String> toolNames) {
-        if (toolNames == null || toolNames.isEmpty()) {
-            return toolNames;
-        }
-        List<String> result = new ArrayList<>();
-        for (String name : toolNames) {
-            if (name == null || name.isEmpty()) {
-                continue;
-            }
-            String normalized = switch (name) {
-                case "git_query", "git_submit", "git_branch", "git_stash", "git_tag", "git_remote" -> "git";
-                case "screen_capture", "desktop_control" -> "desktop";
-                default -> name;
-            };
-            if (!result.contains(normalized)) {
-                result.add(normalized);
-            }
-        }
-        return result;
-    }
-
-
-    private String[] parseAskResult(String content) {
-        if (content == null) {
-            return null;
-        }
-        String prefix;
-        if (content.startsWith("__ASK_CLARIFICATION__:")) {
-            prefix = "__ASK_CLARIFICATION__:";
-        } else if (content.startsWith("__ASK_EXECUTION__:")) {
-            // 兼容旧版本 ask_execution 结果
-            prefix = "__ASK_EXECUTION__:";
-        } else {
-            return null;
-        }
-        int uuidStart = prefix.length();
-        int uuidEnd = uuidStart + 36;
-        if (content.length() < uuidEnd + 1) {
-            log.warn("ask 工具返回格式不完整: {}", content);
-            return null;
-        }
-        String uuid = content.substring(uuidStart, uuidEnd);
-        String question = content.substring(uuidEnd + 1);
-        return new String[] { uuid, question };
-    }
     // ===== ask_user 相关方法 =====
 
     /**
@@ -6029,7 +5850,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      */
     private ToolExecutor.ToolCallResult findAskUserResult(List<ToolExecutor.ToolCallResult> toolResults) {
         for (ToolExecutor.ToolCallResult result : toolResults) {
-            if (parseAskResult(result.getContent()) != null) {
+            if (ChatResultParsing.parseAskResult(result.getContent()) != null) {
                 return result;
             }
         }
@@ -6076,7 +5897,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         // 解析 ask_clarification 结果
         String content = askUserResult.getContent();
-        String[] parsed = parseAskResult(content);
+        String[] parsed = ChatResultParsing.parseAskResult(content);
         if (parsed == null) {
             log.error("无法解析 ask 工具返回结果: {}", content);
             return Flux.just("{\"event\":\"error\",\"message\":\"解析 ask 结果失败\"}");

@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.46 | 批次 12d-2 完成（拆中枢第二步）：新建 `ChatRequestFields`（6 个请求字段读取方法：token 三件套 / resolveProviderCode / extractImageBlocks / extractToolsJsonForFingerprint）+ `ChatResultParsing`（5 个结果解析方法：parseAskResult / normalizeToolNames / parseIterationExtendCount / judgeFallbackHasProgress / extractFinalAssistantContent）；DeepSeekServiceImpl 删 11 个方法定义、23 处调用改静态调用，6242 行（-178）。护栏拆成 3 个测试类（DeepSeekServiceImplBehaviorTest 3 + ChatRequestFieldsTest 4 + ChatResultParsingTest 5） |
 | v1.45 | 批次 12d-1 完成（拆中枢第一步）：新建 `ChatPromptFragments`（`chat/support/`）—— 从 DeepSeekServiceImpl 搬出 4 个纯逻辑方法（browserInjectNotice / imageRefMark / appendToFirstSystem / formatFileSize）；清掉 4 个死方法（buildCharacterSection、appendCharField 已被 CharacterPromptUtil 取代；isDetourHintInjected、markDetourHintInjected 是弯路预警旧去重实现）；修正 javadoc 坏链接。6553 → 6421 行（-132）。护栏随迁移改到 `ChatPromptFragmentsTest`（5 个）+ 补 CharacterPromptUtil 正确版判空断言 |
 | v1.44 | 批次 12c 完成（对话引擎行为护栏）：新增 `DeepSeekServiceImplBehaviorTest`，15 个 @Test 锁住 15 个纯逻辑方法（formatFileSize / buildImageRefMark / parseAskResult / normalizeToolNames / resolveMaxIterations / appendToFirstSystem / createCompactionStatusEvent / buildCharacterSection 等）；反射调用（项目已有先例），34 个依赖全传 null 构造实例。发现 `buildCharacterSection` 空 JSON 判空条件写错（永不返回 null）—— 护栏按现状锁住 |
 | v1.43 | 批次 12b 完成（对话引擎跨域收口）：`ConversationService` 新增 14 个门面方法（`ensureTables` / `insertMessage` / `existsByTurnIdAndMessageType` / `getMessagesForContext` / `insertCompaction` 等）；对话引擎 4 个文件（CompactionService / ContextBuilder / DeepSeekServiceImpl / MessagePersister）的 38 处 mapper 调用改走门面，`agentConfigMapper` 字段注入改 `AgentConfigService` 构造器注入。白名单 8→4 条（R2 豁免清零，剩 p2p 的 R4 41 处）。382 用例全绿 + 严格守卫 0 违规 + 启动成功 |
@@ -491,7 +492,7 @@ platform/
 | ✅ 12c | 对话引擎行为护栏：`DeepSeekServiceImplBehaviorTest` 15 个 @Test 锁 15 个纯逻辑方法（反射调用，34 个依赖传 null） | 拆中枢前先写测试 | 已完成 | 12b |
 | **12d** 🔄 | 拆中枢 `DeepSeekServiceImpl`（6553 行） | 分四步走 | — | 12c |
 | ✅ 12d-1 | 抽 `ChatPromptFragments`（4 个纯逻辑方法）；删 4 个死方法；6553→6421 行 | 纯逻辑先走，零行为变化 | 已完成 | 12c |
-| ⬜ 12d-2 | 抽「请求读取 + 结果解析」纯工具类 | 仍是纯逻辑，无依赖 | 0.5 天 | 12d-1 |
+| ✅ 12d-2 | 抽 `ChatRequestFields`（6 方法）+ `ChatResultParsing`（5 方法）；23 处调用改静态调用；6420→6242 行 | 仍是纯逻辑，无依赖 | 已完成 | 12d-1 |
 | ⬜ 12d-3 | 抽经验追踪子系统（lesson tracking） | 有自己的状态，相对独立 | 1 天 | 12d-2 |
 | ⬜ 12d-4 | 拆 `handleStreamingPhase`（1186 行）等大方法 | 最难，依赖 30+ 字段 | 1.5 天 | 12d-3 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |
