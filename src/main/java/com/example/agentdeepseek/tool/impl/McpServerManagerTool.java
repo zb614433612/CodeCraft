@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.ops.model.vo.McpServerVO;
 import com.example.agentdeepseek.ops.mapper.McpServerMapper;
 import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.mcp.client.McpConnection;
@@ -201,7 +202,7 @@ public class McpServerManagerTool implements Tool {
      */
     private String handleList() {
         try {
-            List<McpServerService.McpServerVO> servers = mcpServerService.listAll();
+            List<McpServerVO> servers = mcpServerService.listAll();
             if (servers.isEmpty()) {
                 return "📭 MCP 服务器列表为空。\n\n试试对我说「帮我创建一个 MCP 服务器」吧！\n"
                         + "示例：创建一个 http 类型的服务器，名称 GitHub，地址 http://localhost:3001/mcp";
@@ -210,7 +211,7 @@ public class McpServerManagerTool implements Tool {
             StringBuilder sb = new StringBuilder();
             sb.append("📊 MCP 服务器列表：共 ").append(servers.size()).append(" 个\n\n");
 
-            for (McpServerService.McpServerVO vo : servers) {
+            for (McpServerVO vo : servers) {
                 appendServerSummary(sb, vo);
             }
             return sb.toString();
@@ -223,7 +224,7 @@ public class McpServerManagerTool implements Tool {
     /**
      * 追加单个服务器的概要信息（list 与 create/update 结果共用）
      */
-    private void appendServerSummary(StringBuilder sb, McpServerService.McpServerVO vo) {
+    private void appendServerSummary(StringBuilder sb, McpServerVO vo) {
         String statusIcon = switch (vo.getStatus()) {
             case "CONNECTED" -> "🟢";
             case "FAILED" -> "🔴";
@@ -275,7 +276,7 @@ public class McpServerManagerTool implements Tool {
 
         McpServerConfig config = buildConfigFromArgs(args, null);
         try {
-            McpServerService.McpServerVO vo = mcpServerService.create(config);
+            McpServerVO vo = mcpServerService.create(config);
             log.info("工具创建 MCP 服务器: id={}, name={}, type={}", vo.getId(), vo.getName(), vo.getType());
 
             StringBuilder sb = new StringBuilder();
@@ -354,7 +355,7 @@ public class McpServerManagerTool implements Tool {
         }
 
         try {
-            McpServerService.McpServerVO vo = mcpServerService.update(id, config);
+            McpServerVO vo = mcpServerService.update(id, config);
             log.info("工具更新 MCP 服务器: id={}, name={}", id, vo.getName());
 
             StringBuilder sb = new StringBuilder();
@@ -414,7 +415,7 @@ public class McpServerManagerTool implements Tool {
         }
 
         try {
-            McpServerService.McpServerVO vo = mcpServerService.connect(id);
+            McpServerVO vo = mcpServerService.connect(id);
             log.info("工具连接 MCP 服务器: id={}, name={}, status={}", id, vo.getName(), vo.getStatus());
 
             if ("CONNECTED".equals(vo.getStatus())) {
@@ -444,7 +445,7 @@ public class McpServerManagerTool implements Tool {
         }
 
         try {
-            McpServerService.McpServerVO vo = mcpServerService.disconnect(id);
+            McpServerVO vo = mcpServerService.disconnect(id);
             log.info("工具断开 MCP 服务器: id={}, name={}", id, vo.getName());
             return "✅ 已断开 MCP 服务器「" + vo.getName() + "」（ID=" + id + "），其工具已从工具列表中注销";
         } catch (IllegalArgumentException e) {
@@ -467,7 +468,7 @@ public class McpServerManagerTool implements Tool {
         }
 
         try {
-            McpServerService.McpServerVO vo = mcpServerService.refresh(id);
+            McpServerVO vo = mcpServerService.refresh(id);
             log.info("工具刷新 MCP 服务器工具: id={}, name={}, status={}", id, vo.getName(), vo.getStatus());
 
             if ("CONNECTED".equals(vo.getStatus())) {

@@ -1,6 +1,7 @@
 package com.example.agentdeepseek;
 
 import com.example.agentdeepseek.ops.service.DataTransferService;
+import com.example.agentdeepseek.ops.service.impl.DataTransferServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.core.io.ClassPathResource;
@@ -65,7 +66,7 @@ public class DataTransferLogicTest {
             runSchema(conn);
         }
         JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(URL, "sa", ""));
-        DataTransferService service = new DataTransferService(jdbc);
+        DataTransferService service = new DataTransferServiceImpl(jdbc);
         ObjectMapper mapper = new ObjectMapper();
 
         // 清空 schema.sql 的预置数据（如内置 agent_config id=1），保证测试数据完全受控
