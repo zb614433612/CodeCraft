@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.chat.controller;
 
-import com.example.agentdeepseek.service.PromptOptimizeService;
+import com.example.agentdeepseek.chat.service.PromptOptimizeService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

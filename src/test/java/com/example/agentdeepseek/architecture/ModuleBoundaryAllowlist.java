@@ -61,25 +61,21 @@ final class ModuleBoundaryAllowlist {
             //  SubAgentQueryServiceImpl / AgentTool / QueryToolHistoryTool。
             //
             //  下列 4 个文件属于对话引擎主体，读写会话/消息是其本职（落库、上下文组装、压缩），
-            //  与 DeepSeekServiceImpl（427KB）的拆解合并做，计划批次 12。
-            entry("R2-跨域禁引他域数据访问层", "service/impl/CompactionService.java", "压缩链路读写消息与压缩记录，属对话引擎", "批次12"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/ContextBuilder.java", "上下文组装需读会话历史，属对话引擎", "批次12"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/DeepSeekServiceImpl.java", "对话引擎读写会话与消息", "批次12"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/MessagePersister.java", "消息落库组件，属对话引擎", "批次12"),
+            //  与 DeepSeekServiceImpl（427KB）的拆解合并做，计划批次 12b。
+            //  批次 12a 把对话引擎搬进 chat 域，故路径从 service/impl/ 改为 chat/service/impl/。
+            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/CompactionService.java", "压缩链路读写消息与压缩记录，属对话引擎", "批次12b"),
+            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/ContextBuilder.java", "上下文组装需读会话历史，属对话引擎", "批次12b"),
+            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/DeepSeekServiceImpl.java", "对话引擎读写会话与消息", "批次12b"),
+            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/MessagePersister.java", "消息落库组件，属对话引擎", "批次12b"),
 
             // ---- 批次 9：会话与消息域（其余）----
 
             // ---- 批次 10b 已外置：agent 域三个 Mapper（24 条语句）+ R2 两处收口 ----
             //  SQL → resources/mapper/agent/；P2pAgentService / AgentInvokeTool 改走 AgentConfigService
 
-            // ---- 批次 11：运维与接入域 ----
-            entry("R4", "mapper/McpServerMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/MenuMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/RoleMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/RoleMenuMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/ScheduleTaskMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/SysConfigMapper.java", "注解 SQL 待外置 XML", "批次11"),
-            entry("R4", "mapper/UserMapper.java", "注解 SQL 待外置 XML", "批次11"),
+            // ---- 批次 11b 已外置：ops 域 7 个 Mapper（46 条语句 → resources/mapper/ops/）----
+            //  此前的 7 条 R4 豁免（McpServerMapper / MenuMapper / RoleMapper / RoleMenuMapper /
+            //  ScheduleTaskMapper / SysConfigMapper / UserMapper）已随外置删除。
 
             // ---- 批次 12：对话引擎（永远最后）----
 

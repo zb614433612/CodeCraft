@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;

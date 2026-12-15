@@ -1,5 +1,9 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service.impl;
 
+import com.example.agentdeepseek.chat.service.ToolLoopManager;
+import com.example.agentdeepseek.chat.service.AgentEventBus;
+import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
+import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
@@ -28,15 +32,15 @@ import com.example.agentdeepseek.knowledge.model.entity.Skill;
 
 import com.example.agentdeepseek.agent.service.AgentInvokeService;
 import com.example.agentdeepseek.agent.service.subagent.AgentForkManager;
-import com.example.agentdeepseek.service.DeepSeekService;
-import com.example.agentdeepseek.service.PendingQuestionStore;
-import com.example.agentdeepseek.service.SupplementStore;
+import com.example.agentdeepseek.chat.service.DeepSeekService;
+import com.example.agentdeepseek.chat.service.PendingQuestionStore;
+import com.example.agentdeepseek.chat.service.SupplementStore;
 import com.example.agentdeepseek.knowledge.support.SkillCatalogBuilder;
 import com.example.agentdeepseek.knowledge.service.skill.SkillService;
 import com.example.agentdeepseek.workspace.service.SnapshotService;
 import com.example.agentdeepseek.ops.service.ConfigService;
-import com.example.agentdeepseek.service.LatestReminderService;
-import com.example.agentdeepseek.service.AttachmentStore;
+import com.example.agentdeepseek.chat.service.LatestReminderService;
+import com.example.agentdeepseek.chat.service.AttachmentStore;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.knowledge.model.entity.Lesson;

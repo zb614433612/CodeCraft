@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.agent.service.subagent;
 
 import com.example.agentdeepseek.model.dto.PendingQuestion;
-import com.example.agentdeepseek.service.PendingQuestionStore;
-import com.example.agentdeepseek.service.impl.AgentEventBus;
+import com.example.agentdeepseek.chat.service.PendingQuestionStore;
+import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.tool.PermissionContext;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.ToolExecutor;

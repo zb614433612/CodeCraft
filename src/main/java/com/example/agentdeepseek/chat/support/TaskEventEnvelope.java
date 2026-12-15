@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.support;
 
 import lombok.Getter;
 

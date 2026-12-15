@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service.impl;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.springframework.jdbc.core.JdbcTemplate;

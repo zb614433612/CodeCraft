@@ -4,7 +4,7 @@ import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.ops.mapper.ScheduleTaskMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
-import com.example.agentdeepseek.service.DeepSeekService;
+import com.example.agentdeepseek.chat.service.DeepSeekService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;

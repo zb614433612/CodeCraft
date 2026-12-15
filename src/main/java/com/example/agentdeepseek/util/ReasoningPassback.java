@@ -122,7 +122,7 @@ public final class ReasoningPassback {
      * <p>工具循环复用同一个 {@code apiRequest}，其中 {@code _contextMode} 由主链路按
      * 「请求参数 &gt; sys_config &gt; 全局配置 &gt; 默认」的优先级解析后写入。
      * 用它而不是 {@code deepSeekConfig.resolveContextMode()}，才能保证历史组装
-     * （{@link com.example.agentdeepseek.service.impl.ContextBuilder}）与当前轮下发
+     * （{@link com.example.agentdeepseek.chat.service.impl.ContextBuilder}）与当前轮下发
      * 用的是<b>同一档</b>模式 —— 否则会出现「历史置空、当前轮真实值」的第三种形态。</p>
      *
      * @param apiRequest 工具循环的 apiRequest（可为 null）

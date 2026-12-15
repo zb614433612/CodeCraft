@@ -1,5 +1,6 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service;
 
+import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.model.SubAgentResult;
 import com.example.agentdeepseek.tool.ToolExecutor;

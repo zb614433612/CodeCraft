@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.42 | 批次 12a 完成（`chat` 对话引擎域归位）：对话引擎 15 个类进 `chat/`（`chat/service` 8、`chat/service/impl` 5、`chat/support` 2）；7 个测试类跟随；`service/impl/` 目录清空删除。掉坑两处：① 原来同包的类被拆到不同包后缺 import（编译器报出 4 处，已补）；② 白名单 4 条 R2 豁免路径还写着旧路径（`service/impl/...`）→ 改到 `chat/service/impl/...`；顺手删除 11b 已外置的 7 条 R4 豁免（白名单 15→8 条）。382 用例全绿 + 守卫严格模式 0 违规 + 启动成功 |
 | v1.41 | 清零 11a 遗留的 2 处未豁免 R2 违规：`UserInitializer` 改走 `UserService.ensureTable()`（并改构造器注入）；`McpServerManagerTool` 去直连改用新增的 `McpServerService.findConfigById()`（VO 无 headers，回填需要实体）。**发现方式**：守卫默认报告模式只记录不失败，`mvn test` 全绿不等于 0 违规，需读报告或用 `-Dmodule.boundary.strict=true`。批次 12 摸底：旧 `service/` 剩 19 文件 / 786KB / 13554 行，中枢 `DeepSeekServiceImpl` 437KB / 6552 行 |
 | v1.40 | 批次 11d 首批：4 个 main 自检转 JUnit（`FormatSmokeTest` 2 用例、`ToolStatusTest` 20、`FimServiceBaseUrlTest` 12、`OutsideNoticeTest` 6），总数 346→382；`ToolStatusCheck` 改名 `ToolStatusTest`（surefire 默认只跑 `*Test` 结尾，`Check` 结尾会被静默跳过）。摸底：78 个纯 main 自检共 19567 行、**0 个**使用统一 helper 框架（此前估的「同一套 test() 框架」不存在），只能逐个转 |
 | v1.39 | 批次 11c-3 完成（批次 11 收尾）：`LogServiceSearchTest` 从 main 自检改为标准 JUnit，**8 个用例**（原 5 个方法 6 个断言，拆细为 8 个独立 `@Test`，新增「页码越界仍保留真实 total」与「关键词过滤后 total 准确」）。关键发现：那 78 个 main 自检并非不进 CI——`SelfCheckSuiteTest` 用 `@TestFactory` + 子进程统一执行，78 个类各生成 1 个动态用例；转 JUnit 后该类自动从 Suite 排除（按 `hasMainMethod` 过滤），Suite 78→77、总数 339→346。批次 11 全部完成 |
@@ -481,7 +482,11 @@ platform/
 | ✅ 11c-2 | `mcp` 包（client 3 + server 4）归入 `ops/mcp` | 结构收益 | 已完成 | 11c-1 |
 | ✅ 11c-3 | `LogServiceSearchTest` 由 main 自检转 JUnit（8 个用例，Suite 78→77、总数 339→346） | 存量整改 | 已完成 | 11c-2 |
 | 🔄 11d | 剩余 main 自检逐步转 JUnit（首批 4/78；已被 `SelfCheckSuiteTest` 托管、不算裸奔）。已转：`FormatSmokeTest`、`ToolStatusTest`、`FimServiceBaseUrlTest`、`OutsideNoticeTest`（其中 `ToolStatusCheck` 已改名 `ToolStatusTest`） | 质量提升 | 持续 | 11c-3 |
-| **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
+| **12** 🔄 | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 12a 已完成 | 11 |
+| ✅ 12a | `chat` 域归位：15 类进 `chat/`（`service` 8 / `service/impl` 5 / `support` 2）+ 7 个测试跟随；`service/impl/` 清空删除；白名单 15→8 条 | 纯移动，不动结构 | 已完成 | 11 |
+| ⬜ 12b | 8 处跨域接回（对话引擎直连 conversation / agent 域 mapper，34 个调用点）→ 走会话域门面 | 周期耦合收口 | 1 天 | 12a |
+| ⬜ 12c | 对话引擎行为护栏（拆中枢前先写测试） | 风险防控 | 1 天 | 12b |
+| ⬜ 12d | 拆中枢 `DeepSeekServiceImpl`（6552 行 / 437KB） | 最大单文件 | 2 天 | 12c |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |
 
 **每批的固定动作（模板，9 步）**：

@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service.impl;
 
 /**
  * 压缩断点续跑与失败分类 — 自检程序

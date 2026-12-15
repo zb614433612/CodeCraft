@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.chat.service;
 
 import com.example.agentdeepseek.model.dto.PendingQuestion;
 import lombok.extern.slf4j.Slf4j;

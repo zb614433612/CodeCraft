@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
@@ -9,7 +9,7 @@ import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileReference;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
-import com.example.agentdeepseek.service.LatestReminderService;
+import com.example.agentdeepseek.chat.service.LatestReminderService;
 import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
