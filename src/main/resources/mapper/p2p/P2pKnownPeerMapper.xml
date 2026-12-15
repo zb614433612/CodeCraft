@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  P2P 已知节点数据访问（p2p_known_peer）。
+
+  批次 13：从 P2pKnownPeerMapper 的注解 SQL 外置（原 15 条语句）。
+  resultMap 的 id 与接口里 resultMap 引用一致（原注解版 id = "knownPeerResult"）。
+-->
+<mapper namespace="com.example.agentdeepseek.mapper.P2pKnownPeerMapper">
+
+    <resultMap id="knownPeerResult" type="com.example.agentdeepseek.model.entity.P2pKnownPeer">
+        <id property="peerId" column="peer_id"/>
+        <result property="name" column="name"/>
+        <result property="remark" column="remark"/>
+        <result property="address" column="address"/>
+        <result property="certFingerprint" column="cert_fingerprint"/>
+        <result property="publicKey" column="public_key"/>
+        <result property="trusted" column="trusted"/>
+        <result property="permissions" column="permissions"/>
+        <result property="firstConnectedAt" column="first_connected_at"/>
+        <result property="lastConnectedAt" column="last_connected_at"/>
+        <result property="connectCount" column="connect_count"/>
+    </resultMap>
+
+    <!-- 动态建表（含连接认证字段） -->
+    <update id="createTableIfNotExists">
+        CREATE TABLE IF NOT EXISTS p2p_known_peer (
+            peer_id VARCHAR(64) PRIMARY KEY,
+            name VARCHAR(100) DEFAULT '',
+            remark VARCHAR(100) DEFAULT '',
+            address VARCHAR(200) DEFAULT '',
+            cert_fingerprint VARCHAR(255) DEFAULT '',
+            public_key TEXT,
+            trusted INT DEFAULT 0,
+            permissions VARCHAR(100) DEFAULT 'chat,file,agent',
+            first_connected_at DATETIME,
+            last_connected_at DATETIME,
+            connect_count INT DEFAULT 0)
+    </update>
+
+    <!-- 兼容旧表：补充认证字段（列已存在时 H2 会忽略；调用方仍需 catch 旧版 H2 的异常） -->
+    <update id="addPublicKeyColumn">
+        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS public_key TEXT
+    </update>
+
+    <update id="addTrustedColumn">
+        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS trusted INT DEFAULT 0
+    </update>
+
+    <update id="addPermissionsColumn">
+        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS permissions VARCHAR(100) DEFAULT 'chat,file,agent'
+    </update>
+
+    <!-- 插入或更新（握手时调用） -->
+    <insert id="upsertOnHandshake">
+        MERGE INTO p2p_known_peer (peer_id, name, address, cert_fingerprint, first_connected_at, last_connected_at, connect_count)
+        KEY(peer_id) VALUES (#{peerId}, #{name}, #{address}, #{certFingerprint}, NOW(), NOW(), 1)
+    </insert>
+
+    <!-- 仅更新最后连接时间和次数（重复连接时） -->
+    <update id="updateConnectTime">
+        UPDATE p2p_known_peer SET last_connected_at = NOW(), connect_count = connect_count + 1 WHERE peer_id = #{peerId}
+    </update>
+
+    <!-- 更新名称（握手带过来的AI配置名称） -->
+    <update id="updateName">
+        UPDATE p2p_known_peer SET name = #{name} WHERE peer_id = #{peerId}
+    </update>
+
+    <!-- 设置/更新备注 -->
+    <update id="updateRemark">
+        UPDATE p2p_known_peer SET remark = #{remark} WHERE peer_id = #{peerId}
+    </update>
+
+    <!-- 查询单个节点 -->
+    <select id="findByPeerId" resultMap="knownPeerResult">
+        SELECT * FROM p2p_known_peer WHERE peer_id = #{peerId}
+    </select>
+
+    <!-- 查询所有已知节点 -->
+    <select id="findAll" resultMap="knownPeerResult">
+        SELECT * FROM p2p_known_peer ORDER BY last_connected_at DESC
+    </select>
+
+    <!-- 彻底删除节点（同时需要手动删除聊天记录） -->
+    <delete id="deleteByPeerId">
+        DELETE FROM p2p_known_peer WHERE peer_id = #{peerId}
+    </delete>
+
+    <!-- 按公钥查已信任设备（信任表以公钥为凭据，指纹仅用于展示与短码计算） -->
+    <select id="findTrustedByPublicKey" resultMap="knownPeerResult">
+        SELECT * FROM p2p_known_peer WHERE public_key = #{publicKey} AND trusted = 1
+    </select>
+
+    <!-- 查询所有已信任设备 -->
+    <select id="findAllTrusted" resultMap="knownPeerResult">
+        SELECT * FROM p2p_known_peer WHERE trusted = 1 ORDER BY last_connected_at DESC
+    </select>
+
+    <!-- 用户确认后写入信任（不存在则插入，存在则更新凭据） -->
+    <insert id="markTrusted">
+        MERGE INTO p2p_known_peer (peer_id, name, address, cert_fingerprint, public_key, trusted, permissions, first_connected_at, last_connected_at, connect_count)
+        KEY(peer_id) VALUES (#{peerId}, #{name}, '', #{certFingerprint}, #{publicKey}, 1, 'chat,file,agent', NOW(), NOW(), 1)
+    </insert>
+
+    <!-- 吊销信任：清除公钥但不删记录（聊天记录保留） -->
+    <update id="revokeTrust">
+        UPDATE p2p_known_peer SET trusted = 0, public_key = NULL WHERE peer_id = #{peerId}
+    </update>
+</mapper>

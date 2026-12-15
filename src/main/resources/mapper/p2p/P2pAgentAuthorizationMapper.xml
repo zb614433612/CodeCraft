@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  P2P Agent 授权记录数据访问（p2p_agent_authorization）。
+
+  批次 13：从 P2pAgentAuthorizationMapper 的注解 SQL 外置（原 10 条语句）。
+  resultMap 的 id 与接口里 resultMap 引用一致（原注解版 id = "authResult"）。
+  ⚠️ agent_avatar 必须是 VARCHAR(255)：Agent 头像既可能是 emoji（几个字符），
+     也可能是一张图片的 URL（实测 53 字符）；历史 VARCHAR(20) 导致授权接口 500。
+-->
+<mapper namespace="com.example.agentdeepseek.mapper.P2pAgentAuthorizationMapper">
+
+    <resultMap id="authResult" type="com.example.agentdeepseek.model.entity.P2pAgentAuthorization">
+        <id property="id" column="id"/>
+        <result property="peerId" column="peer_id"/>
+        <result property="agentConfigId" column="agent_config_id"/>
+        <result property="agentName" column="agent_name"/>
+        <result property="agentDescription" column="agent_description"/>
+        <result property="agentAvatar" column="agent_avatar"/>
+        <result property="userId" column="user_id"/>
+        <result property="direction" column="direction"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="cancelledAt" column="cancelled_at"/>
+    </resultMap>
+
+    <!-- 动态建表 -->
+    <update id="createTableIfNotExists">
+        CREATE TABLE IF NOT EXISTS p2p_agent_authorization (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            peer_id VARCHAR(64) NOT NULL,
+            agent_config_id BIGINT NOT NULL,
+            agent_name VARCHAR(100) DEFAULT '',
+            agent_description VARCHAR(500) DEFAULT '',
+            agent_avatar VARCHAR(255) DEFAULT '🤖',
+            user_id BIGINT DEFAULT NULL,
+            direction VARCHAR(10) NOT NULL,
+            status VARCHAR(10) NOT NULL DEFAULT 'active',
+            created_at DATETIME NOT NULL,
+            cancelled_at DATETIME)
+    </update>
+
+    <!-- 老库列宽扩容：agent_avatar VARCHAR(20) → VARCHAR(255)（幂等 ALTER 兜底） -->
+    <update id="widenAgentAvatar">
+        ALTER TABLE p2p_agent_authorization ALTER COLUMN agent_avatar VARCHAR(255)
+    </update>
+
+    <update id="createIndexPeerDir">
+        CREATE INDEX IF NOT EXISTS idx_paa_peer_dir ON p2p_agent_authorization(peer_id, direction)
+    </update>
+
+    <update id="createIndexPeerAgent">
+        CREATE INDEX IF NOT EXISTS idx_paa_peer_agent ON p2p_agent_authorization(peer_id, agent_config_id)
+    </update>
+
+    <update id="createUniqueIndex">
+        CREATE UNIQUE INDEX IF NOT EXISTS uk_paa_peer_agent_dir ON p2p_agent_authorization(peer_id, agent_config_id, direction)
+    </update>
+
+    <!-- 插入或激活授权（MERGE 语义：存在则更新为 active，否则插入） -->
+    <insert id="upsert">
+        MERGE INTO p2p_agent_authorization (peer_id, agent_config_id, agent_name, agent_description, agent_avatar, user_id, direction, status, created_at, cancelled_at)
+        KEY(peer_id, agent_config_id, direction)
+        VALUES (#{peerId}, #{agentConfigId}, #{agentName}, #{agentDescription}, #{agentAvatar}, #{userId}, #{direction}, #{status}, #{createdAt}, #{cancelledAt})
+    </insert>
+
+    <!-- 取消授权（更新状态为 cancelled） -->
+    <update id="cancel">
+        UPDATE p2p_agent_authorization SET status = 'cancelled', cancelled_at = NOW()
+        WHERE peer_id = #{peerId} AND agent_config_id = #{agentConfigId} AND direction = #{direction}
+    </update>
+
+    <!-- 查询指定方向的授权列表（仅 active） -->
+    <select id="findActiveByPeerAndDirection" resultMap="authResult">
+        SELECT * FROM p2p_agent_authorization WHERE peer_id = #{peerId} AND direction = #{direction} AND status = 'active'
+    </select>
+
+    <!-- 查询所有 active 授权 -->
+    <select id="findAllActive" resultMap="authResult">
+        SELECT * FROM p2p_agent_authorization WHERE status = 'active'
+    </select>
+
+    <!-- 检查特定授权是否 active -->
+    <select id="findActive" resultMap="authResult">
+        SELECT * FROM p2p_agent_authorization WHERE peer_id = #{peerId} AND agent_config_id = #{agentConfigId}
+        AND direction = #{direction} AND status = 'active'
+    </select>
+</mapper>

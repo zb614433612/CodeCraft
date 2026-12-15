@@ -9,7 +9,7 @@ import com.example.agentdeepseek.p2p.protocol.MessageFrame;
 import com.example.agentdeepseek.p2p.protocol.MessageType;
 import com.example.agentdeepseek.p2p.protocol.P2pAuthAttributes;
 import com.example.agentdeepseek.p2p.security.P2pAuthProtocol;
-import com.example.agentdeepseek.p2p.security.TlsHelper;
+import com.example.agentdeepseek.p2p.security.P2pTlsManager;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -58,7 +58,7 @@ public class P2pConnectionAuthService implements MessageHandler {
     public static final long AUTH_TIMEOUT_SECONDS = 30;
 
     private final P2pKnownPeerMapper knownPeerMapper;
-    private final TlsHelper tlsHelper;
+    private final P2pTlsManager tlsHelper;
     private final PendingConnectionStore pendingStore;
     private final ObjectProvider<P2pConnectionManager> connectionManagerProvider;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -69,7 +69,7 @@ public class P2pConnectionAuthService implements MessageHandler {
     private final Map<String, String> outgoingCodes = new ConcurrentHashMap<>();
 
     public P2pConnectionAuthService(P2pKnownPeerMapper knownPeerMapper,
-                                    TlsHelper tlsHelper,
+                                    P2pTlsManager tlsHelper,
                                     PendingConnectionStore pendingStore,
                                     ObjectProvider<P2pConnectionManager> connectionManagerProvider) {
         this.knownPeerMapper = knownPeerMapper;

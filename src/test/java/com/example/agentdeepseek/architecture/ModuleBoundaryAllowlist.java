@@ -77,11 +77,10 @@ final class ModuleBoundaryAllowlist {
 
             // ---- 批次 12：对话引擎（永远最后）----
 
-            // ---- 批次 13：P2P 协作域 ----
-            entry("R4", "mapper/P2pAgentAuthorizationMapper.java", "注解 SQL 待外置 XML", "批次13"),
-            entry("R4", "mapper/P2pAgentConversationMapper.java", "注解 SQL 待外置 XML", "批次13"),
-            entry("R4", "mapper/P2pChatMessageMapper.java", "注解 SQL 待外置 XML", "批次13"),
-            entry("R4", "mapper/P2pKnownPeerMapper.java", "注解 SQL 待外置 XML", "批次13")
+            // ---- 批次 13 已外置：p2p 域 4 个 Mapper（41 条语句 → resources/mapper/p2p/）----
+            //  P2pAgentAuthorizationMapper / P2pAgentConversationMapper /
+            //  P2pChatMessageMapper / P2pKnownPeerMapper
+            //  白名单已清零：R1~R5 无任何豁免。
 
             // ============ R5 实现类不在 impl 子包 ============
             //  批次 10a 已全部收口：AgentActivityServiceImpl / AgentInvokeServiceImpl /

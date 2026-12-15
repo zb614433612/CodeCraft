@@ -14,7 +14,7 @@ import com.example.agentdeepseek.p2p.protocol.MessageType;
 import com.example.agentdeepseek.p2p.protocol.P2pConstants;
 import com.example.agentdeepseek.p2p.service.P2pChatService;
 import com.example.agentdeepseek.p2p.service.FileTransferManager;
-import com.example.agentdeepseek.p2p.signaling.ConnectionStringHelper;
+import com.example.agentdeepseek.p2p.signaling.ConnectionStringUtil;
 import com.example.agentdeepseek.p2p.signaling.QrCodeSignaling;
 import com.example.agentdeepseek.p2p.signaling.SignalingData;
 import com.example.agentdeepseek.ops.service.ConfigService;
@@ -100,7 +100,7 @@ public class P2pController {
         status.put("peerId", connectionManager.getAddressCollector().getPeerId());
         status.put("port", connectionManager.getConfig().getPort());
         status.put("peerCount", connectionManager.getConnectionPool().getPeerCount());
-        status.put("certFingerprint", connectionManager.getTlsHelper().getCertFingerprint());
+        status.put("certFingerprint", connectionManager.getTlsManager().getCertFingerprint());
         status.put("myName", connectionManager.getMyName());
         return ApiResponse.success(status);
     }
@@ -119,11 +119,11 @@ public class P2pController {
     @PostMapping("/qrcode")
     public ApiResponse<Map<String, Object>> generateQrCode() {
         SignalingData data = buildMySignalingData();
-        String connectionString = ConnectionStringHelper.generate(data);
+        String connectionString = ConnectionStringUtil.generate(data);
 
         Map<String, Object> result = new HashMap<>();
         result.put("connectionString", connectionString);
-        result.put("compactString", ConnectionStringHelper.generateCompact(data));
+        result.put("compactString", ConnectionStringUtil.generateCompact(data));
 
         try {
             String qrBase64 = QrCodeSignaling.generateQrCodeBase64(data);
@@ -172,7 +172,7 @@ public class P2pController {
 
         SignalingData data;
         try {
-            data = ConnectionStringHelper.parse(connectionString);
+            data = ConnectionStringUtil.parse(connectionString);
         } catch (Exception e) {
             return ApiResponse.error(400, "连接串格式错误: " + e.getMessage());
         }
@@ -862,7 +862,7 @@ public class P2pController {
         return new SignalingData(
                 connectionManager.getAddressCollector().getPeerId(),
                 bestAddress,
-                connectionManager.getTlsHelper().getCertFingerprint(),
+                connectionManager.getTlsManager().getCertFingerprint(),
                 connectionManager.getMyName()
         );
     }

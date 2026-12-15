@@ -7,7 +7,7 @@ import com.example.agentdeepseek.p2p.message.HandshakeHandler;
 import com.example.agentdeepseek.p2p.message.MessageRouter;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
 import com.example.agentdeepseek.p2p.protocol.MessageType;
-import com.example.agentdeepseek.p2p.security.TlsHelper;
+import com.example.agentdeepseek.p2p.security.P2pTlsManager;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -30,7 +30,7 @@ public class P2pConnectionManager {
 
     private final P2pConfig config;
     private final Ipv6AddressCollector addressCollector;
-    private final TlsHelper tlsHelper;
+    private final P2pTlsManager tlsHelper;
     private final ConnectionPool connectionPool;
     private final MessageRouter messageRouter;
 
@@ -57,7 +57,7 @@ public class P2pConnectionManager {
     /** 是否已启动 */
     private volatile boolean running = false;
 
-    public P2pConnectionManager(P2pConfig config, Ipv6AddressCollector addressCollector, TlsHelper tlsHelper) {
+    public P2pConnectionManager(P2pConfig config, Ipv6AddressCollector addressCollector, P2pTlsManager tlsHelper) {
         this.config = config;
         this.addressCollector = addressCollector;
         this.tlsHelper = tlsHelper;
@@ -153,7 +153,7 @@ public class P2pConnectionManager {
         // 根据对端证书指纹创建 TOFU 校验 SslContext
         SslContext clientSslCtx;
         try {
-            clientSslCtx = TlsHelper.createTrustByFingerprintContext(certFingerprint);
+            clientSslCtx = P2pTlsManager.createTrustByFingerprintContext(certFingerprint);
         } catch (Exception e) {
             CompletableFuture<Channel> f = new CompletableFuture<>();
             f.completeExceptionally(new RuntimeException("Failed to create TLS context for peer: " + peerId, e));
@@ -326,7 +326,7 @@ public class P2pConnectionManager {
     // ==================== Getters & Setters ====================
 
     public Ipv6AddressCollector getAddressCollector() { return addressCollector; }
-    public TlsHelper getTlsHelper() { return tlsHelper; }
+    public P2pTlsManager getTlsManager() { return tlsHelper; }
     public ConnectionPool getConnectionPool() { return connectionPool; }
     public MessageRouter getMessageRouter() { return messageRouter; }
     public P2pConfig getConfig() { return config; }

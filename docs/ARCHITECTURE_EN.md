@@ -239,8 +239,8 @@ src/main/java/com/example/agentdeepseek/
 │   ├── connection/                # P2pServer / P2pClient / ConnectionPool
 │   ├── message/                   # HandshakeHandler / MessageRouter
 │   ├── protocol/                  # MessageType / P2pConstants / Codecs
-│   ├── security/                  # TlsHelper / CryptoHelper
-│   ├── signaling/                 # QrCodeSignaling / ConnectionStringHelper
+│   ├── security/                  # P2pTlsManager / P2pCrypto
+│   ├── signaling/                 # QrCodeSignaling / ConnectionStringUtil
 │   └── service/P2pChatService
 ├── scheduler/                 # Scheduled Tasks
 │   ├── ScheduleTaskScheduler  # Cron/One-time task scheduling

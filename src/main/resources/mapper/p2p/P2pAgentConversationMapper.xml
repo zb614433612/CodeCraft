@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  P2P Agent 会话映射数据访问（p2p_agent_conversation）。
+
+  批次 13：从 P2pAgentConversationMapper 的注解 SQL 外置（原 10 条语句）。
+  resultMap 的 id 与接口里 resultMap 引用一致（原注解版 id = "convMappingResult"）。
+-->
+<mapper namespace="com.example.agentdeepseek.mapper.P2pAgentConversationMapper">
+
+    <resultMap id="convMappingResult" type="com.example.agentdeepseek.model.entity.P2pAgentConversation">
+        <id property="id" column="id"/>
+        <result property="peerId" column="peer_id"/>
+        <result property="agentConfigId" column="agent_config_id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- 动态建表 -->
+    <update id="createTableIfNotExists">
+        CREATE TABLE IF NOT EXISTS p2p_agent_conversation (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            peer_id VARCHAR(64) NOT NULL,
+            agent_config_id BIGINT NOT NULL,
+            conversation_id BIGINT NOT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL)
+    </update>
+
+    <update id="createIndexPeerAgent">
+        CREATE INDEX IF NOT EXISTS idx_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id)
+    </update>
+
+    <update id="createIndexConv">
+        CREATE INDEX IF NOT EXISTS idx_pac_conv ON p2p_agent_conversation(conversation_id)
+    </update>
+
+    <update id="createUniqueIndex">
+        CREATE UNIQUE INDEX IF NOT EXISTS uk_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id)
+    </update>
+
+    <!-- 插入新映射（回填自增主键） -->
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO p2p_agent_conversation (peer_id, agent_config_id, conversation_id, created_at, updated_at)
+        VALUES (#{peerId}, #{agentConfigId}, #{conversationId}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <!-- 根据 peerId + agentConfigId 查找映射 -->
+    <select id="findByPeerAndAgent" resultMap="convMappingResult">
+        SELECT * FROM p2p_agent_conversation WHERE peer_id = #{peerId} AND agent_config_id = #{agentConfigId}
+    </select>
+
+    <!-- 更新会话映射的 updatedAt -->
+    <update id="updateTime">
+        UPDATE p2p_agent_conversation SET updated_at = NOW() WHERE id = #{id}
+    </update>
+
+    <!-- 根据 peerId + agentConfigId 删除映射（用于 conversation 被删除后重建） -->
+    <delete id="deleteByPeerAndAgent">
+        DELETE FROM p2p_agent_conversation WHERE peer_id = #{peerId} AND agent_config_id = #{agentConfigId}
+    </delete>
+
+    <!-- 根据 peerId 查询所有映射 -->
+    <select id="findByPeerId" resultMap="convMappingResult">
+        SELECT * FROM p2p_agent_conversation WHERE peer_id = #{peerId}
+    </select>
+</mapper>

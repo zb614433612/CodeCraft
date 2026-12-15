@@ -26,14 +26,14 @@ import java.security.cert.X509Certificate;
 import java.util.Date;
 
 /**
- * TLS 自签名证书管理
+ * TLS 自签名证书管理（批次 13 命名对齐：原 TlsHelper）。
  * <p>
  * 为 P2P 连接提供 TLS 加密，使用自签名证书 + 指纹校验（TOFU 信任模型）。
  * </p>
  */
-public class TlsHelper {
+public class P2pTlsManager {
 
-    private static final Logger log = LoggerFactory.getLogger(TlsHelper.class);
+    private static final Logger log = LoggerFactory.getLogger(P2pTlsManager.class);
 
     private static final String KEY_ALGORITHM = "RSA";
     private static final int KEY_SIZE = 2048;
@@ -53,7 +53,7 @@ public class TlsHelper {
     private X509Certificate certificate;
     private PrivateKey privateKey;
 
-    public TlsHelper() {
+    public P2pTlsManager() {
         this.certDir = Paths.get(P2pConstants.CERT_DIR);
         this.keyStorePath = certDir.resolve("p2p-keystore.jks");
         this.certPath = certDir.resolve("p2p-cert.der");

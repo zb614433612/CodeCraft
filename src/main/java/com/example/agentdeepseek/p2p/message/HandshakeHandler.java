@@ -78,7 +78,7 @@ public class HandshakeHandler implements MessageHandler {
         MessageFrame reply = createHandshakeFrame(
                 connectionManager.getAddressCollector().getPeerId(),
                 myAddress,
-                connectionManager.getTlsHelper().getCertFingerprint(),
+                connectionManager.getTlsManager().getCertFingerprint(),
                 connectionManager.getMyName());
         channel.writeAndFlush(reply);
         log.debug("[P2P] Replied handshake to peer: {}", data.getPeerId());

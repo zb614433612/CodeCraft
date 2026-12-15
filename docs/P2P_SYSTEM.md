@@ -99,7 +99,7 @@ P2P 子系统让两台运行 CodeCraft 的电脑通过点对点加密通道互�
 ```
 P2pConnectionManager.start()
     ↓
-    ├─ ① TlsHelper 生成/加载自签名证书（RSA 2048 + SAN 扩展）
+    ├─ ① P2pTlsManager 生成/加载自签名证书（RSA 2048 + SAN 扩展）
     │
     ├─ ② P2pServer 启动（Netty ServerBootstrap）
     │   ├─ bossGroup(1) + workerGroup(4)
@@ -185,7 +185,7 @@ ConnectionPool
 
 ## 五、安全体系
 
-### 5.1 TLS 证书（TlsHelper）
+### 5.1 TLS 证书（P2pTlsManager）
 
 ```
 流程：
@@ -199,7 +199,7 @@ ConnectionPool
   4. 配置 TLS 1.2, 支持双向认证（可选）
 ```
 
-### 5.2 消息加密（CryptoHelper）
+### 5.2 消息加密（P2pCrypto）
 
 ```
 AES-256-GCM 加密（用于非 TLS 场景的 Payload 加密）：
@@ -243,7 +243,7 @@ AES-256-GCM 加密（用于非 TLS 场景的 Payload 加密）：
     │═══════ 配对完成，开始通信 ════════════════│
 ```
 
-### 6.3 连接字符串（ConnectionStringHelper）
+### 6.3 连接字符串（ConnectionStringUtil）
 
 作为二维码的备用方案，支持手动输入连接字符串：
 ```
@@ -377,11 +377,11 @@ p2p/
 │   ├── P2pConstants                # 常量定义（Magic/Version）
 │   └── codec/                      # Netty 编解码器
 ├── security/                       # 安全
-│   ├── TlsHelper                   # 自签名证书生成 + SslContext
-│   └── CryptoHelper                # AES-256-GCM 加密
+│   ├── P2pTlsManager               # 自签名证书生成 + SslContext
+│   └── P2pCrypto                   # AES-256-GCM 加密
 ├── signaling/                      # 信令交换
 │   ├── QrCodeSignaling             # 二维码生成/解析 (ZXing)
-│   ├── ConnectionStringHelper      # 连接字符串编解码
+│   ├── ConnectionStringUtil        # 连接字符串编解码
 │   └── SignalingData               # 信令数据结构
 ├── message/                        # 消息路由
 │   ├── MessageRouter               # 消息分发器

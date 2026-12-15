@@ -58,7 +58,7 @@ public class QrCodeSignaling {
     public static String generateQrCodeBase64(SignalingData data) {
         try {
             // 使用紧凑格式生成二维码（减少数据量，提高识别率）
-            String content = ConnectionStringHelper.generateCompact(data);
+            String content = ConnectionStringUtil.generateCompact(data);
 
             QRCodeWriter writer = new QRCodeWriter();
             BitMatrix bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE,
@@ -82,7 +82,7 @@ public class QrCodeSignaling {
      * 生成二维码 BufferedImage 对象
      */
     public static BufferedImage generateQrCodeImage(SignalingData data) throws WriterException {
-        String content = ConnectionStringHelper.generateCompact(data);
+        String content = ConnectionStringUtil.generateCompact(data);
 
         QRCodeWriter writer = new QRCodeWriter();
         BitMatrix bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE,
@@ -127,7 +127,7 @@ public class QrCodeSignaling {
         String content = result.getText();
 
         // 尝试紧凑格式解析
-        return ConnectionStringHelper.parseCompact(content);
+        return ConnectionStringUtil.parseCompact(content);
     }
 
     /**
@@ -140,6 +140,6 @@ public class QrCodeSignaling {
         Result result = new MultiFormatReader().decode(bitmap, DECODE_HINTS);
         String content = result.getText();
 
-        return ConnectionStringHelper.parseCompact(content);
+        return ConnectionStringUtil.parseCompact(content);
     }
 }

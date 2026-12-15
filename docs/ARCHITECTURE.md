@@ -241,8 +241,8 @@ src/main/java/com/example/agentdeepseek/
 │   ├── connection/                # P2pServer / P2pClient / ConnectionPool / PeerInfo
 │   ├── message/                   # HandshakeHandler / MessageRouter / MessageFrame
 │   ├── protocol/                  # MessageType / P2pConstants / 编解码器
-│   ├── security/                  # TlsHelper / CryptoHelper（证书生成 + 加密）
-│   ├── signaling/                 # QrCodeSignaling / ConnectionStringHelper
+│   ├── security/                  # P2pTlsManager / P2pCrypto（证书生成 + 加密）
+│   ├── signaling/                 # QrCodeSignaling / ConnectionStringUtil
 │   ├── service/P2pChatService     # P2P 聊天消息
 │   └── config/P2pConfig           # P2P 配置（端口、证书路径等）
 ├── scheduler/                 # 定时任务

@@ -11,7 +11,7 @@ import com.example.agentdeepseek.p2p.message.DisconnectNotifyHandler;
 import com.example.agentdeepseek.p2p.message.HandshakeHandler;
 import com.example.agentdeepseek.p2p.service.P2pChatService;
 import com.example.agentdeepseek.p2p.service.FileTransferManager;
-import com.example.agentdeepseek.p2p.security.TlsHelper;
+import com.example.agentdeepseek.p2p.security.P2pTlsManager;
 import com.example.agentdeepseek.p2p.agent.P2pAgentService;
 import com.example.agentdeepseek.p2p.agent.AgentAuthGrantHandler;
 import com.example.agentdeepseek.p2p.agent.AgentAuthCancelHandler;
@@ -45,20 +45,20 @@ public class P2pConfiguration {
     }
 
     @Bean
-    public TlsHelper tlsHelper() {
-        return new TlsHelper();
+    public P2pTlsManager tlsManager() {
+        return new P2pTlsManager();
     }
 
     @Bean
     public P2pConnectionManager p2pConnectionManager(P2pConfig config,
                                                       Ipv6AddressCollector addressCollector,
-                                                      TlsHelper tlsHelper,
+                                                      P2pTlsManager tlsManager,
                                                       P2pChatService chatService,
                                                       P2pKnownPeerMapper knownPeerMapper,
                                                       P2pAgentService agentService,
                                                       FileTransferManager transferManager,
                                                       P2pConnectionAuthService authService) {
-        connectionManager = new P2pConnectionManager(config, addressCollector, tlsHelper);
+        connectionManager = new P2pConnectionManager(config, addressCollector, tlsManager);
 
         // 连接认证必须先注册：它是所有业务帧的前置闸门（未认证只允许认证帧）
         connectionManager.setAuthService(authService);

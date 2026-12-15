@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.47 | 批次 13 完成（p2p 最小对齐，重构收官）：① 4 个 `P2p*Mapper` 的 41 条注解 SQL 外置到 `resources/mapper/p2p/`（4 个 XML + resultMap），接口只留 `@Mapper`/`@Param`；新增 `P2pMapperXmlTest` 4 用例在 H2 上真跑（MERGE 授权/节点、取消、信任吊销、transferId 取两列）。② 命名对齐：`CryptoHelper`→`P2pCrypto`、`TlsHelper`→`P2pTlsManager`（`getTlsHelper`→`getTlsManager`）、`ConnectionStringHelper`→`ConnectionStringUtil`；同步 P2P 文档 4 份。③ `ModuleBoundaryAllowlist` 清零（R1~R5 无任何豁免）。413 用例全绿 + 守卫严格模式 0 违规 |
 | v1.46 | 批次 12d-2 完成（拆中枢第二步）：新建 `ChatRequestFields`（6 个请求字段读取方法：token 三件套 / resolveProviderCode / extractImageBlocks / extractToolsJsonForFingerprint）+ `ChatResultParsing`（5 个结果解析方法：parseAskResult / normalizeToolNames / parseIterationExtendCount / judgeFallbackHasProgress / extractFinalAssistantContent）；DeepSeekServiceImpl 删 11 个方法定义、23 处调用改静态调用，6242 行（-178）。护栏拆成 3 个测试类（DeepSeekServiceImplBehaviorTest 3 + ChatRequestFieldsTest 4 + ChatResultParsingTest 5） |
 | v1.45 | 批次 12d-1 完成（拆中枢第一步）：新建 `ChatPromptFragments`（`chat/support/`）—— 从 DeepSeekServiceImpl 搬出 4 个纯逻辑方法（browserInjectNotice / imageRefMark / appendToFirstSystem / formatFileSize）；清掉 4 个死方法（buildCharacterSection、appendCharField 已被 CharacterPromptUtil 取代；isDetourHintInjected、markDetourHintInjected 是弯路预警旧去重实现）；修正 javadoc 坏链接。6553 → 6421 行（-132）。护栏随迁移改到 `ChatPromptFragmentsTest`（5 个）+ 补 CharacterPromptUtil 正确版判空断言 |
 | v1.44 | 批次 12c 完成（对话引擎行为护栏）：新增 `DeepSeekServiceImplBehaviorTest`，15 个 @Test 锁住 15 个纯逻辑方法（formatFileSize / buildImageRefMark / parseAskResult / normalizeToolNames / resolveMaxIterations / appendToFirstSystem / createCompactionStatusEvent / buildCharacterSection 等）；反射调用（项目已有先例），34 个依赖全传 null 构造实例。发现 `buildCharacterSection` 空 JSON 判空条件写错（永不返回 null）—— 护栏按现状锁住 |
@@ -430,7 +431,7 @@ platform/
 
 **结论**：P0 与 P1 **全局一次做完**；从 P2 起改为**一次一个域、域内把搬迁 + 测试 + SQL 外置 + 注入收敛一次做完**（垂直切片），而不是「P2 全量搬完、再 P2.5 全量外置、再 P3 拆中枢」这种按阶段横向推。
 
-> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、7a+7b（`llm` 模型接入域）✅、8a+8b（`conversation` 会话域）✅、9a+9b（`workspace` 项目工作区）✅、10a~10d-3c（`agent` 全域）✅、11a~11d（`ops` 运维与接入）✅、**12a~12d-4（`chat` 对话引擎：归位 + 跨域收口 + 行为护栏 + 拆中枢四步）✅**。验证：编译通过；409 个用例全绿；守卫严格模式未豁免违规 0；白名单仅剩 p2p 四个 Mapper。下一步 13（`p2p`）。
+> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、7a+7b（`llm` 模型接入域）✅、8a+8b（`conversation` 会话域）✅、9a+9b（`workspace` 项目工作区）✅、10a~10d-3c（`agent` 全域）✅、11a~11d（`ops` 运维与接入）✅、**12a~12d-4（`chat` 对话引擎：归位 + 跨域收口 + 行为护栏 + 拆中枢四步）✅**、**13（`p2p`：SQL 外置 + 命名对齐 + 白名单清零）✅**。验证：编译通过；413 个用例全绿；守卫严格模式未豁免违规 0；白名单已清零。重构批次全部完成。
 
 **为什么不按阶段全量横向推**：
 
@@ -495,7 +496,7 @@ platform/
 | ✅ 12d-2 | 抽 `ChatRequestFields`（6 方法）+ `ChatResultParsing`（5 方法）；23 处调用改静态调用；6420→6242 行 | 仍是纯逻辑，无依赖 | 已完成 | 12d-1 |
 | ✅ 12d-3 | 抽经验追踪子系统：`chat/support/LessonTracker`（注入去重表 + F3 注入追踪表 + 清算/清理，10 个用例） | 有自己的状态，相对独立 | 已完成 | 12d-2 |
 | ✅ 12d-4 | 拆 `handleStreamingPhase`（1186 → 约 460 行）：抽出 11 个私有方法 + 2 个 record（流式完成处理链 / 工具调用审批流 / 自动执行 / 审批预检 / 摘要构建 / 空回合与截断续写） | 主方法减负约 61%，行为不变（只搬位置） | 已完成 | 12d-3 |
-| **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |
+| ✅ 13 | `p2p` | 最小对齐完成：4 个 Mapper 41 条注解 SQL 外置到 `resources/mapper/p2p/`（新增 `P2pMapperXmlTest` 4 用例 H2 验真）；3 个 `*Helper` 命名对齐为 `P2pCrypto` / `P2pTlsManager` / `ConnectionStringUtil`；白名单清零 | 不动结构 | 已完成 | 12d-4 |
 
 **每批的固定动作（模板，9 步）**：
 

@@ -99,7 +99,7 @@ The P2P subsystem enables two computers running CodeCraft to invoke each other's
 ```
 P2pConnectionManager.start()
     ↓
-    ├─ ① TlsHelper generates/loads self-signed certificate (RSA 2048 + SAN extension)
+    ├─ ① P2pTlsManager generates/loads self-signed certificate (RSA 2048 + SAN extension)
     │
     ├─ ② P2pServer startup (Netty ServerBootstrap)
     │   ├─ bossGroup(1) + workerGroup(4)
@@ -174,7 +174,7 @@ Graceful Disconnect:
 
 ## 5. Security System
 
-### 5.1 TLS Certificates (TlsHelper)
+### 5.1 TLS Certificates (P2pTlsManager)
 
 ```
 Flow:
@@ -188,7 +188,7 @@ Flow:
   4. Configure TLS 1.2 (server-auth only; client identity via app-layer connection auth)
 ```
 
-### 5.2 Message Encryption (CryptoHelper)
+### 5.2 Message Encryption (P2pCrypto)
 
 ```
 AES-256-GCM encryption (for non-TLS payload encryption):
@@ -337,11 +337,11 @@ p2p/
 │   ├── P2pConstants                # Constants (Magic/Version)
 │   └── codec/                      # Netty codecs
 ├── security/                       # Security
-│   ├── TlsHelper                   # Self-signed cert generation + SslContext
-│   └── CryptoHelper                # AES-256-GCM encryption
+│   ├── P2pTlsManager               # Self-signed cert generation + SslContext
+│   └── P2pCrypto                   # AES-256-GCM encryption
 ├── signaling/                      # Signaling exchange
 │   ├── QrCodeSignaling             # QR code generation/parsing (ZXing)
-│   ├── ConnectionStringHelper      # Connection string codec
+│   ├── ConnectionStringUtil        # Connection string codec
 │   └── SignalingData               # Signaling data structure
 ├── message/                        # Message routing
 │   ├── MessageRouter               # Message dispatcher

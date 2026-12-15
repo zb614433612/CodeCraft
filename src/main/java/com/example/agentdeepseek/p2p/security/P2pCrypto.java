@@ -12,12 +12,12 @@ import java.security.SecureRandom;
 import java.util.Base64;
 
 /**
- * AES-256-GCM 对称加密工具
+ * AES-256-GCM 对称加密（批次 13 命名对齐：原 CryptoHelper）。
  * <p>
  * 用于 P2P 消息的端到端加密（在 TLS 之上额外一层，实现应用层加密）。
  * </p>
  */
-public class CryptoHelper {
+public class P2pCrypto {
 
     private static final String ALGORITHM = "AES/GCM/NoPadding";
 
@@ -27,7 +27,7 @@ public class CryptoHelper {
     /**
      * 使用已有密钥创建
      */
-    public CryptoHelper(byte[] keyBytes) {
+    public P2pCrypto(byte[] keyBytes) {
         if (keyBytes.length != P2pConstants.AES_KEY_SIZE / 8) {
             throw new IllegalArgumentException("AES key must be " + P2pConstants.AES_KEY_SIZE / 8 + " bytes");
         }
@@ -38,11 +38,11 @@ public class CryptoHelper {
     /**
      * 随机生成新密钥
      */
-    public static CryptoHelper generate() {
+    public static P2pCrypto generate() {
         try {
             KeyGenerator keyGen = KeyGenerator.getInstance("AES");
             keyGen.init(P2pConstants.AES_KEY_SIZE);
-            return new CryptoHelper(keyGen.generateKey().getEncoded());
+            return new P2pCrypto(keyGen.generateKey().getEncoded());
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate AES key", e);
         }
@@ -51,9 +51,9 @@ public class CryptoHelper {
     /**
      * 从 Base64 字符串加载密钥
      */
-    public static CryptoHelper fromBase64(String base64Key) {
+    public static P2pCrypto fromBase64(String base64Key) {
         byte[] keyBytes = Base64.getDecoder().decode(base64Key);
-        return new CryptoHelper(keyBytes);
+        return new P2pCrypto(keyBytes);
     }
 
     /**

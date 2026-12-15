@@ -8,12 +8,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 /**
- * 连接串生成与解析
+ * 连接串生成与解析（批次 13 命名对齐：原 ConnectionStringHelper）
  * <p>
  * 格式：p2p://[2001:db8::1]:9527?peerId=xxx&fp=yyy&key=zzz
  * </p>
  */
-public class ConnectionStringHelper {
+public class ConnectionStringUtil {
 
     /**
      * 生成连接串
