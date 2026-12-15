@@ -5,6 +5,64 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.0.0] - 2026-12-16
+
+> **Major release: domain-architecture refactor wrap-up + Alibaba Bailian adapter rewrite + compaction timeout fix**:
+> 45 commits since v4.8.7. The backend finishes its domain-first structural refactor (batches 7a–20): domain-first package layout, interfaces and implementations split, all SQL moved to XML, startup DDL consolidated into `schema.sql`, field injection eliminated, and the module-boundary guard enabled strictly in the build (`mvn test` fails on unexempted violations).
+> On the feature side: the Qwen adapter is rewritten as the Alibaba Bailian adapter (`BailianClient`), covering Token Plan / pay-as-you-go / Coding Plan and third-party models hosted on Bailian, with a new `BailianToolsApiClient` for built-in web search and web fetch; fixes the 45-second context-compaction timeout on Bailian Token Plan and the empty-default-model issue; plus two chat UI fixes (failed count in the tool summary row, batch edits mislabeled as "创建文件" in the thinking panel).
+
+### 🏗 Architecture refactor wrap-up (batches 7a–20)
+
+- **llm domain (7a/7b)**: 33 files sorted into `llm/service`, `llm/support`, `llm/profile`; 6 annotated SQL statements moved to XML; `ModelListService` / `ProviderBalanceService` / `ProviderCapabilityService` split into interfaces + impl; `ProviderRateLimiter` moved under `llm/support`.
+- **conversation domain (8a/8b)**: conversation mappers, entities and `MessageRole` moved in; 38 annotated SQL statements moved to XML; new conversation query facade (`getById` / `createConversation` / `getMessageById`) adopted by 8 callers.
+- **workspace domain (9a/9b)**: 9 files moved in; `CodeFormatService` / `CodeIndexService` / `FimService` / `ProjectBuildService` / `SnapshotService` split into interfaces + impl.
+- **agent domain (10a–10d)**: 13 services / 3 mappers / 11 models moved in; 24 annotated SQL statements moved to XML; 56 behaviour guard tests added for five untested classes; `AgentForkManager` split (`SubAgentPromptBuilder` / `SubAgentFileChangeExtractor` / `SubAgentCompletionJudge` / `SubAgentToolRunner` / `SubAgentApprovalWaiter`); `AgentInvokeServiceImpl` split off `InvokeRecordRegistry` / `InvokeMessageQuery` / `InvokeResultPacker`.
+- **ops domain (11a–11d)**: 33 files moved in, 46 annotated SQL statements moved to 7 XML files; mcp package (3 client + 4 server) merged into `ops/mcp`; `McpServerService` / `DataTransferService` interface-ised; first 4 main self-checks converted to JUnit.
+- **chat engine (12a–12d)**: 15 classes moved into `chat`, 38 cross-domain mapper calls routed through the `ConversationService` facade; 15 guard tests in `DeepSeekServiceImplBehaviorTest`; hub split in four steps (`ChatPromptFragments`, `ChatRequestFields`, `ChatResultParsing`), `handleStreamingPhase` shrunk from 1186 to 459 lines.
+- **p2p domain (13)**: 41 annotated SQL statements moved to 4 XML files; naming aligned (`P2pCrypto` / `P2pTlsManager` / `ConnectionStringUtil`); `ModuleBoundaryAllowlist` cleared to zero.
+- **Wrap-up (14–20)**: top-level mapper/service/projectcontext/scheduler packages removed and single-domain models sunk into their domains; cross-domain contracts cleared (global `model/` removed, cross-domain calls use facade parameters); `UserInitializer` moved to `ops/support`; resources moved per domain (`tool/browser`, `tool/desktop`, `config/pricing`), three duplicated `ensureScriptFile` helpers merged into `EmbeddedScript` + `ResourceAssetContractTest`; startup DDL/ALTER/seeds consolidated into `schema.sql` (zero DDL left in Java and P2P mapper XML; schema.sql grows ~180 lines); module-boundary guard now parses the `MODULE_BOUNDARIES.md` matrix (R1–R6) and is strict by default (`-Dmodule.boundary.strict=false` reverts to report mode); 21 production files switched to constructor injection — field injection is now zero.
+- Test cases grew from 382 to 416, all green; zero unexempted boundary violations in strict mode.
+
+### 🤖 Alibaba Bailian adapter
+
+- **Full rewrite**: removed `QwenClient` / `QwenAdapterTest`, added `BailianClient` / `BailianAdapterTest`; primary template name `bailian`, keeping `qwen` / `dashscope` / `tongyi` as legacy aliases (existing configs keep working).
+- **Endpoints**: Token Plan, pay-as-you-go (including regional workspace domains), Coding Plan and the Qwen AI platform endpoints; models are no longer restricted by vendor (Qwen series plus Bailian-hosted DeepSeek, GLM, Kimi).
+- **Vision list**: allows Bailian-hosted DeepSeek vision models (`deepseek-v4.1-flash` and 1017 / 1214 snapshots); text-only models remain blocked.
+- **Built-in search/fetch**: new `BailianToolsApiClient` integrates `web_search` / `web_extractor` through the official Responses API, wired into `SearchTool` / `OfficialApiChannel` / `WebFetchTool`.
+- **Thinking & passback**: non-stream requests force `enable_thinking=false` (fixes the compaction timeout); streaming sends `enable_thinking` / `thinking_budget` / `reasoning_effort` by mode; outbound requests strip `reasoning_content` per model (except `preserve_thinking` models qwen4-max / qwen3.8-max / qwen3.8-flash, which pass it back intact).
+- **Capability & balance accounting**: Token Plan / Coding Plan are treated as subscription plans (no cost estimate); balance query returns "not supported" for these endpoints.
+- **Frontend fallback**: `provider-capability.ts` / `ProviderEditDrawer` / `ProviderListView` synced.
+- **Compaction timeout**: Bailian hybrid-thinking models (deepseek-v4.1-flash / deepseek-v4-pro etc.) think by default; a non-stream compaction request without the off switch first thinks for tens of thousands of tokens, blowing the 45-second timeout — the 4.8.7 openai-compatible channel hit the same issue because the common contract sends no vendor parameters. The Bailian adapter now forces thinking off for non-stream calls; probes confirmed that omitting `enable_thinking` returns `reasoning_content` while `enable_thinking=false` or `reasoning_effort=none` yields none.
+- **Default-model fallback**: when a Provider's `defaultModel` is empty, `getDefaultModel` falls back to the first model in its model list (otherwise compaction would send an empty model and get a 400 from Bailian).
+
+### 🛠 Fixes & UX
+
+- The collapsed tool-call summary row no longer shows the "N failed" suffix (per-tool cards still show the failed state).
+- Thinking-panel tool summaries: `file_writer` batch edits (edits array) are recognised as "编辑文件" with a per-edit diff instead of being mislabelled as "创建文件" with an empty code block; the write branch only checks file existence when a project root is explicitly set, otherwise uses the neutral "写入文件".
+
+### 📝 Docs
+
+- Chinese/English docs updated in pairs (version headers and notes for LLM_PROVIDER_SYSTEM, ARCHITECTURE etc.).
+- Added the "do not use the openai common-contract template for Bailian" note.
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `frontend-v3/package.json` and its lockfile (2 header entries), `electron/package.json` (version plus `code-craft-5.0.0.jar`) and its lockfile (2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 24 files / 37 places plus 15 document header dates (2026-12-10 → 2026-12-16).
+- No dependency versions or historical CHANGELOG entries were touched.
+
+### 🗄 Database changes
+
+- No new database schema changes; startup DDL/ALTER/seeds are consolidated into `schema.sql` (batch 18), automatic migration for old databases unchanged.
+
+### ⬆️ Upgrade notes
+
+- Overwrite-install; no database migration needed.
+- If you use an Alibaba Bailian Provider, switch its protocol template from `openai` (or the old `qwen`) to "阿里百炼（bailian）" — the old `qwen` alias still resolves to the Bailian adapter, while the `openai` template sends no thinking switch and compaction will keep timing out; also pick a default model / model list entry (an empty `defaultModel` fallback is now in place).
+- Frontend and backend artefacts rebuilt; moved packages do not change REST paths or the SSE protocol.
+
+---
+
 ## [4.8.7] - 2026-12-10
 
 > **Three everyday annoyances cleared in one release: no visible progress while waiting on the AI, garbled text where a file preview should be, and a model list you had to hand-write as JSON.**

@@ -5,6 +5,64 @@
 
 ---
 
+## [5.0.0] - 2026-12-16
+
+> **主版本：领域架构重构收尾 + 阿里百炼适配器重写 + 上下文压缩超时修复**：
+> 自 v4.8.7 以来共 45 个提交。后端完成领域化结构重构（批次 7a~20）：域优先包结构、业务接口与实现分包、SQL 全部外置 XML、启动期 DDL 统一收敛 `schema.sql`、字段注入清零，模块边界守卫默认严格挂进构建（`mvn test` 有未豁免违规直接失败）。
+> 功能侧：通义千问适配器整体重写为「阿里百炼」（`BailianClient`），覆盖 Token Plan / 按量付费 / Coding Plan 与百炼托管第三方模型，新增 `BailianToolsApiClient` 接入内置联网搜索与网页抓取；修复百炼 Token Plan 的上下文压缩 45 秒超时与默认模型为空取不到模型的问题；另修两处聊天展示问题（工具汇总行失败次数、思考区批量编辑误显示「创建文件」）。
+
+### 🏗 架构重构收尾（批次 7a~20）
+
+- **llm 模型接入域（7a/7b）**：33 个文件按职责归入 `llm/service`、`llm/support`、`llm/profile`；6 条注解 SQL 外置 XML；`ModelListService` / `ProviderBalanceService` / `ProviderCapabilityService` 抽接口 + impl；`ProviderRateLimiter` 归 `llm/support`。
+- **conversation 会话域（8a/8b）**：会话三套 Mapper 与实体、`MessageRole` 归位，38 条注解 SQL 外置 XML；新增会话查询门面（`getById` / `createConversation` / `getMessageById`），8 个周边调用方改走门面。
+- **workspace 项目工作区（9a/9b）**：9 个文件归位；`CodeFormatService` / `CodeIndexService` / `FimService` / `ProjectBuildService` / `SnapshotService` 抽接口 + impl。
+- **agent 智能体域（10a~10d）**：13 个 service / 3 个 mapper / 11 个 model 归位；24 条注解 SQL 外置；5 个零测试类补 56 条行为护栏；`AgentForkManager` 拆分（`SubAgentPromptBuilder` / `SubAgentFileChangeExtractor` / `SubAgentCompletionJudge` / `SubAgentToolRunner` / `SubAgentApprovalWaiter`）；`AgentInvokeServiceImpl` 拆出 `InvokeRecordRegistry` / `InvokeMessageQuery` / `InvokeResultPacker`。
+- **ops 运维域（11a~11d）**：33 个文件归位、46 条注解 SQL 外置到 7 个 XML；mcp 包（client 3 + server 4）并入 `ops/mcp`；`McpServerService` / `DataTransferService` 接口化；首批 4 个 main 自检转 JUnit。
+- **chat 对话引擎（12a~12d）**：15 个类归位 chat 域，跨域 38 处 mapper 调用改走 `ConversationService` 门面；补 `DeepSeekServiceImplBehaviorTest` 15 条护栏；拆中枢四步：抽出 `ChatPromptFragments`、`ChatRequestFields`、`ChatResultParsing`，`handleStreamingPhase` 1186 → 459 行。
+- **p2p 域（13）**：41 条注解 SQL 外置 4 个 XML；命名对齐（`P2pCrypto` / `P2pTlsManager` / `ConnectionStringUtil`）；`ModuleBoundaryAllowlist` 清零。
+- **收尾（14~20）**：顶层 mapper/service/projectcontext/scheduler 目录删除，单域 model 下沉；跨域契约清零（全局 `model/` 目录删除，跨域改门面原子参数）；`UserInitializer` 归 `ops/support`；资源按域归位（`tool/browser`、`tool/desktop`、`config/pricing`），三份重复 `ensureScriptFile` 收口 `EmbeddedScript` + `ResourceAssetContractTest`；启动期 DDL/补列/种子全部收敛 `schema.sql`（Java + P2P XML 侧零 DDL，schema.sql 约 +180 行）；模块边界守卫接入 `MODULE_BOUNDARIES.md` 矩阵（R1~R6）并默认严格（`-Dmodule.boundary.strict=false` 可回报告模式）；21 个生产文件改构造器注入，字段注入归零。
+- 全量用例从 382 → 416 条全绿，严格守卫 0 未豁免违规。
+
+### 🤖 阿里百炼（Bailian）适配器
+
+- **整体重写**：删除 `QwenClient` / `QwenAdapterTest`，新建 `BailianClient` / `BailianAdapterTest`；模板主名 `bailian`，保留 `qwen` / `dashscope` / `tongyi` 旧别名（旧配置无需改）。
+- **端点覆盖**：Token Plan、按量付费（含各地域业务空间域名）、Coding Plan、千问AI平台等百炼系端点；模型不限厂商（Qwen 系列及百炼托管的 DeepSeek、GLM、Kimi）。
+- **视觉名单**：放行百炼 DeepSeek 视觉模型（`deepseek-v4.1-flash` 及 1017 / 1214 快照），纯文本模型仍拦截。
+- **内置搜索/抓取**：新增 `BailianToolsApiClient`，按官方 Responses API 接入 `web_search` / `web_extractor`，已接入 `SearchTool` / `OfficialApiChannel` / `WebFetchTool`。
+- **思考与回传**：非流式请求强制 `enable_thinking=false`（修复上下文压缩超时）；流式按档位下发 `enable_thinking` / `thinking_budget` / `reasoning_effort`；出站按模型剥除 `reasoning_content`（`preserve_thinking` 默认开启的 qwen4-max / qwen3.8-max / qwen3.8-flash 例外，完整回传）。
+- **能力与余额口径**：Token Plan / Coding Plan 判套餐制（不估算金额）；余额查询对这类端点直接返回「不支持余额查询」。
+- **前端兜底**：`provider-capability.ts` / `ProviderEditDrawer` / `ProviderListView` 模板与能力判断同步。
+- **上下文压缩超时**：百炼混合思考模型（deepseek-v4.1-flash / deepseek-v4-pro 等）默认开启思考，非流式压缩若不带关闭参数会先思考几万 token → 45 秒超时；4.8.7 的 openai 兼容通道因「公共契约不发厂商参数」同样中招。现已由百炼适配器在非流式强制关闭思考；实测不传 `enable_thinking` 返回 `reasoning_content`，传 `false` 或 `reasoning_effort=none` 无思考内容。
+- **默认模型兜底**：Provider `defaultModel` 为空时 `getDefaultModel` 回退 model_list 第一个模型（否则压缩拿到空 model → 百炼 400）。
+
+### 🛠 修复与体验
+
+- 工具调用折叠汇总行不再显示「N 个失败」（单条工具卡片仍保留失败状态）。
+- 思考区工具摘要：file_writer 批量编辑（edits 数组）识别为「编辑文件（共修改 N 处）」并输出每处 diff，不再误显示「创建文件」+ 空代码块；write 分支只有显式设置了项目根才按存在性判「创建 / 修改」，否则中性「写入文件」。
+
+### 📝 文档
+
+- 中英文档成对同步（LLM_PROVIDER_SYSTEM、ARCHITECTURE 等版本头与说明）。
+- 补「不要用 openai 公共契约模板接百炼」提示（详见 LLM_PROVIDER_SYSTEM 中英）。
+
+### 🔢 版本号同步
+
+- 代码侧 6 文件 9 处：`pom.xml`、`frontend-v3/package.json` 与 `package-lock.json`（头部 2 处）、`electron/package.json`（版本 + `code-craft-5.0.0.jar`）与 `package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 24 文件 37 处 + 15 个文档头日期（2026-12-10 → 2026-12-16）。
+- 依赖版本与历史 CHANGELOG 条目一处未动。
+
+### 🗄 数据库结构变更
+
+- 无新增数据库结构变更；启动期 DDL/补列/种子统一收敛 `schema.sql`（批次 18），老库自动迁移行为不变。
+
+### ⬆️ 升级说明
+
+- 覆盖安装即可；无数据库迁移。
+- 若使用阿里百炼 Provider，请在「模型配置」把协议模板从 `openai`（或旧 `qwen`）切到「阿里百炼（bailian）」（旧 `qwen` 别名仍兼容，但 `openai` 模板不会发送思考开关，压缩会继续超时）；并在模型列表/默认模型里补上模型（`defaultModel` 为空的兜底也已加上）。
+- 前后端产物已重新打包；新增/调整的包路径不影响 REST 路径与 SSE 协议。
+
+---
+
 ## [4.8.7] - 2026-12-10
 
 > **一次把「等 AI 时看不见进度」「文件点开是乱码」「模型列表要手写 JSON」这三类高频别扭收掉**：
