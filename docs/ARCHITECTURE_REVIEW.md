@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.39 | 批次 11c-3 完成（批次 11 收尾）：`LogServiceSearchTest` 从 main 自检改为标准 JUnit，**8 个用例**（原 5 个方法 6 个断言，拆细为 8 个独立 `@Test`，新增「页码越界仍保留真实 total」与「关键词过滤后 total 准确」）。关键发现：那 78 个 main 自检并非不进 CI——`SelfCheckSuiteTest` 用 `@TestFactory` + 子进程统一执行，78 个类各生成 1 个动态用例；转 JUnit 后该类自动从 Suite 排除（按 `hasMainMethod` 过滤），Suite 78→77、总数 339→346。批次 11 全部完成 |
 | v1.38 | 批次 11c-2 完成（mcp 包归位）：独立 `mcp/` 包下 7 个类（client 3 + server 4）迁入 `ops/mcp/`，`git mv` 保留历史；11 个文件共 13 处包名引用同步改写；白名单无 mcp 条目，无失效豁免。339 用例全绿 + 启动成功（日志可见 `c.e.a.o.mcp.client.McpClientManager`） |
 | v1.37 | 批次 11c-1 完成（ops 域接口分包收口）：`McpServerService`（8 方法）与 `DataTransferService`（3 方法）拆为接口 + `impl` 实现；`McpServerVO` 从内部类提为 `ops/model/vo` 顶层 VO（`toVO` 的 20 处字段直赋值改 setter）；`CategoryDef` 与 `CATEGORIES` 随接口上移，调用方写法不变。339 用例全绿 + 启动成功 |
 | v1.36 | 批次 11b 完成（ops 域 SQL 全部外置）：46 条注解 SQL 迁入 `resources/mapper/ops/` 下 7 个 XML（User 10、ScheduleTask 9、Menu 8、Mcp 6、Role 6、RoleMenu 4、SysConfig 3），接口只留 `@Mapper` 与 `@Param`。新增 `OpsMapperXmlTest` 6 个用例在 H2 上逐条真跑，并专门断言两条易错契约：McpServer 动态更新必须保留未传字段（headers 是密钥）、ScheduleTask 到期判定三条件。339 用例全绿 + 启动成功 |
@@ -471,12 +472,13 @@ platform/
 | ✅ 10d-3a | 注册表拆为 `InvokeRecordRegistry` + `InvokeRecord` 提独立文件（9 用例） | 解开「poll 越权路径测不了」的结 | 已完成 | 10d-2c |
 | ✅ 10d-3b | 消息/任务查询抽为 `InvokeMessageQuery`（272 行、11 个查询，13 用例） | 纯数据访问，可 mock 单测 | 已完成 | 10d-3a |
 | ✅ 10d-3c | 结果打包抽为 `InvokeResultPacker`（221 行，15 用例） | 只格式化不改状态 | 已完成 | 10d-3b |
-| **11** 🔄 | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 已完成 11a、11b、11c-1、11c-2 | 10 |
+| ✅ **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 11a、11b、11c-1、11c-2、11c-3 全部完成 | 10 |
 | ✅ 11a | 归位：7 mapper + 7 entity + 3 dto + 16 service（含接口分包） | 只需改包声明 | 已完成 | 10 |
 | ✅ 11b | SQL 外置 XML（46 条）+ `OpsMapperXmlTest` 6 用例 | 规范硬要求 | 已完成 | 11a |
 | ✅ 11c-1 | 接口分包：`McpServerService` 8 方法、`DataTransferService` 3 方法；`McpServerVO` 提顶层 VO | 规范硬要求 | 已完成 | 11b |
 | ✅ 11c-2 | `mcp` 包（client 3 + server 4）归入 `ops/mcp` | 结构收益 | 已完成 | 11c-1 |
-| ⬜ 11c-3 | `LogServiceSearchTest` 由 main 自检转 JUnit | 存量整改 | 0.5 天 | 11c-2 |
+| ✅ 11c-3 | `LogServiceSearchTest` 由 main 自检转 JUnit（8 个用例，Suite 78→77、总数 339→346） | 存量整改 | 已完成 | 11c-2 |
+| ⬜ 11d | 剩余 77 个 main 自检逐步转 JUnit（已被 `SelfCheckSuiteTest` 托管、不算裸奔；转后可拿到更细的失败定位与更低开销） | 质量提升 | 持续 | 11c-3 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |
 
