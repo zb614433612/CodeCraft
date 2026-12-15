@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mapper;
+package com.example.agentdeepseek.ops.mapper;
 
 import org.apache.ibatis.annotations.*;
 import org.springframework.stereotype.Repository;

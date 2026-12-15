@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.ops.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.Role;
+import com.example.agentdeepseek.ops.model.entity.Role;
 import com.example.agentdeepseek.service.RoleService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;

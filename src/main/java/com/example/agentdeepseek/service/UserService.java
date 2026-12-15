@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.service;
 
 import com.example.agentdeepseek.common.response.PageResult;
-import com.example.agentdeepseek.model.dto.LoginRequest;
-import com.example.agentdeepseek.model.dto.LoginResponse;
-import com.example.agentdeepseek.model.entity.User;
+import com.example.agentdeepseek.ops.model.dto.LoginRequest;
+import com.example.agentdeepseek.ops.model.dto.LoginResponse;
+import com.example.agentdeepseek.ops.model.entity.User;
 
 /**
  * 用户服务接口

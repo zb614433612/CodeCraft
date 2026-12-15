@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.model.entity.ScheduleTask;
+import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
 
 import java.util.List;
 

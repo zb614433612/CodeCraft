@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.initializer;
 
-import com.example.agentdeepseek.mapper.UserMapper;
+import com.example.agentdeepseek.ops.mapper.UserMapper;
 import com.example.agentdeepseek.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;

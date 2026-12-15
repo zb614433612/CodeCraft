@@ -1,12 +1,12 @@
 package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.common.response.PageResult;
-import com.example.agentdeepseek.mapper.RoleMapper;
-import com.example.agentdeepseek.mapper.UserMapper;
-import com.example.agentdeepseek.model.dto.LoginRequest;
-import com.example.agentdeepseek.model.dto.LoginResponse;
-import com.example.agentdeepseek.model.entity.Role;
-import com.example.agentdeepseek.model.entity.User;
+import com.example.agentdeepseek.ops.mapper.RoleMapper;
+import com.example.agentdeepseek.ops.mapper.UserMapper;
+import com.example.agentdeepseek.ops.model.dto.LoginRequest;
+import com.example.agentdeepseek.ops.model.dto.LoginResponse;
+import com.example.agentdeepseek.ops.model.entity.Role;
+import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.service.UserService;
 import com.example.agentdeepseek.util.Md5Util;
 import com.example.agentdeepseek.util.RandomCodeUtil;

@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.impl;
 
-import com.example.agentdeepseek.mapper.SysConfigMapper;
-import com.example.agentdeepseek.model.entity.SysConfig;
+import com.example.agentdeepseek.ops.mapper.SysConfigMapper;
+import com.example.agentdeepseek.ops.model.entity.SysConfig;
 import com.example.agentdeepseek.service.ConfigService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;

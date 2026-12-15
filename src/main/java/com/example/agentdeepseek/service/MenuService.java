@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.model.entity.Menu;
+import com.example.agentdeepseek.ops.model.entity.Menu;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.util.List;

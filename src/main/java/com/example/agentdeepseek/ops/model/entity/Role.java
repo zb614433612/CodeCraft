@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.model.entity;
+package com.example.agentdeepseek.ops.model.entity;
 
 import lombok.Data;
 import java.time.LocalDateTime;

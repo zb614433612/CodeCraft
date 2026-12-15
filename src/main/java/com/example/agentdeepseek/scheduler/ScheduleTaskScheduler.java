@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.scheduler;
 
 import com.example.agentdeepseek.conversation.service.ConversationService;
-import com.example.agentdeepseek.mapper.ScheduleTaskMapper;
+import com.example.agentdeepseek.ops.mapper.ScheduleTaskMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
-import com.example.agentdeepseek.model.entity.ScheduleTask;
+import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
 import com.example.agentdeepseek.service.DeepSeekService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;

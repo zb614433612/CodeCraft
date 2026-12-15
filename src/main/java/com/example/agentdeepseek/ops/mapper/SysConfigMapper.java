@@ -1,6 +1,6 @@
-package com.example.agentdeepseek.mapper;
+package com.example.agentdeepseek.ops.mapper;
 
-import com.example.agentdeepseek.model.entity.SysConfig;
+import com.example.agentdeepseek.ops.model.entity.SysConfig;
 import org.apache.ibatis.annotations.*;
 import org.springframework.stereotype.Repository;
 

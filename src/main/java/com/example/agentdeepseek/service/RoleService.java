@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.model.entity.Role;
+import com.example.agentdeepseek.ops.model.entity.Role;
 
 import java.util.List;
 

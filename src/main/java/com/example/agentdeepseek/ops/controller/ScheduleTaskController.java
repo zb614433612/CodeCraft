@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.ops.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.ScheduleTask;
+import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
 import com.example.agentdeepseek.scheduler.ScheduleTaskScheduler;
 import com.example.agentdeepseek.service.ScheduleTaskService;
 import io.swagger.v3.oas.annotations.Operation;

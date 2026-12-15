@@ -2,10 +2,10 @@ package com.example.agentdeepseek.ops.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.common.response.PageResult;
-import com.example.agentdeepseek.model.dto.GetRandomCodeRequest;
-import com.example.agentdeepseek.model.dto.LoginRequest;
-import com.example.agentdeepseek.model.dto.LoginResponse;
-import com.example.agentdeepseek.model.entity.User;
+import com.example.agentdeepseek.ops.model.dto.GetRandomCodeRequest;
+import com.example.agentdeepseek.ops.model.dto.LoginRequest;
+import com.example.agentdeepseek.ops.model.dto.LoginResponse;
+import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;

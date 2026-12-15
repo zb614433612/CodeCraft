@@ -3,19 +3,23 @@ package com.example.agentdeepseek.p2p.agent;
 import com.example.agentdeepseek.agent.service.AgentConfigService;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
-import com.example.agentdeepseek.mapper.*;
+import com.example.agentdeepseek.mapper.P2pAgentAuthorizationMapper;
+import com.example.agentdeepseek.mapper.P2pAgentConversationMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 import com.example.agentdeepseek.model.dto.PendingQuestion;
-import com.example.agentdeepseek.model.entity.*;
+import com.example.agentdeepseek.model.entity.P2pAgentAuthorization;
+import com.example.agentdeepseek.model.entity.P2pAgentConversation;
+import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
 import com.example.agentdeepseek.p2p.protocol.MessageType;
 import com.example.agentdeepseek.p2p.service.P2pChatService;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
+import com.example.agentdeepseek.service.UserService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -62,7 +66,7 @@ public class P2pAgentService {
     private final P2pAgentConversationMapper convMappingMapper;
     private final ConversationService conversationService;
     private final AgentConfigService agentConfigService;
-    private final UserMapper userMapper;
+    private final UserService userService;
     private final JdbcTemplate jdbcTemplate;
 
     /** 正在执行的 Agent 调用（requestId → CompletableFuture） */
@@ -75,7 +79,7 @@ public class P2pAgentService {
                            P2pAgentConversationMapper convMappingMapper,
                            ConversationService conversationService,
                            AgentConfigService agentConfigService,
-                           UserMapper userMapper,
+                           UserService userService,
                            JdbcTemplate jdbcTemplate) {
         this.chatService = chatService;
         this.deepSeekService = deepSeekService;
@@ -84,7 +88,7 @@ public class P2pAgentService {
         this.convMappingMapper = convMappingMapper;
         this.conversationService = conversationService;
         this.agentConfigService = agentConfigService;
-        this.userMapper = userMapper;
+        this.userService = userService;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -662,9 +666,11 @@ public class P2pAgentService {
     private String getUserName(Long userId) {
         if (userId == null) return "未知用户";
         try {
-            return userMapper.selectById(userId)
-                    .map(u -> u.getNickname() != null ? u.getNickname() : u.getUsername())
-                    .orElse("用户#" + userId);
+            // 走 ops 域名面（批次 11a 收口）：此处原本直连 UserMapper，
+            // 既跨域又绕过了 service 层；P2P 只需要一个展示用的名字。
+            User user = userService.getUserById(userId);
+            if (user == null) return "用户#" + userId;
+            return user.getNickname() != null ? user.getNickname() : user.getUsername();
         } catch (Exception e) {
             return "用户#" + userId;
         }

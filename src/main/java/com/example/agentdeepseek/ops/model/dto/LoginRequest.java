@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.model.dto;
+package com.example.agentdeepseek.ops.model.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;

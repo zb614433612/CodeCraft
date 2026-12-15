@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.mapper.McpServerMapper;
+import com.example.agentdeepseek.ops.mapper.McpServerMapper;
 import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.mcp.client.McpConnection;
-import com.example.agentdeepseek.model.entity.McpServerConfig;
+import com.example.agentdeepseek.ops.model.entity.McpServerConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
