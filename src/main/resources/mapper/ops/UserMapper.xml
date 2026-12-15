@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 UserMapper 注解外置（10 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.UserMapper">
+
+    <resultMap id="userResultMap" type="com.example.agentdeepseek.ops.model.entity.User">
+        <id property="id" column="id"/>
+        <result property="username" column="username"/>
+        <result property="password" column="password"/>
+        <result property="nickname" column="nickname"/>
+        <result property="role" column="role"/>
+        <result property="email" column="email"/>
+        <result property="phone" column="phone"/>
+        <result property="avatar" column="avatar"/>
+        <result property="status" column="status"/>
+        <result property="createTime" column="create_time"/>
+        <result property="updateTime" column="update_time"/>
+    </resultMap>
+
+    <!-- 列清单复用：禁 SELECT * -->
+    <sql id="Base_Columns">
+        id, username, password, nickname, role, email, phone, avatar, status, create_time, update_time
+    </sql>
+
+    <!-- 用户名模糊搜索的公共条件（列表与计数共用，避免两处口径漂移） -->
+    <sql id="Search_Where">
+        <where>
+            <if test="username != null and username != ''">
+                AND username LIKE CONCAT('%', #{username}, '%')
+            </if>
+        </where>
+    </sql>
+
+    <!-- 建表探测：仅验证连接可用 -->
+    <select id="createTable" resultType="int">
+        SELECT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sys_user (username, password, nickname, role, email, phone, avatar, status, create_time, update_time)
+        VALUES (#{username}, #{password}, #{nickname}, #{role}, #{email}, #{phone}, #{avatar}, #{status}, #{createTime}, #{updateTime})
+    </insert>
+
+    <select id="selectById" resultMap="userResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_user WHERE id = #{id}
+    </select>
+
+    <select id="selectByUsername" resultMap="userResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_user WHERE username = #{username}
+    </select>
+
+    <select id="selectAll" resultMap="userResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_user
+        ORDER BY create_time DESC LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="selectCount" resultType="long">
+        SELECT COUNT(*) FROM sys_user
+    </select>
+
+    <update id="update">
+        UPDATE sys_user SET password = #{password}, nickname = #{nickname}, role = #{role},
+            email = #{email}, phone = #{phone}, avatar = #{avatar}, status = #{status}, update_time = #{updateTime}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM sys_user WHERE id = #{id}
+    </delete>
+
+    <select id="searchByUsername" resultMap="userResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_user
+        <include refid="Search_Where"/>
+        ORDER BY create_time DESC LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="countByUsername" resultType="long">
+        SELECT COUNT(*) FROM sys_user
+        <include refid="Search_Where"/>
+    </select>
+
+</mapper>

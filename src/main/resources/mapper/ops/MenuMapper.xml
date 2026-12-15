@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 MenuMapper 注解外置（8 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.MenuMapper">
+
+    <resultMap id="menuResultMap" type="com.example.agentdeepseek.ops.model.entity.Menu">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="path" column="path"/>
+        <result property="icon" column="icon"/>
+        <result property="parentId" column="parent_id"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="permissionCode" column="permission_code"/>
+        <result property="menuType" column="menu_type"/>
+        <result property="visible" column="visible"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- 列清单复用：禁 SELECT * -->
+    <sql id="Base_Columns">
+        id, name, path, icon, parent_id, sort_order, permission_code, menu_type, visible, status, created_at, updated_at
+    </sql>
+
+    <select id="selectAll" resultMap="menuResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_menu ORDER BY sort_order
+    </select>
+
+    <select id="selectById" resultMap="menuResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_menu WHERE id = #{id}
+    </select>
+
+    <select id="selectByType" resultMap="menuResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_menu
+        WHERE menu_type = #{menuType} AND status = 1 ORDER BY sort_order
+    </select>
+
+    <select id="selectByIds" resultMap="menuResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_menu WHERE id IN
+        <foreach item="id" collection="ids" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY sort_order
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sys_menu (name, path, icon, parent_id, sort_order, permission_code, menu_type, visible, status, created_at, updated_at)
+        VALUES (#{name}, #{path}, #{icon}, #{parentId}, #{sortOrder}, #{permissionCode}, #{menuType}, #{visible}, #{status}, NOW(), NOW())
+    </insert>
+
+    <update id="update">
+        UPDATE sys_menu SET name=#{name}, path=#{path}, icon=#{icon}, parent_id=#{parentId},
+            sort_order=#{sortOrder}, permission_code=#{permissionCode}, menu_type=#{menuType},
+            visible=#{visible}, status=#{status}, updated_at=NOW()
+        WHERE id=#{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM sys_menu WHERE id = #{id}
+    </delete>
+
+    <select id="selectParentIds" resultType="java.lang.Long">
+        SELECT DISTINCT parent_id FROM sys_menu WHERE parent_id IS NOT NULL
+    </select>
+
+</mapper>

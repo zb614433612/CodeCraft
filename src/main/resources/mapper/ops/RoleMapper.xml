@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 RoleMapper 注解外置（6 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.RoleMapper">
+
+    <resultMap id="roleResultMap" type="com.example.agentdeepseek.ops.model.entity.Role">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="code" column="code"/>
+        <result property="description" column="description"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Columns">
+        id, name, code, description, status, created_at, updated_at
+    </sql>
+
+    <select id="selectAll" resultMap="roleResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_role WHERE status = 1 ORDER BY id
+    </select>
+
+    <select id="selectByCode" resultMap="roleResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_role WHERE code = #{code}
+    </select>
+
+    <select id="selectById" resultMap="roleResultMap">
+        SELECT <include refid="Base_Columns"/> FROM sys_role WHERE id = #{id}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sys_role (name, code, description, status)
+        VALUES (#{name}, #{code}, #{description}, #{status})
+    </insert>
+
+    <update id="update">
+        UPDATE sys_role SET name=#{name}, code=#{code}, description=#{description}, status=#{status}
+        WHERE id=#{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM sys_role WHERE id = #{id}
+    </delete>
+
+</mapper>

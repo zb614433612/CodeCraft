@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 SysConfigMapper 注解外置（3 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.SysConfigMapper">
+
+    <resultMap id="configResultMap" type="com.example.agentdeepseek.ops.model.entity.SysConfig">
+        <id property="id" column="id"/>
+        <result property="configKey" column="config_key"/>
+        <result property="configValue" column="config_value"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="selectByKey" resultMap="configResultMap">
+        SELECT id, config_key, config_value, updated_at
+        FROM sys_config WHERE config_key = #{configKey}
+    </select>
+
+    <update id="updateValue">
+        UPDATE sys_config SET config_value = #{configValue} WHERE config_key = #{configKey}
+    </update>
+
+    <!--
+      写配置：不存在则插入、存在则更新。
+      注意这句用的是 MySQL 的 ON DUPLICATE KEY UPDATE，H2 下需要 MODE=MySQL 支持；
+      这是原实现的既有写法，本批只做外置、不改语义。
+    -->
+    <insert id="upsert">
+        INSERT INTO sys_config (config_key, config_value) VALUES (#{configKey}, #{configValue})
+        ON DUPLICATE KEY UPDATE config_value = #{configValue}
+    </insert>
+
+</mapper>

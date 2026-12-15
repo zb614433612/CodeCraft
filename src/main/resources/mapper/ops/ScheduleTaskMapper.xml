@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 ScheduleTaskMapper 注解外置（9 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.ScheduleTaskMapper">
+
+    <resultMap id="taskResultMap" type="com.example.agentdeepseek.ops.model.entity.ScheduleTask">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="agentType" column="agent_type"/>
+        <result property="agentConfigId" column="agent_config_id"/>
+        <result property="instruction" column="instruction"/>
+        <result property="cronExpression" column="cron_expression"/>
+        <result property="executeTime" column="execute_time"/>
+        <result property="status" column="status"/>
+        <result property="lastExecuteTime" column="last_execute_time"/>
+        <result property="lastConversationId" column="last_conversation_id"/>
+        <result property="reuseConversation" column="reuse_conversation"/>
+        <result property="executeCount" column="execute_count"/>
+        <result property="maxExecuteCount" column="max_execute_count"/>
+        <result property="permissionLevel" column="permission_level"/>
+        <result property="maxIterations" column="max_iterations"/>
+        <result property="userId" column="user_id"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- 列清单复用：禁 SELECT * -->
+    <sql id="Base_Columns">
+        id, name, agent_type, agent_config_id, instruction, cron_expression, execute_time, status,
+        last_execute_time, last_conversation_id, reuse_conversation, execute_count, max_execute_count,
+        permission_level, max_iterations, user_id, created_at, updated_at
+    </sql>
+
+    <select id="selectAll" resultMap="taskResultMap">
+        SELECT <include refid="Base_Columns"/> FROM schedule_task ORDER BY created_at DESC
+    </select>
+
+    <select id="selectById" resultMap="taskResultMap">
+        SELECT <include refid="Base_Columns"/> FROM schedule_task WHERE id = #{id}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO schedule_task (name, agent_type, agent_config_id, instruction, cron_expression, execute_time, status, max_execute_count, reuse_conversation, permission_level, max_iterations, user_id)
+        VALUES (#{name}, #{agentType}, #{agentConfigId}, #{instruction}, #{cronExpression}, #{executeTime},
+                COALESCE(#{status}, 'ENABLED'), COALESCE(#{maxExecuteCount}, 0), COALESCE(#{reuseConversation}, FALSE),
+                COALESCE(#{permissionLevel}, 'workspace'), COALESCE(#{maxIterations}, 100), #{userId})
+    </insert>
+
+    <update id="update">
+        UPDATE schedule_task SET name=#{name}, agent_type=#{agentType}, agent_config_id=#{agentConfigId}, instruction=#{instruction},
+            cron_expression=#{cronExpression}, execute_time=#{executeTime}, status=#{status},
+            max_execute_count=#{maxExecuteCount}, reuse_conversation=COALESCE(#{reuseConversation}, FALSE),
+            permission_level=COALESCE(#{permissionLevel}, 'workspace'), max_iterations=COALESCE(#{maxIterations}, 100)
+        WHERE id=#{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE schedule_task SET status=#{status} WHERE id=#{id}
+    </update>
+
+    <update id="updateExecuteInfo">
+        UPDATE schedule_task SET execute_count=execute_count+1, last_execute_time=NOW(),
+            last_conversation_id=#{conversationId}
+        WHERE id=#{id}
+    </update>
+
+    <update id="updateExecuteTime">
+        UPDATE schedule_task SET execute_time=#{executeTime} WHERE id=#{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM schedule_task WHERE id = #{id}
+    </delete>
+
+    <!-- 到期判定口径：启用 + 时间已到 + 未超次数上限 -->
+    <select id="selectDueTasks" resultMap="taskResultMap">
+        SELECT <include refid="Base_Columns"/> FROM schedule_task
+        WHERE status = 'ENABLED'
+          AND (execute_time IS NULL OR execute_time &lt;= NOW())
+          AND (max_execute_count = 0 OR execute_count &lt; max_execute_count)
+        ORDER BY execute_time ASC
+    </select>
+
+</mapper>

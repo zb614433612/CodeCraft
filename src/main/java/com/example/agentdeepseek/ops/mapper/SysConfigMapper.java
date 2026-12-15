@@ -1,26 +1,25 @@
 package com.example.agentdeepseek.ops.mapper;
 
 import com.example.agentdeepseek.ops.model.entity.SysConfig;
-import org.apache.ibatis.annotations.*;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.springframework.stereotype.Repository;
 
+/**
+ * 系统配置数据访问接口。
+ *
+ * <p>SQL 全部在 {@code resources/mapper/ops/SysConfigMapper.xml}（批次 11b 从注解外置）。</p>
+ */
 @Mapper
 @Repository
 public interface SysConfigMapper {
 
-    @Select("SELECT * FROM sys_config WHERE config_key = #{configKey}")
-    @Results(id = "configResultMap", value = {
-        @Result(property = "id", column = "id"),
-        @Result(property = "configKey", column = "config_key"),
-        @Result(property = "configValue", column = "config_value"),
-        @Result(property = "updatedAt", column = "updated_at")
-    })
     SysConfig selectByKey(@Param("configKey") String configKey);
 
-    @Update("UPDATE sys_config SET config_value = #{configValue} WHERE config_key = #{configKey}")
     int updateValue(@Param("configKey") String configKey, @Param("configValue") String configValue);
 
-    @Insert("INSERT INTO sys_config (config_key, config_value) VALUES (#{configKey}, #{configValue}) " +
-            "ON DUPLICATE KEY UPDATE config_value = #{configValue}")
+    /**
+     * 写配置：不存在则插入、存在则更新。
+     */
     int upsert(@Param("configKey") String configKey, @Param("configValue") String configValue);
 }

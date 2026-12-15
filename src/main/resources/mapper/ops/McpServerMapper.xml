@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 批次 11b：从 McpServerMapper 注解外置（6 条） -->
+<mapper namespace="com.example.agentdeepseek.ops.mapper.McpServerMapper">
+
+    <resultMap id="mcpServerResultMap" type="com.example.agentdeepseek.ops.model.entity.McpServerConfig">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="type" column="type"/>
+        <result property="url" column="url"/>
+        <result property="command" column="command"/>
+        <result property="headers" column="headers"/>
+        <result property="toolPrefix" column="tool_prefix"/>
+        <result property="permissionLevel" column="permission_level"/>
+        <result property="enabled" column="enabled"/>
+        <result property="autoRegister" column="auto_register"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Columns">
+        id, name, type, url, command, headers, tool_prefix, permission_level, enabled, auto_register, created_at, updated_at
+    </sql>
+
+    <select id="selectById" resultMap="mcpServerResultMap">
+        SELECT <include refid="Base_Columns"/> FROM mcp_server WHERE id = #{id}
+    </select>
+
+    <select id="selectAll" resultMap="mcpServerResultMap">
+        SELECT <include refid="Base_Columns"/> FROM mcp_server ORDER BY id ASC
+    </select>
+
+    <select id="selectAllEnabled" resultMap="mcpServerResultMap">
+        SELECT <include refid="Base_Columns"/> FROM mcp_server WHERE enabled = 1 ORDER BY id ASC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO mcp_server (name, type, url, command, headers, tool_prefix, permission_level, enabled, auto_register, created_at, updated_at)
+        VALUES (#{name}, #{type}, #{url}, #{command}, #{headers}, #{toolPrefix}, #{permissionLevel}, #{enabled}, #{autoRegister}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <!--
+      动态 SQL：null 字段保持原值（不能用全量覆盖）。
+
+      为什么：headers 含 Authorization 等密钥，列表接口只回显 hasHeaders 布尔值，
+      前端编辑时拿不到明文，留空即表示「保持原值」。若这里用全量 UPDATE，
+      headers=null 会把已配置的密钥清空，导致原本能连上的服务器在改个名字后突然鉴权失败，
+      属于静默数据丢失。需要真正清空 headers 时，前端传空对象字符串 "{}"（非 null）即可覆盖。
+    -->
+    <update id="update">
+        UPDATE mcp_server SET
+        <if test="name != null">name = #{name}, </if>
+        <if test="type != null">type = #{type}, </if>
+        <if test="url != null">url = #{url}, </if>
+        <if test="command != null">command = #{command}, </if>
+        <if test="headers != null">headers = #{headers}, </if>
+        <if test="toolPrefix != null">tool_prefix = #{toolPrefix}, </if>
+        <if test="permissionLevel != null">permission_level = #{permissionLevel}, </if>
+        <if test="enabled != null">enabled = #{enabled}, </if>
+        <if test="autoRegister != null">auto_register = #{autoRegister}, </if>
+        updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM mcp_server WHERE id = #{id}
+    </delete>
+
+</mapper>
