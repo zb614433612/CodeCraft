@@ -111,6 +111,8 @@ public class AgentForkManager {
     private final SubAgentPromptBuilder promptBuilder;
     /** 文件变更提取（批次 10d 抽出） */
     private final SubAgentFileChangeExtractor fileChangeExtractor;
+    /** 单轮工具执行（批次 10d-2 抽出） */
+    private final SubAgentToolRunner toolRunner;
 
     /**
      * 创建子 Agent 线程池。
@@ -226,7 +228,8 @@ public class AgentForkManager {
             SubAgentStreamAggregator streamAggregator,
             SubAgentStreamHub streamHub,
                                  SubAgentPromptBuilder promptBuilder,
-                                 SubAgentFileChangeExtractor fileChangeExtractor) {
+                                 SubAgentFileChangeExtractor fileChangeExtractor,
+                                 SubAgentToolRunner toolRunner) {
         this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
@@ -244,6 +247,7 @@ public class AgentForkManager {
         this.streamHub = streamHub;
             this.promptBuilder = promptBuilder;
         this.fileChangeExtractor = fileChangeExtractor;
+        this.toolRunner = toolRunner;
 }
 
     // ================================================================
@@ -929,65 +933,12 @@ public class AgentForkManager {
                 break;
             }
 
-            // 处理工具调用：子Agent直接通过 ToolRegistry 执行工具，跳过 ToolExecutor 的权限拦截
-            // 但保留高危工具的手动授权检查，通过 ask_user 弹窗管理权限
+            // 处理工具调用（批次 10d-2）：执行逻辑已抽到 SubAgentToolRunner。
+            // 授权工具集校验、高危判定、会话级批准、异常转文本都在那边，
+            // 这里只负责拿结果；originalToolCalls 保留因为授权通过后要按原始参数重执行。
             JsonNode originalToolCalls = toolCalls.deepCopy();
-            Set<String> highRiskTools = Set.of("file_writer", "execute_sql", "command");
-            List<ToolExecutor.ToolCallResult> toolResults = new ArrayList<>();
-            for (JsonNode tc : toolCalls) {
-                // 防御 NullNode：asText() 对 JSON null 返回字符串 "null"
-                String tcId = tc.path("id").asText();
-                String tcName = tc.path("function").path("name").asText();
-                if (tcId.isEmpty() || "null".equals(tcId) || tcName.isEmpty() || "null".equals(tcName)) {
-                    log.warn("子Agent工具调用缺少有效 id/name，跳过: id={}, name={}", tcId, tcName);
-                    continue;
-                }
-                String argsStr = tc.path("function").path("arguments").asText();
-                JsonNode args;
-                try {
-                    args = objectMapper.readTree(argsStr);
-                } catch (Exception e) {
-                    args = objectMapper.createObjectNode();
-                }
-                Tool tool = toolRegistry.getTool(tcName);
-                // ★ 修复（P0 工具授权）：子Agent仅允许执行其工具集（fork 时指定）内的工具；
-                //   未授权工具直接拒绝执行，且不进入高危授权流程（防止经用户批准流程放行授权外工具）。
-                if (tool != null && !toolNames.contains(tcName)) {
-                    log.warn("子Agent {} 工具 {} 不在其授权工具集内，拒绝执行", context.getAgentId(), tcName);
-                    toolResults.add(new ToolExecutor.ToolCallResult(tcId, tcName,
-                            "错误：工具 \"" + tcName + "\" 不在本子Agent的授权工具列表内，已拒绝执行", false, ""));
-                    continue;
-                }
-                boolean restricted = highRiskTools.contains(tcName);
-
-                // 对于高危工具，检查会话级别授权
-                if (restricted) {
-                    Long cId = context.getConversationId();
-                    if (cId != null && PermissionContext.isSessionApproved(cId)) {
-                        restricted = false; // 已获批，不设为受限
-                    }
-                }
-
-                String content;
-                String displayArgs = "";
-                if (tool != null && !restricted) {
-                    try {
-                        displayArgs = tcName + "(" + (argsStr.length() > 100 ? argsStr.substring(0, 100) : argsStr) + ")";
-                        content = tool.execute(args);
-                        log.info("子Agent {} 执行工具 {} 成功", context.getAgentId(), tcName);
-                    } catch (Exception e) {
-                        content = "工具执行异常: " + e.getMessage();
-                        log.warn("子Agent {} 执行工具 {} 失败: {}", context.getAgentId(), tcName, e.getMessage());
-                    }
-                } else if (tool != null) {
-                    content = "高危操作未获批准，已取消。工具 " + tcName + " 需要用户授权。";
-                    log.warn("子Agent {} 高危工具 {} 被拒绝", context.getAgentId(), tcName);
-                    displayArgs = tcName + "(需要授权)";
-                } else {
-                    content = "错误：未知工具 \"" + tcName + "\"";
-                }
-                toolResults.add(new ToolExecutor.ToolCallResult(tcId, tcName, content, restricted, displayArgs));
-            }
+            List<ToolExecutor.ToolCallResult> toolResults = toolRunner.execute(
+                    toolCalls, toolNames, context.getAgentId(), context.getConversationId());
 
             // 收集工具结果中的文件变更信息
             for (ToolExecutor.ToolCallResult tr : toolResults) {
