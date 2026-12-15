@@ -2,7 +2,7 @@ package com.example.agentdeepseek.agent.service.impl;
 
 import com.example.agentdeepseek.agent.service.AgentActivityService;
 import com.example.agentdeepseek.conversation.service.ConversationService;
-import com.example.agentdeepseek.model.dto.DelegationSnapshot;
+import com.example.agentdeepseek.agent.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.agent.model.vo.AgentActivitySnapshotVO;
 import com.example.agentdeepseek.agent.model.vo.AgentActivityVO;
 import com.example.agentdeepseek.agent.service.AgentInvokeService;

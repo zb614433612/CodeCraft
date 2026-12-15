@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.workspace.service;
 
-import com.example.agentdeepseek.model.vo.DefinitionVO;
+import com.example.agentdeepseek.workspace.model.vo.DefinitionVO;
 import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
 import com.example.agentdeepseek.workspace.service.impl.CodeIndexServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;

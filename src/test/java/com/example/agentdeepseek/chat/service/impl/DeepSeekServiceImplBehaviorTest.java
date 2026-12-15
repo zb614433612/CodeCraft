@@ -34,15 +34,16 @@ import static org.mockito.Mockito.when;
 class DeepSeekServiceImplBehaviorTest {
 
     /**
-     * 34 个依赖全传 null：下面测的方法都不碰实例字段，构造器也只做字段赋值（无副作用）。
-     * 这样既不需要为 34 个依赖造 mock，也能保证「测试只测纯逻辑」这条约束不被偷偷破坏
+     * 42 个依赖全传 null：下面测的方法都不碰实例字段，构造器也只做字段赋值（无副作用）。
+     * 这样既不需要为 42 个依赖造 mock，也能保证「测试只测纯逻辑」这条约束不被偷偷破坏
      * ——一旦哪个被测方法开始依赖字段，这里会立刻 NPE 报出来。
      */
     private static final DeepSeekServiceImpl SERVICE = new DeepSeekServiceImpl(
             null, null, null, null, null, null, null, null, null, null,
             null, null, null, null, null, null, null, null, null, null,
             null, null, null, null, null, null, null, null, null, null,
-            null, null, null, null);
+            null, null, null, null,
+            null, null, null, null, null, null, null, null);
 
     /** 反射调用私有方法；签名对不上直接报「改名了？护栏需同步」，而不是含糊的 NPE */
     private static Object call(String name, Class<?>[] types, Object... args) {

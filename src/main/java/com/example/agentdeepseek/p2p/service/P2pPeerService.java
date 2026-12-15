@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.p2p.service;
 
-import com.example.agentdeepseek.model.entity.P2pKnownPeer;
+import com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer;
 
 import java.util.List;
 

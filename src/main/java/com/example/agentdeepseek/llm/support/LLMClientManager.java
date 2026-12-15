@@ -8,8 +8,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -106,7 +104,6 @@ public class LLMClientManager {
     private final ProviderConfigMapper providerConfigMapper;
     private final LLMWebClientManager webClientManager;
     private final ObjectMapper objectMapper;
-    private final JdbcTemplate jdbcTemplate;
 
     /** Provider Code → LLMClient 缓存 */
     private final Map<String, LLMClient> clientMap = new ConcurrentHashMap<>();
@@ -120,65 +117,25 @@ public class LLMClientManager {
     /** 第一个 Provider ID */
     private volatile Long firstProviderId = null;
 
-    @Autowired
     public LLMClientManager(ProviderConfigMapper providerConfigMapper,
                             LLMWebClientManager webClientManager,
-                            ObjectMapper objectMapper,
-                            JdbcTemplate jdbcTemplate) {
+                            ObjectMapper objectMapper) {
         this.providerConfigMapper = providerConfigMapper;
         this.webClientManager = webClientManager;
         this.objectMapper = objectMapper;
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     /**
-     * 启动时初始化：建表 + 初始数据 + 加载所有 Provider
+     * 启动时初始化：加载所有 Provider
      */
     @PostConstruct
     public void init() {
         try {
-            initTable();
             refreshClients();
             log.info("LLMClientManager 初始化完成，共 {} 个 Provider，首个: [{}]",
                     clientMap.size(), firstProviderCode != null ? firstProviderCode : "无");
         } catch (Exception e) {
             log.warn("LLMClientManager 初始化失败: {}", e.getMessage());
-        }
-    }
-
-    /**
-     * 创建 llm_provider 表并插入初始数据（兼容 H2 和 MySQL）
-     * <p>
-     * 仅做 fallback 兜底：正常情况下由 AgentConfigServiceImpl.initLLMProviderTable() 建表。
-     * 如果该方法已执行过，此处的 CREATE TABLE IF NOT EXISTS 无副作用。
-     * </p>
-     */
-    private void initTable() {
-        try {
-            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS llm_provider (" +
-                    "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
-                    "code VARCHAR(30) NOT NULL UNIQUE, " +
-                    "name VARCHAR(100) NOT NULL, " +
-                    "base_url VARCHAR(300) NOT NULL, " +
-                    "api_key VARCHAR(200), " +
-                    "default_model VARCHAR(100), " +
-                    "model_list TEXT, " +
-                    "extra_config TEXT, " +
-                    "request_template VARCHAR(30) DEFAULT 'deepseek', " +
-                    "is_default TINYINT DEFAULT 0, " +
-                    "enabled TINYINT DEFAULT 1, " +
-                    "sort_order INT DEFAULT 0, " +
-                    "created_at DATETIME NOT NULL, " +
-                    "updated_at DATETIME NOT NULL" +
-                    ")");
-        } catch (Exception e) {
-            log.warn("LLMClientManager: initTable fallback 失败: {}", e.getMessage());
-        }
-        // 兼容旧表：extended 配置列（火山引擎 AK/SK、联网搜索 API Key 等），确保 refreshClients 前列已存在
-        try {
-            jdbcTemplate.execute("ALTER TABLE llm_provider ADD COLUMN extra_config TEXT");
-        } catch (Exception e) {
-            log.debug("LLMClientManager: extra_config 列已存在或添加失败: {}", e.getMessage());
         }
     }
 

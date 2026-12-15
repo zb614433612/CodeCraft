@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.workspace.controller;
 
-import com.example.agentdeepseek.model.vo.TurnPromptVO;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.workspace.service.SnapshotService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -73,15 +72,14 @@ public class SnapshotController {
         }
         if (candidates.isEmpty()) return;
 
-        Map<String, String> promptByTurn = new HashMap<>();
+        Map<String, String> promptByTurn;
         try {
-            List<TurnPromptVO> rows =
-                    conversationService.getUserPromptsByTurnIds(sessionId, new ArrayList<>(candidates));
-            for (TurnPromptVO row : rows) {
-                String turnId = row.getTurnId();
-                String content = row.getContent();
-                if (turnId != null && content != null && !promptByTurn.containsKey(turnId)) {
-                    promptByTurn.put(turnId, abbreviate(content));
+            Map<String, String> rawPrompts =
+                    conversationService.getUserPromptMapByTurnIds(sessionId, new ArrayList<>(candidates));
+            promptByTurn = new HashMap<>();
+            for (Map.Entry<String, String> entry : rawPrompts.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    promptByTurn.put(entry.getKey(), abbreviate(entry.getValue()));
                 }
             }
         } catch (Exception e) {

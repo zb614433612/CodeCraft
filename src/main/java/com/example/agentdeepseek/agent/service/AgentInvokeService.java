@@ -2,7 +2,7 @@ package com.example.agentdeepseek.agent.service;
 
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
-import com.example.agentdeepseek.model.dto.DelegationSnapshot;
+import com.example.agentdeepseek.agent.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.agent.model.vo.AgentInvokeVO;
 
 import java.util.List;

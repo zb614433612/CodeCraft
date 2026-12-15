@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DeleteFileConfig;
-import com.example.agentdeepseek.service.TrashService;
+import com.example.agentdeepseek.workspace.support.TrashService;
 import com.example.agentdeepseek.tool.postedit.Diagnostic;
 import com.example.agentdeepseek.tool.postedit.Formatter;
 import com.example.agentdeepseek.util.ProjectRootContext;

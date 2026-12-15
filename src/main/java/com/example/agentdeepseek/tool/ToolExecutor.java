@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool;
 
-import com.example.agentdeepseek.projectcontext.TaskLedgerService;
+import com.example.agentdeepseek.knowledge.service.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.workspace.service.SnapshotService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonRecorder;
 import com.example.agentdeepseek.tool.task.TaskProgressConfig;
@@ -8,7 +8,7 @@ import com.example.agentdeepseek.tool.task.TaskProgressSupport;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
 import com.example.agentdeepseek.tool.permission.ToolPermissionRegistry;
-import com.example.agentdeepseek.util.OperationDetailGenerator;
+import com.example.agentdeepseek.tool.service.ToolDetailService;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.example.agentdeepseek.util.ToolContext;
 import com.example.agentdeepseek.util.ToolResultBudget;
@@ -41,7 +41,7 @@ public class ToolExecutor {
     private final SnapshotService snapshotService;
     private final ToolExecutionPipeline executionPipeline;
     private final ToolPermissionRegistry permissionRegistry;
-    private final OperationDetailGenerator detailGenerator;
+    private final ToolDetailService detailGenerator;
     private final LessonRecorder lessonRecorder;
     private final ToolResultBudget toolResultBudget;
 
@@ -69,7 +69,7 @@ public class ToolExecutor {
                         SnapshotService snapshotService,
                         ToolExecutionPipeline executionPipeline,
                         ToolPermissionRegistry permissionRegistry,
-                        OperationDetailGenerator detailGenerator,
+                        ToolDetailService detailGenerator,
                         LessonRecorder lessonRecorder,
                         ToolResultBudget toolResultBudget,
                         TaskLedgerService taskLedgerService,

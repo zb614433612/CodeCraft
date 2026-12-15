@@ -4,10 +4,10 @@ import com.example.agentdeepseek.agent.service.AgentInvokeService;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.agent.mapper.AgentInvokeLogMapper;
+import com.example.agentdeepseek.agent.model.dto.AgentDelegationCommand;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
-import com.example.agentdeepseek.model.dto.ChatRequest;
-import com.example.agentdeepseek.model.dto.DelegationSnapshot;
+import com.example.agentdeepseek.agent.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.agent.model.entity.AgentInvokeLog;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 智能体互相调用服务实现（Phase 19 P1）
  * <p>
  * 链路：resolveAgent（B 校验）→ 信任链校验（环/深度）→ 会话准备（create/continue）→
- * 基线消息 id 记录 → 注册 callId → 构造 ChatRequest 调 streamChat(Internal)（后台订阅执行）→
+ * 基线消息 id 记录 → 注册 callId → 构造委托命令调 streamAgentDelegation（后台订阅执行）→
  * await=true 轮询 agent_task 至终态 → 结果打包（状态/最终答复/工具轨迹摘要）。
  * </p>
  * <p>
@@ -203,24 +203,27 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         // 历史回看：先落一条 INVOKED，终态再 UPDATE（写入失败不影响主流程）
         persistStart(record);
 
-        // 6. 构造 ChatRequest 并派发（后台订阅驱动执行，与 processConversationAsync 同模式；
+        // 6. 构造委托命令并派发（后台订阅驱动执行，与 processConversationAsync 同模式；
         //    事件流丢弃——结果从 agent_task + conversation_message 读取；注记携带工作目录，避免 B 找错目录产生迷茫）
         String message = buildInstructionMessage(req, target, chain, workDir);
-        ChatRequest chat = new ChatRequest();
-        chat.setMessage(message);
-        chat.setSessionId(sessionId);
-        chat.setAgentConfigId(target.getId());
-        chat.setExecutionMode(target.getExecutionMode() != null ? target.getExecutionMode() : "auto");
+        AgentDelegationCommand command = new AgentDelegationCommand();
+        command.setMessage(message);
+        command.setSessionId(sessionId);
+        command.setAgentConfigId(target.getId());
+        command.setExecutionMode(target.getExecutionMode() != null ? target.getExecutionMode() : "auto");
         if (workDir != null && !workDir.isBlank()) {
-            chat.setProjectRoot(workDir);
+            command.setProjectRoot(workDir);
         }
-        chat.setProviderCode(target.getProviderCode());
-        chat.setUserId(req.getCallerUserId());
+        command.setProviderCode(target.getProviderCode());
+        command.setUserId(req.getCallerUserId());
         // 迭代预算（可选）：A 续跑时显式指定，为空沿用服务端默认（50）
-        chat.setMaxIterations(req.getMaxIterations());
-        chat.setTurnId(UUID.randomUUID().toString());
+        command.setMaxIterations(req.getMaxIterations());
+        command.setTurnId(UUID.randomUUID().toString());
+        command.setCallerAgentConfigId(record.callerAgentConfigId);
+        command.setCallerConversationId(record.callerConversationId);
+        command.setTrustChain(record.trustChain);
         try {
-            dispatch(chat, record);
+            dispatch(command, record);
         } catch (Exception e) {
             /*
               派发同步抛错（2026-12-08 修复）：persistStart 已经 INSERT 过一行，
@@ -575,19 +578,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
 
     // ==================== 内部：派发 / 等待 / 打包 ====================
 
-    private void dispatch(ChatRequest chat, InvokeRecord record) {
+    private void dispatch(AgentDelegationCommand command, InvokeRecord record) {
         // 订阅驱动后台执行（事件丢弃；无订阅者时 sink replay buffer 有界，主动消费防堆积）
-        if (record.callerAgentConfigId != null) {
-            deepSeekService.streamChatInternal(chat, record.callerAgentConfigId,
-                            record.callerConversationId, record.trustChain)
-                    .subscribe(data -> {}, err -> log.warn("[AgentInvoke] 委托任务流异常: callId={}, err={}",
-                            record.callId, err.getMessage()), () -> log.debug("[AgentInvoke] 委托任务流完成: callId={}", record.callId));
-        } else {
-            // 非智能体场景（系统级直派）：走普通 streamChat（B 按自身 executionMode 正常授权）
-            deepSeekService.streamChat(chat)
-                    .subscribe(data -> {}, err -> log.warn("[AgentInvoke] 直派任务流异常: sessionId={}, err={}",
-                            chat.getSessionId(), err.getMessage()), () -> {});
-        }
+        deepSeekService.streamAgentDelegation(command)
+                .subscribe(data -> {}, err -> log.warn("[AgentInvoke] 委托任务流异常: callId={}, err={}",
+                        record.callId, err.getMessage()), () -> log.debug("[AgentInvoke] 委托任务流完成: callId={}", record.callId));
     }
 
     /** await：轮询 agent_task 至终态；只认「本次调用之后创建」的任务行（baselineTaskId 之后），

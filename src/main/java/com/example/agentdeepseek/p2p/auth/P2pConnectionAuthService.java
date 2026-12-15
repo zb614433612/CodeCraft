@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.p2p.auth;
 
-import com.example.agentdeepseek.mapper.P2pKnownPeerMapper;
-import com.example.agentdeepseek.model.entity.P2pKnownPeer;
+import com.example.agentdeepseek.p2p.mapper.P2pKnownPeerMapper;
+import com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.connection.PeerInfo;
 import com.example.agentdeepseek.p2p.message.MessageHandler;
@@ -76,28 +76,6 @@ public class P2pConnectionAuthService implements MessageHandler {
         this.tlsHelper = tlsHelper;
         this.pendingStore = pendingStore;
         this.connectionManagerProvider = connectionManagerProvider;
-        ensureAuthColumns();
-    }
-
-    /** 兼容旧库：补齐认证字段（列已存在时忽略） */
-    private void ensureAuthColumns() {
-        try {
-            knownPeerMapper.createTableIfNotExists();
-        } catch (Exception e) {
-            log.debug("[P2P-Auth] 建表跳过: {}", e.getMessage());
-        }
-        try {
-            knownPeerMapper.addPublicKeyColumn();
-        } catch (Exception ignored) {
-        }
-        try {
-            knownPeerMapper.addTrustedColumn();
-        } catch (Exception ignored) {
-        }
-        try {
-            knownPeerMapper.addPermissionsColumn();
-        } catch (Exception ignored) {
-        }
     }
 
     // ==================== MessageHandler（服务端：连接请求） ====================

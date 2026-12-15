@@ -1,12 +1,9 @@
 package com.example.agentdeepseek.p2p.service;
 
-import com.example.agentdeepseek.mapper.P2pChatMessageMapper;
-import com.example.agentdeepseek.model.entity.P2pChatMessage;
-import jakarta.annotation.PostConstruct;
+import com.example.agentdeepseek.p2p.mapper.P2pChatMessageMapper;
+import com.example.agentdeepseek.p2p.model.entity.P2pChatMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -29,51 +26,10 @@ public class P2pChatService {
      */
     private static final int MAX_PAGE_LIMIT = 200;
 
-    @Autowired
-    private P2pChatMessageMapper mapper;
+    private final P2pChatMessageMapper mapper;
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    /**
-     * 启动时自动建表 + 兼容旧表结构迁移（不删旧数据）
-     */
-    @PostConstruct
-    public void initTable() {
-        mapper.createTableIfNotExists();
-        mapper.createIndexPeer();
-        mapper.createIndexTime();
-        // 兼容旧表结构：尝试添加新列（忽略列已存在的错误）
-        migrateTable();
-        log.info("[P2P] Chat message table and indexes ensured");
-    }
-
-    /**
-     * 兼容旧表迁移：如果表是旧结构（缺少 message_type 等列），补充新列。
-     * 每个 ALTER 用 try-catch 包裹，避免列已存在时报错。
-     */
-    private void migrateTable() {
-        String[] alters = {
-            "ALTER TABLE p2p_chat_message ADD COLUMN message_type VARCHAR(20) DEFAULT 'chat'",
-            "ALTER TABLE p2p_chat_message ADD COLUMN agent_config_id BIGINT DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN agent_name VARCHAR(100) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN file_name VARCHAR(255) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN file_size BIGINT DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN mime_type VARCHAR(100) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN file_category VARCHAR(20) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN transfer_id VARCHAR(36) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN file_status VARCHAR(20) DEFAULT NULL",
-            "ALTER TABLE p2p_chat_message ADD COLUMN local_path VARCHAR(500) DEFAULT NULL"
-        };
-        for (String sql : alters) {
-            try {
-                jdbcTemplate.execute(sql);
-                log.info("[P2P] Migrated: {}", sql);
-            } catch (Exception e) {
-                // 列已存在时会报错，忽略即可
-                log.debug("[P2P] Migration skipped (column likely exists): {}", e.getMessage());
-            }
-        }
+    public P2pChatService(P2pChatMessageMapper mapper) {
+        this.mapper = mapper;
     }
 
     /**

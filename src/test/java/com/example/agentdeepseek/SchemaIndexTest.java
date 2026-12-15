@@ -50,6 +50,40 @@ public class SchemaIndexTest {
              */
             checkColumn(conn, "conversation_message", "tool_status");
             checkColumn(conn, "conversation_message", "tool_error_code");
+
+            /*
+              批次 18：启动期 DDL 已从 Java 代码 / P2P Mapper XML 归并到 schema.sql，
+              这里把合并后的关键表/列锁死，防后续改动误删（continue-on-error 会静默吃掉错误）。
+             */
+            checkTable(conn, "p2p_known_peer");
+            checkColumn(conn, "agent_task", "agent_config_id");
+            checkColumn(conn, "agent_task", "task_no");
+            checkColumn(conn, "agent_task", "input");
+            checkColumn(conn, "agent_task", "result");
+            checkColumn(conn, "agent_task", "progress");
+            checkColumn(conn, "agent_task", "work_dir");
+            checkColumn(conn, "agent_task", "priority");
+            checkColumn(conn, "agent_task", "retry_count");
+            checkColumn(conn, "agent_task", "max_retry");
+            checkColumn(conn, "agent_task", "started_at");
+            checkColumn(conn, "agent_task", "finished_at");
+            checkColumn(conn, "schedule_task", "agent_config_id");
+            checkColumn(conn, "schedule_task", "reuse_conversation");
+            checkColumn(conn, "schedule_task", "permission_level");
+            checkColumn(conn, "schedule_task", "max_iterations");
+            checkColumn(conn, "agent_config", "temperature");
+            checkColumn(conn, "agent_config", "provider_id");
+            checkColumn(conn, "agent_config", "provider_code");
+            checkColumn(conn, "agent_config", "character_profile");
+            checkColumn(conn, "llm_provider", "extra_config");
+            checkColumn(conn, "skill", "agent_config_id");
+            checkColumn(conn, "conversation", "agent_config_id");
+            checkColumn(conn, "conversation", "work_dir");
+            checkColumn(conn, "p2p_agent_authorization", "agent_name");
+            checkColumn(conn, "p2p_chat_message", "transfer_id");
+            checkColumn(conn, "p2p_known_peer", "public_key");
+            checkColumn(conn, "p2p_known_peer", "trusted");
+            checkColumn(conn, "p2p_known_peer", "permissions");
         }
 
         System.out.println("\n===== 结果：" + passed + " 通过, " + failed + " 失败 =====");
@@ -90,6 +124,29 @@ public class SchemaIndexTest {
         } catch (Exception e) {
             failed++;
             System.out.println("[FAIL] 检查索引异常: " + indexName + " -> " + e.getMessage());
+        }
+    }
+
+    /** 断言表存在（INFORMATION_SCHEMA.TABLES，兼容大小写） */
+    private static void checkTable(Connection conn, String tableName) {
+        try (var ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE UPPER(TABLE_NAME) = ?")) {
+            ps.setString(1, tableName.toUpperCase());
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                int count = rs.getInt(1);
+                if (count > 0) {
+                    passed++;
+                    System.out.println("[PASS] 表存在: " + tableName);
+                } else {
+                    failed++;
+                    System.out.println("[FAIL] 表缺失: " + tableName
+                            + "（schema.sql 的建表语句可能写错，或被 continue-on-error 吞掉了）");
+                }
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("[FAIL] 检查表异常: " + tableName + " -> " + e.getMessage());
         }
     }
 

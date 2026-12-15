@@ -36,7 +36,7 @@
         <result property="createdAt" column="created_at"/>
     </resultMap>
 
-    <resultMap id="TurnPromptResultMap" type="com.example.agentdeepseek.model.vo.TurnPromptVO">
+    <resultMap id="TurnPromptResultMap" type="com.example.agentdeepseek.conversation.model.vo.TurnPromptVO">
         <result property="turnId" column="turn_id"/>
         <result property="content" column="content"/>
     </resultMap>

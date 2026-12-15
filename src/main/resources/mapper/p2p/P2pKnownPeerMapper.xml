@@ -7,9 +7,9 @@
   批次 13：从 P2pKnownPeerMapper 的注解 SQL 外置（原 15 条语句）。
   resultMap 的 id 与接口里 resultMap 引用一致（原注解版 id = "knownPeerResult"）。
 -->
-<mapper namespace="com.example.agentdeepseek.mapper.P2pKnownPeerMapper">
+<mapper namespace="com.example.agentdeepseek.p2p.mapper.P2pKnownPeerMapper">
 
-    <resultMap id="knownPeerResult" type="com.example.agentdeepseek.model.entity.P2pKnownPeer">
+    <resultMap id="knownPeerResult" type="com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer">
         <id property="peerId" column="peer_id"/>
         <result property="name" column="name"/>
         <result property="remark" column="remark"/>
@@ -22,35 +22,6 @@
         <result property="lastConnectedAt" column="last_connected_at"/>
         <result property="connectCount" column="connect_count"/>
     </resultMap>
-
-    <!-- 动态建表（含连接认证字段） -->
-    <update id="createTableIfNotExists">
-        CREATE TABLE IF NOT EXISTS p2p_known_peer (
-            peer_id VARCHAR(64) PRIMARY KEY,
-            name VARCHAR(100) DEFAULT '',
-            remark VARCHAR(100) DEFAULT '',
-            address VARCHAR(200) DEFAULT '',
-            cert_fingerprint VARCHAR(255) DEFAULT '',
-            public_key TEXT,
-            trusted INT DEFAULT 0,
-            permissions VARCHAR(100) DEFAULT 'chat,file,agent',
-            first_connected_at DATETIME,
-            last_connected_at DATETIME,
-            connect_count INT DEFAULT 0)
-    </update>
-
-    <!-- 兼容旧表：补充认证字段（列已存在时 H2 会忽略；调用方仍需 catch 旧版 H2 的异常） -->
-    <update id="addPublicKeyColumn">
-        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS public_key TEXT
-    </update>
-
-    <update id="addTrustedColumn">
-        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS trusted INT DEFAULT 0
-    </update>
-
-    <update id="addPermissionsColumn">
-        ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS permissions VARCHAR(100) DEFAULT 'chat,file,agent'
-    </update>
 
     <!-- 插入或更新（握手时调用） -->
     <insert id="upsertOnHandshake">

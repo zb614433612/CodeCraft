@@ -9,9 +9,9 @@
   ⚠️ agent_avatar 必须是 VARCHAR(255)：Agent 头像既可能是 emoji（几个字符），
      也可能是一张图片的 URL（实测 53 字符）；历史 VARCHAR(20) 导致授权接口 500。
 -->
-<mapper namespace="com.example.agentdeepseek.mapper.P2pAgentAuthorizationMapper">
+<mapper namespace="com.example.agentdeepseek.p2p.mapper.P2pAgentAuthorizationMapper">
 
-    <resultMap id="authResult" type="com.example.agentdeepseek.model.entity.P2pAgentAuthorization">
+    <resultMap id="authResult" type="com.example.agentdeepseek.p2p.model.entity.P2pAgentAuthorization">
         <id property="id" column="id"/>
         <result property="peerId" column="peer_id"/>
         <result property="agentConfigId" column="agent_config_id"/>
@@ -24,39 +24,6 @@
         <result property="createdAt" column="created_at"/>
         <result property="cancelledAt" column="cancelled_at"/>
     </resultMap>
-
-    <!-- 动态建表 -->
-    <update id="createTableIfNotExists">
-        CREATE TABLE IF NOT EXISTS p2p_agent_authorization (
-            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-            peer_id VARCHAR(64) NOT NULL,
-            agent_config_id BIGINT NOT NULL,
-            agent_name VARCHAR(100) DEFAULT '',
-            agent_description VARCHAR(500) DEFAULT '',
-            agent_avatar VARCHAR(255) DEFAULT '🤖',
-            user_id BIGINT DEFAULT NULL,
-            direction VARCHAR(10) NOT NULL,
-            status VARCHAR(10) NOT NULL DEFAULT 'active',
-            created_at DATETIME NOT NULL,
-            cancelled_at DATETIME)
-    </update>
-
-    <!-- 老库列宽扩容：agent_avatar VARCHAR(20) → VARCHAR(255)（幂等 ALTER 兜底） -->
-    <update id="widenAgentAvatar">
-        ALTER TABLE p2p_agent_authorization ALTER COLUMN agent_avatar VARCHAR(255)
-    </update>
-
-    <update id="createIndexPeerDir">
-        CREATE INDEX IF NOT EXISTS idx_paa_peer_dir ON p2p_agent_authorization(peer_id, direction)
-    </update>
-
-    <update id="createIndexPeerAgent">
-        CREATE INDEX IF NOT EXISTS idx_paa_peer_agent ON p2p_agent_authorization(peer_id, agent_config_id)
-    </update>
-
-    <update id="createUniqueIndex">
-        CREATE UNIQUE INDEX IF NOT EXISTS uk_paa_peer_agent_dir ON p2p_agent_authorization(peer_id, agent_config_id, direction)
-    </update>
 
     <!-- 插入或激活授权（MERGE 语义：存在则更新为 active，否则插入） -->
     <insert id="upsert">

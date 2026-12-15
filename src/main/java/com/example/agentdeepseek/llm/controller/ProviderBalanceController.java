@@ -2,7 +2,7 @@ package com.example.agentdeepseek.llm.controller;
 
 import com.example.agentdeepseek.common.enums.ResponseEnum;
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.vo.ProviderBalanceVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderBalanceVO;
 import com.example.agentdeepseek.llm.service.ProviderBalanceService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;

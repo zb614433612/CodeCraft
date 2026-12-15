@@ -5,7 +5,6 @@ import com.example.agentdeepseek.ops.mapper.RoleMenuMapper;
 import com.example.agentdeepseek.ops.model.entity.Role;
 import com.example.agentdeepseek.ops.service.RoleService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,11 +14,13 @@ import java.util.List;
 @Slf4j
 public class RoleServiceImpl implements RoleService {
 
-    @Autowired
-    private RoleMapper roleMapper;
+    private final RoleMapper roleMapper;
+    private final RoleMenuMapper roleMenuMapper;
 
-    @Autowired
-    private RoleMenuMapper roleMenuMapper;
+    public RoleServiceImpl(RoleMapper roleMapper, RoleMenuMapper roleMenuMapper) {
+        this.roleMapper = roleMapper;
+        this.roleMenuMapper = roleMenuMapper;
+    }
 
     @Override
     public List<Role> getAllRoles() {

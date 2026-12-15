@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.workspace.service.impl;
 
 import com.example.agentdeepseek.workspace.service.ProjectBuildService;
-import com.example.agentdeepseek.scheduler.RunningProcessManager;
-import com.example.agentdeepseek.service.ShellDiscoveryService;
+import com.example.agentdeepseek.workspace.support.RunningProcessManager;
+import com.example.agentdeepseek.tool.support.ShellDiscoveryService;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import lombok.extern.slf4j.Slf4j;

@@ -13,7 +13,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -303,7 +302,6 @@ public class CompactionService {
         }
     }
 
-    @Autowired
     public CompactionService(DeepSeekConfig deepSeekConfig,
                              ConversationService conversationService,
                              LLMClientManager llmClientManager,

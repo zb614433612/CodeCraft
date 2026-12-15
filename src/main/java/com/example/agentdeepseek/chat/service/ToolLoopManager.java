@@ -2,7 +2,7 @@ package com.example.agentdeepseek.chat.service;
 
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.model.SubAgentResult;
+import com.example.agentdeepseek.agent.model.dto.SubAgentResult;
 import com.example.agentdeepseek.tool.ToolExecutor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

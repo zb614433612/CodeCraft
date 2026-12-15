@@ -61,6 +61,12 @@
             前端按本地时区格式化成 YYYY-MM-DD HH:mm 再显示，故这里不再自定义格式化属性。
         -->
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <!--
+            模块边界守卫（ModuleBoundaryTest）严格模式开关（2026-12-15 挂进构建）。
+            批次 13 白名单清零后默认 true：有未豁免违规时 mvn test 直接失败。
+            排查时可 -Dmodule.boundary.strict=false 临时回退到「只报告不拦截」。
+        -->
+        <module.boundary.strict>true</module.boundary.strict>
     </properties>
 
     <dependencies>
@@ -359,6 +365,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <forkedProcessTimeoutInSeconds>900</forkedProcessTimeoutInSeconds>
+                    <!-- 模块边界守卫严格模式（批次 13 起默认 true，见 properties 里的说明） -->
+                    <systemPropertyVariables>
+                        <module.boundary.strict>${module.boundary.strict}</module.boundary.strict>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>

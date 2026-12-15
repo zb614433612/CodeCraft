@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.conversation.mapper;
 
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.vo.TurnPromptVO;
+import com.example.agentdeepseek.conversation.model.vo.TurnPromptVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.springframework.stereotype.Repository;

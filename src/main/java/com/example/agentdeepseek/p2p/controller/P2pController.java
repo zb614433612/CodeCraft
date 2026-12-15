@@ -2,8 +2,8 @@ package com.example.agentdeepseek.p2p.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.example.agentdeepseek.model.entity.P2pChatMessage;
-import com.example.agentdeepseek.model.entity.P2pKnownPeer;
+import com.example.agentdeepseek.p2p.model.entity.P2pChatMessage;
+import com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.agent.P2pAgentService;
 import com.example.agentdeepseek.p2p.service.P2pPeerService;
 import com.example.agentdeepseek.p2p.auth.P2pConnectionAuthService;
@@ -22,7 +22,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.channel.Channel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -50,27 +49,27 @@ public class P2pController {
     private static final Logger log = LoggerFactory.getLogger(P2pController.class);
 
     private final P2pConnectionManager connectionManager;
+    private final ConfigService configService;
+    private final P2pChatService chatService;
+    private final P2pPeerService peerService;
+    private final P2pAgentService agentService;
+    private final FileTransferManager transferManager;
+    private final P2pConnectionAuthService authService;
 
-    @Autowired
-    private ConfigService configService;
-
-    @Autowired
-    private P2pChatService chatService;
-
-    @Autowired
-    private P2pPeerService peerService;
-
-    @Autowired
-    private P2pAgentService agentService;
-
-    @Autowired
-    private FileTransferManager transferManager;
-
-    @Autowired
-    private P2pConnectionAuthService authService;
-
-    public P2pController(P2pConnectionManager connectionManager) {
+    public P2pController(P2pConnectionManager connectionManager,
+                         ConfigService configService,
+                         P2pChatService chatService,
+                         P2pPeerService peerService,
+                         P2pAgentService agentService,
+                         FileTransferManager transferManager,
+                         P2pConnectionAuthService authService) {
         this.connectionManager = connectionManager;
+        this.configService = configService;
+        this.chatService = chatService;
+        this.peerService = peerService;
+        this.agentService = agentService;
+        this.transferManager = transferManager;
+        this.authService = authService;
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();

@@ -13,14 +13,13 @@ import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
-import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
-import com.example.agentdeepseek.model.vo.TurnPromptVO;
+import com.example.agentdeepseek.conversation.model.vo.ConversationMessagePageVO;
+import com.example.agentdeepseek.conversation.model.vo.TurnPromptVO;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -29,7 +28,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.ArrayList;
 import java.util.Collections;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 会话服务实现
@@ -47,8 +48,6 @@ public class ConversationServiceImpl implements ConversationService {
 
     /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除） */
     private final AgentInvokeService agentInvokeService;
-
-    private final JdbcTemplate jdbcTemplate;
 
     /** M2：文件资产服务（删除会话后"引用归零"级联清理 + 引用关系读写，经 asset 门面） */
     private final FileAssetService fileAssetService;
@@ -81,7 +80,6 @@ public class ConversationServiceImpl implements ConversationService {
                                    ConversationMessageMapper conversationMessageMapper,
                                    @Lazy SubAgentQueryService subAgentQueryService,
                                    @Lazy AgentInvokeService agentInvokeService,
-                                   JdbcTemplate jdbcTemplate,
                                    FileAssetService fileAssetService,
                                    @Lazy TokenUsageService tokenUsageService,
                                    CompactionMapper compactionMapper,
@@ -90,7 +88,6 @@ public class ConversationServiceImpl implements ConversationService {
         this.conversationMessageMapper = conversationMessageMapper;
         this.subAgentQueryService = subAgentQueryService;
         this.agentInvokeService = agentInvokeService;
-        this.jdbcTemplate = jdbcTemplate;
         this.fileAssetService = fileAssetService;
         this.tokenUsageService = tokenUsageService;
         this.compactionMapper = compactionMapper;
@@ -129,11 +126,19 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
-    public List<TurnPromptVO> getUserPromptsByTurnIds(Long conversationId, List<String> turnIds) {
+    public Map<String, String> getUserPromptMapByTurnIds(Long conversationId, List<String> turnIds) {
         if (turnIds == null || turnIds.isEmpty()) {
-            return List.of();
+            return Map.of();
         }
-        return conversationMessageMapper.selectUserPromptsByTurnIds(conversationId, new ArrayList<>(turnIds));
+        List<TurnPromptVO> rows =
+                conversationMessageMapper.selectUserPromptsByTurnIds(conversationId, new ArrayList<>(turnIds));
+        Map<String, String> promptByTurn = new LinkedHashMap<>();
+        for (TurnPromptVO row : rows) {
+            if (row.getTurnId() != null && row.getContent() != null) {
+                promptByTurn.putIfAbsent(row.getTurnId(), row.getContent());
+            }
+        }
+        return promptByTurn;
     }
 
     @Override
@@ -156,17 +161,6 @@ public class ConversationServiceImpl implements ConversationService {
             return null;
         }
         return conversationMessageMapper.selectById(messageId);
-    }
-
-    @jakarta.annotation.PostConstruct
-    public void init() {
-        // 兼容旧数据库：确保 conversation 表包含 Agent 系统新增的列
-        try {
-            jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN agent_config_id BIGINT AFTER agent_type");
-        } catch (Exception e) { /* 列已存在 */ }
-        try {
-            jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN work_dir VARCHAR(500) AFTER agent_config_id");
-        } catch (Exception e) { /* 列已存在 */ }
     }
 
     @Override

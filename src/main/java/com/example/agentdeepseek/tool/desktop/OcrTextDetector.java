@@ -8,7 +8,6 @@ import org.springframework.stereotype.Component;
 import javax.imageio.ImageIO;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -35,7 +34,7 @@ import java.util.concurrent.TimeUnit;
 public class OcrTextDetector {
 
     /** 内嵌 OCR 脚本资源路径 */
-    private static final String SCRIPT_RESOURCE = "/scripts/ocr-screen.ps1";
+    private static final String SCRIPT_RESOURCE = "/tool/desktop/ocr-screen.ps1";
 
     /** 脚本执行超时（毫秒；实测 1920x1080 约 1s，8s 余量上限） */
     private static final long TIMEOUT_MS = 8000;
@@ -47,9 +46,6 @@ public class OcrTextDetector {
     private static final int MIN_TEXT_HEIGHT = 8;
 
     private final ObjectMapper objectMapper;
-
-    /** 已释放脚本的缓存路径（首次调用释放；JVM 生命周期内复用） */
-    private volatile Path cachedScriptPath;
 
     public OcrTextDetector(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -96,7 +92,7 @@ public class OcrTextDetector {
         Path imageFile = null;
         Path outFile = null;
         try {
-            Path script = ensureScriptFile();
+            Path script = EmbeddedScript.ensureExtracted(SCRIPT_RESOURCE, "codecraft-ocr-");
             imageFile = Files.createTempFile("codecraft-ocr-img-", ".png");
             outFile = Files.createTempFile("codecraft-ocr-out-", ".json");
             ImageIO.write(image, "png", imageFile.toFile());
@@ -209,32 +205,6 @@ public class OcrTextDetector {
             Files.deleteIfExists(path);
         } catch (Exception ignored) {
             // 临时文件清理失败不影响主链
-        }
-    }
-
-    /**
-     * 确保脚本已释放到临时文件（首次调用释放；缓存路径，后续复用）。
-     */
-    private Path ensureScriptFile() throws Exception {
-        Path cached = cachedScriptPath;
-        if (cached != null && Files.isRegularFile(cached)) {
-            return cached;
-        }
-        synchronized (this) {
-            if (cachedScriptPath != null && Files.isRegularFile(cachedScriptPath)) {
-                return cachedScriptPath;
-            }
-            try (InputStream in = OcrTextDetector.class.getResourceAsStream(SCRIPT_RESOURCE)) {
-                if (in == null) {
-                    throw new IllegalStateException("内嵌脚本资源缺失: " + SCRIPT_RESOURCE);
-                }
-                Path script = Files.createTempFile("codecraft-ocr-", ".ps1");
-                Files.write(script, in.readAllBytes());
-                script.toFile().deleteOnExit();
-                cachedScriptPath = script;
-                log.debug("OCR 脚本已释放: {}", script);
-                return script;
-            }
         }
     }
 

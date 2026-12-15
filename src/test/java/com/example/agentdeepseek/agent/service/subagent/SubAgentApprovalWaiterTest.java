@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.agent.service.subagent;
 
-import com.example.agentdeepseek.model.dto.PendingQuestion;
 import com.example.agentdeepseek.chat.service.PendingQuestionStore;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.tool.PermissionContext;
@@ -22,9 +21,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -85,7 +84,7 @@ class SubAgentApprovalWaiterTest {
 
         assertEquals(SubAgentApprovalWaiter.Outcome.Status.NO_RESTRICTED, outcome.status());
         verify(agentEventBus, never()).emitAskUser(any(), anyString(), anyString(), anyString());
-        verify(pendingQuestionStore, never()).put(anyString(), any());
+        verify(pendingQuestionStore, never()).open(anyString(), anyString(), any());
     }
 
     @Test
@@ -107,7 +106,7 @@ class SubAgentApprovalWaiterTest {
                 new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
 
         assertEquals(SubAgentApprovalWaiter.Outcome.Status.SKIPPED, outcome.status());
-        verify(pendingQuestionStore, never()).put(anyString(), any());
+        verify(pendingQuestionStore, never()).open(anyString(), anyString(), any());
     }
 
     @Test
@@ -127,7 +126,7 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("用户拒绝 → REJECTED（调用方据此终止循环并置疑似未完成）")
-    void rejectedAnswerReturnsRejected() {
+    void rejectedAnswerReturnsRejected() throws Exception {
         stubApprovalAnswer("__ACTION__:reject:不要");
 
         var outcome = waiter.await(restrictedResults(), context(CONV_ID), toolCalls(),
@@ -139,7 +138,7 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("用户批准 → APPROVED，并设置会话级批准（后续高危工具不再弹框）")
-    void approvedAnswerSetsSessionApproval() {
+    void approvedAnswerSetsSessionApproval() throws Exception {
         stubApprovalAnswer("__ACTION__:approve:好");
         Tool tool = mockTool("file_writer");
         when(toolRegistry.getTool("file_writer")).thenReturn(tool);
@@ -155,7 +154,7 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("批准后按原始参数重执行被拒工具，并替换（不是追加）消息历史里的 tool 回复")
-    void approvedReExecutesAndReplacesMessage() {
+    void approvedReExecutesAndReplacesMessage() throws Exception {
         stubApprovalAnswer("__ACTION__:approve:好");
         Tool tool = mockTool("file_writer");
         when(toolRegistry.getTool("file_writer")).thenReturn(tool);
@@ -177,7 +176,7 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("兼容旧格式：用户直接回纯文本即视为批准")
-    void legacyPlainTextAnswerCountsAsApproval() {
+    void legacyPlainTextAnswerCountsAsApproval() throws Exception {
         stubApprovalAnswer("好，批准");
 
         var outcome = waiter.await(restrictedResults(), context(CONV_ID), toolCalls(),
@@ -189,7 +188,7 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("custom 动作不算批准（只有 approve / approve_all 放行）")
-    void customActionIsNotApproval() {
+    void customActionIsNotApproval() throws Exception {
         stubApprovalAnswer("__ACTION__:custom:我先看看");
 
         var outcome = waiter.await(restrictedResults(), context(CONV_ID), toolCalls(),
@@ -202,12 +201,13 @@ class SubAgentApprovalWaiterTest {
 
     @Test
     @DisplayName("等待中被中断 → INTERRUPTED，且中断标志必须被复位")
-    void interruptedRestoresInterruptFlag() {
+    void interruptedRestoresInterruptFlag() throws Exception {
         when(agentEventBus.hasSink(CONV_ID)).thenReturn(true);
         when(agentEventBus.emitAskUser(eq(CONV_ID), anyString(), anyString(), anyString())).thenReturn(true);
-        // put 时不做任何事：future 永不完成
+        // 等待回答时抛 InterruptedException：模拟取消/收集超时中断等待线程
+        when(pendingQuestionStore.awaitAnswer(anyString(), anyLong(), any())).thenThrow(new InterruptedException());
 
-        // 先设置中断标志 —— future.get() 在已中断线程上会立即抛 InterruptedException
+        // 先设置中断标志 —— 等待抛 InterruptedException 时 JVM 会清掉标志，被测代码必须复位
         Thread.currentThread().interrupt();
 
         var outcome = waiter.await(restrictedResults(), context(CONV_ID), toolCalls(),
@@ -224,15 +224,11 @@ class SubAgentApprovalWaiterTest {
 
     // ==================== 构造辅助 ====================
 
-    /** 让 store.put 被调用时异步给出回答（异步是为了不阻塞被测线程） */
-    private void stubApprovalAnswer(String answer) {
+    /** 让 store 在等待回答时直接返回用户回答（mock 不阻塞） */
+    private void stubApprovalAnswer(String answer) throws Exception {
         when(agentEventBus.hasSink(CONV_ID)).thenReturn(true);
         when(agentEventBus.emitAskUser(eq(CONV_ID), anyString(), anyString(), anyString())).thenReturn(true);
-        doAnswer(inv -> {
-            PendingQuestion pq = inv.getArgument(1);
-            new Thread(() -> pq.getFuture().complete(answer)).start();
-            return null;
-        }).when(pendingQuestionStore).put(anyString(), any(PendingQuestion.class));
+        when(pendingQuestionStore.awaitAnswer(anyString(), anyLong(), any())).thenReturn(answer);
     }
 
     private List<ToolExecutor.ToolCallResult> restrictedResults() {

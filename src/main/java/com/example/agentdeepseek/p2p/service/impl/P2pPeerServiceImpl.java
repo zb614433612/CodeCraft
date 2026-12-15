@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.p2p.service.impl;
 
-import com.example.agentdeepseek.mapper.P2pKnownPeerMapper;
-import com.example.agentdeepseek.model.entity.P2pKnownPeer;
+import com.example.agentdeepseek.p2p.mapper.P2pKnownPeerMapper;
+import com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.service.P2pPeerService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;

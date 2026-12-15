@@ -3,7 +3,7 @@ package com.example.agentdeepseek.tool.impl;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
-import com.example.agentdeepseek.service.CommandEnvironmentService;
+import com.example.agentdeepseek.tool.support.CommandEnvironmentService;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;

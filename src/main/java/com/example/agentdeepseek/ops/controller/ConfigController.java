@@ -5,7 +5,6 @@ import com.example.agentdeepseek.ops.service.ConfigService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -16,8 +15,11 @@ import java.util.Map;
 @Tag(name = "系统配置", description = "动态配置项管理")
 public class ConfigController {
 
-    @Autowired
-    private ConfigService configService;
+    private final ConfigService configService;
+
+    public ConfigController(ConfigService configService) {
+        this.configService = configService;
+    }
 
     @Operation(summary = "获取配置项")
     @GetMapping("/{key}")

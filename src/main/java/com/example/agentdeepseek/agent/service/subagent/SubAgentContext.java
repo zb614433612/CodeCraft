@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.agent.service.subagent;
 
-import com.example.agentdeepseek.model.SubAgentResult;
+import com.example.agentdeepseek.agent.model.dto.SubAgentResult;
 import lombok.Data;
 
 import java.util.List;

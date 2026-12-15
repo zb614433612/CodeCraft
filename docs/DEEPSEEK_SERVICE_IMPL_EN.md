@@ -75,7 +75,7 @@ DeepSeekServiceImpl (28 dependencies)
 ├─ Permission/Pending
 │   ├─ PendingQuestionStore            → Pending approval storage
 │   ├─ ExecutionTokenManager           → Token management
-│   └─ OperationDetailGenerator        → Operation detail generation
+│   └─ ToolDetailService (tool facade)   → Operation detail generation (impl ToolDetailServiceImpl)
 └─ Thread Pool
     └─ ExecutorService taskExecutor    → Background tasks (core 2~10 threads)
 ```

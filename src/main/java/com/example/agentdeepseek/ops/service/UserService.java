@@ -54,8 +54,8 @@ public interface UserService {
     /**
      * 确保用户表存在（启动初始化用）。
      *
-     * <p>为什么走门面而不让启动器直接调数据访问层：initializer 属于平台基础包，
-     * 直连 ops 域的 mapper 会触发跨域违规（R2）。</p>
+     * <p>启动器 {@code ops.support.UserInitializer} 属于 ops 域；用户表由 schema.sql 建好，
+     * 这里的 {@code ensureTable} 仅做启动连接探活，默认管理员初始化经本接口转发，不直连数据访问层（不直接调用 mapper）。</p>
      */
     void ensureTable();
 

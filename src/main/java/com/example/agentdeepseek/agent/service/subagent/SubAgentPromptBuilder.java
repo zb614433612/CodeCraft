@@ -2,8 +2,8 @@ package com.example.agentdeepseek.agent.service.subagent;
 
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 import com.example.agentdeepseek.knowledge.service.skill.SkillService;
-import com.example.agentdeepseek.model.dto.ForkAgentRequest;
-import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
+import com.example.agentdeepseek.agent.model.dto.ForkAgentRequest;
+import com.example.agentdeepseek.knowledge.service.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.ToolRegistry;
 import com.example.agentdeepseek.util.ProjectRootContext;

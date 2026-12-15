@@ -76,7 +76,7 @@ DeepSeekServiceImpl (28 个依赖)
 ├─ 权限/待处理
 │   ├─ PendingQuestionStore            → 待审批问题存储
 │   ├─ ExecutionTokenManager           → Token 管理
-│   └─ OperationDetailGenerator        → 操作详情生成
+│   └─ ToolDetailService (tool 域门面)    → 操作详情生成（实现 ToolDetailServiceImpl）
 └─ 线程池
     └─ ExecutorService taskExecutor    → 后台任务（核心 2~10 线程）
 ```

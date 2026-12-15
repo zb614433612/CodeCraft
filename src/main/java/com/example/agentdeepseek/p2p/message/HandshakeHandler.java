@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.p2p.message;
 
-import com.example.agentdeepseek.mapper.P2pKnownPeerMapper;
-import com.example.agentdeepseek.model.entity.P2pKnownPeer;
+import com.example.agentdeepseek.p2p.mapper.P2pKnownPeerMapper;
+import com.example.agentdeepseek.p2p.model.entity.P2pKnownPeer;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.connection.PeerInfo;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
@@ -27,7 +27,6 @@ public class HandshakeHandler implements MessageHandler {
     public HandshakeHandler(P2pConnectionManager connectionManager, P2pKnownPeerMapper knownPeerMapper) {
         this.connectionManager = connectionManager;
         this.knownPeerMapper = knownPeerMapper;
-        knownPeerMapper.createTableIfNotExists();
     }
 
     @Override

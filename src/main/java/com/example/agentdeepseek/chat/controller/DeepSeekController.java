@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.chat.controller;
 
-import com.example.agentdeepseek.model.dto.ChatRequest;
-import com.example.agentdeepseek.model.dto.PendingQuestion;
-import com.example.agentdeepseek.model.entity.AgentTask;
+import com.example.agentdeepseek.chat.model.dto.ChatRequest;
+import com.example.agentdeepseek.chat.model.dto.PendingQuestion;
+import com.example.agentdeepseek.chat.model.entity.AgentTask;
 import com.example.agentdeepseek.chat.service.AttachmentReaderService;
 import com.example.agentdeepseek.chat.service.AttachmentStore;
 import com.example.agentdeepseek.chat.service.DeepSeekService;

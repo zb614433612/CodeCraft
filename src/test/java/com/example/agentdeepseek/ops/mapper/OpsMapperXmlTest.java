@@ -68,7 +68,7 @@ class OpsMapperXmlTest {
         dataSource.setUser("sa");
 
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            // 表结构照 schema.sql 与 ScheduleTaskScheduler.initTable 的定义
+            // 表结构照 schema.sql（批次 18 起 schedule_task 等表的 DDL 统一由 schema.sql 维护）
             st.execute("CREATE TABLE sys_user ("
                     + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
                     + "username VARCHAR(50) NOT NULL UNIQUE,"

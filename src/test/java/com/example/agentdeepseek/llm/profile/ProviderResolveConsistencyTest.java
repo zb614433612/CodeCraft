@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.llm.profile;
 
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
-import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO;
 import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
 import com.example.agentdeepseek.llm.service.impl.ProviderCapabilityServiceImpl;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.AdapterType;

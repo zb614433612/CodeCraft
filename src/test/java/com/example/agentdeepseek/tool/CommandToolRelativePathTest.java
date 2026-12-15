@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool;
 
-import com.example.agentdeepseek.service.CommandEnvironmentService;
+import com.example.agentdeepseek.tool.support.CommandEnvironmentService;
 import com.example.agentdeepseek.tool.impl.CommandTool;
 import com.example.agentdeepseek.util.CommandUtils;
 import com.example.agentdeepseek.util.ProjectRootContext;

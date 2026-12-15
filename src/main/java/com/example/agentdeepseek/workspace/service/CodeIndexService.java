@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.workspace.service;
 
-import com.example.agentdeepseek.model.vo.DefinitionVO;
-import com.example.agentdeepseek.workspace.model.CodeIndex;
+import com.example.agentdeepseek.workspace.model.vo.DefinitionVO;
+import com.example.agentdeepseek.workspace.model.entity.CodeIndex;
 
 import java.nio.file.Path;
 import java.util.List;

@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.workspace.service.impl;
 
 import com.example.agentdeepseek.workspace.service.CodeIndexService;
-import com.example.agentdeepseek.model.vo.DefinitionVO;
-import com.example.agentdeepseek.workspace.model.CodeIndex;
+import com.example.agentdeepseek.workspace.model.vo.DefinitionVO;
+import com.example.agentdeepseek.workspace.model.entity.CodeIndex;
 import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
 import com.example.agentdeepseek.util.FileEncodingDetector;
 import com.example.agentdeepseek.util.ProjectRootContext;

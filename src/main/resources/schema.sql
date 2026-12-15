@@ -206,6 +206,9 @@ CREATE TABLE IF NOT EXISTS schedule_task (
   last_conversation_id BIGINT COMMENT '上次执行的会话ID',
   execute_count INT DEFAULT 0 COMMENT '已执行次数',
   max_execute_count INT DEFAULT 0 COMMENT '最大执行次数（0=不限）',
+  reuse_conversation BOOLEAN DEFAULT FALSE COMMENT '周期任务是否复用上次会话',
+  permission_level VARCHAR(20) DEFAULT 'workspace' COMMENT '权限档位：read / workspace / full',
+  max_iterations INT DEFAULT 100 COMMENT '工具循环轮次预算',
   user_id BIGINT NOT NULL COMMENT '创建者用户ID',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -357,7 +360,7 @@ SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 
 -- ============================================================
 CREATE TABLE IF NOT EXISTS agent_task (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
-  conversation_id BIGINT NOT NULL,
+  conversation_id BIGINT,
   status VARCHAR(20) NOT NULL DEFAULT 'running',
   iteration INT DEFAULT 0,
   max_iterations INT DEFAULT 50,
@@ -365,11 +368,23 @@ CREATE TABLE IF NOT EXISTS agent_task (
   event_count INT DEFAULT 0,
   pending_question_uuid VARCHAR(36),
   pending_question_text TEXT,
+  agent_config_id BIGINT,
+  task_no VARCHAR(32),
+  input TEXT,
+  result TEXT,
+  progress INT DEFAULT 0,
+  work_dir VARCHAR(500),
+  priority INT DEFAULT 5,
+  retry_count INT DEFAULT 0,
+  max_retry INT DEFAULT 2,
+  started_at DATETIME,
+  finished_at DATETIME,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_agent_task_conv_id ON agent_task(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_agent_task_status ON agent_task(status);
+CREATE INDEX IF NOT EXISTS idx_agent_task_agent_status ON agent_task(agent_config_id, status);
 
 -- ============================================================
 -- P2P 聊天记录表
@@ -404,7 +419,7 @@ CREATE TABLE IF NOT EXISTS p2p_agent_authorization (
     agent_config_id BIGINT NOT NULL COMMENT '被授权的Agent配置ID',
     agent_name VARCHAR(100) DEFAULT '' COMMENT 'Agent名称（冗余，P2P两端独立）',
     agent_description VARCHAR(500) DEFAULT '' COMMENT 'Agent描述（冗余）',
-    agent_avatar VARCHAR(20) DEFAULT '🤖' COMMENT 'Agent头像（冗余）',
+    agent_avatar VARCHAR(255) DEFAULT '🤖' COMMENT 'Agent头像（冗余；emoji 或本地图片 URL）',
     user_id BIGINT DEFAULT NULL COMMENT '授权用户ID',
     direction VARCHAR(10) NOT NULL COMMENT '方向：sent=我授权给对方, received=对方授权给我',
     status VARCHAR(10) NOT NULL DEFAULT 'active' COMMENT 'active / cancelled',
@@ -425,6 +440,24 @@ CREATE TABLE IF NOT EXISTS p2p_agent_conversation (
     updated_at DATETIME NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id);
+
+-- ============================================================
+-- P2P 已知节点表（握手记录 + 连接认证信任）
+-- 批次 18：原先由 P2pKnownPeerMapper.xml 的 createTableIfNotExists 在启动时建表，现归并到此
+-- ============================================================
+CREATE TABLE IF NOT EXISTS p2p_known_peer (
+    peer_id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(100) DEFAULT '',
+    remark VARCHAR(100) DEFAULT '',
+    address VARCHAR(200) DEFAULT '',
+    cert_fingerprint VARCHAR(255) DEFAULT '',
+    public_key TEXT,
+    trusted INT DEFAULT 0,
+    permissions VARCHAR(100) DEFAULT 'chat,file,agent',
+    first_connected_at DATETIME,
+    last_connected_at DATETIME,
+    connect_count INT DEFAULT 0
+);
 
 -- ============================================================
 -- 成长体系：踩坑经验表（lesson）
@@ -861,3 +894,147 @@ CREATE TABLE IF NOT EXISTS agent_invoke_log (
 CREATE UNIQUE INDEX IF NOT EXISTS uk_agent_invoke_log_call ON agent_invoke_log (call_id);
 CREATE INDEX IF NOT EXISTS idx_agent_invoke_log_conv ON agent_invoke_log (caller_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_agent_invoke_log_turn ON agent_invoke_log (caller_turn_id);
+
+-- ============================================================
+-- 批次 18：启动期 DDL 归并（原先散落在 Java 代码 / P2P Mapper XML 里的建表与补列）
+-- 说明：与上方 CREATE 定义语义一一对应；新库列已存在时由 IF NOT EXISTS 容忍，
+--       老库靠这些 ALTER 补齐。继续沿用「H2 语句 + MySQL 兜底句」写法（失败句由
+--       spring.sql.init.continue-on-error=true 容忍）。
+-- 维护约定（新增列时同步两处）：CREATE TABLE 定义 + 本段对应的 ALTER 迁移。
+-- ============================================================
+
+-- ---- conversation ----
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS user_id BIGINT;
+ALTER TABLE conversation ADD COLUMN user_id BIGINT;
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS agent_type VARCHAR(50) DEFAULT 'ai_assistant';
+ALTER TABLE conversation ADD COLUMN agent_type VARCHAR(50) DEFAULT 'ai_assistant';
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS agent_config_id BIGINT;
+ALTER TABLE conversation ADD COLUMN agent_config_id BIGINT;
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS work_dir VARCHAR(500);
+ALTER TABLE conversation ADD COLUMN work_dir VARCHAR(500);
+UPDATE conversation SET agent_type = 'ai_assistant' WHERE agent_type IS NULL;
+
+-- ---- conversation_message（content/reasoning 升 LONGTEXT + tool_calls 列；其余列见上文）----
+ALTER TABLE conversation_message ALTER COLUMN content SET DATA TYPE LONGTEXT;
+ALTER TABLE conversation_message MODIFY COLUMN content LONGTEXT;
+ALTER TABLE conversation_message ALTER COLUMN reasoning SET DATA TYPE LONGTEXT;
+ALTER TABLE conversation_message MODIFY COLUMN reasoning LONGTEXT;
+ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_calls LONGTEXT;
+ALTER TABLE conversation_message ADD COLUMN tool_calls LONGTEXT;
+
+-- 中断残留消息补标（幂等：只改 message_type 为空的行）
+UPDATE conversation_message SET message_type = 'interrupted_partial'
+WHERE message_type IS NULL AND LOWER(role) = 'assistant'
+  AND content LIKE '%⚠️ [回答被中断，以上为已生成的部分]%';
+
+-- 桌面截图注入消息回填（幂等：只回填 message_type 为空的行）
+UPDATE conversation_message SET message_type = 'desktop_inject'
+WHERE message_type IS NULL AND LOWER(role) = 'user' AND turn_id IS NULL
+  AND content LIKE '[系统] 桌面截图已由工具自动注入（screen_capture）%';
+
+-- ---- agent_config ----
+ALTER TABLE agent_config ADD COLUMN IF NOT EXISTS temperature DOUBLE DEFAULT 0.3;
+ALTER TABLE agent_config ADD COLUMN temperature DOUBLE DEFAULT 0.3;
+ALTER TABLE agent_config ADD COLUMN IF NOT EXISTS provider_id BIGINT DEFAULT 1;
+ALTER TABLE agent_config ADD COLUMN provider_id BIGINT DEFAULT 1;
+ALTER TABLE agent_config ADD COLUMN IF NOT EXISTS provider_code VARCHAR(30);
+ALTER TABLE agent_config ADD COLUMN provider_code VARCHAR(30);
+ALTER TABLE agent_config ADD COLUMN IF NOT EXISTS character_profile TEXT;
+ALTER TABLE agent_config ADD COLUMN character_profile TEXT;
+
+-- 默认 Agent 兜底（极老库上方 INSERT 可能因缺列失败，补列后再执行一次；已存在则被 continue-on-error 忽略）
+INSERT INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at)
+VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', 0.3, NULL, 1, 1, 1, 1, 1, NULL, NULL, NOW(), NOW());
+
+-- 旧名称迁移（幂等，原先由 DeepSeekServiceImpl.afterPropertiesSet 执行）
+UPDATE sys_menu SET name = 'AI 助手' WHERE id = 4 AND name = '编码助手';
+UPDATE agent_config SET name = 'AI 助手' WHERE id = 1 AND is_builtin = 1 AND name = '编码助手';
+
+-- ---- llm_provider ----
+ALTER TABLE llm_provider ADD COLUMN IF NOT EXISTS extra_config TEXT;
+ALTER TABLE llm_provider ADD COLUMN extra_config TEXT;
+
+-- ---- skill ----
+ALTER TABLE skill ADD COLUMN IF NOT EXISTS agent_config_id BIGINT;
+ALTER TABLE skill ADD COLUMN agent_config_id BIGINT;
+
+-- ---- agent_task ----
+ALTER TABLE agent_task ALTER COLUMN conversation_id SET NULL;
+ALTER TABLE agent_task MODIFY conversation_id BIGINT NULL;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS pending_question_uuid VARCHAR(36);
+ALTER TABLE agent_task ADD COLUMN pending_question_uuid VARCHAR(36);
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS pending_question_text TEXT;
+ALTER TABLE agent_task ADD COLUMN pending_question_text TEXT;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS agent_config_id BIGINT;
+ALTER TABLE agent_task ADD COLUMN agent_config_id BIGINT;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS task_no VARCHAR(32);
+ALTER TABLE agent_task ADD COLUMN task_no VARCHAR(32);
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS input TEXT;
+ALTER TABLE agent_task ADD COLUMN input TEXT;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS result TEXT;
+ALTER TABLE agent_task ADD COLUMN result TEXT;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS progress INT DEFAULT 0;
+ALTER TABLE agent_task ADD COLUMN progress INT DEFAULT 0;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS work_dir VARCHAR(500);
+ALTER TABLE agent_task ADD COLUMN work_dir VARCHAR(500);
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS priority INT DEFAULT 5;
+ALTER TABLE agent_task ADD COLUMN priority INT DEFAULT 5;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS retry_count INT DEFAULT 0;
+ALTER TABLE agent_task ADD COLUMN retry_count INT DEFAULT 0;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS max_retry INT DEFAULT 2;
+ALTER TABLE agent_task ADD COLUMN max_retry INT DEFAULT 2;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS started_at DATETIME;
+ALTER TABLE agent_task ADD COLUMN started_at DATETIME;
+ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS finished_at DATETIME;
+ALTER TABLE agent_task ADD COLUMN finished_at DATETIME;
+CREATE INDEX IF NOT EXISTS idx_agent_task_agent_status ON agent_task(agent_config_id, status);
+
+-- ---- schedule_task ----
+ALTER TABLE schedule_task ADD COLUMN IF NOT EXISTS agent_config_id BIGINT;
+ALTER TABLE schedule_task ADD COLUMN agent_config_id BIGINT;
+ALTER TABLE schedule_task ADD COLUMN IF NOT EXISTS reuse_conversation BOOLEAN DEFAULT FALSE;
+ALTER TABLE schedule_task ADD COLUMN reuse_conversation BOOLEAN DEFAULT FALSE;
+ALTER TABLE schedule_task ADD COLUMN IF NOT EXISTS permission_level VARCHAR(20) DEFAULT 'workspace';
+ALTER TABLE schedule_task ADD COLUMN permission_level VARCHAR(20) DEFAULT 'workspace';
+ALTER TABLE schedule_task ADD COLUMN IF NOT EXISTS max_iterations INT DEFAULT 100;
+ALTER TABLE schedule_task ADD COLUMN max_iterations INT DEFAULT 100;
+
+-- ---- p2p_agent_authorization ----
+ALTER TABLE p2p_agent_authorization ALTER COLUMN agent_avatar SET DATA TYPE VARCHAR(255);
+ALTER TABLE p2p_agent_authorization MODIFY COLUMN agent_avatar VARCHAR(255);
+ALTER TABLE p2p_agent_authorization ADD COLUMN IF NOT EXISTS agent_name VARCHAR(100) DEFAULT '';
+ALTER TABLE p2p_agent_authorization ADD COLUMN agent_name VARCHAR(100) DEFAULT '';
+ALTER TABLE p2p_agent_authorization ADD COLUMN IF NOT EXISTS agent_description VARCHAR(500) DEFAULT '';
+ALTER TABLE p2p_agent_authorization ADD COLUMN agent_description VARCHAR(500) DEFAULT '';
+ALTER TABLE p2p_agent_authorization ADD COLUMN IF NOT EXISTS user_id BIGINT DEFAULT NULL;
+ALTER TABLE p2p_agent_authorization ADD COLUMN user_id BIGINT DEFAULT NULL;
+
+-- ---- p2p_chat_message ----
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS message_type VARCHAR(20) DEFAULT 'chat';
+ALTER TABLE p2p_chat_message ADD COLUMN message_type VARCHAR(20) DEFAULT 'chat';
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS agent_config_id BIGINT DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN agent_config_id BIGINT DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS agent_name VARCHAR(100) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN agent_name VARCHAR(100) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS file_name VARCHAR(255) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN file_name VARCHAR(255) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS file_size BIGINT DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN file_size BIGINT DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS mime_type VARCHAR(100) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN mime_type VARCHAR(100) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS file_category VARCHAR(20) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN file_category VARCHAR(20) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS transfer_id VARCHAR(36) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN transfer_id VARCHAR(36) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS file_status VARCHAR(20) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN file_status VARCHAR(20) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN IF NOT EXISTS local_path VARCHAR(500) DEFAULT NULL;
+ALTER TABLE p2p_chat_message ADD COLUMN local_path VARCHAR(500) DEFAULT NULL;
+
+-- ---- p2p_known_peer ----
+ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS public_key TEXT;
+ALTER TABLE p2p_known_peer ADD COLUMN public_key TEXT;
+ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS trusted INT DEFAULT 0;
+ALTER TABLE p2p_known_peer ADD COLUMN trusted INT DEFAULT 0;
+ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS permissions VARCHAR(100) DEFAULT 'chat,file,agent';
+ALTER TABLE p2p_known_peer ADD COLUMN permissions VARCHAR(100) DEFAULT 'chat,file,agent';

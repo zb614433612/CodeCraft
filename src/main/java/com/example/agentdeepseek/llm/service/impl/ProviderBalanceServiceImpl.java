@@ -2,7 +2,7 @@ package com.example.agentdeepseek.llm.service.impl;
 
 import com.example.agentdeepseek.llm.service.ProviderBalanceService;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
-import com.example.agentdeepseek.model.vo.ProviderBalanceVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderBalanceVO;
 import com.example.agentdeepseek.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.BalanceProvider;
 import com.example.agentdeepseek.llm.profile.ProviderRegistry;

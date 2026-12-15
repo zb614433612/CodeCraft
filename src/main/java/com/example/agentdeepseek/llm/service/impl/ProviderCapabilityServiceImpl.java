@@ -2,8 +2,8 @@ package com.example.agentdeepseek.llm.service.impl;
 
 import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
-import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
-import com.example.agentdeepseek.model.vo.ProviderCapabilityVO.CapabilityItem;
+import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO.CapabilityItem;
 import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.BalanceProvider;

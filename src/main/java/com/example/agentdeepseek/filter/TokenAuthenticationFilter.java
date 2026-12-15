@@ -1,8 +1,6 @@
 package com.example.agentdeepseek.filter;
 
-import com.example.agentdeepseek.ops.service.UserService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
@@ -39,8 +37,11 @@ public class TokenAuthenticationFilter implements Filter {
     );
 
 
-    @Autowired
-    private UserService userService;
+    private final TokenAuthenticator tokenAuthenticator;
+
+    public TokenAuthenticationFilter(TokenAuthenticator tokenAuthenticator) {
+        this.tokenAuthenticator = tokenAuthenticator;
+    }
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
@@ -70,15 +71,15 @@ public class TokenAuthenticationFilter implements Filter {
         }
 
         // 验证token
-        Long userId = userService.validateToken(token);
+        Long userId = tokenAuthenticator.validateToken(token);
         if (userId == null) {
             sendUnauthorizedError(httpResponse, "访问令牌无效或已过期");
             return;
         }
 
         // 获取用户附加信息
-        String username = userService.getUsernameByToken(token);
-        String role = userService.getRoleByToken(token);
+        String username = tokenAuthenticator.getUsernameByToken(token);
+        String role = tokenAuthenticator.getRoleByToken(token);
 
         // 将用户信息存储到请求属性中，供后续使用
         request.setAttribute("userId", userId);

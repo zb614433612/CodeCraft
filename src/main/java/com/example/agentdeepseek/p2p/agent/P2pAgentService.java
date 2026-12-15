@@ -3,15 +3,13 @@ package com.example.agentdeepseek.p2p.agent;
 import com.example.agentdeepseek.agent.service.AgentConfigService;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
-import com.example.agentdeepseek.mapper.P2pAgentAuthorizationMapper;
-import com.example.agentdeepseek.mapper.P2pAgentConversationMapper;
+import com.example.agentdeepseek.p2p.mapper.P2pAgentAuthorizationMapper;
+import com.example.agentdeepseek.p2p.mapper.P2pAgentConversationMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
-import com.example.agentdeepseek.model.dto.ChatRequest;
-import com.example.agentdeepseek.model.dto.PendingQuestion;
-import com.example.agentdeepseek.model.entity.P2pAgentAuthorization;
-import com.example.agentdeepseek.model.entity.P2pAgentConversation;
+import com.example.agentdeepseek.p2p.model.entity.P2pAgentAuthorization;
+import com.example.agentdeepseek.p2p.model.entity.P2pAgentConversation;
 import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.protocol.MessageFrame;
@@ -24,12 +22,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -55,9 +50,7 @@ public class P2pAgentService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int AI_TIMEOUT_SECONDS = 180;
 
-    @Lazy
-    @Autowired
-    private P2pConnectionManager connectionManager;
+    private final P2pConnectionManager connectionManager;
 
     private final P2pChatService chatService;
     private final DeepSeekService deepSeekService;
@@ -67,7 +60,6 @@ public class P2pAgentService {
     private final ConversationService conversationService;
     private final AgentConfigService agentConfigService;
     private final UserService userService;
-    private final JdbcTemplate jdbcTemplate;
 
     /** 正在执行的 Agent 调用（requestId → CompletableFuture） */
     private final Map<String, CompletableFuture<String>> pendingInvocations = new ConcurrentHashMap<>();
@@ -80,7 +72,7 @@ public class P2pAgentService {
                            ConversationService conversationService,
                            AgentConfigService agentConfigService,
                            UserService userService,
-                           JdbcTemplate jdbcTemplate) {
+                           @Lazy P2pConnectionManager connectionManager) {
         this.chatService = chatService;
         this.deepSeekService = deepSeekService;
         this.pendingQuestionStore = pendingQuestionStore;
@@ -89,53 +81,7 @@ public class P2pAgentService {
         this.conversationService = conversationService;
         this.agentConfigService = agentConfigService;
         this.userService = userService;
-        this.jdbcTemplate = jdbcTemplate;
-    }
-
-    @PostConstruct
-    public void init() {
-        authMapper.createTableIfNotExists();
-        authMapper.createIndexPeerDir();
-        authMapper.createIndexPeerAgent();
-        authMapper.createUniqueIndex();
-        // 兼容旧表：添加 agent_name 列
-        migrateAuthTable();
-        // 兼容旧表：agent_avatar VARCHAR(20) → VARCHAR(255)
-        // 老库 CREATE TABLE IF NOT EXISTS 不生效，必须显式扩容，
-        // 否则「头像用图片 URL」的 Agent 授权时写入超长 → 接口 500
-        widenAvatarColumn();
-        convMappingMapper.createTableIfNotExists();
-        convMappingMapper.createIndexPeerAgent();
-        convMappingMapper.createIndexConv();
-        convMappingMapper.createUniqueIndex();
-        log.info("[P2P-Agent] Authorization & conversation mapping tables ensured");
-    }
-
-    /** 老库 agent_avatar 列宽扩容（幂等，失败仅告警不阻断启动） */
-    private void widenAvatarColumn() {
-        try {
-            authMapper.widenAgentAvatar();
-            log.info("[P2P-Agent] Ensured agent_avatar width >= 255");
-        } catch (Exception e) {
-            log.warn("[P2P-Agent] Widen agent_avatar skipped: {}", e.getMessage());
-        }
-    }
-
-    private void migrateAuthTable() {
-        String[] alters = {
-            "ALTER TABLE p2p_agent_authorization ADD COLUMN agent_name VARCHAR(100) DEFAULT ''",
-            "ALTER TABLE p2p_agent_authorization ADD COLUMN agent_description VARCHAR(500) DEFAULT ''",
-            "ALTER TABLE p2p_agent_authorization ADD COLUMN agent_avatar VARCHAR(255) DEFAULT '🤖'",
-            "ALTER TABLE p2p_agent_authorization ADD COLUMN user_id BIGINT DEFAULT NULL"
-        };
-        for (String sql : alters) {
-            try {
-                jdbcTemplate.execute(sql);
-                log.info("[P2P-Agent] Migrated: {}", sql);
-            } catch (Exception e) {
-                log.debug("[P2P-Agent] Migration skipped: {}", e.getMessage());
-            }
-        }
+        this.connectionManager = connectionManager;
     }
 
     // ==================== 授权管理 ====================
@@ -480,21 +426,15 @@ public class P2pAgentService {
 
     /**
      * 同步执行 AI（阻塞等待完成）
-     * 使用 DeepSeekService.streamChat + Flux 收集
+     * 使用 DeepSeekService.streamChat（原子参数门面）+ Flux 收集
      */
     private String executeAiSync(Long conversationId, String message, Long agentConfigId) throws Exception {
-        ChatRequest request = new ChatRequest();
-        request.setMessage(message);
-        request.setSessionId(conversationId);
-        request.setExecutionMode("auto");  // P2P 调用使用自动模式
-        request.setAgentConfigId(agentConfigId);
-
         // 创建 CompletableFuture 等待完成
         CompletableFuture<String> resultFuture = new CompletableFuture<>();
         StringBuilder contentBuilder = new StringBuilder();
 
-        // 订阅 streamChat，收集所有内容
-        deepSeekService.streamChat(request)
+        // 订阅 streamChat（P2P 调用使用自动模式），收集所有内容
+        deepSeekService.streamChat(conversationId, message, agentConfigId, "auto")
                 .take(Duration.ofSeconds(AI_TIMEOUT_SECONDS))
                 .subscribe(
                         event -> {
@@ -518,9 +458,7 @@ public class P2pAgentService {
                                     String uuid = node.has("uuid") ? node.get("uuid").asText() : null;
                                     if (uuid != null) {
                                         try {
-                                            PendingQuestion pq = pendingQuestionStore.get(uuid);
-                                            if (pq != null) {
-                                                pq.getFuture().complete("批准");
+                                            if (pendingQuestionStore.answer(uuid, "批准")) {
                                                 pendingQuestionStore.remove(uuid);
                                                 log.info("[P2P-Agent] Auto-approved ask_user uuid={}", uuid);
                                             }

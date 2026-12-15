@@ -3,10 +3,10 @@ package com.example.agentdeepseek.conversation.service;
 import com.example.agentdeepseek.conversation.model.entity.CompactionRecord;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
-import com.example.agentdeepseek.model.vo.TurnPromptVO;
+import com.example.agentdeepseek.conversation.model.vo.ConversationMessagePageVO;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 会话服务接口
@@ -139,9 +139,9 @@ public interface ConversationService {
      *
      * @param conversationId 会话 ID
      * @param turnIds        轮次 ID 集合
-     * @return 轮次与提问原文的对应关系（顺序不保证）
+     * @return turnId → 用户提问原文（同一 turnId 只保留第一条；无匹配返回空 Map）
      */
-    List<TurnPromptVO> getUserPromptsByTurnIds(Long conversationId, List<String> turnIds);
+    Map<String, String> getUserPromptMapByTurnIds(Long conversationId, List<String> turnIds);
 
     /**
      * 按 ID 取会话（内部调用，不做归属校验）。

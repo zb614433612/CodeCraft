@@ -8,7 +8,6 @@ import com.example.agentdeepseek.ops.model.entity.Role;
 import com.example.agentdeepseek.ops.service.MenuService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -20,14 +19,15 @@ import java.util.stream.Collectors;
 @Slf4j
 public class MenuServiceImpl implements MenuService {
 
-    @Autowired
-    private MenuMapper menuMapper;
+    private final MenuMapper menuMapper;
+    private final RoleMapper roleMapper;
+    private final RoleMenuMapper roleMenuMapper;
 
-    @Autowired
-    private RoleMapper roleMapper;
-
-    @Autowired
-    private RoleMenuMapper roleMenuMapper;
+    public MenuServiceImpl(MenuMapper menuMapper, RoleMapper roleMapper, RoleMenuMapper roleMenuMapper) {
+        this.menuMapper = menuMapper;
+        this.roleMapper = roleMapper;
+        this.roleMenuMapper = roleMenuMapper;
+    }
 
     @Override
     public List<Menu> getAllMenus() {

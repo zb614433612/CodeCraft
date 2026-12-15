@@ -4,7 +4,6 @@ import com.example.agentdeepseek.ops.mapper.ScheduleTaskMapper;
 import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
 import com.example.agentdeepseek.ops.service.ScheduleTaskService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -14,8 +13,11 @@ import java.util.List;
 @Slf4j
 public class ScheduleTaskServiceImpl implements ScheduleTaskService {
 
-    @Autowired
-    private ScheduleTaskMapper taskMapper;
+    private final ScheduleTaskMapper taskMapper;
+
+    public ScheduleTaskServiceImpl(ScheduleTaskMapper taskMapper) {
+        this.taskMapper = taskMapper;
+    }
 
     @Override
     public List<ScheduleTask> getAllTasks() {

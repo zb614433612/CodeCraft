@@ -10,6 +10,14 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.55 | 批次 20（字段注入清零）：21 个生产文件改为构造器注入——`DeepSeekServiceImpl`（8 个字段入构造器）、`SystemController`（8）、`P2pController`（6）、`UserServiceImpl`（3）、`MenuServiceImpl`（3）、`ScheduleTaskController`（2）、`RoleServiceImpl`（2）、`ScheduleTaskScheduler`（4）、`P2pAgentService`（`@Lazy` 字段改 `@Lazy` 构造器参数）、`ContextFingerprint`（改构造器注入，测试同步）、`ConfigController`/`MenuController`/`RoleController`/`ConfigServiceImpl`/`ScheduleTaskServiceImpl`/`P2pChatService`（各 1），并清掉 `FileAssetController`/`ConversationController`/`UserController`/`LLMClientManager`/`CompactionService` 单构造器上的冗余 `@Autowired`；`DeepSeekServiceImplBehaviorTest` / `PrefixBreakArchiveTest` 同步。保留 2 处 `@Autowired`（`TokenUsageParser` / `DesktopVerifyRegistry` 为多构造器选主，属合法用法）。字段注入归零；416 用例全绿 + 严格守卫 0 违规 + 实际启动验证通过 |
+| v1.54 | 批次 19（边界守卫接入矩阵 + 平台反向依赖清零 + 目录小清理）：① 拆平台反向依赖：`config/ModelCapabilityConfig`、`config/TokenPricingConfig`、`config/pricing/*` → `llm/support/`（资源 `cn-holidays.json` 同包名路径），`util/OperationDetailGenerator` → `tool/service/impl/ToolDetailServiceImpl` + 新门面 `tool/service/ToolDetailService`（chat / ToolExecutor 只依赖接口），`filter/TokenAuthenticationFilter` 改注入 `filter/TokenAuthenticator` 端口（ops `UserServiceImpl` 实现）；② 守卫升级：`ModuleBoundaryTest` 直接解析 `docs/MODULE_BOUNDARIES.md` 矩阵作 R6（含 platform 行）、R2 补齐跨域 `support` / `controller` 检查，基线白名单 40 条（29 跨域 support + 11 矩阵债务）；③ 小清理：删 `p2p/{codec,discovery,transport}` 与空 `resources/config` 目录，`workspace/model/CodeIndex` → `workspace/model/entity`，`tool` 域根 SPI 与 p2p 技术子包写入文档特例（不硬搬，否则与跨域禁引 support 冲突）；④ 文档对齐：`MODULE_BOUNDARIES.md` v1.1 填实矩阵 + `✓*` 理由 + 待评审决议，`ARCHITECTURE.md`/`ARCHITECTURE_EN.md` 包树换为域优先现状，`AGENTS.md` 去 `initializer` 并同步 R1~R6。416 用例全绿 + 严格守卫 0 未豁免违规 |
+| v1.53 | 批次 18（启动期 SQL 初始化统一归并 `schema.sql`）：删除 Java 代码与 P2P Mapper XML 里的启动期 DDL/补列/种子——`AgentConfigServiceImpl.initTable/initLLMProviderTable`、`LLMClientManager.initTable`（去 JdbcTemplate 依赖）、`DeepSeekServiceImpl.afterPropertiesSet`（约 338 行，含 30+ 条 ALTER/UPDATE/INSERT）、`ConversationServiceImpl.init`、`SkillServiceImpl.migrateStandardFields`（去 JdbcTemplate 依赖）、`ScheduleTaskScheduler.init` 的 DDL、`P2pAgentService.init/migrateAuthTable/widenAvatarColumn`、`P2pChatService.initTable/migrateTable`、`P2pConnectionAuthService.ensureAuthColumns`、`HandshakeHandler` 建表调用；4 个 P2P Mapper 移除 15 个 DDL 方法 + XML 对应 update；`schema.sql` 补全 `agent_task` / `schedule_task` / `p2p_known_peer` 等表结构与老库迁移段（约 +180 行），统一「CREATE 定义 + 文末 ALTER 迁移」约定；`P2pMapperXmlTest` 改为用 schema.sql 建表，`SchemaIndexTest` 增加 30 项列/表断言（合计 34 项）。416 用例全绿 + 严格守卫 0 违规 |
+| v1.52 | 批次 17 资源资产工程化：① 资源目录按域归位：`browser/snapshot.js` → `tool/browser/`、`scripts/*.ps1` → `tool/desktop/`、`holidays/cn-holidays.json` → `config/pricing/`（与 Java 包路径一一对应，顶层不再有零散资源目录）；② 三份重复的 `ensureScriptFile` 收口为 `tool/desktop/EmbeddedScript`（按资源路径缓存临时脚本）；③ 修 `ocr-screen.ps1` 注释里违反「纯 ASCII」约束的中文（12 字节）；④ 新增 `ResourceAssetContractTest` 3 用例：五份资源存在且非空、3 个 ps1 纯 ASCII、节假日 JSON 合法。416 用例全绿 + 严格守卫 0 违规 |
+| v1.51 | 批次 16 补漏（`initializer` 归位）：`UserInitializer`（CommandLineRunner，只依赖 ops 域 `UserService`）从顶层 `initializer/` 迁入 `ops/support/`，顶层 `initializer/` 包删除；它依赖业务域，不符合平台基础「不依赖业务域」的定位。顶层只剩 13 个业务域 + 4 个平台基础包（`common` / `config` / `util` / `filter`）+ 启动类。413 用例全绿 + 严格守卫 0 违规 |
+| v1.50 | 批次 15 契约清零（拆除跨域 model 引用）：① `ChatRequest` / `PendingQuestion` → `chat/model/dto`，`TurnPromptVO` → `conversation/model/vo`，全局 `model/` 目录删除；② 跨域调用改为门面原子参数/域内命令：`DeepSeekService` 新增 `streamChat(sessionId, message, agentConfigId, executionMode)` 与 `streamAgentDelegation(AgentDelegationCommand)`（agent 域 DTO），`P2pAgentService` / `AgentInvokeServiceImpl` 不再构造 chat 请求对象；`PendingQuestionStore` 新增 `open` / `answer` / `awaitAnswer`（不暴露 `PendingQuestion` 类型），`SubAgentApprovalWaiter` / `P2pAgentService` 改调用；`ConversationService.getUserPromptsByTurnIds` 改 `getUserPromptMapByTurnIds` 返回 `Map`（`SnapshotController` 不再引用 `TurnPromptVO`，XML resultMap type 同步）。413 用例全绿 + 严格守卫 0 违规 |
+| v1.49 | 批次 14 完成（收尾，顶层清理）：① P2P 4 个 Mapper → `p2p/mapper`、4 个实体 → `p2p/model/entity`（XML namespace/type 同步）；② `projectcontext` 4 类 → `knowledge/service/projectcontext`，`DetourHintCacheStore` → `knowledge/support`；③ `CommandEnvironmentService` / `ShellDiscoveryService` → `tool/support`；④ `TrashService` / `RunningProcessManager` → `workspace/support`；⑤ 单域 model 下沉：AgentTask/ChatResponse→chat、DelegationSnapshot/ForkAgentRequest/SubAgentResult→agent、ModelListProbeRequest/ProviderBalanceVO/ProviderCapabilityVO→llm、FileInspectDto/FileStatDto/DefinitionVO/DirectoryEntry/ProjectTreeNode/TextMatchVO→workspace、ConversationMessagePageVO→conversation。顶层 `mapper/`、`service/`、`projectcontext/`、`scheduler/` 已删除；全局 `model/` 只留 3 个跨域契约（ChatRequest / PendingQuestion / TurnPromptVO）。413 用例全绿 + 严格守卫 0 违规 |
+| v1.48 | 守卫默认严格（挂进构建）：`ModuleBoundaryTest` 的 `module.boundary.strict` 默认值 false→true，pom 新增 property `module.boundary.strict=true` 并经 surefire `systemPropertyVariables` 传入；`mvn test` 有未豁免违规直接失败（`-Dmodule.boundary.strict=false` 可临时回报告模式）。白名单 0 条、违规 0 处，413 用例全绿 |
 | v1.47 | 批次 13 完成（p2p 最小对齐，重构收官）：① 4 个 `P2p*Mapper` 的 41 条注解 SQL 外置到 `resources/mapper/p2p/`（4 个 XML + resultMap），接口只留 `@Mapper`/`@Param`；新增 `P2pMapperXmlTest` 4 用例在 H2 上真跑（MERGE 授权/节点、取消、信任吊销、transferId 取两列）。② 命名对齐：`CryptoHelper`→`P2pCrypto`、`TlsHelper`→`P2pTlsManager`（`getTlsHelper`→`getTlsManager`）、`ConnectionStringHelper`→`ConnectionStringUtil`；同步 P2P 文档 4 份。③ `ModuleBoundaryAllowlist` 清零（R1~R5 无任何豁免）。413 用例全绿 + 守卫严格模式 0 违规 |
 | v1.46 | 批次 12d-2 完成（拆中枢第二步）：新建 `ChatRequestFields`（6 个请求字段读取方法：token 三件套 / resolveProviderCode / extractImageBlocks / extractToolsJsonForFingerprint）+ `ChatResultParsing`（5 个结果解析方法：parseAskResult / normalizeToolNames / parseIterationExtendCount / judgeFallbackHasProgress / extractFinalAssistantContent）；DeepSeekServiceImpl 删 11 个方法定义、23 处调用改静态调用，6242 行（-178）。护栏拆成 3 个测试类（DeepSeekServiceImplBehaviorTest 3 + ChatRequestFieldsTest 4 + ChatResultParsingTest 5） |
 | v1.45 | 批次 12d-1 完成（拆中枢第一步）：新建 `ChatPromptFragments`（`chat/support/`）—— 从 DeepSeekServiceImpl 搬出 4 个纯逻辑方法（browserInjectNotice / imageRefMark / appendToFirstSystem / formatFileSize）；清掉 4 个死方法（buildCharacterSection、appendCharField 已被 CharacterPromptUtil 取代；isDetourHintInjected、markDetourHintInjected 是弯路预警旧去重实现）；修正 javadoc 坏链接。6553 → 6421 行（-132）。护栏随迁移改到 `ChatPromptFragmentsTest`（5 个）+ 补 CharacterPromptUtil 正确版判空断言 |
@@ -240,7 +248,6 @@ platform/
 ├── exception/         全局异常处理与自定义异常
 ├── util/              纯技术工具（命令、差异、编码、哈希）
 ├── filter/            鉴权过滤器
-├── initializer/       启动初始化
 └── config/            程序级配置（数据库、OpenAPI、静态资源回退）
 ```
 
@@ -332,7 +339,7 @@ platform/
 
 | 子域 | 现有代码 |
 |---|---|
-| 身份权限 | `UserService`+`Impl`、`RoleService`+`Impl`、`MenuService`+`Impl`、`ConfigService`+`Impl`、对应 4 个控制器、`UserMapper`/`RoleMapper`/`RoleMenuMapper`/`MenuMapper`/`SysConfigMapper`、`filter/` 鉴权过滤器、`initializer/` |
+| 身份权限 | `UserService`+`Impl`、`RoleService`+`Impl`、`MenuService`+`Impl`、`ConfigService`+`Impl`、对应 4 个控制器、`UserMapper`/`RoleMapper`/`RoleMenuMapper`/`MenuMapper`/`SysConfigMapper`、`filter/` 鉴权过滤器、`UserInitializer`（启动初始化，v1.51 已归 `ops/support`） |
 | 调度 | `ScheduleTaskService`+`Impl`、`scheduler/ScheduleTaskScheduler`、`ScheduleTaskController`、`ScheduleTaskMapper` |
 | 扩展 | `McpServerService`、`McpServerController`、`mcp/` 整包、`McpServerMapper`、MCP 相关模型 |
 | 系统 | `SystemController`（数据统计/导出导入/重置）、`DataTransferService`、`LogController` + `log/LogService`、`AppearanceController`、`AvatarController`、`AvatarStore`、`BackgroundStore` |
@@ -343,7 +350,7 @@ platform/
 
 ### 6.14 平台基础 `platform`（🟢）
 
-`common/`、`util/`、`config/`、`filter/`（若归属身份权限则随 `ops`）、`initializer/`、`GlobalExceptionHandler`。
+`common/`、`util/`、`config/`、`filter/`（若归属身份权限则随 `ops`）、`GlobalExceptionHandler`。
 
 ### 6.15 复用性与边界的待定项（🟡 评审清单）
 
@@ -352,6 +359,10 @@ platform/
 3. `TrashService`、`DataTransferService` 的域归属；
 4. `Service/PromptOptimizeService` 的未来归属（若提示词优化要复用给智能体配置页，则应上浮为独立小域或 `agent` 能力）；
 5. `verify/` 包职责未纳入本方案（需确认是否属于启动自检，若是则归 `platform`）。
+
+> **批次 14 已全部拍板**：AttachmentReaderService → `chat/service`、ShellDiscovery/CommandEnvironment → `tool/support`、TrashService → `workspace/support`、DataTransferService → `ops`、PromptOptimizeService → `chat/service`、`verify/` 包已不存在（仅剩 `tool/desktop/VerifyPreviewRenderer`）。
+>
+> **批次 15 契约清零**：全局 `model/` 不再保留跨域契约；三个类全部下沉到拥有域（`ChatRequest`/`PendingQuestion` → `chat`，`TurnPromptVO` → `conversation`），跨域调用改走门面原子参数/域内命令对象。
 
 ---
 
@@ -431,7 +442,7 @@ platform/
 
 **结论**：P0 与 P1 **全局一次做完**；从 P2 起改为**一次一个域、域内把搬迁 + 测试 + SQL 外置 + 注入收敛一次做完**（垂直切片），而不是「P2 全量搬完、再 P2.5 全量外置、再 P3 拆中枢」这种按阶段横向推。
 
-> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、7a+7b（`llm` 模型接入域）✅、8a+8b（`conversation` 会话域）✅、9a+9b（`workspace` 项目工作区）✅、10a~10d-3c（`agent` 全域）✅、11a~11d（`ops` 运维与接入）✅、**12a~12d-4（`chat` 对话引擎：归位 + 跨域收口 + 行为护栏 + 拆中枢四步）✅**、**13（`p2p`：SQL 外置 + 命名对齐 + 白名单清零）✅**。验证：编译通过；413 个用例全绿；守卫严格模式未豁免违规 0；白名单已清零。重构批次全部完成。
+> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、7a+7b（`llm` 模型接入域）✅、8a+8b（`conversation` 会话域）✅、9a+9b（`workspace` 项目工作区）✅、10a~10d-3c（`agent` 全域）✅、11a~11d（`ops` 运维与接入）✅、**12a~12d-4（`chat` 对话引擎：归位 + 跨域收口 + 行为护栏 + 拆中枢四步）✅**、**13（`p2p`：SQL 外置 + 命名对齐 + 白名单清零）✅**。验证：编译通过；413 个用例全绿；守卫严格模式未豁免违规 0；白名单已清零。重构批次全部完成；守卫已默认严格并挂进构建（见 v1.48）。**批次 14 收尾 ✅**：顶层只剩 13 个业务域 + 平台基础（已无 `model/` 目录）；**批次 15 契约清零 ✅**：3 个跨域契约下沉（`ChatRequest`/`PendingQuestion`→`chat`、`TurnPromptVO`→`conversation`），跨域引用全部改为门面原子参数/域内命令对象，XML resultMap type 同步。**批次 16 补漏 ✅**：`UserInitializer` 归入 `ops/support`，顶层 `initializer/` 包删除；顶层只剩 13 个业务域 + 4 个平台基础包（`common`/`config`/`util`/`filter`）+ 启动类。**批次 17 资源资产 ✅**：resources 按域归位（`tool/browser`、`tool/desktop`、`config/pricing`）、抽出 `EmbeddedScript`、新增 `ResourceAssetContractTest`。**批次 18 SQL 初始化归并 ✅**：启动期 DDL / 补列 / 种子全部收敛到 `schema.sql`（Java + P2P Mapper XML 侧零 DDL）；416 个用例全绿。**批次 19 边界守卫 + 平台反向依赖 ✅**：矩阵进守卫（R1~R6）、平台基础零业务依赖、目录小清理与文档对齐；416 个用例全绿。**批次 20 字段注入清零 ✅**：21 个文件改构造器注入（含 `DeepSeekServiceImpl`/`SystemController`/`P2pController` 等多依赖类），字段注入归零；416 个用例全绿 + 实际启动成功。
 
 **为什么不按阶段全量横向推**：
 
@@ -497,6 +508,9 @@ platform/
 | ✅ 12d-3 | 抽经验追踪子系统：`chat/support/LessonTracker`（注入去重表 + F3 注入追踪表 + 清算/清理，10 个用例） | 有自己的状态，相对独立 | 已完成 | 12d-2 |
 | ✅ 12d-4 | 拆 `handleStreamingPhase`（1186 → 约 460 行）：抽出 11 个私有方法 + 2 个 record（流式完成处理链 / 工具调用审批流 / 自动执行 / 审批预检 / 摘要构建 / 空回合与截断续写） | 主方法减负约 61%，行为不变（只搬位置） | 已完成 | 12d-3 |
 | ✅ 13 | `p2p` | 最小对齐完成：4 个 Mapper 41 条注解 SQL 外置到 `resources/mapper/p2p/`（新增 `P2pMapperXmlTest` 4 用例 H2 验真）；3 个 `*Helper` 命名对齐为 `P2pCrypto` / `P2pTlsManager` / `ConnectionStringUtil`；白名单清零 | 不动结构 | 已完成 | 12d-4 |
+| ✅ 14 | 收尾（顶层清理） | P2P mapper/实体归位；projectcontext→knowledge、service 根 4 类归 tool/workspace/knowledge；scheduler→workspace；单域 model 按域下沉；全局 model 只留 3 个跨域契约 | 顶层只剩 13 个业务域 + 平台基础 + model(3) | 已完成 | 13 |
+| ✅ 15 | 契约清零（拆除跨域 model 引用） | 3 个跨域契约下沉到 chat/conversation；chat 门面改原子参数 + 委托命令 DTO；PendingQuestionStore 新增跨域安全 API；快照提问改返回 Map；全局 model/ 目录删除 | 顶层只剩 13 个业务域 + 平台基础 | 已完成 | 14 |
+| ✅ 16 | 补漏：`initializer` 归位 | `UserInitializer`（依赖 ops 门面）→ `ops/support/`，顶层 `initializer/` 目录删除 | 顶层只剩 13 个业务域 + 4 个平台基础包 + 启动类 | 已完成 | 15 |
 
 **每批的固定动作（模板，9 步）**：
 
@@ -512,7 +526,7 @@ platform/
 
 **三条硬例外（不能按批随便动）**：
 
-1. **`platform` 基础包不搬家**：`common` / `util` / `config` / `filter` / `initializer` 被所有域依赖，搬它牵连全项目 import、收益极低 —— 保持原位置，只做内部子包整理；
+1. **`platform` 基础包不搬家**：`common` / `util` / `config` / `filter` 被所有域依赖，搬它牵连全项目 import、收益极低 —— 保持原位置，只做内部子包整理（`initializer/` 例外：它只有 `UserInitializer` 且依赖 ops 门面，已在 v1.51 归入 `ops/support`）；
 2. **跨域共享契约最后动**：`model` 里被多个域共用的出参，等所有域搬迁完成后再按域下沉，否则每批都要连带动别的域；
 3. **`chat` 永远最后**：它是编排者，依赖所有门面；先动它只会反复返工。
 

@@ -7,7 +7,6 @@ import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Component;
@@ -22,20 +21,20 @@ import java.util.List;
 @Slf4j
 public class ScheduleTaskScheduler {
 
-    @Autowired
-    private ScheduleTaskMapper taskMapper;
+    private final ScheduleTaskMapper taskMapper;
+    private final ConversationService conversationService;
+    private final DeepSeekService deepSeekService;
+    private final PlatformTransactionManager transactionManager;
 
-    @Autowired
-    private ConversationService conversationService;
-
-    @Autowired
-    private DeepSeekService deepSeekService;
-
-    @Autowired
-    private javax.sql.DataSource dataSource;
-
-    @Autowired
-    private PlatformTransactionManager transactionManager;
+    public ScheduleTaskScheduler(ScheduleTaskMapper taskMapper,
+                                 ConversationService conversationService,
+                                 DeepSeekService deepSeekService,
+                                 PlatformTransactionManager transactionManager) {
+        this.taskMapper = taskMapper;
+        this.conversationService = conversationService;
+        this.deepSeekService = deepSeekService;
+        this.transactionManager = transactionManager;
+    }
 
     /**
      * 显式事务模板（2026-12-06）。
@@ -50,50 +49,6 @@ public class ScheduleTaskScheduler {
     @PostConstruct
     public void init() {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
-        try (var conn = dataSource.getConnection();
-             var stmt = conn.createStatement()) {
-            stmt.execute("CREATE TABLE IF NOT EXISTS schedule_task (" +
-                    "  id BIGINT AUTO_INCREMENT PRIMARY KEY," +
-                    "  name VARCHAR(100) NOT NULL," +
-                    "  agent_type VARCHAR(50) NOT NULL," +
-                    "  agent_config_id BIGINT," +
-                    "  instruction CLOB NOT NULL," +
-                    "  cron_expression VARCHAR(100)," +
-                    "  execute_time TIMESTAMP," +
-                    "  status VARCHAR(20) DEFAULT 'ENABLED'," +
-                    "  last_execute_time TIMESTAMP," +
-                    "  last_conversation_id BIGINT," +
-                    "  execute_count INT DEFAULT 0," +
-                    "  max_execute_count INT DEFAULT 0," +
-                    "  reuse_conversation BOOLEAN DEFAULT FALSE," +
-                    "  permission_level VARCHAR(20) DEFAULT 'workspace'," +
-                    "  max_iterations INT DEFAULT 100," +
-                    "  user_id BIGINT NOT NULL," +
-                    "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
-                    "  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
-                    ")");
-            // 兼容旧表：添加 agent_config_id 列
-            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN agent_config_id BIGINT"); }
-            catch (Exception ignored) { /* 列已存在 */ }
-            /*
-              兼容旧表：周期任务是否复用上次会话（2026-12-06）。
-
-              不写 ADD COLUMN IF NOT EXISTS —— 那是 H2 / PostgreSQL 的语法，MySQL 8 不支持，
-              语句会报错并被下面的 catch 静默吞掉，结果是「列没加上，但启动看起来一切正常」，
-              直到用户新建任务时 INSERT 引用了不存在的列才炸。
-              与上面 agent_config_id 的处理保持一致：不带 IF NOT EXISTS，靠 catch 吞「列已存在」。
-             */
-            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN reuse_conversation BOOLEAN DEFAULT FALSE"); }
-            catch (Exception ignored) { /* 列已存在 */ }
-            // 权限档位与轮次预算（2026-12-08）：旧表补列，规则同上（不带 IF NOT EXISTS，靠 catch 吞「列已存在」）
-            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN permission_level VARCHAR(20) DEFAULT 'workspace'"); }
-            catch (Exception ignored) { /* 列已存在 */ }
-            try { stmt.execute("ALTER TABLE schedule_task ADD COLUMN max_iterations INT DEFAULT 100"); }
-            catch (Exception ignored) { /* 列已存在 */ }
-            log.info("定时任务表初始化完成");
-        } catch (Exception e) {
-            log.warn("定时任务表初始化异常: {}", e.getMessage());
-        }
     }
 
     @Scheduled(fixedRate = 30000)

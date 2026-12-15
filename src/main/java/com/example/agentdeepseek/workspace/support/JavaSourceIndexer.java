@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.workspace.support;
 
 import com.example.agentdeepseek.util.FileEncodingDetector;
-import com.example.agentdeepseek.workspace.model.CodeIndex;
+import com.example.agentdeepseek.workspace.model.entity.CodeIndex;
 import lombok.extern.slf4j.Slf4j;
 import org.eclipse.jdt.core.dom.AST;
 import org.eclipse.jdt.core.dom.ASTParser;

@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,8 +44,7 @@ class PrefixBreakArchiveTest {
         // 落盘目录指向临时目录，避免污染项目 logs/
         System.setProperty("LOG_PATH", tempDir.toString());
         archive = new PrefixBreakArchive();
-        fingerprint = new ContextFingerprint();
-        ReflectionTestUtils.setField(fingerprint, "archive", archive);
+        fingerprint = new ContextFingerprint(archive);
     }
 
     @AfterEach

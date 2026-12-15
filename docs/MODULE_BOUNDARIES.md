@@ -1,7 +1,7 @@
 # 后端模块边界与域间依赖矩阵
 
-> 版本：草案 v1 | 生成：2026-12-11 | 状态：**待评审，未落地**
-> 定位：本文是「允许的域间依赖」的**唯一依据**，依赖守卫（ArchUnit 测试或 CI 脚本）按本文校验。
+> 版本：v1.1（已落地） | 更新：2026-12-15 | 状态：**生效中（守卫按本文矩阵校验）**
+> 定位：本文是「允许的域间依赖」的**唯一依据**：`ModuleBoundaryTest` 直接解析本文第 2 节矩阵校验源码 import，**文档即守卫数据源**（不再另存 Java 矩阵，避免双份漂移）。
 > 配套：[ARCHITECTURE_REVIEW.md](./ARCHITECTURE_REVIEW.md)（模块划分与迁移路线）
 
 ---
@@ -23,7 +23,7 @@
 | `knowledge` | 知识与成长 | `<root>/knowledge` |
 | `ops` | 运维与接入 | `<root>/ops` |
 | `p2p` | 设备互联 | `<root>/p2p` |
-| `platform` | 平台基础 | `<root>/platform` |
+| `platform` | 平台基础（`common` / `config` / `util` / `filter`） | `<root>/common` 等 |
 
 `<root>` = `com.example.agentdeepseek`（迁移后保持启动类所在包不变）。
 
@@ -36,26 +36,53 @@
 | 调用方 ↓ / 被调 → | chat | conv | agent | llm | cost | tool | workspace | git | asset | datasource | knowledge | ops | p2p | platform |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **chat** | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| **conversation** | — | — | — | — | — | — | — | — | ✓* | — | — | — | — | ✓ |
-| **agent** | — | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ |
+| **conversation** | — | — | ✓* | — | ✓* | — | — | — | ✓* | — | — | — | — | ✓ |
+| **agent** | ✓* | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ |
 | **llm** | — | — | — | — | — | — | — | — | — | — | — | ✓* | — | ✓ |
 | **cost** | — | ✓ | — | ✓* | — | — | — | — | — | — | — | — | — | ✓ |
 | **tool** | — | — | ✓ | — | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| **workspace** | — | — | — | — | — | ✓* | — | ✓ | — | ✓ | ✓* | ✓ | — | ✓ |
+| **workspace** | — | ✓* | — | ✓* | — | ✓* | — | ✓ | — | ✓ | ✓* | ✓ | — | ✓ |
 | **git** | — | — | — | — | — | — | ✓ | — | — | — | — | ✓ | — | ✓ |
 | **asset** | — | — | — | ✓* | — | — | ✓ | — | — | — | — | ✓ | — | ✓ |
 | **datasource** | — | — | — | — | — | — | — | — | — | — | — | ✓ | — | ✓ |
 | **knowledge** | — | — | — | ✓* | — | ✓* | ✓ | — | — | — | — | ✓ | — | ✓ |
-| **ops** | — | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ |
-| **p2p** | — | ✓ | ✓ | — | — | — | — | — | — | — | — | ✓ | — | ✓ |
+| **ops** | ✓* | ✓ | ✓ | ✓ | ✓ | ✓* | ✓ | — | — | ✓ | ✓ | — | ✓ | ✓ |
+| **p2p** | ✓* | ✓ | ✓ | — | — | — | — | — | — | — | — | ✓ | — | ✓ |
 | **platform** | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
 
 要点：
 
-- **`platform` 不依赖任何业务域**（只被依赖）；
+- **`platform` 不依赖任何业务域**（只被依赖）—— 守卫把 `common` / `config` / `util` / `filter` 统一映射为 `platform` 行校验，越界即失败；
 - **`chat` 是唯一允许「广泛依赖」的域**（编排者角色），但只能依赖他人的门面接口；
-- **`tool` 不依赖 `chat`**，避免引擎与工具互相咬死；
-- `✓*` 标记的依赖需在评审时书面说明理由，避免演化成双向耦合。
+- **`tool` 不依赖 `chat`**，避免引擎与工具互相咬死（现存少量跨域引用已列入守卫基线白名单，只减不增）；
+- `✓*` 标记的依赖需书面说明理由，避免演化成双向耦合。
+
+### 2.1 `✓*` 依赖的书面理由（批次 19 评审）
+
+| 依赖 | 理由 |
+|---|---|
+| `conversation → agent` | 删除会话时级联清理子 Agent 委托日志，只经 `AgentInvokeService` / `SubAgentQueryService` 门面（构造器 `@Lazy` 注入，不碰实现与 mapper） |
+| `conversation → cost` | 删除会话时级联清理该会话的成本明细，只经 `TokenUsageService` 门面 |
+| `conversation → asset` | 删除会话时清理文件引用/资产（`FileAssetService` 门面） |
+| `agent → chat` | 跨智能体委托/子 Agent 调用对话引擎流式入口（`streamAgentDelegation(AgentDelegationCommand)` 门面）；与 `chat → agent` 构成已知编排双向依赖，批 15 已将 req 对象换成 agent 域命令 DTO |
+| `workspace → conversation` | 快照接口读取每轮提问原文，只经 `ConversationService.getUserPromptMapByTurnIds` 门面（返回 `Map`，不暴露 conversation 的 VO） |
+| `workspace → llm` | FIM 补全读取 Provider 配置（`ProviderConfigService` 门面）；与 `llm` 无反向依赖 |
+| `workspace → tool` / `workspace → knowledge` | 构建命令查找 Shell 依赖 tool 域支撑；项目上下文/知识联动走门面（历史已批准的 `✓*`） |
+| `cost → llm` | 用量解析/定价配置属 llm 域能力（`TokenUsageParser`、`TokenPricingConfig`），cost 通过 llm 域类计算成本 |
+| `llm → ops` | 模型接入读取运维侧配置/状态的门面（历史已批准的 `✓*`） |
+| `asset → llm` | 文件视觉/摘要调用 llm 域客户端能力（llm 门面/支撑） |
+| `knowledge → llm` | 经验总结/归一化调用 llm 域客户端能力 |
+| `knowledge → tool` | 技能工具清单校验依赖 tool 域元数据 |
+| `ops → chat` | 定时任务到点触发对话引擎执行（`DeepSeekService` 门面） |
+| `ops → tool` | MCP 接入向 `ToolRegistry` / `ToolPermissionRegistry` 注册/注销工具（tool 域对外契约） |
+| `p2p → chat` | P2P 收到远端 Agent 调用时走 chat 对话门面（`DeepSeekService.streamChat` + `PendingQuestionStore` 审批门面） |
+
+### 2.2 域内结构特例（评审记录）
+
+- **`tool` 域根 = 扩展 SPI 公开契约区**：`Tool` / `InternalTool` / `ToolException` / `PermissionContext` / `ToolRegistry` / `ToolExecutor` / `ToolInitializer` / `ExecutionTokenManager` 被 agent / chat / ops 直接引用；若下沉 `support/` 会与「跨域禁引 support」冲突，故保留在域根并视作 tool 域公开 API；工具实现一律在 `tool/impl/`。
+- **`p2p` 按技术链路细分**：`address` / `auth` / `connection` / `message` / `protocol` / `security` / `signaling` / `service` 等；其余域统一 `controller/service/impl/model/mapper/support`。
+- **特例：无 mapper 的域**：`chat`（会话持久化全走 conversation 域门面）、`tool` / `git` / `workspace`（无本域数据表）。
+- **`llm` 子包**：`profile`（平台档案/能力规格）、`support/pricing`（峰谷计价与节假日表，由原 `config/pricing` 归位）。
 
 ---
 
@@ -91,8 +118,15 @@ controller → service → mapper
 
 ### 4.1 ArchUnit 方案（推荐）
 
-> **已落地说明（2026-12-11）**：实际采用**零依赖**方案 —— `src/test/java/com/example/agentdeepseek/architecture/ModuleBoundaryTest.java` 用 JDK 自带 API 扫源码，**未引入 ArchUnit**（遵循 `AGENTS.md`「不允许引入与现有能力重复的新库」）。默认报告模式，`-Dmodule.boundary.strict=true` 开启拦截；豁免清单在同包 `ModuleBoundaryAllowlist`（结构化常量，每条含规则码 / 路径 / 原因 / 计划移除批次），报告输出 `target/module-boundary-report.txt`。
-> 当前覆盖规则：R1 控制器禁引数据访问层、R2 跨域禁引他域 mapper / impl、R3 数据访问层禁引服务层、R4 数据访问接口禁写 SQL 注解、R5 实现类必须在 `impl` 子包。R2 只对「已迁入域包的 mapper / impl」生效，未迁移的顶层包不参与判定（随批次推进自动生效）。
+> **已落地说明（2026-12-11，2026-12-15 批次 19 更新）**：实际采用**零依赖**方案 —— `src/test/java/com/example/agentdeepseek/architecture/ModuleBoundaryTest.java` 用 JDK 自带 API 扫源码，**未引入 ArchUnit**（遵循 `AGENTS.md`「不允许引入与现有能力重复的新库」）。批次 13 收官后**默认严格**（已挂进构建：pom property `module.boundary.strict=true` + surefire `systemPropertyVariables`，`mvn test` 有未豁免违规即失败；排查时可 `-Dmodule.boundary.strict=false` 回报告模式）；豁免清单在同包 `ModuleBoundaryAllowlist`（结构化常量，每条含规则码 / 路径 / 原因 / 计划移除批次），报告输出 `target/module-boundary-report.txt`。
+> 当前覆盖规则：
+> - **R1** 控制器禁引数据访问层；
+> - **R2** 跨域禁引他域 `mapper` / `service.impl` / `support` / `controller`；
+> - **R3** 数据访问层禁引服务层；
+> - **R4** 数据访问接口禁写 SQL 注解；
+> - **R5** 实现类必须在 `impl` 子包；
+> - **R6** 跨域依赖必须在本文第 2 节矩阵登记（含 `platform` 行 —— 平台基础依赖任何业务域直接失败）。
+> 矩阵解析失败/缺行/缺列时测试直接抛错失败，不静默放过。存量债务（矩阵未登记的互引、跨域 support 引用）已列入 `ModuleBoundaryAllowlist` 基线，**只减不增**。
 
 在 `src/test/java` 下新增 `ModuleBoundaryTest`，用 3 个规则类对应上面三条规则 + 一张允许依赖矩阵表；测试失败信息需打印「违规源包 → 违规目标包 + 类名」，便于直接修。
 
@@ -125,11 +159,11 @@ controller → service → mapper
 
 ---
 
-## 6. 待评审项
+## 6. 评审决议（批次 19 更新）
 
-1. 控制器层跨域调用：统一走「本域服务中转」还是「直接调对域门面」（本文件第 3 节规则 1 第 2 条）；
-2. `✓*` 六处依赖的书面理由；
-3. 守卫选型：ArchUnit vs 脚本；
-4. 门面标注方式：注解 `@DomainApi` vs 目录约定 vs 接口命名约定；
-5. XML 放置位置：`resources/mapper/<域>/`（推荐） vs 与接口同目录镜像；
-6. 注解 SQL 存量迁移节奏：按域分批（推荐） vs 一次性全量。
+1. ~~控制器层跨域调用~~：统一走「直接调对域门面」—— 控制器只通过各域 `service/` 接口调用，不跨域直连 mapper/impl/support；
+2. ~~`✓*` 依赖书面理由~~：已在上方 2.1 逐项登记（新增 `✓*` 必须同步写理由）；
+3. ~~守卫选型~~：零依赖源码扫描（`ModuleBoundaryTest`），矩阵从本文解析；
+4. ~~门面标注方式~~：目录约定（`B/service/` 下接口即门面）+ 守卫规则兜底；不再引入 `@DomainApi` 注解；
+5. ~~XML 放置位置~~：`resources/mapper/<域>/`（已落地，批次 13 完成 P2P 外置）；
+6. ~~注解 SQL 迁移节奏~~：按域分批，已全部外置（白名单清零）。

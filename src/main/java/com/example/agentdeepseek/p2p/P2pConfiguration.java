@@ -6,7 +6,7 @@ import com.example.agentdeepseek.p2p.config.P2pConfig;
 import com.example.agentdeepseek.p2p.connection.P2pConnectionManager;
 import com.example.agentdeepseek.p2p.message.ChatMessageHandler;
 import com.example.agentdeepseek.p2p.message.FileTransferHandler;
-import com.example.agentdeepseek.mapper.P2pKnownPeerMapper;
+import com.example.agentdeepseek.p2p.mapper.P2pKnownPeerMapper;
 import com.example.agentdeepseek.p2p.message.DisconnectNotifyHandler;
 import com.example.agentdeepseek.p2p.message.HandshakeHandler;
 import com.example.agentdeepseek.p2p.service.P2pChatService;

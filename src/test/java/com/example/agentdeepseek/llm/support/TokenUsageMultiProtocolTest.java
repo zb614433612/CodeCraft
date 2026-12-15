@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.llm.support;
 
-import com.example.agentdeepseek.config.TokenPricingConfig;
+import com.example.agentdeepseek.llm.support.TokenPricingConfig;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 

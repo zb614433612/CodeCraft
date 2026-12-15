@@ -170,165 +170,38 @@
 
 ```
 src/main/java/com/example/agentdeepseek/
-├── common/                    # 通用基础
-│   ├── enums/ResponseEnum     # 统一响应码枚举
-│   └── response/              # ApiResponse<T>、PageResult
-├── config/                    # Spring 配置
-│   ├── DeepSeekConfig         # API Key、模型、URL 等配置
-│   ├── NetworkToolConfig      # 网络工具配置（代理自动探测 / 搜索源 / UA 池）
-│   ├── OpenApiConfig          # Swagger/OpenAPI 文档
-│   └── SpaConfig              # 单页应用路由回退
-├── controller/                # REST API 控制器（25 个）+ GlobalExceptionHandler（全局异常处理）
-│   ├── DeepSeekController     # ★核心：聊天、Agent 任务状态
-│   ├── ConversationController # 会话 CRUD + 按轮分页（messages/page）
-│   ├── GitController          # Git 操作（status/diff/commit...）
-│   ├── P2pController          # P2P 远程协作（39.7KB，最大控制器）
-│   ├── SnapshotController     # 快照管理
-│   ├── SkillController        # 技能 CRUD
-│   ├── AgentConfigController  # Agent 配置管理
-│   ├── LLMProviderController  # LLM Provider CRUD
-│ │   ├── McpServerController    # MCP 服务器管理
-│ │   ├── LessonController       # 踩坑经验管理
-│ │   ├── PromptOptimizeController # 提示词优化
-│ │   ├── ToolRegistryController # 工具注册表查询
-│   ├── ProjectController      # 项目文件浏览
-│   ├── ProjectBuildController # 项目构建/编译
-│   ├── UserController         # 用户管理
-│   ├── MenuController         # 菜单权限
-│   ├── RoleController         # 角色管理
-│   ├── ConfigController       # 系统配置（API Key等）
-│   ├── LogController          # 日志查询
-│   ├── SystemController       # 系统信息（数据统计/导出导入/重置 + GET /system/version 版本与构建时间）
-│   ├── DbConnectionController # 外部数据库连接（Phase 20）
-│   ├── FileAssetController    # 文件资产（上传/列表/引用，vision-files-api）
-│   ├── ProviderBalanceController # Provider 余额查询
-│   ├── AppearanceController    # 外观设置（背景图上传/读取）
-│   ├── AvatarController        # 头像上传/读取
-│   ├── SubAgentController      # 子 Agent 运行记录（GET /api/sub-agents，读 sub_agent_log）
-│   └── ScheduleTaskController # 定时任务
-├── filter/                    # TokenAuthenticationFilter（Token 鉴权拦截器）
-├── initializer/               # UserInitializer（首次启动初始化管理员）
-├── mapper/                    # MyBatis Mapper 接口（24 个）
-│   ├── ConversationMapper / ConversationMessageMapper / CompactionMapper
-│   ├── AgentConfigMapper / SkillMapper / SubAgentLogMapper
-│   ├── UserMapper / MenuMapper / RoleMapper / RoleMenuMapper
-│   ├── ScheduleTaskMapper / SysConfigMapper
-│   └── ProviderConfigMapper（LLM Provider）/ McpServerMapper（MCP）
-│ │   ├── LessonMapper / LessonNormCacheMapper / LessonRuleMapper（成长体系）
-│ │   ├── DbConnectionMapper / FileAssetMapper / FileReferenceMapper
-│ │   │   └── P2p* (4个：授权/会话/消息/已知节点)
-├── model/
-│   ├── entity/                # 数据库实体（26 个）
-│   │   ├── Conversation / ConversationMessage / CompactionRecord
-│   │   ├── User / Menu / Role / RoleMenu / SysConfig
-│   │   ├── AgentConfig / AgentTask / Skill / SubAgentLog
-│   │   ├── ScheduleTask / MessageRole / ProviderConfig / McpServerConfig
-│ │   │   ├── Lesson / LessonNormCache / LessonRule（成长体系）
-│ │   │   ├── DbConnection / FileAsset / FileReference
-│ │   │   └── P2pAgentAuthorization / P2pAgentConversation / P2pChatMessage / P2pKnownPeer
+├── AgentDeepseekApplication.java   # 启动类（@MapperScan 扫描 <域>/mapper）
+│
+├── chat/                # 对话引擎（编排者）：controller / service(+impl) / support / model
+├── conversation/        # 会话与消息：controller / service(+impl) / mapper / model
+├── agent/               # 智能体与协作：controller / service(+impl, subagent) / mapper / model
+├── llm/                 # 模型接入：controller / service(+impl) / support / profile / mapper / model
+├── cost/                # 成本用量：controller / service(+impl) / mapper / model
+├── knowledge/           # 知识与成长（技能 / 经验 / 项目上下文）：controller / service(+impl) / support / mapper / model
+├── tool/                # 工具系统（扩展 SPI 在域根：Tool / ToolRegistry / ToolExecutor / PermissionContext …）
+│   ├── impl/            # AI 工具实现（XxxTool）
+│   ├── browser/ desktop/ permission/ postedit/ task/ support/
+│   ├── service/         # 对外门面接口（如 ToolDetailService）
+│   └── controller/      # 工具注册表查询
+├── workspace/           # 项目工作区：controller / service(+impl) / support / model
+├── git/                 # Git 能力：controller / service(+impl) / support
+├── asset/               # 文件资产：controller / service(+impl) / support / mapper / model
+├── datasource/          # 外部数据源：controller / service(+impl) / support / mapper / model
+├── ops/                 # 运维与接入（用户 / 角色 / 菜单 / 配置 / 日志 / 定时任务 / MCP）：controller / service(+impl) / support / mcp / mapper / model
+├── p2p/                 # 设备互联：controller / service / agent / auth / connection / message / protocol / security / signaling / mapper / model
+│
+├── common/              # 平台基础：统一响应 / 枚举 / 异常
+├── config/              # 平台基础：通用 Spring 配置（OpenApi / SPA / 代理 / 网络工具等，不依赖业务域）
+├── util/                # 平台基础：无状态纯工具（命令 / 差异 / 编码 / Token 估算 / 上下文…）
+└── filter/              # 平台基础：TokenAuthenticationFilter + TokenAuthenticator 端口（实现由 ops 提供）
 
-│   ├── dto/                   # 请求/响应 DTO
-│   │   ├── ChatRequest / ChatResponse
-│   │   ├── ForkAgentRequest / CollectAgentRequest / InspectAgentRequest
-│   │   ├── LoginRequest / LoginResponse / PendingQuestion
-│   │   └── GetRandomCodeRequest
-│   ├── vo/                    # 视图对象
-│   │   ├── DirectoryEntry / ProjectTreeNode / ConversationMessagePageVO（按轮分页响应）
-│   └── SubAgentResult         # 子Agent结构化执行结果
-├── p2p/                       # ⚡P2P 远程协作子系统
-│   ├── controller/P2pController   # REST API（39.7KB，最大控制器）
-│   ├── agent/P2pAgentService      # Agent 远程调用核心（34.9KB）
-│   ├── connection/                # P2pServer / P2pClient / ConnectionPool / PeerInfo
-│   ├── message/                   # HandshakeHandler / MessageRouter / MessageFrame
-│   ├── protocol/                  # MessageType / P2pConstants / 编解码器
-│   ├── security/                  # P2pTlsManager / P2pCrypto（证书生成 + 加密）
-│   ├── signaling/                 # QrCodeSignaling / ConnectionStringUtil
-│   ├── service/P2pChatService     # P2P 聊天消息
-│   └── config/P2pConfig           # P2P 配置（端口、证书路径等）
-├── scheduler/                 # 定时任务
-│   ├── ScheduleTaskScheduler  # Cron/一次性任务调度
-│   └── RunningProcessManager  # 子进程生命周期管理（8KB）
-├── service/                   # 业务接口 + 实现
-│   ├── DeepSeekService        # 核心聊天服务接口
-│   ├── ShellDiscoveryService  # Shell 自动发现（Windows/macOS/Linux 多 Shell 支持）
-│   ├── impl/
-│   │   ├── DeepSeekServiceImpl    # ★★★核心引擎（187KB，最复杂文件）
-│   │   ├── ToolLoopManager        # 工具调用循环（死循环检测/评委/取消）
-│   │   ├── AgentForkManager       # 子Agent生命周期（fork/collect/inspect）
-│   │   ├── CompactionService      # 上下文压缩（三级决策 + 异步预压缩）
-│   │   ├── ContextBuilder         # 消息上下文组装 + Token估算
-│   │   ├── AgentEventBus          # Agent 事件总线（SSE 推送）
-│   │   ├── MessagePersister       # 消息异步持久化
-│   │   ├── SnapshotService        # 代码快照备份/回滚（32.2KB）
-│   │   ├── ProjectBuildService    # 项目编译构建
-│   │   ├── SkillCatalogBuilder    # 技能目录构建（渐进式披露 L1 层）
-│   │   ├── CharacterPromptUtil    # 角色设定提示词工具
-│   │   ├── AttachmentReaderService # 附件文件读取服务
-│   │   └── ... (User/Config/Menu/Role 等 CRUD 服务)
-│   ├── lesson/                 # ★成长体系：踩坑经验库（按项目隔离，零上下文开销）
-│   │   ├── LessonService       # 经验 CRUD + 按需检索 + 状态机（48KB）
-│ │   │   ├── LessonRecorder      # 失败自动捕获草稿 / LLM 主动记录
-│ │   │   ├── LessonReviewService # 对话级异步复盘（提炼根因/解法，C2）
-│ │   │   ├── FailureNormalizer   # 错误码归一化 + 指纹去重（error_signature）
-│ │   │   ├── LessonNormalizerService # P0 归一化管线（规则+LLM 兜底+缓存）
-│ │   │   ├── LessonDetourService # P1 弯路经验提炼入库（C3）
-│ │   │   ├── DetourSignalDetector # 弯路信号扫描（用户否定/换方案/工具序列）
-│ │   │   ├── DetourBlockParser  # 【方案取舍】块解析
-│ │   │   └── ErrorCodeDictionary # 错误码字典（yml 配置加载）
-│   ├── agentinvoke/            # ★智能体互调：委托执行/信任链/环检测（Phase 19）
-│   ├── dbconnection/           # ★外部数据库连接：配置/加密/连接管理（Phase 20）
-│   ├── files/                  # ★文件资产与 Files API 适配（上传/图像理解/引用管理，vision-files-api）
-│   ├── llm/                    # LLM 客户端层：LLMClient 抽象 + 6 个 Provider 实现 + ProviderBalanceService + LLMErrorFormatter（错误友好格式化）+ ToolCallSequenceSanitizer（工具调用序列净化）+ DeepSeekToolsApiClient（DeepSeek 官方搜索/抓取）
-│   └── SkillService / UserService / ConfigService / DataTransferService（备份导出/导入）/ AvatarStore / BackgroundStore / ...
-├── projectcontext/          # 项目知识库（模块划分/符号扫描/地图服务/上下文注入）
-├── tool/                      # ⚡AI Agent 工具系统
-│   ├── Tool.java              # 工具接口定义
-│   ├── ToolRegistry           # 工具注册中心（单例）
-│   ├── ToolExecutor           # 工具执行引擎（参数解析/分发）
-│   ├── ToolInitializer        # 启动时自动初始化所有工具
-│   ├── ExecutionTokenManager  # 工具执行 Token 管理
-│   ├── PermissionContext      # 会话级权限上下文
-│   ├── impl/                  # 30 个工具实现（22 个面向模型的 Tool + 8 个统一工具内部执行器）
-│   │   ├── 文件操作: FileExplorerTool (read/glob/grep/tree),
-│   │   │            FileWriterTool (write/edit/delete)
-│   │   ├── 命令执行: CommandTool (exec/start/list/logs/stop)
-│   │   ├── 网络请求: SearchTool, WebFetchTool, HttpRequestTool, NetworkCheckTool
-│   │   ├── 数据库:   ExecuteSqlTool
-│   │   ├── Git 操作: GitQueryTool, GitSubmitTool, GitBranchTool, GitStashTool, GitTagTool, GitRemoteTool
-│   │   ├── Agent协作: AgentTool (fork/collect/batch_collect/inspect)
-│   │   ├── 技能管理: SkillTool (create/update/delete/list/report)
-│   │   ├── 经验库:   LessonTool (search/record/complete/feedback/list) ★成长体系
-│   │   ├── 项目管理: ProjectInfoTool, ProjectMapTool (status/bootstrap/read/annotate/rule)
-│   │   ├── 任务管理: TaskManagerTool
-│   │   ├── 交互工具: AskClarificationTool, ChatAttachmentTool, QueryToolHistoryTool
-│   │   ├── 定时任务: ScheduleTaskTool
-│   │   ├── MCP 管理: McpServerManagerTool
-│   │   │   │   ├── 桌面自动化: ScreenCaptureTool (截图/网格刻度/准星标记/放大镜),
-│   │   │            DesktopControlTool (键鼠模拟/批量动作/坐标预检)
-│   │   │   │   ├── 浏览器自动化: BrowserTool (open/navigate/snapshot/click/fill/select/press/hover/
-│   │   │   │   │              scroll/wait/screenshot/console/eval/tab/close/status/list)
-│   │   └── 辅助组件: DeepSeekAnalyzer（非流式 LLM 分析器，评委/子Agent 调用）
-│   ├── desktop/                 # 桌面自动化支持（平台适配/CaptureContext/坐标校验/预检）
-│   ├── browser/                 # 浏览器工具支持（bridge 客户端/快照解析/CDP 转发）
-│   ├── permission/            # 权限控制
-│   │   ├── ToolPermission / ToolPermissionMetadata / ToolPermissionRegistry
-│   │   ├── ToolPermissionLevel (权限档位：SAFE/DATA/HIGH_RISK)
-│   │   ├── ToolExecutionPipeline (三层防护) / SideEffectFreePreflight (预检豁免)
-│   │   ├── PathSecurityChecker (路径越界检查)
-│   │   ├── OperationCategory (操作分类，含 DESKTOP / BROWSER)
-│   │   └── ToolAuditLogger (审计日志)
-│   └── postedit/              # 后处理管线
-│       ├── PostEditPipeline   # 编排 Formatter + Diagnostic
-│       ├── Formatter          # 代码格式化（Java/Python/JS/TS...）
-│       └── Diagnostic         # 编译诊断（lint/语法检查）
-├── log/LogService             # 应用级日志服务（11KB）
-└── util/                      # 工具类
-    ├── CommandUtils           # 智能 Shell 发现 + 命令执行（22.2KB）
-    ├── DiffUtil               # LCS 差异计算
-    ├── FileEncodingDetector   # 编码检测（10.2KB）
-    ├── OperationDetailGenerator # 操作详情生成
-    ├── Md5Util                # MD5 哈希
-    └── ProjectRootContext     # 项目根路径上下文
+src/main/resources/
+├── application.yml / logback-spring.xml / schema.sql   # schema.sql 是数据库结构唯一来源（CREATE + 文末老库迁移）
+├── mapper/<域>/XxxMapper.xml                           # MyBatis SQL（与接口同名，namespace=接口全限定名）
+├── prompts/                                            # 系统提示词
+├── tool/browser/snapshot.js、tool/desktop/*.ps1        # 与 Java 包路径对齐的运行期资源
+├── llm/support/pricing/cn-holidays.json                # 峰谷计价内置节假日表
+└── v3-static/                                          # 前端构建产物（gitignore）
 ```
 
 ---

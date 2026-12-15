@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.llm.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.dto.ModelListProbeRequest;
+import com.example.agentdeepseek.llm.model.dto.ModelListProbeRequest;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.llm.service.ModelListService;
 import com.example.agentdeepseek.llm.service.ProviderConfigService;

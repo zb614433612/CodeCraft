@@ -1,12 +1,12 @@
 package com.example.agentdeepseek.workspace.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.dto.FileInspectDto;
-import com.example.agentdeepseek.model.dto.FileStatDto;
-import com.example.agentdeepseek.model.vo.DefinitionVO;
-import com.example.agentdeepseek.model.vo.DirectoryEntry;
-import com.example.agentdeepseek.model.vo.ProjectTreeNode;
-import com.example.agentdeepseek.model.vo.TextMatchVO;
+import com.example.agentdeepseek.workspace.model.dto.FileInspectDto;
+import com.example.agentdeepseek.workspace.model.dto.FileStatDto;
+import com.example.agentdeepseek.workspace.model.vo.DefinitionVO;
+import com.example.agentdeepseek.workspace.model.vo.DirectoryEntry;
+import com.example.agentdeepseek.workspace.model.vo.ProjectTreeNode;
+import com.example.agentdeepseek.workspace.model.vo.TextMatchVO;
 import com.example.agentdeepseek.workspace.service.ProjectService;
 import com.example.agentdeepseek.workspace.service.CodeFormatService;
 import com.example.agentdeepseek.workspace.service.CodeIndexService;

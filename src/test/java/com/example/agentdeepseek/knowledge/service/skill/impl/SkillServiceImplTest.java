@@ -10,7 +10,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Optional;
 
@@ -41,14 +40,11 @@ class SkillServiceImplTest {
     @Mock
     private SkillMapper skillMapper;
 
-    @Mock
-    private JdbcTemplate jdbcTemplate;
-
     private SkillServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new SkillServiceImpl(skillMapper, new ObjectMapper(), jdbcTemplate);
+        service = new SkillServiceImpl(skillMapper, new ObjectMapper());
     }
 
     @Test

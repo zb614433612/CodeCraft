@@ -1,11 +1,11 @@
 package com.example.agentdeepseek.workspace.service.impl;
 
-import com.example.agentdeepseek.model.dto.FileInspectDto;
-import com.example.agentdeepseek.model.dto.FileStatDto;
-import com.example.agentdeepseek.model.vo.DefinitionVO;
-import com.example.agentdeepseek.model.vo.DirectoryEntry;
-import com.example.agentdeepseek.model.vo.ProjectTreeNode;
-import com.example.agentdeepseek.model.vo.TextMatchVO;
+import com.example.agentdeepseek.workspace.model.dto.FileInspectDto;
+import com.example.agentdeepseek.workspace.model.dto.FileStatDto;
+import com.example.agentdeepseek.workspace.model.vo.DefinitionVO;
+import com.example.agentdeepseek.workspace.model.vo.DirectoryEntry;
+import com.example.agentdeepseek.workspace.model.vo.ProjectTreeNode;
+import com.example.agentdeepseek.workspace.model.vo.TextMatchVO;
 import com.example.agentdeepseek.workspace.service.ProjectService;
 import com.example.agentdeepseek.workspace.service.CodeIndexService;
 import com.example.agentdeepseek.tool.impl.readfile.FileReadEngine;

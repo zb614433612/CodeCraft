@@ -141,7 +141,7 @@ public class ProviderRegistrySelfCheck {
 
         for (String code : codes) {
             VisionSpec fromRegistry = ProviderRegistry.visionRuleFor(code);
-            com.example.agentdeepseek.config.ModelCapabilityConfig.VisionRule fromLegacy =
+            com.example.agentdeepseek.llm.support.ModelCapabilityConfig.VisionRule fromLegacy =
                     ModelCapabilityRules.findVisionRule(code);
 
             // 命中/未命中必须一致（这是最关键的：一边返回规则、一边返回 null 就会改变行为）

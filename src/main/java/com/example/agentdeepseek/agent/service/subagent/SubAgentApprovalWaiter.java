@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.agent.service.subagent;
 
-import com.example.agentdeepseek.model.dto.PendingQuestion;
 import com.example.agentdeepseek.chat.service.PendingQuestionStore;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.tool.PermissionContext;
@@ -124,8 +123,7 @@ public class SubAgentApprovalWaiter {
         String uuid = java.util.UUID.randomUUID().toString();
         String question = restrictedSummary
                 + "子Agent「" + context.getName() + "」需要您的批准，回复「批准」继续或输入其他内容拒绝";
-        PendingQuestion pq = new PendingQuestion(uuid, question, convId);
-        pendingQuestionStore.put(uuid, pq);
+        pendingQuestionStore.open(uuid, question, convId);
 
         boolean sent = agentEventBus.emitAskUser(convId, uuid, question, "permission");
         if (!sent) {
@@ -136,7 +134,7 @@ public class SubAgentApprovalWaiter {
 
         log.info("子Agent {} 等待用户授权: uuid={}, question={}", context.getAgentId(), uuid, question);
         try {
-            String answer = pq.getFuture().get(APPROVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            String answer = pendingQuestionStore.awaitAnswer(uuid, APPROVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
             if (!isApprovedAnswer(answer)) {
                 log.warn("子Agent {} 工具调用被用户拒绝", context.getAgentId());

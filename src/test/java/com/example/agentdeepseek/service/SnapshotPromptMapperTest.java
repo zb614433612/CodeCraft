@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service;
 
 import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.model.vo.TurnPromptVO;
+import com.example.agentdeepseek.conversation.model.vo.TurnPromptVO;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.mapping.Environment;

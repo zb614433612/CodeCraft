@@ -174,140 +174,38 @@ Backend paginates "by round": `role=USER` (excluding `desktop_inject`) marks rou
 
 ```
 src/main/java/com/example/agentdeepseek/
-├── common/                    # Common infrastructure
-│   ├── enums/ResponseEnum     # Unified response code enum
-│   └── response/              # ApiResponse<T>, PageResult
-├── config/                    # Spring Configuration
-│   ├── DeepSeekConfig         # API Key, Model, URL config
-│   ├── NetworkToolConfig      # Network tool config (auto proxy / search engines / UA pool)
-│   ├── OpenApiConfig          # Swagger/OpenAPI docs
-│   └── SpaConfig              # SPA routing fallback
-├── controller/                # REST API Controllers (25) + GlobalExceptionHandler
-│   ├── DeepSeekController     # ★Core: Chat, Agent task status
-│   ├── ConversationController # Conversation CRUD + by-round pagination (messages/page)
-│   ├── GitController          # Git operations
-│   ├── P2pController          # P2P remote collaboration
-│   ├── SnapshotController     # Snapshot management
-│   ├── SkillController        # Skill CRUD
-│   ├── AgentConfigController  # Agent config management
-│   ├── LLMProviderController  # LLM Provider CRUD
-│ │   ├── McpServerController    # MCP server management
-│ │   ├── LessonController       # Lesson (experience) management
-│ │   ├── PromptOptimizeController # Prompt optimization
-│ │   ├── ToolRegistryController # Tool registry query
-│   ├── ProjectController      # Project file browsing
-│   ├── ProjectBuildController # Project build/compile
-│   ├── UserController         # User management
-│   ├── MenuController         # Menu permissions
-│   ├── RoleController         # Role management
-│   ├── ConfigController       # System config (API Key, etc.)
-│   ├── LogController          # Log query
-│   ├── SystemController       # System info (data stats / export-import / reset + GET /system/version)
-│   ├── DbConnectionController # External DB connections (Phase 20)
-│   ├── FileAssetController    # File assets (upload/list/reference, vision-files-api)
-│   ├── ProviderBalanceController # Provider balance query
-│   ├── AppearanceController    # Appearance settings (background image upload/serve)
-│   ├── AvatarController        # Avatar upload/serve
-│   ├── SubAgentController      # Sub-agent run records (GET /api/sub-agents, reads sub_agent_log)
-│   └── ScheduleTaskController # Scheduled tasks
-├── filter/                    # TokenAuthenticationFilter
-├── initializer/               # UserInitializer (first-launch admin setup)
-├── mapper/                    # MyBatis Mapper Interfaces (24)
-│   ├── ConversationMapper / ConversationMessageMapper / CompactionMapper
-│   ├── AgentConfigMapper / SkillMapper / SubAgentLogMapper
-│   ├── UserMapper / MenuMapper / RoleMapper / RoleMenuMapper
-│   ├── ScheduleTaskMapper / SysConfigMapper
-│   └── ProviderConfigMapper (LLM Provider) / McpServerMapper (MCP)
-│ │   ├── LessonMapper / LessonNormCacheMapper / LessonRuleMapper (Growth)
-│ │   ├── DbConnectionMapper / FileAssetMapper / FileReferenceMapper
-│ │   └── P2p* (4: Auth/Session/Message/KnownPeer)
-├── model/
-│   ├── entity/                # Database Entities (26)
-│   │   ├── Conversation / ConversationMessage / CompactionRecord
-│   │   ├── User / Menu / Role / RoleMenu / SysConfig
-│   │   ├── AgentConfig / AgentTask / Skill / SubAgentLog
-│   │   ├── ScheduleTask / MessageRole / ProviderConfig / McpServerConfig
-│ │   │   ├── Lesson / LessonNormCache / LessonRule（Growth System）
-│ │   │   ├── DbConnection / FileAsset / FileReference
-│ │   │   └── P2pAgentAuthorization / P2pAgentConversation /
-│ │   │       P2pChatMessage / P2pKnownPeer
-│   ├── dto/                   # Request/Response DTOs
-│   └── vo/                    # View Objects
-├── p2p/                       # ⚡P2P Remote Collaboration Subsystem
-│   ├── controller/P2pController   # REST API (39.7KB)
-│   ├── agent/P2pAgentService      # Agent remote invocation (34.9KB)
-│   ├── connection/                # P2pServer / P2pClient / ConnectionPool
-│   ├── message/                   # HandshakeHandler / MessageRouter
-│   ├── protocol/                  # MessageType / P2pConstants / Codecs
-│   ├── security/                  # P2pTlsManager / P2pCrypto
-│   ├── signaling/                 # QrCodeSignaling / ConnectionStringUtil
-│   └── service/P2pChatService
-├── scheduler/                 # Scheduled Tasks
-│   ├── ScheduleTaskScheduler  # Cron/One-time task scheduling
-│   └── RunningProcessManager  # Subprocess lifecycle management (8KB)
-├── service/                   # Business Interfaces + Implementations
-│   ├── DeepSeekService        # Core chat service interface
-│   ├── ShellDiscoveryService  # Smart Shell discovery (Win/Mac/Linux multi-shell)
-│   ├── files/                 # ★File assets & Files API adapter (upload/vision/reference)
-│   ├── DataTransferService    # Backup export/import (data management)
-│   ├── AvatarStore / BackgroundStore # Avatar & background image local storage
-│   ├── llm/                   # LLM client layer (LLMClient + 6 providers + ProviderBalanceService + LLMErrorFormatter + ToolCallSequenceSanitizer + DeepSeekToolsApiClient)
-│   └── impl/
-│       ├── DeepSeekServiceImpl    # ★★★Core Engine (187KB)
-│       ├── ToolLoopManager        # Tool loop (dead loop / judge / cancel)
-│       ├── AgentForkManager       # Sub-agent lifecycle
-│       ├── CompactionService      # Context compaction (3-tier + async)
-│       ├── ContextBuilder         # Message assembly + Token estimation
-│       ├── AgentEventBus          # Agent event bus (SSE push)
-│       ├── MessagePersister       # Async message persistence
-│       ├── SnapshotService        # Code snapshot backup/rollback (32.2KB)
-│       ├── ProjectBuildService    # Project build
-│       ├── SkillCatalogBuilder    # Skill catalog builder (progressive disclosure L1)
-│       ├── lesson/                 # ★Growth System: Lesson Knowledge Base (per-project, zero context cost)
-│       │   ├── LessonService       # CRUD + on-demand retrieval + state machine (48KB)
-│       │   ├── LessonRecorder      # Auto-capture drafts / LLM proactive record
-│       │   ├── LessonReviewService # Turn-level async review (root cause/solution, C2)
-│       │   └── FailureNormalizer   # Error-code normalization + signature dedup (error_signature)
-│ │       │   ├── LessonNormalizerService # P0 normalization pipeline (rules + LLM fallback + cache)
-│ │       │   ├── LessonDetourService # P1 detour extraction & persistence (C3)
-│ │       │   ├── DetourSignalDetector # Detour signal scanning
-│ │       │   ├── DetourBlockParser  # 【方案取舍】block parser
-│ │       │   └── ErrorCodeDictionary # Error-code dictionary (yml config)
-│       └── ...
-├── projectcontext/         # Project knowledge base (module map / rules / context injection)
-├── tool/                      # ⚡AI Agent Tool System
-│   ├── Tool.java              # Tool interface
-│   ├── ToolRegistry           # Tool registry (singleton)
-│   ├── ToolExecutor           # Tool execution engine
-│   ├── ToolInitializer        # Auto-init all tools on startup
-│   ├── impl/                  # 30 tool implementations (22 model-facing Tool + 8 internal executors)
-│   │   ├── File: file_explorer, file_writer
-│   │   ├── Command: command
-│   │   ├── Network: web_search, web_fetch, http_request, check_network
-│   │   ├── Database: execute_sql
-│   │   ├── Git: git_query, git_submit, git_branch, git_stash, git_tag, git_remote
-│   │   ├── Agent: agent, agent_invoke (Phase 19: invoke/poll/cancel)
-│   │   ├── Skill: skill
-│   │   ├── Lesson: lesson  ★Growth System (search/record/complete/feedback/list)
-│   │   ├── Project: project_info
-│   │   ├── Task: task_manager
-│   │   ├── Interaction: ask_clarification, chat_attachment, query_tool_history
-│   │   ├── Schedule: schedule_task
-│   │   ├── MCP Manager: mcp_server_manager
-│   │   ├── Desktop: screen_capture, desktop_control (Computer Use)
-│   │   ├── Browser: browser (open/navigate/snapshot/click/fill/select/press/hover/scroll/
-│   │   ├──          wait/screenshot/console/eval/tab/close/status/list)
-│   │   └── History: query_tool_history
-│   ├── desktop/               # Desktop automation (platform adapter/CaptureContext/verify)
-│   ├── browser/               # Browser tool support (bridge client / snapshot parser)
-│   ├── permission/            # Permission control
-│   └── postedit/              # Post-processing pipeline
-├── log/LogService             # Application-level logging (11KB)
-└── util/                      # Utility classes
-    ├── CommandUtils           # Smart Shell discovery + Command execution (22.2KB)
-    ├── DiffUtil               # LCS diff calculation
-    ├── FileEncodingDetector   # Encoding detection (10.2KB)
-    └── ...
+├── AgentDeepseekApplication.java   # Launcher (@MapperScan scans <domain>/mapper)
+│
+├── chat/                # Conversation engine (orchestrator): controller / service(+impl) / support / model
+├── conversation/        # Conversations & messages: controller / service(+impl) / mapper / model
+├── agent/               # Agents & delegation: controller / service(+impl, subagent) / mapper / model
+├── llm/                 # Model access: controller / service(+impl) / support / profile / mapper / model
+├── cost/                # Cost & token usage: controller / service(+impl) / mapper / model
+├── knowledge/           # Knowledge & growth (skills / lessons / project context): controller / service(+impl) / support / mapper / model
+├── tool/                # Tool system (extension SPI lives at domain root: Tool / ToolRegistry / ToolExecutor / PermissionContext …)
+│   ├── impl/            # AI tool implementations (XxxTool)
+│   ├── browser/ desktop/ permission/ postedit/ task/ support/
+│   ├── service/         # Facade interfaces (e.g. ToolDetailService)
+│   └── controller/      # Tool registry query API
+├── workspace/           # Project workspace: controller / service(+impl) / support / model
+├── git/                 # Git capabilities: controller / service(+impl) / support
+├── asset/               # File assets: controller / service(+impl) / support / mapper / model
+├── datasource/          # External data sources: controller / service(+impl) / support / mapper / model
+├── ops/                 # Ops & integration (users / roles / menus / config / logs / scheduler / MCP): controller / service(+impl) / support / mcp / mapper / model
+├── p2p/                 # Peer-to-peer: controller / service / agent / auth / connection / message / protocol / security / signaling / mapper / model
+│
+├── common/              # Platform: unified response / enums / exceptions
+├── config/              # Platform: generic Spring config (OpenAPI / SPA / proxy / network tools; no business-domain deps)
+├── util/                # Platform: stateless utilities (command / diff / encoding / token estimation / context …)
+└── filter/              # Platform: TokenAuthenticationFilter + TokenAuthenticator port (implemented by ops)
+
+src/main/resources/
+├── application.yml / logback-spring.xml / schema.sql   # schema.sql is the single source of DB structure (CREATE + legacy migrations)
+├── mapper/<domain>/XxxMapper.xml                       # MyBatis SQL (same name as interface, namespace = FQN)
+├── prompts/                                            # System prompts
+├── tool/browser/snapshot.js, tool/desktop/*.ps1        # Runtime assets mirroring Java package paths
+├── llm/support/pricing/cn-holidays.json                # Built-in holiday table for peak/off-peak pricing
+└── v3-static/                                          # Frontend build output (gitignored)
 ```
 
 ---

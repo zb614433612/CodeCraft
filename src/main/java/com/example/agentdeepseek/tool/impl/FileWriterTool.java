@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DeleteFileConfig;
-import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
-import com.example.agentdeepseek.service.TrashService;
+import com.example.agentdeepseek.knowledge.service.projectcontext.ProjectContextProvider;
+import com.example.agentdeepseek.workspace.support.TrashService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.DeleteBoundary;
 import com.example.agentdeepseek.tool.permission.OperationCategory;

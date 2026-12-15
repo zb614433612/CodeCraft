@@ -7,9 +7,9 @@
   批次 13：从 P2pAgentConversationMapper 的注解 SQL 外置（原 10 条语句）。
   resultMap 的 id 与接口里 resultMap 引用一致（原注解版 id = "convMappingResult"）。
 -->
-<mapper namespace="com.example.agentdeepseek.mapper.P2pAgentConversationMapper">
+<mapper namespace="com.example.agentdeepseek.p2p.mapper.P2pAgentConversationMapper">
 
-    <resultMap id="convMappingResult" type="com.example.agentdeepseek.model.entity.P2pAgentConversation">
+    <resultMap id="convMappingResult" type="com.example.agentdeepseek.p2p.model.entity.P2pAgentConversation">
         <id property="id" column="id"/>
         <result property="peerId" column="peer_id"/>
         <result property="agentConfigId" column="agent_config_id"/>
@@ -17,29 +17,6 @@
         <result property="createdAt" column="created_at"/>
         <result property="updatedAt" column="updated_at"/>
     </resultMap>
-
-    <!-- 动态建表 -->
-    <update id="createTableIfNotExists">
-        CREATE TABLE IF NOT EXISTS p2p_agent_conversation (
-            id BIGINT AUTO_INCREMENT PRIMARY KEY,
-            peer_id VARCHAR(64) NOT NULL,
-            agent_config_id BIGINT NOT NULL,
-            conversation_id BIGINT NOT NULL,
-            created_at DATETIME NOT NULL,
-            updated_at DATETIME NOT NULL)
-    </update>
-
-    <update id="createIndexPeerAgent">
-        CREATE INDEX IF NOT EXISTS idx_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id)
-    </update>
-
-    <update id="createIndexConv">
-        CREATE INDEX IF NOT EXISTS idx_pac_conv ON p2p_agent_conversation(conversation_id)
-    </update>
-
-    <update id="createUniqueIndex">
-        CREATE UNIQUE INDEX IF NOT EXISTS uk_pac_peer_agent ON p2p_agent_conversation(peer_id, agent_config_id)
-    </update>
 
     <!-- 插入新映射（回填自增主键） -->
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">

@@ -1,6 +1,6 @@
 package com.example.agentdeepseek;
 
-import com.example.agentdeepseek.service.CommandEnvironmentService;
+import com.example.agentdeepseek.tool.support.CommandEnvironmentService;
 import com.example.agentdeepseek.tool.impl.CommandTool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;

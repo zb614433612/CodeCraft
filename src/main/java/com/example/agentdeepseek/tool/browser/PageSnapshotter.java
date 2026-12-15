@@ -14,7 +14,7 @@ import java.util.List;
 /**
  * 页面快照采集与格式化。
  *
- * <p>采集脚本（{@code resources/browser/snapshot.js}）在页面内执行，返回 JSON 字符串；
+ * <p>采集脚本（{@code resources/tool/browser/snapshot.js}）在页面内执行，返回 JSON 字符串；
  * 本类负责把它解析成结构化对象，再渲染成模型友好的紧凑文本。</p>
  *
  * <p><b>为什么不用 HTML</b>：一个中等页面的 outerHTML 通常 3~10 万 token，
@@ -25,7 +25,7 @@ import java.util.List;
 @Component
 public class PageSnapshotter {
 
-    private static final String SCRIPT_RESOURCE = "browser/snapshot.js";
+    private static final String SCRIPT_RESOURCE = "tool/browser/snapshot.js";
 
     private final ObjectMapper objectMapper;
     private final BrowserConfig config;

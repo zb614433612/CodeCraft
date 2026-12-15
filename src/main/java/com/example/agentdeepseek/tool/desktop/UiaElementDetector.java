@@ -6,7 +6,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.awt.Rectangle;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -40,7 +39,7 @@ import java.util.concurrent.TimeUnit;
 public class UiaElementDetector implements DesktopElementDetector {
 
     /** 内嵌脚本资源路径 */
-    private static final String SCRIPT_RESOURCE = "/scripts/uia-dump.ps1";
+    private static final String SCRIPT_RESOURCE = "/tool/desktop/uia-dump.ps1";
 
     /** 脚本执行超时（毫秒；实测 ≈1.1s，5s 为余量上限） */
     private static final long TIMEOUT_MS = 5000;
@@ -49,9 +48,6 @@ public class UiaElementDetector implements DesktopElementDetector {
     static final int MAX_ELEMENTS = 80;
 
     private final ObjectMapper objectMapper;
-
-    /** 已释放脚本的缓存路径（首次调用释放；JVM 生命周期内复用） */
-    private volatile Path cachedScriptPath;
 
     public UiaElementDetector(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -67,7 +63,7 @@ public class UiaElementDetector implements DesktopElementDetector {
         }
         Path outFile = null;
         try {
-            Path script = ensureScriptFile();
+            Path script = EmbeddedScript.ensureExtracted(SCRIPT_RESOURCE, "codecraft-uia-");
             outFile = Files.createTempFile("codecraft-uia-out-", ".json");
             List<String> command = List.of(
                     "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -179,33 +175,6 @@ public class UiaElementDetector implements DesktopElementDetector {
                 node.path("enabled").asBoolean(true),
                 node.path("aid").asText(""),
                 node.path("caps").asText(""));
-    }
-
-    /**
-     * 确保脚本已释放到临时文件（首次调用释放；缓存路径，后续复用）。
-     * 释放失败（资源缺失/临时目录不可写）抛异常，由 {@link #detect} 统一降级。
-     */
-    private Path ensureScriptFile() throws Exception {
-        Path cached = cachedScriptPath;
-        if (cached != null && Files.isRegularFile(cached)) {
-            return cached;
-        }
-        synchronized (this) {
-            if (cachedScriptPath != null && Files.isRegularFile(cachedScriptPath)) {
-                return cachedScriptPath;
-            }
-            try (InputStream in = UiaElementDetector.class.getResourceAsStream(SCRIPT_RESOURCE)) {
-                if (in == null) {
-                    throw new IllegalStateException("内嵌脚本资源缺失: " + SCRIPT_RESOURCE);
-                }
-                Path script = Files.createTempFile("codecraft-uia-", ".ps1");
-                Files.write(script, in.readAllBytes());
-                script.toFile().deleteOnExit();
-                cachedScriptPath = script;
-                log.debug("UIA 检测脚本已释放: {}", script);
-                return script;
-            }
-        }
     }
 
     /** 当前系统是否为 Windows（非 Windows 直接空结果——检测仅在 Windows 生效） */

@@ -12,7 +12,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -58,37 +57,35 @@ import java.util.stream.Stream;
 @Tag(name = "系统管理", description = "系统数据管理（重置 / 导出 / 导入）")
 public class SystemController {
 
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
-    private PlatformTransactionManager transactionManager;
+    private final JdbcTemplate jdbcTemplate;
 
     /** 显式事务模板：resetData 分多段执行，只有「清表 + 重建出厂数据」这一段是事务的（见该方法注释） */
-    private TransactionTemplate resetTransactionTemplate;
+    private final TransactionTemplate resetTransactionTemplate;
 
-    @jakarta.annotation.PostConstruct
-    void initResetTransactionTemplate() {
+    private final UserService userService;
+    private final LLMClientManager llmClientManager;
+    private final McpClientManager mcpClientManager;
+    private final SkillAssetService skillAssetService;
+    private final DataTransferService dataTransferService;
+    private final ObjectMapper objectMapper;
+
+    public SystemController(JdbcTemplate jdbcTemplate,
+                            PlatformTransactionManager transactionManager,
+                            UserService userService,
+                            LLMClientManager llmClientManager,
+                            McpClientManager mcpClientManager,
+                            SkillAssetService skillAssetService,
+                            DataTransferService dataTransferService,
+                            ObjectMapper objectMapper) {
+        this.jdbcTemplate = jdbcTemplate;
         this.resetTransactionTemplate = new TransactionTemplate(transactionManager);
+        this.userService = userService;
+        this.llmClientManager = llmClientManager;
+        this.mcpClientManager = mcpClientManager;
+        this.skillAssetService = skillAssetService;
+        this.dataTransferService = dataTransferService;
+        this.objectMapper = objectMapper;
     }
-
-    @Autowired
-    private UserService userService;
-
-    @Autowired
-    private LLMClientManager llmClientManager;
-
-    @Autowired
-    private McpClientManager mcpClientManager;
-
-    @Autowired
-    private SkillAssetService skillAssetService;
-
-    @Autowired
-    private DataTransferService dataTransferService;
-
-    @Autowired
-    private ObjectMapper objectMapper;
 
     /** 应用名（取自 spring.application.name，与前端品牌一致） */
     @Value("${spring.application.name:CodeCraft}")

@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.task;
 
-import com.example.agentdeepseek.projectcontext.TaskLedgerService;
+import com.example.agentdeepseek.knowledge.service.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;

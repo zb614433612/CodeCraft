@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool;
 
-import com.example.agentdeepseek.service.CommandEnvironmentService;
-import com.example.agentdeepseek.service.ShellDiscoveryService;
+import com.example.agentdeepseek.tool.support.CommandEnvironmentService;
+import com.example.agentdeepseek.tool.support.ShellDiscoveryService;
 import com.example.agentdeepseek.tool.impl.CommandTool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;

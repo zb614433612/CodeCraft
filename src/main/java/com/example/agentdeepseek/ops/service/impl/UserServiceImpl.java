@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.ops.service.impl;
 
 import com.example.agentdeepseek.common.response.PageResult;
+import com.example.agentdeepseek.filter.TokenAuthenticator;
 import com.example.agentdeepseek.ops.mapper.RoleMapper;
 import com.example.agentdeepseek.ops.mapper.UserMapper;
 import com.example.agentdeepseek.ops.model.dto.LoginRequest;
@@ -12,7 +13,6 @@ import com.example.agentdeepseek.util.Md5Util;
 import com.example.agentdeepseek.util.RandomCodeUtil;
 import com.example.agentdeepseek.util.TokenStore;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -26,19 +26,20 @@ import java.util.UUID;
  */
 @Service
 @Slf4j
-public class UserServiceImpl implements UserService {
+public class UserServiceImpl implements UserService, TokenAuthenticator {
 
     // token过期时间（秒）
     private static final long TOKEN_EXPIRE_SECONDS = 7200; // 2小时
 
-    @Autowired
-    private UserMapper userMapper;
+    private final UserMapper userMapper;
+    private final RoleMapper roleMapper;
+    private final TokenStore tokenStore;
 
-    @Autowired
-    private RoleMapper roleMapper;
-
-    @Autowired
-    private TokenStore tokenStore;
+    public UserServiceImpl(UserMapper userMapper, RoleMapper roleMapper, TokenStore tokenStore) {
+        this.userMapper = userMapper;
+        this.roleMapper = roleMapper;
+        this.tokenStore = tokenStore;
+    }
 
     /**
      * 从 sys_role 表获取角色编码，找不到时返回默认值

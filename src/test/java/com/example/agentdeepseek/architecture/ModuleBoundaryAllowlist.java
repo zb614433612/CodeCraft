@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.architecture;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -16,6 +17,10 @@ import java.util.List;
  *   <li>每批重构完成后，必须删掉该域条目，不允许长期豁免；</li>
  *   <li>{@code rule} 必须与 {@link ModuleBoundaryTest} 里的规则常量完全一致，否则豁免不生效。</li>
  * </ol>
+ *
+ * <p><b>批次 19 基线</b>：守卫新增 R6 矩阵校验 + R2 跨域 support 检查后，把存量跨域引用
+ * 如实登记为基线（共 40 条：29 条跨域 support + 11 条矩阵未登记的互引），
+ * 目的是把「现状债」显性化、锁住不再新增，再逐批收敛。后续改动不允许向本表追加条目。</p>
  */
 final class ModuleBoundaryAllowlist {
 
@@ -38,61 +43,136 @@ final class ModuleBoundaryAllowlist {
         }
     }
 
-    // ============ R1 控制器直连数据访问层：批次 1 已全部收口，无豁免 ============
-    //  收口方式：ConversationController / SnapshotController 走会话域门面；
-    //           LLMProviderController / ProviderModelListController 走 ProviderConfigService；
-    //           P2pController 走 P2pPeerService。
+    static final List<Entry> ENTRIES = build();
 
-    // ============ R4 数据访问接口把 SQL 写在注解里（随各域外置 XML 递减）============
-    //  批次 2 已外置：cost 域 LlmTokenUsageMapper（15 条 → resources/mapper/cost/）
-    //  批次 3 已外置：datasource 域 DbConnectionMapper（6 条 → resources/mapper/datasource/）
-    //  批次 4 已外置：asset 域 FileAssetMapper + FileReferenceMapper（20 条 → resources/mapper/asset/）
+    private static List<Entry> build() {
+        List<Entry> entries = new ArrayList<>();
+        // ============ R1 / R4 / R5：批次 1~13 已全部收口，无豁免 ============
 
-    static final List<Entry> ENTRIES = List.of(
-            // ---- 批次 6 已外置：knowledge 域 LessonMapper / LessonNormCacheMapper / LessonRuleMapper / SkillMapper（43 条语句）----
+        // ============ 批次 19 基线：R2-跨域禁引他域支持类（只减不增） ============
+        // 证据：守卫报告 target/module-boundary-report.txt；按域收敛（优先把 llm.support 收口为门面/共享内核）
 
-            // ---- 批次 7 已外置：llm 域 ProviderConfigMapper（6 条语句）----
+        // ---- agent ----
+        entries.add(entry("R2_SUPPORT", "agent/service/subagent/AgentForkManager.java",
+                "跨域复用 llm 客户端（LLMClientManager/LLMClient）", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "agent/service/subagent/SubAgentStreamAggregator.java",
+                "跨域复用 llm 客户端（LLMClient）", "待 llm 共享内核收口"));
 
-            // ---- 批次 8 已外置：conversation 域三个 Mapper（共 38 条语句）----
+        // ---- asset ----
+        entries.add(entry("R2_SUPPORT", "asset/service/impl/FileAssetServiceImpl.java",
+                "跨域复用 llm 客户端管理器", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "asset/support/FilesApiClientManager.java",
+                "跨域复用 llm 客户端/WebClient 管理器", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "asset/support/FileVisionService.java",
+                "跨域复用 llm 模型能力规则（ModelCapabilityRules）", "待 llm 共享内核收口"));
 
-            // ---- 批次 8b：会话查询门面已建立，周边调用方全部收口 ----
-            //  已收口（批次 8b 删除本条）：TokenUsageServiceImpl / P2pAgentService /
-            //  ScheduleTaskScheduler / AgentActivityServiceImpl / AgentInvokeServiceImpl /
-            //  SubAgentQueryServiceImpl / AgentTool / QueryToolHistoryTool。
-            //
-            // ---- 批次 12b：对话引擎 4 个文件已改走会话域门面，最后 4 条 R2 豁免已删除 ----
-            //  ConversationService 新增 14 个门面方法（ensureTables / insertMessage /
-            //  existsByTurnIdAndMessageType / getMessagesForContext / insertCompaction 等），
-            //  chat 域不再直连 conversation / agent 域的 mapper；DeepSeekServiceImpl 的
-            //  AgentConfigMapper 字段注入也一并改为 AgentConfigService 构造器注入。
+        // ---- chat ----
+        entries.add(entry("R2_SUPPORT", "chat/service/impl/CompactionService.java",
+                "压缩摘要调用 llm 客户端（LLMClient/LLMClientManager）", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "chat/service/impl/ContextBuilder.java",
+                "上下文拼装用 asset.FileVisionService + llm 客户端/清洗器", "待 llm/asset 门面收口"));
+        entries.add(entry("R2_SUPPORT", "chat/service/impl/DeepSeekServiceImpl.java",
+                "对话中枢直接使用 llm.support 客户端/解析器 + asset/knowledge support", "待 llm/asset/knowledge 门面收口"));
+        entries.add(entry("R2_SUPPORT", "chat/service/PromptOptimizeService.java",
+                "提示词优化调用 llm 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "chat/support/ChatRequestFields.java",
+                "参数归一化复用 llm 域 LLMClient 的模型名归一工具", "待 llm 共享内核收口"));
 
-            // ---- 批次 9：会话与消息域（其余）----
+        // ---- cost ----
+        entries.add(entry("R2_SUPPORT", "cost/service/impl/TokenUsageServiceImpl.java",
+                "成本统计复用 llm 定价配置/峰谷策略/用量解析器", "待 llm 定价门面收口"));
 
-            // ---- 批次 10b 已外置：agent 域三个 Mapper（24 条语句）+ R2 两处收口 ----
-            //  SQL → resources/mapper/agent/；P2pAgentService / AgentInvokeTool 改走 AgentConfigService
+        // ---- knowledge ----
+        entries.add(entry("R2_SUPPORT", "knowledge/service/lesson/LessonDetourService.java",
+                "经验小结调用 llm 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "knowledge/service/lesson/LessonNormalizerService.java",
+                "经验归一化调用 llm 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "knowledge/service/lesson/LessonReviewService.java",
+                "经验复核调用 llm 客户端", "待 llm 共享内核收口"));
 
-            // ---- 批次 11b 已外置：ops 域 7 个 Mapper（46 条语句 → resources/mapper/ops/）----
-            //  此前的 7 条 R4 豁免（McpServerMapper / MenuMapper / RoleMapper / RoleMenuMapper /
-            //  ScheduleTaskMapper / SysConfigMapper / UserMapper）已随外置删除。
+        // ---- llm ----
+        entries.add(entry("R2_SUPPORT", "llm/service/impl/ProviderCapabilityServiceImpl.java",
+                "能力查询复用 asset.FileVisionService", "待 asset 门面收口"));
 
-            // ---- 批次 12：对话引擎（永远最后）----
+        // ---- ops ----
+        entries.add(entry("R2_SUPPORT", "ops/controller/SystemController.java",
+                "重置数据/刷新客户端时调用 llm.support.LLMClientManager", "待 llm 门面收口"));
 
-            // ---- 批次 13 已外置：p2p 域 4 个 Mapper（41 条语句 → resources/mapper/p2p/）----
-            //  P2pAgentAuthorizationMapper / P2pAgentConversationMapper /
-            //  P2pChatMessageMapper / P2pKnownPeerMapper
-            //  白名单已清零：R1~R5 无任何豁免。
+        // ---- tool ----
+        entries.add(entry("R2_SUPPORT", "tool/impl/DeepSeekAnalyzer.java",
+                "工具分析调用 llm 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/ExecuteSqlTool.java",
+                "SQL 工具复用 datasource.support（连接管理/执行器）", "待 datasource 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/FileWriterTool.java",
+                "写文件工具复用 workspace.support.TrashService", "待 workspace 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitBranchTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitQueryTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitRemoteTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitStashTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitSubmitTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/GitTagTool.java",
+                "Git 工具复用 git.support.GitCommandExecutor", "待 git 门面收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/SearchTool.java",
+                "联网搜索复用 llm 域搜索 API 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/WebFetchTool.java",
+                "网页抓取复用 llm 域搜索 API 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R2_SUPPORT", "tool/impl/webfetch/OfficialApiChannel.java",
+                "官方抓取通道复用 llm 域搜索 API 客户端", "待 llm 共享内核收口"));
 
-            // ============ R5 实现类不在 impl 子包 ============
-            //  批次 10a 已全部收口：AgentActivityServiceImpl / AgentInvokeServiceImpl /
-            //  SubAgentQueryServiceImpl 均已移入 agent/service/impl/，无豁免。
-    );
+        // ---- workspace ----
+        entries.add(entry("R2_SUPPORT", "workspace/service/impl/ProjectBuildServiceImpl.java",
+                "构建命令查找复用 tool.support.ShellDiscoveryService", "待 tool 门面收口"));
 
-    /** 规则码简写 → 守卫里的完整常量值 */
+        // ============ 批次 19 基线：R6-跨域依赖不在矩阵内（只减不增） ============
+        // 均为评审确认的存量债务（未在矩阵登记），待抽门面或下沉后删除；新代码不得新增
+
+        // ---- datasource → p2p ----
+        entries.add(entry("R6", "datasource/support/CredentialCipher.java",
+                "复用 p2p.security.P2pCrypto（AES-GCM）加密数据库密码", "待加密工具下沉后移除"));
+
+        // ---- llm → asset / cost ----
+        entries.add(entry("R6", "llm/service/impl/ProviderCapabilityServiceImpl.java",
+                "能力探测复用 asset.support.FileVisionService", "待能力判定收口后移除"));
+        entries.add(entry("R6", "llm/support/TokenUsageParser.java",
+                "用量解析产出 cost.model.entity.LlmTokenUsage", "待解析结果下沉 llm 域 DTO 后移除"));
+
+        // ---- tool → chat / conversation / llm ----
+        entries.add(entry("R6", "tool/PermissionContext.java",
+                "权限上下文引用 chat.service.PendingQuestionStore（审批问题）", "待工具权限审批门面收口"));
+        entries.add(entry("R6", "tool/impl/ChatAttachmentTool.java",
+                "附件工具复用 chat.service.AttachmentStore", "待附件读取能力下沉/门面收口"));
+        entries.add(entry("R6", "tool/impl/AgentTool.java",
+                "Agent 工具读取 conversation 会话消息", "待会话查询门面收口"));
+        entries.add(entry("R6", "tool/impl/QueryToolHistoryTool.java",
+                "工具历史工具读取 conversation 会话消息", "待会话查询门面收口"));
+        entries.add(entry("R6", "tool/impl/DeepSeekAnalyzer.java",
+                "工具分析调用 llm 客户端", "待 llm 共享内核收口"));
+        entries.add(entry("R6", "tool/impl/SearchTool.java",
+                "联网搜索复用 llm 域搜索 API 客户端", "待搜索客户端下沉后移除"));
+        entries.add(entry("R6", "tool/impl/WebFetchTool.java",
+                "网页抓取复用 llm 域搜索 API 客户端", "待搜索客户端下沉后移除"));
+        entries.add(entry("R6", "tool/impl/webfetch/OfficialApiChannel.java",
+                "官方抓取通道复用 llm 域搜索 API 客户端", "待搜索客户端下沉后移除"));
+
+        return List.copyOf(entries);
+    }
+
+    /** 按规则码补全为守卫里的完整常量值（与 ModuleBoundaryTest 保持一致） */
     private static Entry entry(String ruleCode, String path, String reason, String plannedBatch) {
         String rule = switch (ruleCode) {
             case "R1" -> "R1-控制器禁引数据访问层";
+            case "R2_SUPPORT" -> "R2-跨域禁引他域支持类";
+            case "R2_MAPPER" -> "R2-跨域禁引他域数据访问层";
+            case "R2_IMPL" -> "R2-跨域禁引他域实现类";
+            case "R2_CONTROLLER" -> "R2-跨域禁引他域控制器";
             case "R4" -> "R4-数据访问接口禁写SQL注解";
             case "R5" -> "R5-实现类必须在impl子包";
+            case "R6" -> "R6-跨域依赖不在矩阵内";
             default -> ruleCode;
         };
         return new Entry(rule, "com/example/agentdeepseek/" + path, reason, plannedBatch);

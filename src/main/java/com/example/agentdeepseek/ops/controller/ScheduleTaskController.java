@@ -8,7 +8,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,11 +18,14 @@ import java.util.List;
 @Tag(name = "定时任务管理", description = "定时任务的增删改查和执行管理")
 public class ScheduleTaskController {
 
-    @Autowired
-    private ScheduleTaskService scheduleTaskService;
+    private final ScheduleTaskService scheduleTaskService;
+    private final ScheduleTaskScheduler scheduleTaskScheduler;
 
-    @Autowired
-    private ScheduleTaskScheduler scheduleTaskScheduler;
+    public ScheduleTaskController(ScheduleTaskService scheduleTaskService,
+                                  ScheduleTaskScheduler scheduleTaskScheduler) {
+        this.scheduleTaskService = scheduleTaskService;
+        this.scheduleTaskScheduler = scheduleTaskScheduler;
+    }
 
     @Operation(summary = "获取定时任务列表")
     @GetMapping("/list")

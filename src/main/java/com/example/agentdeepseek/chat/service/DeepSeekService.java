@@ -1,10 +1,10 @@
 package com.example.agentdeepseek.chat.service;
 
-import com.example.agentdeepseek.model.dto.ChatRequest;
-import com.example.agentdeepseek.model.entity.AgentTask;
+import com.example.agentdeepseek.agent.model.dto.AgentDelegationCommand;
+import com.example.agentdeepseek.chat.model.dto.ChatRequest;
+import com.example.agentdeepseek.chat.model.entity.AgentTask;
 import reactor.core.publisher.Flux;
 
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -22,19 +22,26 @@ public interface DeepSeekService {
     Flux<String> streamChat(ChatRequest request);
 
     /**
-     * 内部委托执行（Phase 19 智能体互调专用）：以指定 Agent 配置执行/续跑任务。
+     * 跨域对话门面（原子参数版）：其他域发起一次对话时使用，避免跨域引用 chat 域的请求模型。
+     *
+     * @param sessionId     会话 ID（空则新建会话）
+     * @param message       用户消息
+     * @param agentConfigId 智能体配置 ID（可空）
+     * @param executionMode 执行模式：auto / manual（可空，沿用默认）
+     * @return 原始响应流（字符串）
+     */
+    Flux<String> streamChat(Long sessionId, String message, Long agentConfigId, String executionMode);
+
+    /**
+     * 智能体委托执行入口（Phase 19 智能体互调专用）：以指定 Agent 配置执行/续跑任务。
      * 信任链校验由 AgentInvokeService 完成；callerAgentConfigId 非 null 即视为内部委托，
      * 目标会话工具循环按「委托即授权」跳过审批弹窗（B 工具集内全部放行）。
      * 本方法只允许服务层内部调用——HTTP Controller 仅暴露 streamChat，外部无法伪造信任。
      *
-     * @param request             聊天请求（message/sessionId/agentConfigId/executionMode 等）
-     * @param callerAgentConfigId 调用方智能体（A）配置 ID
-     * @param callerConversationId 调用方（A）会话 ID（溯源/审计，可空）
-     * @param trustChain          信任链（途经 agentConfigId 列表）
+     * @param command 委托命令（目标/会话/消息 + 调用方与信任链上下文）
      * @return 原始响应流（字符串）
      */
-    Flux<String> streamChatInternal(ChatRequest request, Long callerAgentConfigId,
-                                    Long callerConversationId, List<Long> trustChain);
+    Flux<String> streamAgentDelegation(AgentDelegationCommand command);
 
     /**
      * 获取会话的活跃任务状态

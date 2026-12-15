@@ -1,7 +1,6 @@
 package com.example.agentdeepseek.util;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -50,8 +49,11 @@ public class ContextFingerprint {
     private static final int SUMMARY_SIGNATURE_CHARS = 200;
 
     /** 断裂档案：保存上一轮完整上下文，断裂时落盘（观测设施，失败不影响主链路） */
-    @Autowired
-    private PrefixBreakArchive archive;
+    private final PrefixBreakArchive archive;
+
+    public ContextFingerprint(PrefixBreakArchive archive) {
+        this.archive = archive;
+    }
 
     /** system 段之间的分隔符 */
     private static final char SECTION_SEP = '\u0002';

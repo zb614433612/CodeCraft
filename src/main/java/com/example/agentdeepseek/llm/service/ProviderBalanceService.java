@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.llm.service;
 
-import com.example.agentdeepseek.model.vo.ProviderBalanceVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderBalanceVO;
 
 /**
  * Provider 账户余额查询。

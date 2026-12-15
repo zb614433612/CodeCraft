@@ -22,9 +22,9 @@ import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.agent.service.AgentConfigService;
-import com.example.agentdeepseek.model.dto.ChatRequest;
+import com.example.agentdeepseek.chat.model.dto.ChatRequest;
 
-import com.example.agentdeepseek.model.entity.AgentTask;
+import com.example.agentdeepseek.chat.model.entity.AgentTask;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
@@ -52,9 +52,9 @@ import com.example.agentdeepseek.knowledge.service.lesson.LessonSearchService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonRecordService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonReviewService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonDetourService;
-import com.example.agentdeepseek.service.support.DetourHintCacheStore;
+import com.example.agentdeepseek.knowledge.support.DetourHintCacheStore;
 import com.example.agentdeepseek.knowledge.service.lesson.DetourBlockParser;
-import com.example.agentdeepseek.projectcontext.ProjectContextProvider;
+import com.example.agentdeepseek.knowledge.service.projectcontext.ProjectContextProvider;
 import com.example.agentdeepseek.util.TokenEstimator;
 import com.example.agentdeepseek.tool.ExecutionTokenManager;
 import com.example.agentdeepseek.tool.PermissionContext;
@@ -67,20 +67,19 @@ import com.example.agentdeepseek.util.ProjectRootContext;
 import com.example.agentdeepseek.tool.permission.PathSecurityChecker;
 import com.example.agentdeepseek.tool.permission.ToolPermissionRegistry;
 import com.example.agentdeepseek.util.LlmContextDumper;
-import com.example.agentdeepseek.util.OperationDetailGenerator;
+import com.example.agentdeepseek.tool.service.ToolDetailService;
 import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.PromptUtil;
 import com.example.agentdeepseek.util.ReasoningPassback;
 import com.example.agentdeepseek.util.TaskContext;
 import com.example.agentdeepseek.util.TaskContextRegistry;
 import com.example.agentdeepseek.util.ToolContext;
-import com.example.agentdeepseek.model.SubAgentResult;
+import com.example.agentdeepseek.agent.model.dto.AgentDelegationCommand;
+import com.example.agentdeepseek.agent.model.dto.SubAgentResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.InitializingBean;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -114,7 +113,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 @Slf4j
 @Service
-public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
+public class DeepSeekServiceImpl implements DeepSeekService {
 
     private WebClient webClient;
     private final DeepSeekConfig deepSeekConfig;
@@ -130,7 +129,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     private final DeepSeekAnalyzer deepSeekAnalyzer;
 
     private final SnapshotService snapshotService;
-    private final OperationDetailGenerator detailGenerator;
+    private final ToolDetailService detailGenerator;
     private final ToolPermissionRegistry permissionRegistry;
     private final PathSecurityChecker pathSecurityChecker;
     private final CompactionService compactionService;
@@ -178,36 +177,27 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     /** 踩坑经验追踪子系统（批次 12d-3 从本类抽出：注入去重表 + F3 注入追踪表 + 清算） */
     private final LessonTracker lessonTracker;
 
-    @Autowired
-    private AgentForkManager agentForkManager;
-
-    @Autowired
-    private ConfigService configService;
+    private final AgentForkManager agentForkManager;
+    private final ConfigService configService;
 
     /** 智能体配置门面（批次 12b：原来字段注入 AgentConfigMapper，现走门面 + 构造器注入） */
     private final AgentConfigService agentConfigService;
 
     // 📝 Phase 18：任务上下文注册表（取消时精确置位 cancelFlag）
-    @Autowired
-    private TaskContextRegistry taskContextRegistry;
+    private final TaskContextRegistry taskContextRegistry;
 
     // 📝 成长体系 C2：对话级复盘（工具循环结束后异步提炼踩坑经验，友好提示不抛异常也能捕获）
-    @Autowired
-    private LessonReviewService lessonReviewService;
+    private final LessonReviewService lessonReviewService;
 
     // 📝 成长体系 C3：弯路通道（信号扫描 + LLM 判定提炼 + 【方案取舍】块解析入库）
-    @Autowired
-    private LessonDetourService lessonDetourService;
-
-    @Autowired
-    private DetourBlockParser detourBlockParser;
+    private final LessonDetourService lessonDetourService;
+    private final DetourBlockParser detourBlockParser;
 
     /**
      * 项目上下文注入：读项目说明书（AGENTS.md / CLAUDE.md）与任务台账摘要，作为本轮系统消息。
      * 只读不写——文件不存在时本组件不做任何事。
      */
-    @Autowired
-    private ProjectContextProvider projectContextProvider;
+    private final ProjectContextProvider projectContextProvider;
 
     // 常量定义
     private static final String DATA_PREFIX = "data: ";
@@ -306,7 +296,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                SkillCatalogBuilder skillCatalogBuilder,
                                DeepSeekAnalyzer deepSeekAnalyzer,
                                SnapshotService snapshotService,
-                               OperationDetailGenerator detailGenerator,
+                               ToolDetailService detailGenerator,
                                ToolPermissionRegistry permissionRegistry,
                                PathSecurityChecker pathSecurityChecker,
                                  CompactionService compactionService,
@@ -327,7 +317,15 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                      TokenUsageParser tokenUsageParser,
                                      TokenUsageService tokenUsageService,
                                      ContextFingerprint contextFingerprint,
-                                     LatestReminderService latestReminderService) {
+                                     LatestReminderService latestReminderService,
+                                     AgentForkManager agentForkManager,
+                                     ConfigService configService,
+                                     TaskContextRegistry taskContextRegistry,
+                                     LessonReviewService lessonReviewService,
+                                     LessonDetourService lessonDetourService,
+                                     DetourBlockParser detourBlockParser,
+                                     ProjectContextProvider projectContextProvider,
+                                     DetourHintCacheStore detourHintCacheStore) {
         this.webClient = deepSeekWebClient;
         this.deepSeekConfig = deepSeekConfig;
         this.conversationService = conversationService;
@@ -363,6 +361,14 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         this.tokenUsageService = tokenUsageService;
         this.contextFingerprint = contextFingerprint;
         this.latestReminderService = latestReminderService;
+        this.agentForkManager = agentForkManager;
+        this.configService = configService;
+        this.taskContextRegistry = taskContextRegistry;
+        this.lessonReviewService = lessonReviewService;
+        this.lessonDetourService = lessonDetourService;
+        this.detourBlockParser = detourBlockParser;
+        this.projectContextProvider = projectContextProvider;
+        this.detourHintCacheStore = detourHintCacheStore;
     }
 
     // ===== 拆分出的组件 =====
@@ -387,346 +393,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
     /** 缓存保护：系统提示词 / 工具定义的前缀指纹监控 */
     private final ContextFingerprint contextFingerprint;
-
-    @Override
-    public void afterPropertiesSet() {
-        try {
-            // 创建表（如果不存在）
-            conversationService.ensureTables();
-
-            // 修改现有表的列类型为LONGTEXT（如果还是TEXT类型）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message MODIFY COLUMN content LONGTEXT");
-                log.debug("修改conversation_message.content列为LONGTEXT成功");
-            } catch (Exception e) {
-                log.debug("修改conversation_message.content列失败，可能已经是LONGTEXT: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message MODIFY COLUMN reasoning LONGTEXT");
-                log.debug("修改conversation_message.reasoning列为LONGTEXT成功");
-            } catch (Exception e) {
-                log.debug("修改conversation_message.reasoning列失败，可能已经是LONGTEXT: {}", e.getMessage());
-            }
-
-            // 添加tool_calls列到conversation_message表（如果不存在）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN tool_calls LONGTEXT COMMENT '工具调用数据块（JSON格式）' AFTER reasoning");
-                log.debug("添加conversation_message.tool_calls列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.tool_calls列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 添加turn_id列到conversation_message表（用于匹配回滚快照）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN turn_id VARCHAR(50) COMMENT '前端生成的turnId，用于匹配回滚快照' AFTER tool_calls");
-                log.debug("添加conversation_message.turn_id列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.turn_id列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 添加message_type列到conversation_message表（桌面截图注入消息标记；前端历史渲染跳过该气泡，不打断 AI 消息聚合）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN message_type VARCHAR(32) DEFAULT NULL COMMENT '消息类型：NULL=普通消息，desktop_inject=桌面截图自动注入' AFTER turn_id");
-                log.debug("添加conversation_message.message_type列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.message_type列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 添加 latest_reminder 列（DeepSeek 用户元信息；每轮用户消息一条）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS latest_reminder LONGTEXT COMMENT 'DeepSeek latest_reminder 内容（每轮用户消息一条）'");
-                log.debug("添加conversation_message.latest_reminder列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.latest_reminder列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 工具结果结构化状态列（2026-12-08 审查补）：schema.sql 的 ALTER 依赖执行器的 continue-on-error，
-            // 一旦被吞掉，工具消息 INSERT 会引用不存在的列 → 落库异常 → assistant.tool_calls 与 tool 消息配对缺口
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_status VARCHAR(16) DEFAULT NULL COMMENT '工具结果状态：success/error/cancelled；NULL=历史数据'");
-                log.debug("添加conversation_message.tool_status列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.tool_status列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation_message ADD COLUMN IF NOT EXISTS tool_error_code VARCHAR(64) DEFAULT NULL COMMENT '工具结果错误码；NULL=非失败或历史数据'");
-                log.debug("添加conversation_message.tool_error_code列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation_message.tool_error_code列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            /*
-              中断残留消息标记迁移（2026-12-08）：历史版本的中断残片没有 message_type，
-              会被重建上下文时当成普通历史反复带入——余额不足/超窗口导致的连续中断
-              会自我放大（实测一次会话堆 12+ 条，上下文被顶到 560K，远超模型窗口）。
-              这里按固定提示文案一次性补标；幂等：只改 message_type 为空的行。
-             */
-            try {
-                int marked = jdbcTemplate.update(
-                        "UPDATE conversation_message SET message_type = ? "
-                                + "WHERE message_type IS NULL AND LOWER(role) = 'assistant' "
-                                + "AND content LIKE ?",
-                        MessagePersister.TYPE_INTERRUPTED_PARTIAL,
-                        "%⚠️ [回答被中断，以上为已生成的部分]%");
-                if (marked > 0) {
-                    log.info("中断残留消息标记迁移完成: {} 条（不再参与上下文重建）", marked);
-                }
-            } catch (Exception e) {
-                log.warn("中断残留消息标记迁移失败（不影响启动）: {}", e.getMessage());
-            }
-
-            // 回填存量注入消息：历史版本未打标记的桌面截图注入消息补 desktop_inject（幂等，只回填 message_type 为空的行）
-            // 判据：role=user（LOWER 兼容——库中枚举经 EnumTypeHandler 存 name() 大写 'USER'）+ turn_id 为空（普通用户消息均有 turnId）+ 固定通知文案前缀
-            try {
-                int backfilled = jdbcTemplate.update(
-                        "UPDATE conversation_message SET message_type = 'desktop_inject' " +
-                        "WHERE message_type IS NULL AND LOWER(role) = 'user' AND turn_id IS NULL " +
-                        "AND content LIKE '[系统] 桌面截图已由工具自动注入（screen_capture）%'");
-                if (backfilled > 0) {
-                    log.info("已回填 {} 条桌面截图注入消息标记（desktop_inject）", backfilled);
-                }
-            } catch (Exception e) {
-                log.debug("回填桌面截图注入消息标记失败: {}", e.getMessage());
-            }
-
-            // 添加user_id列到conversation表（如果不存在）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN user_id BIGINT COMMENT '用户ID，关联sys_user.id'");
-                log.debug("添加conversation.user_id列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation.user_id列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            /*
-              成本可观测：llm_token_usage 增加 turn_id（老库迁移兜底）。
-              schema.sql 里已有同样意图的语句，但那里依赖 continue-on-error 的方言容忍；
-              这里再显式尝试一次并留日志 —— 只有它成功，聊天页才能按「一轮对话」聚合成本。
-              失败不阻塞启动：insert 侧还有「不带 turn_id」的降级路径（见 persistTokenUsageSafely）。
-            */
-            try {
-                jdbcTemplate.execute("ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS turn_id VARCHAR(64)");
-                log.debug("llm_token_usage.turn_id 列就绪");
-            } catch (Exception e) {
-                log.debug("添加llm_token_usage.turn_id列失败（可能已存在）: {}", e.getMessage());
-            }
-            /*
-              峰谷计价快照三列（2026-11-18）：schema.sql 里已有同样语句，这里再显式尝试一次。
-              为什么必须双保险：insert 语句现在包含这三列，一旦列缺失，两条 insert（带/不带 turn_id）
-              都会整条失败 → 用量完全不落库 → 成本看板静默清零。这比「缺少时段信息」严重得多。
-             */
-            try {
-                jdbcTemplate.execute("ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS pricing_period VARCHAR(10)");
-                jdbcTemplate.execute("ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS pricing_version VARCHAR(32)");
-                jdbcTemplate.execute("ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS unit_price_snapshot VARCHAR(200)");
-                log.debug("llm_token_usage 峰谷计价快照列就绪（pricing_period / pricing_version / unit_price_snapshot）");
-            } catch (Exception e) {
-                log.debug("添加 llm_token_usage 峰谷计价列失败（可能已存在）: {}", e.getMessage());
-            }
-
-            // 添加user_id索引（如果不存在）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation ADD INDEX idx_user_id (user_id)");
-                log.debug("添加conversation.idx_user_id索引成功");
-            } catch (Exception e) {
-                log.debug("添加conversation.idx_user_id索引失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 添加agent_type列到conversation表（如果不存在）
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN agent_type VARCHAR(50) DEFAULT 'ai_assistant' COMMENT '会话类型：ai_assistant/chat_assistant/code_assistant' AFTER user_id");
-                log.debug("添加conversation.agent_type列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation.agent_type列失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // 迁移旧数据：将agent_type为NULL的记录设为'ai_assistant'
-            try {
-                int updated = jdbcTemplate.update("UPDATE conversation SET agent_type = 'ai_assistant' WHERE agent_type IS NULL");
-                if (updated > 0) {
-                    log.info("迁移历史会话数据，共 {} 条记录更新 agent_type = 'ai_assistant'", updated);
-                }
-            } catch (Exception e) {
-                log.debug("迁移历史会话数据失败: {}", e.getMessage());
-            }
-
-            // 创建后台任务表（如果不存在）
-            try {
-                jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS agent_task (" +
-                        "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
-                        "conversation_id BIGINT NOT NULL, " +
-                        "status VARCHAR(20) NOT NULL DEFAULT 'running', " +
-                        "iteration INT DEFAULT 0, " +
-                        "max_iterations INT DEFAULT 50, " +
-                        "error_message TEXT, " +
-                        "event_count INT DEFAULT 0, " +
-                        "created_at DATETIME NOT NULL, " +
-                        "updated_at DATETIME NOT NULL" +
-                        ")");
-                log.debug("创建agent_task表成功");
-            } catch (Exception e) {
-                log.debug("创建agent_task表失败，可能已经存在: {}", e.getMessage());
-            }
-            // 添加pending_question列到agent_task表（用于页面刷新后重连展示审批对话框）
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS pending_question_uuid VARCHAR(36)");
-                log.debug("添加agent_task.pending_question_uuid列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.pending_question_uuid列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS pending_question_text TEXT");
-                log.debug("添加agent_task.pending_question_text列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.pending_question_text列失败，可能已经存在: {}", e.getMessage());
-            }
-            // ===== Phase 18：多 Agent 并行任务——agent_task 扩展列（任务实体化） =====
-            // conversation_id 改为可空：调度器派发的独立任务可以没有关联会话（执行时自动创建）
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task MODIFY conversation_id BIGINT NULL");
-                log.debug("修改agent_task.conversation_id为可空成功");
-            } catch (Exception e) {
-                log.debug("修改agent_task.conversation_id为可空失败，可能已可空: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS agent_config_id BIGINT");
-                log.debug("添加agent_task.agent_config_id列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.agent_config_id列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS task_no VARCHAR(32)");
-                log.debug("添加agent_task.task_no列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.task_no列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS input TEXT");
-                log.debug("添加agent_task.input列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.input列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS result TEXT");
-                log.debug("添加agent_task.result列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.result列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS progress INT DEFAULT 0");
-                log.debug("添加agent_task.progress列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.progress列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS work_dir VARCHAR(500)");
-                log.debug("添加agent_task.work_dir列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.work_dir列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS priority INT DEFAULT 5");
-                log.debug("添加agent_task.priority列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.priority列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS retry_count INT DEFAULT 0");
-                log.debug("添加agent_task.retry_count列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.retry_count列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS max_retry INT DEFAULT 2");
-                log.debug("添加agent_task.max_retry列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.max_retry列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS started_at DATETIME");
-                log.debug("添加agent_task.started_at列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.started_at列失败，可能已经存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE agent_task ADD COLUMN IF NOT EXISTS finished_at DATETIME");
-                log.debug("添加agent_task.finished_at列成功");
-            } catch (Exception e) {
-                log.debug("添加agent_task.finished_at列失败，可能已经存在: {}", e.getMessage());
-            }
-            // 按智能体+状态查询索引（任务队列调度/列表查询）
-            try {
-                jdbcTemplate.execute("CREATE INDEX idx_agent_task_agent_status ON agent_task(agent_config_id, status)");
-                log.debug("创建agent_task.agent_config_id+status索引成功");
-            } catch (Exception e) {
-                log.debug("创建agent_task.agent_config_id+status索引失败，可能已经存在: {}", e.getMessage());
-            }
-
-            // ===== Agent系统：兼容旧数据库，添加新列 =====
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN agent_config_id BIGINT AFTER agent_type");
-                log.info("添加conversation.agent_config_id列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation.agent_config_id列失败，可能已存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE conversation ADD COLUMN work_dir VARCHAR(500) AFTER agent_config_id");
-                log.info("添加conversation.work_dir列成功");
-            } catch (Exception e) {
-                log.debug("添加conversation.work_dir列失败，可能已存在: {}", e.getMessage());
-            }
-            try {
-                jdbcTemplate.execute("ALTER TABLE skill ADD COLUMN agent_config_id BIGINT AFTER agent_type");
-                log.info("添加skill.agent_config_id列成功");
-            } catch (Exception e) {
-                log.debug("添加skill.agent_config_id列失败，可能已存在: {}", e.getMessage());
-            }
-            // 确保 agent_config 表存在
-            try {
-                jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS agent_config (" +
-                        "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
-                        "name VARCHAR(100) NOT NULL, " +
-                        "description VARCHAR(500), " +
-                        "avatar VARCHAR(255) DEFAULT '🤖', " +
-                        "system_prompt TEXT, " +
-                        "tool_names TEXT, " +
-                        "model_name VARCHAR(100) DEFAULT 'deepseek-v4-flash', " +
-                        "thinking_mode VARCHAR(20) DEFAULT 'non-thinking', " +
-                        "execution_mode VARCHAR(10) DEFAULT 'manual', " +
-                        "work_dir VARCHAR(500), " +
-                        "sort_order INT DEFAULT 0, " +
-                        "enabled TINYINT DEFAULT 1, " +
-                        "is_default TINYINT DEFAULT 0, " +
-                        "is_builtin TINYINT DEFAULT 0, " +
-                        "user_id BIGINT, " +
-                        "created_at DATETIME NOT NULL, " +
-                        "updated_at DATETIME NOT NULL, " +
-                        "INDEX idx_user_id (user_id), " +
-                        "INDEX idx_enabled (enabled), " +
-                        "INDEX idx_sort (sort_order)" +
-                        ")");
-                log.info("创建agent_config表成功");
-            } catch (Exception e) {
-                log.debug("创建agent_config表失败，可能已存在: {}", e.getMessage());
-            }
-            // 初始化默认 Agent
-            try {
-                jdbcTemplate.update(
-                        "INSERT IGNORE INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, work_dir, sort_order, enabled, is_default, is_builtin, created_at, updated_at) " +
-                        "VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', NULL, 1, 1, 1, 1, NOW(), NOW())");
-                log.info("初始化默认Agent成功");
-            } catch (Exception e) {
-                log.debug("初始化默认Agent失败，可能已存在: {}", e.getMessage());
-            }
-            // 兼容旧数据：更新菜单名称和Agent名称
-            try { jdbcTemplate.update("UPDATE sys_menu SET name = 'AI 助手' WHERE id = 4 AND name = '编码助手'"); } catch (Exception ignored) {}
-            try { jdbcTemplate.update("UPDATE agent_config SET name = 'AI 助手' WHERE id = 1 AND is_builtin = 1 AND name = '编码助手'"); } catch (Exception ignored) {}
-
-            log.debug("数据库表初始化完成");
-        } catch (Exception e) {
-            log.warn("数据库表初始化失败，但应用将继续启动。错误: {}", e.getMessage());
-            log.debug("数据库初始化失败详情:", e);
-        }
-    }
 
     /**
      * 保存用户消息
@@ -1695,19 +1361,37 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     }
 
     /**
-     * 内部委托执行（Phase 19 智能体互调专用）：以指定 Agent 配置执行/续跑任务，
-     * 信任链校验已由 AgentInvokeService 完成；信任上下文仅存于本次 JVM 调用链，
-     * HTTP 入口不可达（Controller 只暴露 streamChat），外部无法伪造免授权调用。
-     *
-     * @param request            聊天请求（sessionId/agentConfigId 等与 streamChat 一致）
-     * @param callerAgentConfigId 调用方智能体（A）配置 ID，非 null 即视为内部委托
-     * @param callerConversationId 调用方（A）会话 ID（审计/溯源用，可空）
-     * @param trustChain         信任链（途经 agentConfigId），供审计与环检测
+     * 跨域对话门面（原子参数版）：把原子参数适配成内部请求对象后走统一链路。
      */
     @Override
-    public Flux<String> streamChatInternal(ChatRequest request, Long callerAgentConfigId,
-                                           Long callerConversationId, List<Long> trustChain) {
-        return doStreamChat(request, callerAgentConfigId, callerConversationId, trustChain);
+    public Flux<String> streamChat(Long sessionId, String message, Long agentConfigId, String executionMode) {
+        ChatRequest request = new ChatRequest();
+        request.setSessionId(sessionId);
+        request.setMessage(message);
+        request.setAgentConfigId(agentConfigId);
+        request.setExecutionMode(executionMode);
+        return doStreamChat(request, null, null, null);
+    }
+
+    /**
+     * 智能体委托执行（Phase 19）：把 agent 域的委托命令适配成内部请求对象。
+     * 信任链校验已由 AgentInvokeService 完成；信任上下文仅存于本次 JVM 调用链，
+     * HTTP 入口不可达（Controller 只暴露 streamChat），外部无法伪造免授权调用。
+     */
+    @Override
+    public Flux<String> streamAgentDelegation(AgentDelegationCommand command) {
+        ChatRequest request = new ChatRequest();
+        request.setMessage(command.getMessage());
+        request.setSessionId(command.getSessionId());
+        request.setAgentConfigId(command.getAgentConfigId());
+        request.setExecutionMode(command.getExecutionMode());
+        request.setProjectRoot(command.getProjectRoot());
+        request.setProviderCode(command.getProviderCode());
+        request.setUserId(command.getUserId());
+        request.setMaxIterations(command.getMaxIterations());
+        request.setTurnId(command.getTurnId());
+        return doStreamChat(request, command.getCallerAgentConfigId(),
+                command.getCallerConversationId(), command.getTrustChain());
     }
 
     /**
@@ -1733,7 +1417,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             apiRequest.put("_permissionLevel", request.getPermissionLevel());
         }
 
-        // Phase 19：内部委托信任上下文（仅本私有方法经 streamChatInternal 注入，streamChat 恒为 null）
+        // Phase 19：内部委托信任上下文（仅 streamAgentDelegation 路径注入，普通 streamChat 恒为 null）
         if (callerAgentConfigId != null) {
             apiRequest.put("_internalTrust", Boolean.TRUE);
             apiRequest.put("_callerAgentConfigId", callerAgentConfigId);
@@ -3380,8 +3064,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * 现在文本落盘到 {@code <userData>/runtime/detour-hint-cache.json}（带 24h TTL），
      * 重启后仍复用同一份字节，不再产生「重启即 miss」。</p>
      */
-    @Autowired
-    private DetourHintCacheStore detourHintCacheStore;
+    private final DetourHintCacheStore detourHintCacheStore;
 
     // sessionLessonHintCache / takeLessonHintOnce 已移除：工具失败提示改为落库 + 直接追加到消息列表。
     // kbSectionSnapshot / resolveKbSectionSnapshot 已移除：任务台账必须每轮反映最新进度，
@@ -3858,8 +3541,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         }
 
         String uuid = java.util.UUID.randomUUID().toString();
-        com.example.agentdeepseek.model.dto.PendingQuestion pq =
-                new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
+        com.example.agentdeepseek.chat.model.dto.PendingQuestion pq =
+                new com.example.agentdeepseek.chat.model.dto.PendingQuestion(uuid, question, conversationId);
         pendingQuestionStore.put(uuid, pq);
         // 持久化到 agent_task：页面刷新/切回智能体后仍能弹出该确认框
         updatePendingQuestion(conversationId, uuid, question);
@@ -4745,8 +4428,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         String prefix = isAuto ? "【自动模式 - 高危操作】\n" : "";
         String question = prefix + summarySb.toString()
                 + "需要您的批准，回复「批准」继续或输入其他内容拒绝";
-        com.example.agentdeepseek.model.dto.PendingQuestion pq =
-                new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
+        com.example.agentdeepseek.chat.model.dto.PendingQuestion pq =
+                new com.example.agentdeepseek.chat.model.dto.PendingQuestion(uuid, question, conversationId);
         pendingQuestionStore.put(uuid, pq);
         // 持久化待审批问题到任务记录（支持页面刷新后重连展示）
         updatePendingQuestion(conversationId, uuid, question);
@@ -5786,8 +5469,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         String question = parsed[1];
 
         // 保存待处理问题
-        com.example.agentdeepseek.model.dto.PendingQuestion pq =
-                new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
+        com.example.agentdeepseek.chat.model.dto.PendingQuestion pq =
+                new com.example.agentdeepseek.chat.model.dto.PendingQuestion(uuid, question, conversationId);
         pendingQuestionStore.put(uuid, pq);
         // 持久化待审批问题到任务记录（支持页面刷新后重连展示）
         updatePendingQuestion(conversationId, uuid, question);
@@ -6036,7 +5719,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * 构建桌面截图注入通知文案（C 方案：固定前缀 + 归一化坐标协议说明；不含图片像素尺寸元信息）。
      *
      * <p>固定前缀 {@code [系统] 桌面截图已由工具自动注入（screen_capture）} 不可变更——存量注入消息
-     * 回填判据依赖该前缀（见 {@link #afterPropertiesSet()}）。协议说明用于引导模型：视觉服务端
+     * 回填判据依赖该前缀（见 {@code schema.sql} 里的桌面截图消息回填语句）。协议说明用于引导模型：视觉服务端
      * 可能对图片二次压缩、绝对像素不可靠，请按截图上 10×10 网格与四边三级刻度"读数"，以 0~1000
      * 归一化坐标调用 desktop_control / screen_capture(region)，系统自动换算，无需模型自行折算；
      * 并引导用 mark 准星做点击前校验（M6.2 预检闸门：未校验坐标会被拦截，先验证后执行）；

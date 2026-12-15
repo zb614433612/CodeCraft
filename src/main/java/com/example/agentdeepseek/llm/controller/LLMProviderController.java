@@ -3,7 +3,7 @@ package com.example.agentdeepseek.llm.controller;
 import com.example.agentdeepseek.common.enums.ResponseEnum;
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
-import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
+import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
 import com.example.agentdeepseek.llm.service.ProviderConfigService;
