@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.config;
 
-import com.example.agentdeepseek.service.llm.ModelCapabilityRules;
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile;
-import com.example.agentdeepseek.service.llm.profile.ProviderRegistry;
+import com.example.agentdeepseek.llm.support.ModelCapabilityRules;
+import com.example.agentdeepseek.llm.profile.ProviderProfile;
+import com.example.agentdeepseek.llm.profile.ProviderRegistry;
 import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;

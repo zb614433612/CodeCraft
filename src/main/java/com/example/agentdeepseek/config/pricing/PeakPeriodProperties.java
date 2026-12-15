@@ -12,7 +12,7 @@ import java.util.List;
  *
  * <h3>分工：这里是「全局策略」，平台档案是「平台事实」，模型配置是「单价」</h3>
  * <ul>
- *   <li>{@link com.example.agentdeepseek.service.llm.profile.ProviderProfile.PeakPricingSpec}
+ *   <li>{@link com.example.agentdeepseek.llm.profile.ProviderProfile.PeakPricingSpec}
  *       —— <b>哪个平台分峰谷、窗口几点、节假日按哪个地区</b>（代码档案，随平台新增而新增）</li>
  *   <li>本类 —— <b>全局开关 / 默认时区 / 兜底倍率 / 节假日数据源</b></li>
  *   <li>{@code llm.pricing.models.<模型>} —— <b>空闲价与高峰价的具体数字</b></li>

@@ -3,7 +3,7 @@ package com.example.agentdeepseek.service.subagent;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.service.impl.AgentEventBus;
 import com.example.agentdeepseek.service.impl.ToolLoopManager;
-import com.example.agentdeepseek.service.llm.LLMClient;
+import com.example.agentdeepseek.llm.support.LLMClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;

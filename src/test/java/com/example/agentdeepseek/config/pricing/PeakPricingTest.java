@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.config.pricing;
 
 import com.example.agentdeepseek.config.TokenPricingConfig;
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile.PeakPricingSpec;
+import com.example.agentdeepseek.llm.profile.ProviderProfile.PeakPricingSpec;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.ZoneId;

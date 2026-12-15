@@ -1,6 +1,6 @@
 package com.example.agentdeepseek;
 
-import com.example.agentdeepseek.service.llm.ToolCallSequenceSanitizer;
+import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;

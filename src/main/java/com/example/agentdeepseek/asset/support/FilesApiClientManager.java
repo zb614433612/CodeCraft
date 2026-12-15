@@ -1,13 +1,13 @@
 package com.example.agentdeepseek.asset.support;
 
-import com.example.agentdeepseek.model.entity.ProviderConfig;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.asset.support.impl.AnthropicFilesApiClient;
 import com.example.agentdeepseek.asset.support.impl.DeepSeekFilesApiClient;
-import com.example.agentdeepseek.service.llm.LLMClientManager;
-import com.example.agentdeepseek.service.llm.LLMWebClientManager;
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile;
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile.FilesApiProvider;
-import com.example.agentdeepseek.service.llm.profile.ProviderRegistry;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
+import com.example.agentdeepseek.llm.support.LLMWebClientManager;
+import com.example.agentdeepseek.llm.profile.ProviderProfile;
+import com.example.agentdeepseek.llm.profile.ProviderProfile.FilesApiProvider;
+import com.example.agentdeepseek.llm.profile.ProviderRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;

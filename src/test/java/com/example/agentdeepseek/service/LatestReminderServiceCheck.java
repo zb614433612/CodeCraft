@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.service.llm.DeepSeekClient;
+import com.example.agentdeepseek.llm.support.DeepSeekClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;

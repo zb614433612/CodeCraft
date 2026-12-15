@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.impl.webfetch;
 
-import com.example.agentdeepseek.service.llm.DeepSeekToolsApiClient;
-import com.example.agentdeepseek.service.llm.VolcengineSearchApiClient;
+import com.example.agentdeepseek.llm.support.DeepSeekToolsApiClient;
+import com.example.agentdeepseek.llm.support.VolcengineSearchApiClient;
 import lombok.extern.slf4j.Slf4j;
 
 /**

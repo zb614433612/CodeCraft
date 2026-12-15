@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
-import com.example.agentdeepseek.mapper.ProviderConfigMapper;
+import com.example.agentdeepseek.llm.service.ProviderConfigService;
 import com.example.agentdeepseek.model.entity.AgentConfig;
-import com.example.agentdeepseek.model.entity.ProviderConfig;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.service.AgentConfigService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,13 +21,13 @@ import java.util.List;
 public class AgentConfigServiceImpl implements AgentConfigService {
 
     private final AgentConfigMapper agentConfigMapper;
-    private final ProviderConfigMapper providerConfigMapper;
+    private final ProviderConfigService providerConfigService;
     private final JdbcTemplate jdbcTemplate;
 
-    public AgentConfigServiceImpl(AgentConfigMapper agentConfigMapper, ProviderConfigMapper providerConfigMapper,
+    public AgentConfigServiceImpl(AgentConfigMapper agentConfigMapper, ProviderConfigService providerConfigService,
                                   JdbcTemplate jdbcTemplate) {
         this.agentConfigMapper = agentConfigMapper;
-        this.providerConfigMapper = providerConfigMapper;
+        this.providerConfigService = providerConfigService;
         this.jdbcTemplate = jdbcTemplate;
         // 确保 agent_config 表存在并初始化默认 Agent
         initTable();
@@ -301,7 +301,7 @@ public class AgentConfigServiceImpl implements AgentConfigService {
                 existing.setProviderId(runtimeConfig.getProviderId());
             } else if (!runtimeConfig.getProviderCode().isBlank()) {
                 // 只传了 code：按 code 反查 id 同步；code 无效（Provider 已删除）则清空绑定，运行时回退默认
-                ProviderConfig provider = providerConfigMapper.selectByCode(runtimeConfig.getProviderCode().trim());
+                ProviderConfig provider = providerConfigService.getByCode(runtimeConfig.getProviderCode().trim());
                 existing.setProviderId(provider != null ? provider.getId() : null);
             } else {
                 existing.setProviderId(null); // 空串 = 跟随默认 Provider，清掉旧 id 绑定

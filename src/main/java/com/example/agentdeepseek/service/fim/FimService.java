@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.fim;
 
-import com.example.agentdeepseek.mapper.ProviderConfigMapper;
-import com.example.agentdeepseek.model.entity.ProviderConfig;
+import com.example.agentdeepseek.llm.service.ProviderConfigService;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -74,15 +74,15 @@ public class FimService {
     private static final int TIMEOUT_MS = 3000;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final ProviderConfigMapper providerConfigMapper;
+    private final ProviderConfigService providerConfigService;
 
     /** key = prefix/suffix 的组合 hash，value = 补全文本（空串表示「问过了，没有」） */
     private final Map<Long, String> cache = new ConcurrentHashMap<>();
 
     private volatile HttpClient httpClient;
 
-    public FimService(ProviderConfigMapper providerConfigMapper) {
-        this.providerConfigMapper = providerConfigMapper;
+    public FimService(ProviderConfigService providerConfigService) {
+        this.providerConfigService = providerConfigService;
     }
 
     /**
@@ -168,10 +168,10 @@ public class FimService {
 
     private ProviderConfig lookupDeepSeekProvider() {
         try {
-            ProviderConfig byCode = providerConfigMapper.selectByCode("deepseek");
+            ProviderConfig byCode = providerConfigService.getByCode("deepseek");
             if (isUsable(byCode)) return byCode;
 
-            List<ProviderConfig> all = providerConfigMapper.selectAllEnabled();
+            List<ProviderConfig> all = providerConfigService.listEnabled();
             if (all == null) return null;
             for (ProviderConfig item : all) {
                 if (!isUsable(item)) continue;

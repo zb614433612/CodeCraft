@@ -1,7 +1,7 @@
 package com.example.agentdeepseek;
 
-import com.example.agentdeepseek.service.llm.LLMErrorFormatter;
-import com.example.agentdeepseek.service.llm.LLMErrorFormatter.FriendlyError;
+import com.example.agentdeepseek.llm.support.LLMErrorFormatter;
+import com.example.agentdeepseek.llm.support.LLMErrorFormatter.FriendlyError;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpHeaders;

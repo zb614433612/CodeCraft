@@ -2,11 +2,11 @@ package com.example.agentdeepseek.llm.controller;
 
 import com.example.agentdeepseek.common.enums.ResponseEnum;
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.ProviderConfig;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
-import com.example.agentdeepseek.service.llm.LLMClientManager;
-import com.example.agentdeepseek.service.llm.ProviderCapabilityService;
-import com.example.agentdeepseek.service.llm.ProviderConfigService;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
+import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
+import com.example.agentdeepseek.llm.service.ProviderConfigService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;

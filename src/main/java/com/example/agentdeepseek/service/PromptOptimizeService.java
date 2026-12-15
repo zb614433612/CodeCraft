@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.service.llm.LLMClientManager;
-import com.example.agentdeepseek.service.llm.LLMClient;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
+import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.util.PromptUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;

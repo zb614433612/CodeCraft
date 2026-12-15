@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.subagent;
 
 import com.example.agentdeepseek.service.impl.ToolLoopManager;
-import com.example.agentdeepseek.service.llm.LLMClient;
+import com.example.agentdeepseek.llm.support.LLMClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;

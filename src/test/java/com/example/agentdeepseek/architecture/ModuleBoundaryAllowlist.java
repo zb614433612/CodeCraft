@@ -51,8 +51,7 @@ final class ModuleBoundaryAllowlist {
     static final List<Entry> ENTRIES = List.of(
             // ---- 批次 6 已外置：knowledge 域 LessonMapper / LessonNormCacheMapper / LessonRuleMapper / SkillMapper（43 条语句）----
 
-            // ---- 批次 7：模型接入域 ----
-            entry("R4", "mapper/ProviderConfigMapper.java", "注解 SQL 待外置 XML", "批次7"),
+            // ---- 批次 7 已外置：llm 域 ProviderConfigMapper（6 条语句）----
 
             // ---- 批次 9：会话与消息域 ----
             entry("R4", "mapper/ConversationMapper.java", "注解 SQL 待外置 XML", "批次9"),

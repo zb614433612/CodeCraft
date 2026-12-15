@@ -2,7 +2,7 @@ package com.example.agentdeepseek.asset.support;
 
 import com.example.agentdeepseek.asset.mapper.FileAssetMapper;
 import com.example.agentdeepseek.asset.model.entity.FileAsset;
-import com.example.agentdeepseek.service.llm.ModelCapabilityRules;
+import com.example.agentdeepseek.llm.support.ModelCapabilityRules;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import lombok.extern.slf4j.Slf4j;

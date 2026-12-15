@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.service.llm.LLMClientManager;
-import com.example.agentdeepseek.service.llm.LLMClient;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
+import com.example.agentdeepseek.llm.support.LLMClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;

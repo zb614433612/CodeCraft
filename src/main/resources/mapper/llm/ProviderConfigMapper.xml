@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  模型接入配置数据访问（llm 域）
+
+  批次 7a 从「注解 SQL」迁到 XML：6 条语句与迁移前逐条等价。
+  注意：api_key 列在本项目里由上层负责加密/解密（CredentialCipher 同类机制），
+  SQL 层只做原样存取，不做任何加解密转换。
+-->
+<mapper namespace="com.example.agentdeepseek.llm.mapper.ProviderConfigMapper">
+
+    <sql id="columns">
+        id, code, name, base_url, api_key, default_model, model_list, extra_config, request_template,
+        is_default, enabled, sort_order, created_at, updated_at
+    </sql>
+
+    <resultMap id="providerConfigResultMap" type="com.example.agentdeepseek.llm.model.entity.ProviderConfig">
+        <id property="id" column="id"/>
+        <result property="code" column="code"/>
+        <result property="name" column="name"/>
+        <result property="baseUrl" column="base_url"/>
+        <result property="apiKey" column="api_key"/>
+        <result property="defaultModel" column="default_model"/>
+        <result property="modelList" column="model_list"/>
+        <result property="extraConfig" column="extra_config"/>
+        <result property="requestTemplate" column="request_template"/>
+        <result property="isDefault" column="is_default"/>
+        <result property="enabled" column="enabled"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="selectById" resultMap="providerConfigResultMap">
+        SELECT <include refid="columns"/> FROM llm_provider WHERE id = #{id}
+    </select>
+
+    <select id="selectByCode" resultMap="providerConfigResultMap">
+        SELECT <include refid="columns"/> FROM llm_provider WHERE code = #{code}
+    </select>
+
+    <!-- 启用中的 Provider，按展示顺序排序（默认 Provider 的判定由上层做） -->
+    <select id="selectAllEnabled" resultMap="providerConfigResultMap">
+        SELECT <include refid="columns"/> FROM llm_provider
+        WHERE enabled = 1 ORDER BY sort_order ASC, id ASC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.llm.model.entity.ProviderConfig">
+        INSERT INTO llm_provider (code, name, base_url, api_key, default_model, model_list, extra_config,
+            request_template, is_default, enabled, sort_order, created_at, updated_at)
+        VALUES (#{code}, #{name}, #{baseUrl}, #{apiKey}, #{defaultModel}, #{modelList}, #{extraConfig},
+            #{requestTemplate}, #{isDefault}, #{enabled}, #{sortOrder}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <update id="update" parameterType="com.example.agentdeepseek.llm.model.entity.ProviderConfig">
+        UPDATE llm_provider SET code = #{code}, name = #{name}, base_url = #{baseUrl},
+            api_key = #{apiKey}, default_model = #{defaultModel}, model_list = #{modelList},
+            extra_config = #{extraConfig},
+            request_template = #{requestTemplate}, is_default = #{isDefault}, enabled = #{enabled},
+            sort_order = #{sortOrder}, updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM llm_provider WHERE id = #{id}
+    </delete>
+
+</mapper>

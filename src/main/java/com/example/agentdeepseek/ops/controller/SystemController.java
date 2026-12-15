@@ -5,7 +5,7 @@ import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.service.DataTransferService;
 import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
 import com.example.agentdeepseek.service.UserService;
-import com.example.agentdeepseek.service.llm.LLMClientManager;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Operation;

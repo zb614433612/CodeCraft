@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.config.pricing;
 
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile.PeakPricingSpec;
+import com.example.agentdeepseek.llm.profile.ProviderProfile.PeakPricingSpec;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 

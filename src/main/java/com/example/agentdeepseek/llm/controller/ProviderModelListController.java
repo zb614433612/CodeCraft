@@ -2,9 +2,9 @@ package com.example.agentdeepseek.llm.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.model.dto.ModelListProbeRequest;
-import com.example.agentdeepseek.model.entity.ProviderConfig;
-import com.example.agentdeepseek.service.llm.ModelListService;
-import com.example.agentdeepseek.service.llm.ProviderConfigService;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
+import com.example.agentdeepseek.llm.service.ModelListService;
+import com.example.agentdeepseek.llm.service.ProviderConfigService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;

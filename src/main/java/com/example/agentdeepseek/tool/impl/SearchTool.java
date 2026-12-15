@@ -2,9 +2,9 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.NetworkToolConfig;
 import com.example.agentdeepseek.config.ProxyResolver;
-import com.example.agentdeepseek.service.llm.DeepSeekToolsApiClient;
-import com.example.agentdeepseek.service.llm.MiniMaxCodingPlanClient;
-import com.example.agentdeepseek.service.llm.VolcengineSearchApiClient;
+import com.example.agentdeepseek.llm.support.DeepSeekToolsApiClient;
+import com.example.agentdeepseek.llm.support.MiniMaxCodingPlanClient;
+import com.example.agentdeepseek.llm.support.VolcengineSearchApiClient;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.impl.websearch.BaiduProvider;
 import com.example.agentdeepseek.tool.impl.websearch.BingRssProvider;

@@ -16,7 +16,7 @@ import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.asset.support.FileAssetStore;
 import com.example.agentdeepseek.asset.support.FilesApiClient;
 import com.example.agentdeepseek.asset.support.FilesApiClientManager;
-import com.example.agentdeepseek.service.llm.LLMClientManager;
+import com.example.agentdeepseek.llm.support.LLMClientManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;

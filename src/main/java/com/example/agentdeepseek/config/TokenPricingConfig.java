@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.config;
 
-import com.example.agentdeepseek.service.llm.profile.ProviderProfile;
+import com.example.agentdeepseek.llm.profile.ProviderProfile;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -92,7 +92,7 @@ public class TokenPricingConfig {
          * 中转站）并没有分时价格，盲目按倍率翻倍会凭空多算一倍。</p>
          *
          * <p>⚠️ 本开关与平台档案
-         * {@link com.example.agentdeepseek.service.llm.profile.ProviderProfile.PeakPricingSpec#isActive()}
+         * {@link com.example.agentdeepseek.llm.profile.ProviderProfile.PeakPricingSpec#isActive()}
          * 是<b>与关系</b>：两者都为 true 才真正按时段计价。档案声明「这个平台分峰谷」，
          * 本开关声明「这个模型配了高峰价」。</p>
          */
