@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
+import com.example.agentdeepseek.llm.service.impl.ProviderCapabilityServiceImpl;
 
 /**
  * Provider 能力判定测试（main 方法式，不依赖 Spring / 网络）。
@@ -37,7 +38,7 @@ import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
 public class ProviderCapabilityServiceTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final ProviderCapabilityService SERVICE = new ProviderCapabilityService(MAPPER);
+    private static final ProviderCapabilityService SERVICE = new ProviderCapabilityServiceImpl(MAPPER);
 
     private static int passed = 0;
     private static int failed = 0;

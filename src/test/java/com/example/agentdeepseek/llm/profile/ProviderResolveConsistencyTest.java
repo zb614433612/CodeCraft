@@ -3,6 +3,7 @@ package com.example.agentdeepseek.llm.profile;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.model.vo.ProviderCapabilityVO;
 import com.example.agentdeepseek.llm.service.ProviderCapabilityService;
+import com.example.agentdeepseek.llm.service.impl.ProviderCapabilityServiceImpl;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.AdapterType;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.AuthSpec;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.BalanceProvider;
@@ -42,7 +43,7 @@ public class ProviderResolveConsistencyTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final ProviderCapabilityService CAPABILITY_SERVICE =
-            new ProviderCapabilityService(MAPPER);
+            new ProviderCapabilityServiceImpl(MAPPER);
 
     private static int passed = 0;
     private static int failed = 0;

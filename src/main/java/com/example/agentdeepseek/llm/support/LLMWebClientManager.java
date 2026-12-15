@@ -29,7 +29,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
-import com.example.agentdeepseek.llm.service.ProviderRateLimiter;
+import com.example.agentdeepseek.llm.support.ProviderRateLimiter;
 
 /**
  * LLM WebClient 多实例管理器
