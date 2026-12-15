@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.workspace.service;
 
 import com.example.agentdeepseek.util.FileEncodingDetector;
 import com.example.agentdeepseek.util.ProjectRootContext;

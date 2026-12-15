@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.fim;
+package com.example.agentdeepseek.workspace.service;
 
 /**
  * {@link FimService#fimBaseUrl(String)} 的用例。

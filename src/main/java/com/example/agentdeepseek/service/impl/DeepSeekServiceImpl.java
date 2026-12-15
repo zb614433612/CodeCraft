@@ -33,7 +33,7 @@ import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.SupplementStore;
 import com.example.agentdeepseek.knowledge.support.SkillCatalogBuilder;
 import com.example.agentdeepseek.knowledge.service.skill.SkillService;
-import com.example.agentdeepseek.service.SnapshotService;
+import com.example.agentdeepseek.workspace.service.SnapshotService;
 import com.example.agentdeepseek.service.ConfigService;
 import com.example.agentdeepseek.service.LatestReminderService;
 import com.example.agentdeepseek.service.AttachmentStore;

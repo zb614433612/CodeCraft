@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.workspace.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.service.fim.FimService;
+import com.example.agentdeepseek.workspace.service.FimService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.PostMapping;

@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.codeindex;
+package com.example.agentdeepseek.workspace.model;
 
 import lombok.Data;
 

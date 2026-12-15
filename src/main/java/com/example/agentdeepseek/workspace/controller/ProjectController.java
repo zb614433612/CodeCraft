@@ -7,9 +7,9 @@ import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.model.vo.DirectoryEntry;
 import com.example.agentdeepseek.model.vo.ProjectTreeNode;
 import com.example.agentdeepseek.model.vo.TextMatchVO;
-import com.example.agentdeepseek.service.ProjectService;
-import com.example.agentdeepseek.service.codeformat.CodeFormatService;
-import com.example.agentdeepseek.service.codeindex.CodeIndexService;
+import com.example.agentdeepseek.workspace.service.ProjectService;
+import com.example.agentdeepseek.workspace.service.CodeFormatService;
+import com.example.agentdeepseek.workspace.service.CodeIndexService;
 
 import java.util.HashMap;
 import java.util.List;

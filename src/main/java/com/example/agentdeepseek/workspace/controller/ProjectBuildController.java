@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.workspace.controller;
 
-import com.example.agentdeepseek.service.ProjectBuildService;
+import com.example.agentdeepseek.workspace.service.ProjectBuildService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

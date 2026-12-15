@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.workspace.service;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

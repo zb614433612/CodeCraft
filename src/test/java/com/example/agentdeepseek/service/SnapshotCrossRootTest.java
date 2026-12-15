@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.service;
 
 import com.example.agentdeepseek.util.ProjectRootContext;
+import com.example.agentdeepseek.workspace.service.SnapshotService;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

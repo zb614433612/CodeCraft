@@ -1,7 +1,7 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.workspace.service.impl;
 
-import com.example.agentdeepseek.service.codeindex.CodeIndexService;
-import com.example.agentdeepseek.service.codeindex.JavaSourceIndexer;
+import com.example.agentdeepseek.workspace.service.CodeIndexService;
+import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;

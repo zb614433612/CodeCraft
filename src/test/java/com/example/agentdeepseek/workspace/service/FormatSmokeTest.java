@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service.codeformat;
+package com.example.agentdeepseek.workspace.service;
 
 /**
  * Java 格式化器冒烟验证（不依赖 Spring / JUnit，直接 main 跑）。
