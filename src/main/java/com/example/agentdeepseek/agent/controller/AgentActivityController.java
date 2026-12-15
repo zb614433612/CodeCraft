@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.agent.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.vo.AgentActivitySnapshotVO;
-import com.example.agentdeepseek.service.agentactivity.AgentActivityService;
+import com.example.agentdeepseek.agent.model.vo.AgentActivitySnapshotVO;
+import com.example.agentdeepseek.agent.service.AgentActivityService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;

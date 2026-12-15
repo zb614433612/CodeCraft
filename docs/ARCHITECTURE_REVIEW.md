@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.26 | 批次 10a 完成（`agent` 智能体域归位）：13 个 service 类 + 3 个 mapper + 11 个 model + 3 个测试进 `agent/`；实现全部移入 `agent/service/impl/`（R5 三条豁免清空，白名单 21→20）；`SubAgentContext` 由包级私有改 public（跨包读运行中快照）；`P2pAgentService` 通配符 import 失效补充显式 import。208 用例全绿 + 守卫 0 违规 |
 | v1.25 | 批次 9b 完成（`workspace` 接口化）：`CodeFormatService`（3 方法）、`CodeIndexService`（5）、`FimService`（1 + `Completion` 内部类）、`ProjectBuildService`（6 + 6 个 result record）、`SnapshotService`（11 + 9 个数据类）全部抽为接口，实现进 `workspace/service/impl`。内部类随接口暴露（调用方 `SnapshotService.SnapshotMetadata` 这类写法零改动）；`FimServiceImpl.fimBaseUrl` 由包级私有改为 public（测试跨包访问）。208 用例全绿 + 启动成功 |
 | v1.24 | 批次 9a 完成（`workspace` 域归位）：9 个文件进 `workspace/`（`ProjectService` 及实现、`SnapshotService`、`CodeIndexService`、`CodeFormatService`、`FimService`、`ProjectBuildService` + `CodeIndex` 数据类与 `JavaSourceIndexer`）；5 个测试类跟随被测类搬家。该域无独立数据表，不涉 SQL 外置。R2 零新增（服务间无反向引用）；208 用例全绿 + 启动成功 |
 | v1.23 | `ConversationServiceImpl` 注入方式收敛：9 处字段注入（`@Autowired`）→ 构造器注入（`final` 字段 + 显式构造器），符合 AGENTS.md 硬边界。关键发现：字段注入能容忍的循环依赖，改成构造器注入后全部暴露 —— 三个反向依赖（`AgentInvokeService` / `SubAgentQueryService` / `TokenUsageService`）必须在构造器参数上加 `@Lazy`；字段上的 `@Lazy` 对构造器注入无效。208 用例全绿 + 启动成功 |
@@ -444,7 +445,10 @@ platform/
 | **9b** ✅ | `workspace` 接口化：`SnapshotService`（11 方法 + 9 个静态类）/ `CodeIndexService` / `CodeFormatService` / `FimService` / `ProjectBuildService`（6 方法 + 6 record） | 内部类随接口暴露保证调用方零改动 | 1 天（已完成） | 9a |
 | **8（原）** | `workspace` 项目工作区 | 已拆为 9a/9b 执行 | — | — |
 | ~~9~~ | ~~`conversation` 会话消息~~ | **已并入 8a/8b 完成**（原表把 workspace 编为 8、conversation 编为 9，实际执行时先做了 conversation） | — | — |
-| **10** | `agent` 智能体与协作 | 含 95KB 子 Agent 管理 + 75KB 委托实现，几乎无测试 → **必须先补护栏** | 2~3 天 | 9 |
+| **10a** ✅ | `agent` 归位：13 service + 3 mapper + 11 model + 3 测试进 `agent/`；实现移入 `impl`，R5 三条豁免清空 | 纯移动，两个大文件不拆 | 0.5 天（已完成） | 9b |
+| **10b** ⬜ | `agent` SQL 外置（24 条 / 3 个 Mapper）+ R2 收口（`P2pAgentService` / `AgentInvokeTool` 改走 `AgentConfigService`） | 白名单已登记为 10b | 0.5 天 | 10a |
+| **10c** ⬜ | `agent` 补护栏：`AgentInvokeServiceImpl` / `AgentConfigServiceImpl` / `AgentActivityServiceImpl` / `SubAgentQueryServiceImpl` / `SubAgentStreamHub` 关键行为用例 | **改行为前必须做** | 1 天 | 10b |
+| **10d** ⬜ | `agent` 大类拆分：`AgentForkManager` 95KB / `AgentInvokeServiceImpl` 75KB 接口化与拆分 | 依赖 10c 的护栏，不可提前 | 1~1.5 天 | 10c |
 | **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |

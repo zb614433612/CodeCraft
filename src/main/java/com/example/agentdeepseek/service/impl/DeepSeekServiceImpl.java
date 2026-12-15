@@ -14,11 +14,11 @@ import com.example.agentdeepseek.cost.service.TokenUsageService;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
 import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 
 import com.example.agentdeepseek.model.entity.AgentTask;
-import com.example.agentdeepseek.model.entity.AgentConfig;
+import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileAsset;
@@ -26,8 +26,8 @@ import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 
-import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
-import com.example.agentdeepseek.service.subagent.AgentForkManager;
+import com.example.agentdeepseek.agent.service.AgentInvokeService;
+import com.example.agentdeepseek.agent.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
 import com.example.agentdeepseek.service.SupplementStore;

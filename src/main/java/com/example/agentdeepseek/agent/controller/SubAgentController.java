@@ -1,10 +1,10 @@
 package com.example.agentdeepseek.agent.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.vo.SubAgentMessagesVO;
-import com.example.agentdeepseek.model.vo.SubAgentVO;
-import com.example.agentdeepseek.service.subagent.SubAgentQueryService;
-import com.example.agentdeepseek.service.subagent.SubAgentStreamHub;
+import com.example.agentdeepseek.agent.model.vo.SubAgentMessagesVO;
+import com.example.agentdeepseek.agent.model.vo.SubAgentVO;
+import com.example.agentdeepseek.agent.service.SubAgentQueryService;
+import com.example.agentdeepseek.agent.service.subagent.SubAgentStreamHub;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

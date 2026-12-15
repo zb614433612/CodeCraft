@@ -1,10 +1,10 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.mapper.AgentConfigMapper;
-import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
-import com.example.agentdeepseek.model.dto.AgentInvokeResult;
-import com.example.agentdeepseek.model.entity.AgentConfig;
-import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
+import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
+import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
+import com.example.agentdeepseek.agent.model.entity.AgentConfig;
+import com.example.agentdeepseek.agent.service.AgentInvokeService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

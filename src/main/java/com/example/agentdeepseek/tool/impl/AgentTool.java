@@ -4,7 +4,7 @@ import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.model.SubAgentResult;
 import com.example.agentdeepseek.model.dto.ForkAgentRequest;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
-import com.example.agentdeepseek.service.subagent.AgentForkManager;
+import com.example.agentdeepseek.agent.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

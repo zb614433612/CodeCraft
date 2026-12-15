@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.agent.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.vo.AgentInvokeVO;
-import com.example.agentdeepseek.service.agentinvoke.AgentInvokeService;
+import com.example.agentdeepseek.agent.model.vo.AgentInvokeVO;
+import com.example.agentdeepseek.agent.service.AgentInvokeService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.p2p.agent;
 
+import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.*;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
