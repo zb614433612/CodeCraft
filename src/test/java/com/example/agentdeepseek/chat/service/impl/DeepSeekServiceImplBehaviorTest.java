@@ -58,39 +58,6 @@ class DeepSeekServiceImplBehaviorTest {
         }
     }
 
-    // ==================== formatFileSize ====================
-
-    @DisplayName("formatFileSize：按 1024 进制分级，边界不跨界")
-    @Test
-    void formatFileSize() {
-        Class<?>[] t = {long.class};
-        assertEquals("0B", call("formatFileSize", t, 0L));
-        assertEquals("1023B", call("formatFileSize", t, 1023L));
-        assertEquals("1.0KB", call("formatFileSize", t, 1024L));
-        // %.1f 会四舍五入：1048575/1024.0 = 1023.999… → 1024.0KB
-        assertEquals("1024.0KB", call("formatFileSize", t, 1024L * 1024 - 1));
-        assertEquals("1.0MB", call("formatFileSize", t, 1024L * 1024));
-        assertEquals("1.0GB", call("formatFileSize", t, 1024L * 1024 * 1024));
-    }
-
-    // ==================== buildImageRefMark ====================
-
-    @DisplayName("buildImageRefMark：无图返回 null，有图给出张数与 id 列表")
-    @Test
-    void buildImageRefMark() {
-        Class<?>[] t = {List.class};
-        assertNull(call("buildImageRefMark", t, (Object) null));
-        assertNull(call("buildImageRefMark", t, List.of()));
-
-        String one = (String) call("buildImageRefMark", t, List.of(7L));
-        assertTrue(one.contains("包含 1 张图片"), one);
-        assertTrue(one.contains("file_asset_id=7"), one);
-
-        String two = (String) call("buildImageRefMark", t, List.of(7L, 9L));
-        assertTrue(two.contains("包含 2 张图片"), two);
-        assertTrue(two.contains("file_asset_id=7,9"), two);
-    }
-
     // ==================== parseIterationExtendCount ====================
 
     @DisplayName("parseIterationExtendCount：数字照读，空白/非法/null 一律回落默认 20")
@@ -247,49 +214,6 @@ class DeepSeekServiceImplBehaviorTest {
         assertEquals(4096, call("readRequestChars", t, Map.of("_requestChars", 4096)));
     }
 
-    // ==================== appendToFirstSystem ====================
-
-    @DisplayName("appendToFirstSystem：只追加到第一条真实 system，跳过注入块与已含动态注入标记的")
-    @Test
-    void appendToFirstSystem() {
-        Class<?>[] t = {List.class, String.class, String.class};
-
-        // 正常追加到 base_system
-        List<Map<String, Object>> msgs = new ArrayList<>();
-        Map<String, Object> sys = new HashMap<>();
-        sys.put("role", "system");
-        sys.put("content", "系统提示");
-        sys.put("_messageType", "base_system");
-        msgs.add(sys);
-        call("appendToFirstSystem", t, msgs, "\n\n[补充]", "测试");
-        assertEquals("系统提示\n\n[补充]", sys.get("content"));
-
-        // inject_* 注入块不得被合并
-        List<Map<String, Object>> injected = new ArrayList<>();
-        Map<String, Object> injectSys = new HashMap<>();
-        injectSys.put("role", "system");
-        injectSys.put("content", "注入块");
-        injectSys.put("_messageType", "inject_detour");
-        injected.add(injectSys);
-        call("appendToFirstSystem", t, injected, "\n\n[补充]", "测试");
-        assertEquals("注入块", injectSys.get("content"));
-
-        // 含「[动态运行时注入]」标记的已追加过 → 不重复追加
-        List<Map<String, Object>> marked = new ArrayList<>();
-        Map<String, Object> markedSys = new HashMap<>();
-        markedSys.put("role", "system");
-        markedSys.put("content", "系统提示 [动态运行时注入]");
-        markedSys.put("_messageType", "base_system");
-        marked.add(markedSys);
-        call("appendToFirstSystem", t, marked, "\n\n[补充]", "测试");
-        assertEquals("系统提示 [动态运行时注入]", markedSys.get("content"));
-
-        // null / 空列表 / null 文本：静默返回，不崩
-        call("appendToFirstSystem", t, (Object) null, "x", "t");
-        call("appendToFirstSystem", t, new ArrayList<>(), "x", "t");
-        call("appendToFirstSystem", t, msgs, (Object) null, "t");
-    }
-
     // ==================== extractToolsJsonForFingerprint ====================
 
     @DisplayName("extractToolsJsonForFingerprint：无 tools 返回空串，有则取 toString")
@@ -301,31 +225,6 @@ class DeepSeekServiceImplBehaviorTest {
         Map<String, Object> withTools = new HashMap<>();
         withTools.put("tools", List.of("a", "b"));
         assertEquals("[a, b]", call("extractToolsJsonForFingerprint", t, withTools));
-    }
-
-    // ==================== buildCharacterSection ====================
-
-    @DisplayName("buildCharacterSection：角色字段拼成提示词段，非法 JSON 返回 null")
-    @Test
-    void buildCharacterSection() {
-        Class<?>[] t = {String.class};
-
-        String json = "{\"name\":\"圆圆\",\"species\":\"人\",\"age\":\"18\"}";
-        String out = (String) call("buildCharacterSection", t, json);
-        assertNotNull(out);
-        assertTrue(out.contains("  姓名: 圆圆\n"), out);
-        assertTrue(out.contains("  物种: 人\n"), out);
-        assertTrue(out.contains("  年龄: 18\n"), out);
-
-        // 非法 JSON → 返回 null（被 catch 兜住，不崩）
-        assertNull(call("buildCharacterSection", t, "{不是json"));
-
-        // 空对象 {}：当前实现下这个判空条件永远为 false（初始串 13 字符 > 比较用的 11 字符），
-        // 所以仍返回模板头而不是 null —— 护栏按现状锁住，改那个判断时这里会红，提醒顺带修
-        String empty = (String) call("buildCharacterSection", t, "{}");
-        assertNotNull(empty);
-        assertTrue(empty.startsWith("\n\n请扮演以下角色设定：\n"), empty);
-        assertFalse(empty.contains("姓名:"));
     }
 
     // ==================== createCompactionStatusEvent ====================
@@ -354,13 +253,9 @@ class DeepSeekServiceImplBehaviorTest {
 
     // ==================== 注入提示文案 ====================
 
-    @DisplayName("注入提示：browser 截图提示带 snapshot 指引；desktop 无坐标上下文时只给基础前缀")
+    @DisplayName("desktop 注入提示：无坐标上下文时只给基础前缀（browser 文案已随 12d-1 搬去 ChatPromptFragments）")
     @Test
-    void injectNotices() {
-        String browser = (String) call("buildBrowserInjectNotice", new Class<?>[0]);
-        assertTrue(browser.startsWith("[系统] 网页截图已由 browser 工具自动注入"), browser);
-        assertTrue(browser.contains("snapshot"), "应提示用 snapshot 拿元素编号: " + browser);
-
+    void desktopInjectNotice() {
         // captureContextRegistry 未注入（null）→ 只返回基础前缀，不带坐标协议段
         String desktop = (String) call("buildDesktopInjectNotice", new Class<?>[] {Long.class}, 5L);
         assertTrue(desktop.startsWith("[系统] 桌面截图已由工具自动注入（screen_capture）"), desktop);

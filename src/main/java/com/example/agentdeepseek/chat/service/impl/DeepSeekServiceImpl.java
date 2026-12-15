@@ -3,6 +3,7 @@ package com.example.agentdeepseek.chat.service.impl;
 import com.example.agentdeepseek.chat.service.ToolLoopManager;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
+import com.example.agentdeepseek.chat.support.ChatPromptFragments;
 import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
@@ -1158,7 +1159,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         persistTurnInjection(conversationId, MessagePersister.TYPE_INJECT_TASK, taskSectionForTurn, turnIdForInjections);
 
         // 8) 图片引用占位（不保存图片二进制）
-        String imageRefMark = buildImageRefMark(imageAssetIdsForTurn);
+        String imageRefMark = ChatPromptFragments.imageRefMark(imageAssetIdsForTurn);
 
         // 9) 保存用户消息（附件提示开头 + 原文 + 图片引用占位）
         String userContentToSave = (attachSectionForTurn == null ? "" : attachSectionForTurn)
@@ -2627,7 +2628,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         // ① compact 模式说明（文本含 conversationId，会话内恒定）
         if (loopContextMode.shouldCompactToolResults()) {
-            appendToFirstSystem(messages,
+            ChatPromptFragments.appendToFirstSystem(messages,
                     contextBuilder.buildCompactModeInstruction(conversationId), "compact 模式指令");
         }
 
@@ -3620,7 +3621,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      * {@code cache_hit_tokens} 直接归零，125K 上下文每次首 token 要 30 秒。
      * 追加到 user 消息则只影响「本轮新增内容」，前缀（system + 历史）一字不动，缓存继续命中。</p>
      *
-     * <p>同时修复去重失效：旧实现调用 {@link #markDetourHintInjected} 却丢弃返回值，
+     * <p>同时修复去重失效：旧实现调用的去重方法把返回值丢掉了，
      * 导致「会话级只注入一次」从未生效 —— 每轮都注入，且检索结果随当前消息变化，
      * 等于每轮都在改写请求。现在先查后写，真正实现会话级去重。</p>
      */
@@ -3792,7 +3793,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     attachSection.append("- attachment_id: ").append(attId)
                             .append(", 文件名: ").append(meta.getFileName())
                             .append(", 类型: ").append(meta.getType())
-                            .append(", 大小: ").append(formatFileSize(meta.getSize())).append("\n");
+                            .append(", 大小: ").append(ChatPromptFragments.formatFileSize(meta.getSize())).append("\n");
                 }
             }
             attachSection.append("---\n");
@@ -3810,7 +3811,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     docLines.append("- file_asset_id: ").append(fa.getId())
                             .append(", 文件名: ").append(fa.getFilename())
                             .append(", 类型: ").append(fa.getMimeType())
-                            .append(", 大小: ").append(formatFileSize(fa.getSize())).append("\n");
+                            .append(", 大小: ").append(ChatPromptFragments.formatFileSize(fa.getSize())).append("\n");
                 }
             }
             if (docLines.length() > 0) {
@@ -3823,67 +3824,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         return attachSection.length() == 0 ? null : attachSection.toString();
     }
 
-    /**
-     * 构建图片引用占位文本：只标记「本轮曾有图片」，不保存图片二进制。
-     */
-    private String buildImageRefMark(List<Long> imageAssetIds) {
-        if (imageAssetIds == null || imageAssetIds.isEmpty()) {
-            return null;
-        }
-        StringBuilder ids = new StringBuilder();
-        for (Long id : imageAssetIds) {
-            if (ids.length() > 0) {
-                ids.append(",");
-            }
-            ids.append(id);
-        }
-        return "\n\n[图片引用] 本轮用户消息包含 " + imageAssetIds.size()
-                + " 张图片（file_asset_id=" + ids + "），图片内容由独立图像通道传输，此处仅保留引用标记。";
-    }
-
     // DYNAMIC_BLOCK_MARK / placeDynamicBlocksAtTail / dynamicBlockMessage 已移除：
     // 执行模式、目录知识库、工具失败提示均改为落库，按数据库 id 顺序固定，不再每次请求前重排。
-
-    /**
-     * 把一段文本追加到<b>第一条 system 消息</b>末尾。
-     *
-     * <p><b>为什么统一走这里（2026-11-24 修复）</b>：这些注入项（执行模式指令、compact 说明、
-     * 技能目录、弯路预警、知识库摘要）都不落库，每轮重建后靠内存重新注入。它们的位置必须满足
-     * 「绝对固定」，否则跨轮重建时历史里没有它们，位置错位会让断裂点落到上一轮中段
-     * （弯路预警 2026-11-17 实测：其后 14 次工具结果 ≈14 万字符全部作废，TTFB 14~25 秒）。
-     * 拼到第一条 system 末尾是唯一「位置绝对固定」且「不额外占用消息槽位」的做法。</p>
-     *
-     * <p>同时要求调用方保证<b>文本稳定 + 拼接顺序稳定</b>：一旦某段文本每轮不同（时间戳、
-     * 统计数字、异步刷新的文件内容），这里就会成为全量未命中的起点。</p>
-     *
-     * @param messages 消息列表（就地修改）
-     * @param text     要追加的文本（调用方自行带前导空行）
-     * @param tag      日志标签
-     */
-    private void appendToFirstSystem(List<Map<String, Object>> messages, String text, String tag) {
-        if (messages == null || messages.isEmpty() || text == null || text.isEmpty()) {
-            return;
-        }
-        for (Map<String, Object> msg : messages) {
-            if (!"system".equals(msg.get("role"))) {
-                continue;
-            }
-            // 只允许追加到真实系统提示词：inject_* 注入块是独立历史消息，禁止把内容合并进去
-            Object type = msg.get("_messageType");
-            if (type != null && !"base_system".equals(type)) {
-                continue;
-            }
-            Object contentObj = msg.get("content");
-            if (contentObj instanceof String contentText && contentText.contains("[动态运行时注入]")) {
-                continue;
-            }
-            if (contentObj instanceof String existing) {
-                msg.put("content", existing + text);
-                log.info("{}注入(system 段): 长度={}", tag, text.length());
-            }
-            return;
-        }
-    }
 
     // injectDetourHintAtTaskStart 已移除：弯路预警改为 buildDetourHintForTurn 落库注入。
 
@@ -3910,18 +3852,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             "⚠️ 模型本次未产出正文（思考完直接结束，常见于超长上下文）。"
                     + "可以直接重发一次，或降低思考档位 / 缩短上下文后重试。";
 
-
-    /** P2 会话级去重：同会话是否已注入过任务启动弯路预警 */
-    private boolean isDetourHintInjected(Long conversationId) {
-        return lessonHintInjected.containsKey(conversationId + ":detour-start");
-    }
-
-    private boolean markDetourHintInjected(Long conversationId) {
-        String key = conversationId + ":detour-start";
-        long now = System.currentTimeMillis();
-        Long prev = lessonHintInjected.putIfAbsent(key, now);
-        return prev == null;
-    }
 
     private void settleLessonTracking(Long conversationId) {
         if (conversationId == null || lessonRecordService == null) {
@@ -6373,7 +6303,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // C 方案：文案含归一化坐标协议说明（固定前缀保留，兼容存量回填判据；v2 起不暴露尺寸元信息）
             // 网页截图（browser）没有叠加网格刻度，必须走另一套文案，否则会诱导模型去数格子
             String noticeText = (anyBrowserShot && !anyDesktopShot)
-                    ? buildBrowserInjectNotice()
+                    ? ChatPromptFragments.browserInjectNotice()
                     : buildDesktopInjectNotice(storageConversationId);
             List<Object> parts = new ArrayList<>();
             Map<String, Object> textBlock = new HashMap<>();
@@ -6413,25 +6343,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
      *
      * <p>v2 协议下不向模型暴露"标准化尺寸/缩放比"等元信息（与坐标换算完全解耦，避免诱导"像素思维"）。</p>
      */
-    /**
-     * 构建网页截图注入通知文案（browser screenshot）。
-     *
-     * <p>与桌面截图文案的关键差异：<b>没有网格刻度、没有归一化坐标协议</b>。
-     * 网页截图由浏览器直接渲染，模型不需要（也不应该）据此推算鼠标坐标 ——
-     * 后续操作一律用 browser 工具按 ref 进行，所以文案只说明「这是什么」+「怎么继续」。</p>
-     *
-     * <p>前缀刻意与桌面截图不同：前端渲染时按 message_type 跳过气泡，
-     * 而库里存量回填的判据依赖桌面截图那个固定前缀（见 {@link #afterPropertiesSet()}），
-     * 两者不共用前缀可避免网页截图被误当成桌面截图回填。</p>
-     */
-    private String buildBrowserInjectNotice() {
-        return "[系统] 网页截图已由 browser 工具自动注入（browser screenshot），请基于此图分析并继续操作。"
-                + "\n【说明】这是 AI 浏览器窗口当前的页面画面，未叠加任何网格或刻度，"
-                + "因此不要据此估算坐标 —— 需要点击/输入时用 browser 工具的 snapshot 拿元素编号（e1、e2…）再操作。"
-                + "\n【适用】布局是否错位、样式是否异常、图表/画布内容、验证码图片等「画出来」的信息。"
-                + "\n【局限】截图是静态的：看不到 hover 效果、看不到下一屏内容、也无法据此操作。";
-    }
-
     private String buildDesktopInjectNotice(Long conversationId) {
         String prefix = "[系统] 桌面截图已由工具自动注入（screen_capture），请基于此图分析并继续操作。";
         CaptureContext ctx = captureContextRegistry == null ? null : captureContextRegistry.get(conversationId);
@@ -6504,50 +6415,6 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                 .concatWith(handleToolCallIteration(
                         conversationId, storageConversationId, apiRequest,
                         messages, iteration + 1, maxIterations));
-    }
-
-    /**
-     * 从角色性格配置 JSON 构建提示词片段（简洁格式，无特殊符号）
-     */
-    private String buildCharacterSection(String characterJson) {
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(characterJson);
-            StringBuilder sb = new StringBuilder("\n\n请扮演以下角色设定：\n");
-            appendCharField(sb, root, "name", "姓名");
-            appendCharField(sb, root, "species", "物种");
-            appendCharField(sb, root, "gender", "性别");
-            appendCharField(sb, root, "age", "年龄");
-            appendCharField(sb, root, "personality", "性格");
-            appendCharField(sb, root, "greeting", "对你的称呼");
-            appendCharField(sb, root, "background", "背景");
-            appendCharField(sb, root, "likes", "喜好");
-            appendCharField(sb, root, "style", "说话风格");
-            if (sb.length() <= "请扮演以下角色设定：\n".length()) {
-                return null;
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            log.warn("解析角色性格配置失败", e);
-            return null;
-        }
-    }
-
-    private void appendCharField(StringBuilder sb, com.fasterxml.jackson.databind.JsonNode node, String field, String label) {
-        com.fasterxml.jackson.databind.JsonNode value = node.get(field);
-        if (value != null && !value.asText().trim().isEmpty()) {
-            sb.append("  ").append(label).append(": ").append(value.asText().trim()).append("\n");
-        }
-    }
-
-    /**
-     * 格式化文件大小
-     */
-    private String formatFileSize(long bytes) {
-        if (bytes < 1024) return bytes + "B";
-        if (bytes < 1024 * 1024) return String.format("%.1fKB", bytes / 1024.0);
-        if (bytes < 1024 * 1024 * 1024) return String.format("%.1fMB", bytes / (1024.0 * 1024));
-        return String.format("%.1fGB", bytes / (1024.0 * 1024 * 1024));
     }
 
 }
