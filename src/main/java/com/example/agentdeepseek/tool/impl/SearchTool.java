@@ -2,6 +2,7 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.NetworkToolConfig;
 import com.example.agentdeepseek.config.ProxyResolver;
+import com.example.agentdeepseek.llm.support.BailianToolsApiClient;
 import com.example.agentdeepseek.llm.support.DeepSeekToolsApiClient;
 import com.example.agentdeepseek.llm.support.MiniMaxCodingPlanClient;
 import com.example.agentdeepseek.llm.support.VolcengineSearchApiClient;
@@ -67,6 +68,8 @@ public class SearchTool implements Tool {
     private final VolcengineSearchApiClient volcengineSearchApi;
     /** MiniMax Coding Plan 搜索 API（当前 Provider 为 MiniMax 且有可用 Key 时优先使用） */
     private final MiniMaxCodingPlanClient miniMaxSearchApi;
+    /** 阿里云百炼内置联网搜索（Responses API web_search；当前 Provider 为百炼时优先使用） */
+    private final BailianToolsApiClient bailianToolsApi;
 
     /** 站点搜索通道表（id → provider） */
     private final Map<String, SearchProvider> providers;
@@ -82,13 +85,15 @@ public class SearchTool implements Tool {
                       ProxyResolver proxyResolver,
                       DeepSeekToolsApiClient deepSeekToolsApi,
                       VolcengineSearchApiClient volcengineSearchApi,
-                      MiniMaxCodingPlanClient miniMaxSearchApi) {
+                      MiniMaxCodingPlanClient miniMaxSearchApi,
+                      BailianToolsApiClient bailianToolsApi) {
         this.objectMapper = objectMapper;
         this.config = config;
         this.proxyResolver = proxyResolver;
         this.deepSeekToolsApi = deepSeekToolsApi;
         this.volcengineSearchApi = volcengineSearchApi;
         this.miniMaxSearchApi = miniMaxSearchApi;
+        this.bailianToolsApi = bailianToolsApi;
 
         Map<String, SearchProvider> map = new LinkedHashMap<>();
         map.put("bing-global", new BingRssProvider("bing-global", "Bing全球", true, config, proxyResolver));
@@ -252,6 +257,25 @@ public class SearchTool implements Tool {
                 log.info("DeepSeek 官方搜索无结果，回退站点抓取: {}", query);
             } catch (Exception e) {
                 log.warn("DeepSeek 官方搜索失败，回退站点抓取: query={}, error={}", query, e.getMessage());
+            }
+        }
+
+        if (bailianToolsApi != null && bailianToolsApi.isAvailable()) {
+            try {
+                List<BailianToolsApiClient.SearchHit> hits = bailianToolsApi.search(query, maxResults);
+                String formatted = formatOfficial(hits, maxResults, "阿里百炼内置联网搜索（Responses API）", cacheKey,
+                        hit -> new SearchHit[]{new SearchHit(
+                                hit.title() == null ? "" : hit.title(),
+                                hit.url() == null ? "" : hit.url(),
+                                hit.bestDescription() == null ? "" : hit.bestDescription(),
+                                "official-bailian", 0,
+                                SearchHit.extractDomain(hit.url()))});
+                if (formatted != null) {
+                    return formatted;
+                }
+                log.info("阿里百炼内置搜索无结果，回退站点抓取: {}", query);
+            } catch (Exception e) {
+                log.warn("阿里百炼内置搜索失败，回退站点抓取: query={}, error={}", query, e.getMessage());
             }
         }
         return null;

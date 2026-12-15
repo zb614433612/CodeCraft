@@ -127,9 +127,10 @@ import java.util.Map;
  *     <td>NDJSON，图片转 {@code messages[].images[]}</td>
  *   </tr>
  *   <tr>
- *     <td>{@code QwenClient}</td><td>qwen / dashscope / tongyi</td><td>openai</td><td>✓</td>
- *     <td>✓</td><td>✓</td><td>—</td>
- *     <td>enable_thinking / enable_search / 剔除 image detail</td>
+ *     <td>{@code BailianClient}</td><td>bailian / qwen / dashscope / tongyi</td><td>openai</td><td>✓</td>
+ *     <td>—</td><td>✓</td><td>—</td>
+ *     <td>阿里百炼（Token Plan / 按量付费）：enable_thinking / enable_search / 剔除 image detail；
+ *         非流式不下发百炼扩展参数；默认移除 reasoning_content（preserve 模型除外）</td>
  *   </tr>
  *   <tr>
  *     <td>{@code VolcengineArkClient}</td><td>volcengine / ark / doubao</td><td>openai</td><td>✓</td>

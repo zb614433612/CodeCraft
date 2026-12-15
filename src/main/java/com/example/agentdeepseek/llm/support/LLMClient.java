@@ -136,7 +136,7 @@ import java.util.Map;
  *     <td>B7</td>
  *     <td>联网搜索</td>
  *     <td>在 {@code ProviderRegistry} 档案的 {@code search} 字段声明平台类型
- *         （{@code VOLCENGINE / QWEN_DIALOG / MINIMAX_PLAN / DEEPSEEK_OFFICIAL}）+
+ *         （{@code VOLCENGINE / BAILIAN / MINIMAX_PLAN / DEEPSEEK_OFFICIAL}）+
  *         实现对应的 ApiClient（T8 后身份判定已查表）</td>
  *     <td>联网只剩通用抓取（Bing / 百度 / Jina），拿不到平台结构化结果</td>
  *   </tr>

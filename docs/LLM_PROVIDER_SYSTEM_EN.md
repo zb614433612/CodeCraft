@@ -345,30 +345,30 @@ Configuration examples (Provider page → "Extended config"):
 > - `current_interval_usage_count` actually means **remaining** (not consumed); the parser prefers `current_interval_remaining_percent` and uses counts as a fallback.
 > - The MiMo cookie only lives ~24 hours (platform limitation); when it expires the UI asks you to re-paste instead of failing silently.
 
-### 4.7 Qwen (Alibaba Cloud Model Studio / DashScope)
+### 4.7 Alibaba Cloud Model Studio (Bailian) — fully rewritten from the old "Qwen" adapter on 2026-12-15
+
+Main template `bailian`; legacy names `qwen` / `dashscope` / `tongyi` stay as aliases (existing configs keep working).
+Adapter `BailianClient` covers three billing modes plus **third-party models hosted on Bailian** (DeepSeek V4/V4.1, GLM, Kimi…):
+
+| Billing mode | Base URL | API key format | Pricing mode |
+|--------------|----------|----------------|--------------|
+| Token Plan | `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` (Singapore `token-plan.ap-southeast-1...`) | `sk-sp-...` | QUOTA (Credits subscription) |
+| Pay-as-you-go | `https://dashscope.aliyuncs.com/compatible-mode/v1` or `https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1` | `sk-...` | TOKEN |
+| Coding Plan | `https://coding.dashscope.aliyuncs.com/v1` | Coding Plan key | QUOTA |
 
 | Capability | Support | Implementation / config |
 |------------|---------|-------------------------|
-| Chat / tool calling | ✅ Yes | `QwenClient` on the OpenAI-compatible endpoint `{baseUrl}/compatible-mode/v1/chat/completions` (smart endpoint resolution: bare host gets `/compatible-mode/v1` appended, full URLs are used as-is) |
-| Thinking mode | ✅ Yes | Qwen extension params: `enable_thinking` (`non-thinking→false`, `thinking / thinking_max→true`) + `thinking_budget` (defaults to 8192 for `thinking_max`; override with `extraConfig.thinkingBudget`; omitted when unset so the model default applies) |
-| Image understanding | ✅ Yes | Qwen-VL / Qwen3-VL / Omni models use chat multimodal `image_url` blocks; text-only models (`qwen-plus`, `qwen-max`) are blocked up-front with a clear message |
-| Chat-level web search | ✅ Optional | `{"enableSearch": true}` in `extraConfig` sends `enable_search: true` + `search_options` (DashScope does not support OpenAI's `web_search_options`) |
-| Balance query | ✅ Yes | Alibaba Cloud Billing `QueryAccountBalance` (BssOpenApi 2017-12-14, RPC-style HMAC-SHA1 signature); requires account-level `accessKey` / `secretKey` in `extraConfig` |
-| Structured web search | ❌ No | `enable_search` is a chat-level capability (the model decides to search and answers directly), not a "query → result list" API; the `web_search` tool keeps using Bing/Baidu |
+| Chat / tool calling | ✅ Yes | `BailianClient` on the OpenAI-compatible endpoint `{baseUrl}/compatible-mode/v1/chat/completions` (smart endpoint resolution: bare host gets `/compatible-mode/v1` appended, `/v1` endpoints get `/chat/completions`, full URLs are used as-is) |
+| Thinking mode | ✅ Yes | Bailian extension params (streaming): `enable_thinking` (`non-thinking→false`, `thinking*→true`) + `thinking_budget` (defaults to 8192 for `thinking_max`; override with `extraConfig.thinkingBudget`). **Non-stream requests (compaction / summaries / sub-tasks) force `enable_thinking=false`** and strip budget etc. — official error code: non-stream call to a thinking model returns 400 (`parameter.enable_thinking must be set to false for non-streaming calls`); hybrid thinking models think by default, and unset thinking can burn tens of thousands of tokens and blow the 45s compaction timeout |
+| reasoning_content pass-back | ⚠️ Model-dependent | Official multi-turn guidance: do **not** pass assistant `reasoning_content` back by default (may 400) → stripped by default; models whose `preserve_thinking` defaults to true (qwen4-max / qwen3.8-max / qwen3.8-flash / qwen3.7-max / qwen3.7-plus / qwen3.6-plus / qwen3.7-flash / qwen3.6-flash / kimi-k2.6 / kimi-k2.7-code) keep it untouched |
+| Image understanding | ✅ Yes | Qwen-VL / Omni / Plus series + Bailian-hosted vision model `deepseek-v4.1-flash` (including 1017/1214 snapshots); text-only models (`qwen-max` / `deepseek-v4-pro` / `deepseek-v4-flash`) are blocked up-front with a clear message |
+| Native web search / web fetch | ✅ Yes | **Responses API built-in tools** (`{baseUrl}/responses`, `tools: [{"type":"web_search"}]` / `web_extractor`): wired into the `web_search` / `web_fetch` tools via `BailianToolsApiClient`. Works on both Token Plan and pay-as-you-go (Token Plan deducts Credits; Chat Completions does not trigger built-in tools) |
+| Chat-level web search (pay-as-you-go) | ✅ Optional | `{"enableSearch": true}` in `extraConfig` sends `enable_search: true` + `search_options` on streaming requests (not sent to Token Plan endpoints) |
+| Balance query | ⚠️ Pay-as-you-go only | Alibaba Cloud Billing `QueryAccountBalance` (BssOpenApi); requires `accessKey` / `secretKey` in `extraConfig`. Token Plan / Coding Plan endpoints report "unsupported" (account balance ≠ plan quota) |
 
-Configuration example (Provider page → "Extended config"):
-
-```json
-{
-  "enableSearch": true,          // optional: chat-level web search
-  "thinkingBudget": 4096,        // optional: thinking budget cap
-  "accessKey": "LTAI...",        // balance query: Alibaba Cloud AK
-  "secretKey": "..."             // balance query: Alibaba Cloud SK
-}
-```
-
-> DashScope API keys are region-bound: a Beijing key against the Singapore endpoint returns 401 `invalid_api_key`.
-> Prefer the workspace-specific base URL `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` (the legacy `https://dashscope.aliyuncs.com` still works).
+> ⚠️ Do not use the `openai` protocol-contract template for Bailian: it deliberately sends no vendor params, while Bailian's deep-thinking models (deepseek-v4.1-flash / deepseek-v4-pro etc.) **think by default** → non-stream compaction (45s timeout) frequently times out. Use the `bailian` template (non-stream requests carry `enable_thinking=false`).
+> Token Plan and pay-as-you-go **API keys and base URLs must match** (`sk-sp-` ↔ token-plan host, `sk-` ↔ dashscope/workspace host); mixing them returns 401/403.
+> Official docs: general access guide (`/model-studio/more-tools`), Token Plan FAQ, web search (`/model-studio/web-search`), web extractor (`/model-studio/web-extractor`), Create Response (`/model-studio/qwen-api-via-openai-responses`).
 
 ### 4.8 OpenAI / Anthropic as Protocol Contracts
 
@@ -412,7 +412,7 @@ Both templates speak OpenAI Chat Completions, but their responsibilities are **s
 |-----------------|---------|---------|----------------|
 | `deepseek` | `DeepSeekClient` | DeepSeek official API (native `thinking.type` / `reasoning_effort`) | DeepSeek on Ark (use `volcengine`), proxies (use `openai`) |
 | `volcengine` / `ark` / `doubao` | `VolcengineArkClient` | Volcengine Ark (Doubao + hosted models), `thinking.type=auto/enabled/disabled` | DeepSeek official, third-party proxies |
-| `qwen` / `dashscope` / `tongyi` | `QwenClient` | Alibaba Model Studio Qwen (incl. Qwen-VL), `enable_thinking` / `enable_search` | Official GPT/o-series (use `gpt`), other compatible services (use `openai`) |
+| `bailian` / `qwen` / `dashscope` / `tongyi` | `BailianClient` | Alibaba Cloud Model Studio (Token Plan / pay-as-you-go / Coding Plan, incl. DeepSeek and other hosted third-party models), `enable_thinking` / `enable_search`; built-in search/fetch via `BailianToolsApiClient` | DeepSeek official (use `deepseek`), Volcengine Ark (use `volcengine`), other compatible services (use `openai`) |
 | `gpt` / `gpt-official` / `chatgpt` | `GptClient` | OpenAI official GPT / o-series: `max_completion_tokens` + full `reasoning_effort` range + `stream_options` | Any third-party compatible service |
 | `openai` | `OpenAIClient` | **Protocol contract**: any OpenAI-compatible service | Official GPT when reasoning-level control is needed (use `gpt`) |
 | `anthropic` | `AnthropicClient` | **Protocol contract**: Anthropic official / Claude proxies / GLM, DeepSeek, MiniMax `/anthropic` layers | OpenAI-protocol services |
@@ -806,7 +806,7 @@ peak switches do not apply. `PeakPricingSpec.enabled` AND `PriceItem.peakPricing
    cannot select the new template); sync the 5 spots in `provider-capability.ts` (listed in its header).
 2. **Legacy frontend**: `templateLabel` / `templateStyle` / dropdown in `ConfigView.vue` and
    `ProviderConfigView.vue`; `BALANCE_TEMPLATES` in `CodeAssistantView.vue`.
-3. **Unit tests**: follow `GptAdapterTest` / `QwenAdapterTest` / `VolcengineAdapterTest` /
+3. **Unit tests**: follow `GptAdapterTest` / `BailianAdapterTest` / `VolcengineAdapterTest` /
    `MiniMaxAdapterTest` for request-body assertions; vision goes into `AdapterVisionMatrixTest`;
    new usage protocols go into `TokenUsageMultiProtocolTest`.
 

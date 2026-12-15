@@ -155,6 +155,9 @@ public class ProviderCapabilityServiceTest {
                 {"deepseek", "deepseek-v4-flash"},
                 {"qwen", "qwen-plus"},
                 {"qwen", "qwen-max"},
+                // 2026-12-15：百炼托管第三方视觉模型（deepseek-v4.1-flash 放行 / v4-pro 拦截）
+                {"bailian", "deepseek-v4.1-flash"},
+                {"bailian", "deepseek-v4-pro"},
                 {"minimax", "MiniMax-M2"},
                 {"minimax", "MiniMax-M3"},
                 {"mimo", "mimo-v2.5"},
@@ -200,12 +203,16 @@ public class ProviderCapabilityServiceTest {
         check("C2 走中转时文案说明原因", true, d2.getSearch().getHint().contains("api.deepseek.com"));
         check("C2 走中转时徽章改为·通用抓取", true, d2.getSearch().getLabel().contains("通用抓取"));
 
-        // C3 千问：enableSearch=true → on / 未开启 → warn
-        check("C3 千问 enableSearch=true → on", "on",
-                SERVICE.forProvider(provider("q1", "qwen", "https://dashscope.aliyuncs.com",
-                        "sk-test", "{\"enableSearch\":true}", "qwen-plus")).getSearch().getState());
-        check("C3 千问 未开启 → warn", "warn",
-                SERVICE.forProvider(provider("q2", "qwen", "https://dashscope.aliyuncs.com",
+        // C3 阿里百炼：内置搜索（Responses API web_search / web_extractor）复用 API Key，百炼域名即 on；非百炼域名 warn
+        check("C3 百炼域名 → on", "on",
+                SERVICE.forProvider(provider("q1", "bailian", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "sk-test", "{}", "qwen-plus")).getSearch().getState());
+        check("C3 千问历史别名 + Token Plan 域名 → on", "on",
+                SERVICE.forProvider(provider("q2", "qwen",
+                        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                        "sk-sp-test", "{}", "deepseek-v4.1-flash")).getSearch().getState());
+        check("C3 千问非百炼域名 → warn", "warn",
+                SERVICE.forProvider(provider("q3", "qwen", "https://proxy.example.com/v1",
                         "sk-test", "{}", "qwen-plus")).getSearch().getState());
 
         // C4 MiniMax：有 codingPlanKey → on

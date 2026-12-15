@@ -199,7 +199,7 @@ public final class ModelCapabilityRules {
 
     /**
      * 按 Provider 编码查视觉规则
-     * <p>key 支持逗号分隔别名（{@code "qwen,dashscope,tongyi"}）与前缀匹配（{@code minimax} 命中 {@code minimax-coding}）。</p>
+     * <p>key 支持逗号分隔别名（{@code "bailian,qwen,dashscope,tongyi"}）与前缀匹配（{@code minimax} 命中 {@code minimax-coding}）。</p>
      */
     public static ModelCapabilityConfig.VisionRule findVisionRule(String providerCode) {
         Map<String, ModelCapabilityConfig.VisionRule> rules = visionRules;

@@ -79,8 +79,8 @@ public class ProviderBalanceServiceImpl implements ProviderBalanceService {
     /** 请求模板标识：小米 MiMo */
     private static final Set<String> TEMPLATES_MIMO = Set.of("mimo", "xiaomi-mimo");
 
-    /** 请求模板标识：通义千问（阿里云百炼 DashScope） */
-    private static final Set<String> TEMPLATES_QWEN = Set.of("qwen", "dashscope", "tongyi");
+    /** 请求模板标识：阿里百炼（Model Studio；qwen / dashscope / tongyi 为历史别名） */
+    private static final Set<String> TEMPLATES_BAILIAN = Set.of("bailian", "qwen", "dashscope", "tongyi");
 
     /** DeepSeek 官方域名（模板为 custom 时的兜底判定） */
     private static final String DEEPSEEK_HOST = "api.deepseek.com";
@@ -160,7 +160,7 @@ public class ProviderBalanceServiceImpl implements ProviderBalanceService {
             case MIMO_COOKIE -> queryMiMoBalance(config);
             case ALIYUN_BILLING -> queryQwenBalance(config);
             case NONE -> throw new IllegalArgumentException("Provider [" + providerCode + "]（模板 " + template
-                    + "）不支持余额/额度查询（目前支持 DeepSeek / 火山引擎 / MiniMax / 小米 MiMo / 通义千问）");
+                    + "）不支持余额/额度查询（目前支持 DeepSeek / 火山引擎 / MiniMax / 小米 MiMo / 阿里百炼）");
         };
     }
 
@@ -414,10 +414,10 @@ public class ProviderBalanceServiceImpl implements ProviderBalanceService {
         }
     }
 
-    // ==================== 通义千问（阿里云费用中心 BSS 余额） ====================
+    // ==================== 阿里百炼（阿里云费用中心 BSS 余额） ====================
 
     /**
-     * 查询通义千问（阿里云账号）余额。
+     * 查询阿里百炼（阿里云账号）余额。
      * <p>百炼 API Key 只能调用模型，账户余额需阿里云账号级 AK/SK 调用 BssOpenApi
      * {@code QueryAccountBalance}（RPC 签名）。</p>
      */
@@ -426,12 +426,12 @@ public class ProviderBalanceServiceImpl implements ProviderBalanceService {
         String accessKey = text(extra, "accessKey", "access_key", "ak");
         String secretKey = text(extra, "secretKey", "secret_key", "sk");
         if (isBlank(accessKey) || isBlank(secretKey) || containsMask(accessKey) || containsMask(secretKey)) {
-            throw new IllegalArgumentException("通义千问余额查询需要阿里云 AccessKey/SecretKey，"
+            throw new IllegalArgumentException("阿里百炼余额查询需要阿里云 AccessKey/SecretKey，"
                     + "请在 Provider 的「扩展配置」中填写：{\"accessKey\":\"LTAI...\",\"secretKey\":\"...\"}");
         }
         JsonNode root = aliyunBillingClient.queryBalance(accessKey, secretKey);
         ProviderBalanceVO vo = parseQwenBalance(config.getCode(), root);
-        log.info("通义千问余额查询成功: provider={}, available={}", config.getCode(),
+        log.info("阿里百炼余额查询成功: provider={}, available={}", config.getCode(),
                 vo.getBalanceInfos().isEmpty() ? "-" : vo.getBalanceInfos().get(0).getTotalBalance());
         return vo;
     }

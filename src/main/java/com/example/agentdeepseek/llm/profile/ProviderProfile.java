@@ -86,7 +86,7 @@ public class ProviderProfile {
 
     /**
      * 历史别名（小写）。
-     * <p>如方舟的 {@code ark} / {@code doubao}、千问的 {@code dashscope} / {@code tongyi}。
+     * <p>如方舟的 {@code ark} / {@code doubao}、阿里百炼的 {@code qwen} / {@code dashscope} / {@code tongyi}。
      * 别名必须保证不与其他主模板名冲突，否则同一模板会被解析成两个不同适配器
      * （{@code ProviderRegistry} 启动自检会检查这一点）。</p>
      */
@@ -385,8 +385,8 @@ public class ProviderProfile {
         /** {@code MiniMaxClient}：MiniMax（剔除 detail，支持区域域名） */
         MINIMAX,
 
-        /** {@code QwenClient}：通义千问（enableSearch / thinkingBudget 扩展参数） */
-        QWEN,
+        /** {@code BailianClient}：阿里云百炼（Token Plan / 按量付费 / 百炼托管第三方模型） */
+        BAILIAN,
 
         /** {@code VolcengineArkClient}：火山方舟（imageDetail 归一、reasoningEffort 系列） */
         VOLCENGINE
@@ -515,7 +515,7 @@ public class ProviderProfile {
         private boolean defaultAllow = true;
 
         /**
-         * 是否必须剔除 {@code image_url.detail}（Qwen / MiniMax / MiMo 需要）。
+         * 是否必须剔除 {@code image_url.detail}（Bailian / MiniMax / MiMo 需要）。
          *
          * <h3>⚠️ 这是「描述性声明」，不驱动运行时行为</h3>
          * <p>
@@ -525,7 +525,7 @@ public class ProviderProfile {
          * </p>
          * <p>
          * <b>为什么不改成档案驱动</b>：剔除 {@code detail} 是<b>协议行为</b>而不是平台行为 ——
-         * 由「用哪个适配器」决定（QwenClient / MiniMaxClient / MiMoClient 的协议要求），
+         * 由「用哪个适配器」决定（BailianClient / MiniMaxClient / MiMoClient 的协议要求），
          * 不是「哪个平台」决定。同一平台换用 custom 模板走 OpenAIClient 时就不该剔除。
          * 若让档案驱动，反而会因域名兜底认错平台而漏剔 → 发图 400。
          * </p>
@@ -614,8 +614,12 @@ public class ProviderProfile {
         /** MiniMax Coding Plan 搜索（{@code codingPlanKey}） */
         MINIMAX_PLAN,
 
-        /** 通义千问对话级联网（{@code enable_search}） */
-        QWEN_DIALOG
+        /**
+         * 阿里云百炼官方搜索/抓取：Responses API 内置工具（{@code web_search} / {@code web_extractor}）。
+         * <p>Token Plan 与按量付费均可用；Chat Completions 的 {@code enable_search} 只是按量付费的
+         * 对话级补充开关（见 {@code BailianClient} 的 {@code enableSearch}）。</p>
+         */
+        BAILIAN
     }
 
     /**

@@ -64,6 +64,7 @@ const VISION_TEMPLATES = [
   'qwen',
   'dashscope',
   'tongyi',
+  'bailian',
   'minimax',
   'mimo',
   'ollama',
@@ -73,8 +74,8 @@ const VISION_TEMPLATES = [
 /** 火山系模板（联网搜索、余额查询都按火山方舟的凭证规则走） */
 export const VOLCENGINE_TEMPLATES = ['volcengine', 'ark', 'doubao']
 
-/** 通义千问系模板（百炼 DashScope / QwenCloud；联网搜索走 enableSearch，余额走阿里云 AK/SK） */
-export const QWEN_TEMPLATES = ['qwen', 'dashscope', 'tongyi']
+/** 阿里百炼系模板（Model Studio：Token Plan / 按量付费 / Coding Plan；历史别名 qwen / dashscope / tongyi） */
+export const QWEN_TEMPLATES = ['bailian', 'qwen', 'dashscope', 'tongyi']
 
 /** MiniMax 系模板（含区域别名；联网搜索与额度都走 codingPlanKey） */
 export const MINIMAX_TEMPLATES = ['minimax', 'minimax-cn', 'minimax-intl', 'minimax-global']
@@ -106,6 +107,29 @@ export function isDeepseekOfficialHost(baseUrl?: string | null): boolean {
   } catch {
     return false
   }
+}
+
+/** 取 baseUrl 的 hostname（小写）；解析失败返回空串 */
+function hostOfUrl(baseUrl?: string | null): string {
+  const raw = String(baseUrl || '').trim()
+  if (!raw) return ''
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+/** baseUrl 是否百炼官方域名（aliyuncs.com 后缀：dashscope / maas / token-plan / coding） */
+export function isBailianHost(baseUrl?: string | null): boolean {
+  const host = hostOfUrl(baseUrl)
+  return !!host && host.endsWith('aliyuncs.com')
+}
+
+/** 是否百炼 Token Plan / Coding Plan 等套餐端点（额度在控制台，不支持余额查询） */
+export function isBailianQuotaEndpoint(baseUrl?: string | null): boolean {
+  const host = hostOfUrl(baseUrl)
+  return host.startsWith('token-plan.') || host.startsWith('coding.')
 }
 
 /**
@@ -153,10 +177,12 @@ function visionStateOf(key: string, model: string): CapabilityState | null {
       千问AI平台（Token Plan / 按量计费）官方模型能力表里 qwen4-max、qwen3.8-max、qwen3.8-flash、
       qwen3.6-flash 都写明「视觉理解」，但它们名字里没有 vl/omni/vision，qwen3.8-max 连 plus 都没有，
       只靠关键词会被全部判成纯文本 —— 用户贴图直接被拦。
+      2026-12-15：重写为阿里百炼适配器 —— 百炼托管第三方视觉模型 deepseek-v4.1-flash
+      （官方模型页「输入模态：文本、图像」，1017 / 1214 快照同族）也需放行。
       反过来不能把 max / flash 加进正则：qwen3.7-max 与百炼的 qwen-max 确实是纯文本。
       与后端 ModelCapabilityRules.includeModels 保持同一份名单，改一处必须同步另一处。
     */
-    if (/^(qwen4-max|qwen3\.8-max|qwen3\.8-flash|qwen3\.6-flash|qwen3\.8-omni-flash)/.test(model)) return 'on'
+    if (/^(qwen4-max|qwen3\.8-max|qwen3\.8-flash|qwen3\.6-flash|qwen3\.8-omni-flash|deepseek-v4\.1-flash)/.test(model)) return 'on'
     return /-vl|vl-|omni|vision|plus/.test(model) ? 'on' : 'warn'
   }
   if (key === 'ollama') {
@@ -431,7 +457,9 @@ export function deriveCapabilities(
     */
     search = hasExtraValue(extra, ['searchApiKey']) ? 'on' : 'warn'
   } else if (matchesAnyPrefix(tpl, QWEN_TEMPLATES)) {
-    search = extra.enableSearch === true || hasExtraValue(extra, ['searchApiKey']) ? 'on' : 'warn'
+    // 阿里百炼内置联网搜索（Responses API web_search / web_extractor）复用 Provider 自身 API Key，
+    // 不需要额外凭证；只认百炼官方域名（aliyuncs.com 后缀：dashscope / maas / token-plan / coding）
+    search = isBailianHost(baseUrl) ? 'on' : 'warn'
   } else if (matchesAnyPrefix(tpl, MINIMAX_TEMPLATES)) {
     search = hasExtraValue(extra, ['codingPlanKey', 'coding_plan_key', 'searchApiKey']) ? 'on' : 'warn'
   } else if (matchesAnyPrefix(tpl, ['deepseek']) || matchesAnyPrefix(codeKey, ['deepseek'])) {
@@ -458,6 +486,11 @@ export function deriveCapabilities(
     balance = hasExtraValue(extra, ['codingPlanKey', 'coding_plan_key']) ? 'on' : 'warn'
   } else if (matchesAnyPrefix(tpl, ['mimo', 'xiaomi-mimo']) || matchesAnyPrefix(codeKey, ['mimo', 'xiaomi-mimo'])) {
     balance = hasExtraValue(extra, ['mimoCookie']) ? 'on' : 'warn'
+  }
+  // 百炼 Token Plan / Coding Plan 端点：额度在控制台「我的订阅」，不支持余额查询
+  // （对齐后端 ProviderRegistry.NO_BALANCE_HOST_PREFIXES）
+  if (matchesAnyPrefix(tpl, QWEN_TEMPLATES) && isBailianQuotaEndpoint(baseUrl)) {
+    balance = 'off'
   }
 
   return { vision, search, balance }
@@ -528,7 +561,7 @@ export function searchHint(
       return `Base URL 指向 ${DEEPSEEK_OFFICIAL_HOST}，DeepSeek 官方搜索接口免额外凭证可用`
     }
     if (isVolcengine) return '火山方舟搜索服务已配置（extraConfig.searchApiKey）'
-    if (isQwen) return '通义千问联网搜索已开启（extraConfig.enableSearch 或 searchApiKey）'
+    if (isQwen) return '阿里百炼内置联网搜索可用（Responses API web_search / web_extractor，Token Plan 与按量付费均支持）'
     if (isMiniMax) return 'MiniMax 联网搜索已配置（extraConfig.codingPlanKey）'
     return '平台官方联网搜索接口已就绪'
   }
@@ -547,8 +580,8 @@ export function searchHint(
         + '与方舟 Ark API Key 不通用）。未配置时联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用'
     }
     if (isQwen) {
-      return '通义千问联网搜索未开启，在扩展配置设置 {"enableSearch":true} 即可用；'
-        + '未开启时联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用'
+      return '当前 Base URL 不是百炼域名（aliyuncs.com），内置联网搜索不可用；'
+        + '联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用'
     }
     if (isMiniMax) {
       return '未配置 MiniMax Coding Plan Key（extraConfig.codingPlanKey）；'
@@ -573,8 +606,10 @@ export function templateLabel(template?: string | null): string {
     volcengine: '火山方舟',
     ark: '火山方舟',
     doubao: '豆包',
-    qwen: '通义千问',
-    dashscope: '通义千问',
+    bailian: '阿里百炼',
+    qwen: '阿里百炼',
+    dashscope: '阿里百炼',
+    tongyi: '阿里百炼',
     gpt: 'GPT',
     openai: 'OpenAI 兼容',
     anthropic: 'Claude',

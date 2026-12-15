@@ -365,6 +365,11 @@ public class ToolDetailServiceImpl implements ToolDetailService {
      * file_writer 网关：根据参数特征分发到 write / edit / delete 处理器
      */
     private static String generateFileWriter(JsonNode args) {
+        // 批量编辑: edits 数组（没有 old_text / content 字段）——
+        // 不先判它就会掉进 write 分支，再因拿不到文件是否存在而误显示「创建文件」+ 空代码块
+        if (args.path("edits").isArray() && !args.path("edits").isEmpty()) {
+            return generateBatchEditFile(args);
+        }
         // edit: 有 old_text 参数
         if (args.has("old_text") && !args.path("old_text").asText("").isEmpty()) {
             return generateEditFile(args);
@@ -388,7 +393,10 @@ public class ToolDetailServiceImpl implements ToolDetailService {
         String oldContent = null;
 
         // 尝试读取原文件内容生成 diff
-        String resolvedPath = resolvePath(filePath);
+        // 只有显式设置了项目根（isSet）才能信任相对路径的存在性判断：
+        // 流式阶段生成摘要时上下文已清理，get() 会回退到 user.dir（启动目录），
+        // 启动目录 ≠ 工作区时会把已存在文件误判成「创建文件」
+        String resolvedPath = ProjectRootContext.isSet() ? resolvePath(filePath) : null;
         if (resolvedPath != null) {
             Path path = Paths.get(resolvedPath);
             if (Files.exists(path)) {
@@ -411,7 +419,11 @@ public class ToolDetailServiceImpl implements ToolDetailService {
             sb.append("> **📄 覆盖文件:** `").append(filePath).append("`\n\n");
             sb.append("```\n").append(truncateContent(content)).append("\n```\n\n");
         } else {
-            sb.append("> **📄 创建文件:** `").append(filePath).append("`\n\n");
+            // 解析不到项目根（resolvedPath == null）时无法判断文件是否已存在：
+            // 不能武断写「创建文件」——那会把对已有文件的写入说成新建
+            sb.append(resolvedPath == null
+                    ? "> **📄 写入文件:** `" : "> **📄 创建文件:** `")
+                    .append(filePath).append("`\n\n");
             sb.append("```\n").append(truncateContent(content)).append("\n```\n\n");
         }
 
@@ -431,6 +443,28 @@ public class ToolDetailServiceImpl implements ToolDetailService {
         sb.append(generateDiff(oldText, newText));
         sb.append("\n```\n\n");
 
+        return sb.toString();
+    }
+
+    /**
+     * 批量编辑（edits 数组）：每处给一段 old→new 的 diff。
+     * 旧实现不认识 edits 参数，会落到 write 分支并误报「创建文件」+ 空代码块。
+     */
+    private static String generateBatchEditFile(JsonNode args) {
+        String filePath = args.path("file_path").asText("");
+        JsonNode edits = args.path("edits");
+        if (filePath.isEmpty()) return null;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("> **📄 编辑文件:** `").append(filePath).append("`（共修改 ")
+                .append(edits.size()).append(" 处）\n\n");
+        for (int i = 0; i < edits.size(); i++) {
+            JsonNode edit = edits.get(i);
+            String oldText = edit.path("old_text").asText("");
+            String newText = edit.path("new_text").asText("");
+            sb.append("**第 ").append(i + 1).append(" 处**\n\n```diff\n")
+                    .append(generateDiff(oldText, newText)).append("\n```\n\n");
+        }
         return sb.toString();
     }
 

@@ -46,7 +46,7 @@ import java.util.Set;
  *   <tr><td>{@code usageProtocol}</td><td>{@code AbstractLLMClient} 适配矩阵 + 各适配器 {@code getUsageProtocol()}</td></tr>
  *   <tr><td>{@code auth}</td><td>{@code LLMWebClientManager.getAuthHeaderName / getAuthHeaderPrefix}</td></tr>
  *   <tr><td>{@code vision}</td><td>{@code ModelCapabilityConfig.defaultVisionRules()} + 各适配器 {@code stripImageDetail}</td></tr>
- *   <tr><td>{@code search}</td><td>{@code VolcengineSearchApiClient} / {@code DeepSeekToolsApiClient} / {@code MiniMaxCodingPlanClient} / {@code QwenClient.enableSearch}</td></tr>
+ *   <tr><td>{@code search}</td><td>{@code VolcengineSearchApiClient} / {@code DeepSeekToolsApiClient} / {@code MiniMaxCodingPlanClient} / {@code BailianToolsApiClient} / {@code BailianClient.enableSearch}</td></tr>
  *   <tr><td>{@code balance}</td><td>{@code ProviderBalanceService} 的 5 个 {@code isXxx} + {@code queryXxx}</td></tr>
  *   <tr><td>{@code filesApi}</td><td>{@code FilesApiClientManager.createClient} 的 switch</td></tr>
  *   <tr><td>{@code hostDetection}</td><td>上述各处 {@code hostOf(baseUrl)} 的兜底判定</td></tr>
@@ -179,7 +179,7 @@ public final class ProviderRegistry {
      * 这种配置会走<b>火山余额</b> —— 这是既成事实，迁移时必须保持，否则同一配置会开始查另一个账户。</p>
      */
     private static final List<String> BALANCE_DETECTION_ORDER =
-            List.of("volcengine", "deepseek", "minimax", "mimo", "qwen");
+            List.of("volcengine", "deepseek", "minimax", "mimo", "bailian");
 
     /**
      * 订阅制 / 不属云账单体系的域名：余额查询直接判「不支持」。
@@ -188,6 +188,19 @@ public final class ProviderRegistry {
      * 套餐（Token Plan）与按量计费都需去工作台看，而不是阿里云 BssOpenApi。</p>
      */
     private static final List<String> NO_BALANCE_HOST_SUFFIXES = List.of("qianwenaiapi.com");
+
+    /**
+     * 套餐（订阅）端点的主机前缀 —— 额度在控制台「我的订阅」，没有对外账单接口。
+     *
+     * <p>若放行到 {@code ALIYUN_BILLING}（账号级 AK/SK），界面会显示<b>阿里云账户余额</b>（几百块或 0），
+     * 用户很容易把它当成套餐剩余额度 —— 比直接显示「不支持余量查询」有害得多。
+     * （与 2026-12-10 对 qianwenaiapi.com 的处理同一口径）</p>
+     * <ul>
+     *   <li>{@code token-plan.*}：百炼 Token Plan（{@code sk-sp-} 专属 Key，按 Credits 抵扣）</li>
+     *   <li>{@code coding.*}：百炼 Coding Plan（{@code coding.dashscope.aliyuncs.com}）</li>
+     * </ul>
+     */
+    private static final List<String> NO_BALANCE_HOST_PREFIXES = List.of("token-plan.", "coding.");
 
     /**
      * 按「历史 if 链顺序」解析该 Provider 实际应使用的余额档案。
@@ -246,6 +259,10 @@ public final class ProviderRegistry {
         if (host != null && matchesHostSuffix(host, NO_BALANCE_HOST_SUFFIXES)) {
             return null;
         }
+        // 百炼 Token Plan / Coding Plan 等套餐端点：账户余额 ≠ 套餐额度，直接判不支持（2026-12-15）
+        if (host != null && matchesHostPrefix(host, NO_BALANCE_HOST_PREFIXES)) {
+            return null;
+        }
         for (String name : BALANCE_DETECTION_ORDER) {
             ProviderProfile profile = BY_NAME.get(name);
             if (profile == null) {
@@ -276,6 +293,18 @@ public final class ProviderRegistry {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** host 是否以任一前缀开头（小写比较；用于 token-plan.* / coding.* 这类套餐端点识别） */
+    private static boolean matchesHostPrefix(String host, List<String> prefixes) {
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        for (String prefix : prefixes) {
+            if (prefix != null && !prefix.isBlank()
+                    && h.startsWith(prefix.trim().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -600,7 +629,7 @@ public final class ProviderRegistry {
         list.add(buildVolcengine());
         list.add(buildMiMo());
         list.add(buildMiniMax());
-        list.add(buildQwen());
+        list.add(buildBailian());
         list.add(buildGpt());
         list.add(buildOpenAI());
         list.add(buildAnthropic());
@@ -628,7 +657,7 @@ public final class ProviderRegistry {
             ProviderProfile.ModelListProvider provider = switch (p.getTemplate()) {
                 case "anthropic" -> ProviderProfile.ModelListProvider.ANTHROPIC_STYLE;
                 case "ollama" -> ProviderProfile.ModelListProvider.OLLAMA_TAGS;
-                case "deepseek", "qwen", "gpt", "openai", "mistral", "custom", "mimo" ->
+                case "deepseek", "bailian", "gpt", "openai", "mistral", "custom", "mimo" ->
                         ProviderProfile.ModelListProvider.OPENAI_STYLE;
                 default -> ProviderProfile.ModelListProvider.NONE;
             };
@@ -852,28 +881,54 @@ public final class ProviderRegistry {
     }
 
     /**
-     * 通义千问 / 阿里云百炼 DashScope。
-     * <p>视觉：Qwen-VL / Omni / Plus 系列（官方声明 qwen3.6-plus、qwen3.7-plus 支持图片理解），
-     * {@code qwen-max} 各代差异大，不确定不放行。</p>
-     * <p>搜索：对话级 {@code enable_search}；余额：阿里云账号级 AK/SK（BssOpenApi）。</p>
+     * 阿里云百炼（Model Studio）—— <b>2026-12-15 由「通义千问」适配器彻底重写而来</b>。
+     *
+     * <p>覆盖百炼的三类计费形态与同源端点（模板主名 {@code bailian}，历史名 {@code qwen} /
+     * {@code dashscope} / {@code tongyi} 保留为别名，老配置升级后不会掉进「未登记」分支）：</p>
+     * <ul>
+     *   <li><b>Token Plan</b>：{@code token-plan.*.maas.aliyuncs.com}（{@code sk-sp-} 专属 Key，Credits 套餐 → QUOTA）</li>
+     *   <li><b>按量付费</b>：{@code dashscope.aliyuncs.com} / {@code {WorkspaceId}.{region}.maas.aliyuncs.com} → TOKEN</li>
+     *   <li><b>Coding Plan</b>：{@code coding.dashscope.aliyuncs.com}（套餐 → QUOTA）</li>
+     * </ul>
+     *
+     * <p>模型不限厂商：Qwen 系列 + <b>百炼托管的第三方模型</b>（DeepSeek V4/V4.1、GLM、Kimi、MiniMax…）。</p>
+     *
+     * <p>视觉：Qwen-VL / Omni / Plus 系列 + 百炼托管的视觉模型
+     * {@code deepseek-v4.1-flash}（官方模型页「输入模态：文本、图像」；快照 1017/1214 同族，
+     * 用前缀匹配一并放行）。{@code qwen-max} / {@code deepseek-v4-pro} / {@code deepseek-v4-flash}
+     * 等纯文本模型仍保守拦截（避免「界面说能发图、实际图片被静默丢弃」的老坑）。</p>
+     *
+     * <p>搜索：百炼官方搜索/抓取 = <b>Responses API 模型内置工具</b>
+     * （{@code web_search} / {@code web_extractor}，Token Plan 与按量付费均可用，按 Credits / 调用计费，
+     * 由 {@code BailianToolsApiClient} 接入）。按量付费 Chat Completions 另支持对话级
+     * {@code enable_search}（{@code extraConfig.enableSearch}）。</p>
+     *
+     * <p>余额：阿里云账号级 AK/SK（BssOpenApi）—— 只反映「阿里云账户余额」，不是 Token Plan 的
+     * Credits 余额；Token Plan / Coding Plan 这类套餐端点由 {@link #NO_BALANCE_HOST_PREFIXES}
+     * 直接判「不支持余额查询」，避免把账户余额误当成套餐剩余额度。</p>
      */
-    private static ProviderProfile buildQwen() {
+    private static ProviderProfile buildBailian() {
         ProviderProfile p = new ProviderProfile();
-        p.setTemplate("qwen");
-        p.setAliases(new LinkedHashSet<>(list("dashscope", "tongyi")));
+        p.setTemplate("bailian");
+        // 历史模板名（qwen / dashscope / tongyi）全部保留为别名：老配置（含 DB 里已有 qwen 模板）无缝兼容
+        p.setAliases(new LinkedHashSet<>(list("qwen", "dashscope", "tongyi")));
         p.setUsageProtocol(UsageProtocols.OPENAI);
-        p.setAdapterType(AdapterType.QWEN);
+        p.setAdapterType(AdapterType.BAILIAN);
         p.setAuth(new AuthSpec("Authorization", "Bearer "));
 
         VisionSpec vision = new VisionSpec();
         vision.setHasModelRule(true);
         vision.setIncludeKeywords(list("-vl", "vl-", "omni", "vision", "plus"));
         /*
-          按型号精确放行（2026-12-10）：千问AI平台官方能力表里 qwen4-max / qwen3.8-max /
-          qwen3.8-flash / qwen3.6-flash 都写明「视觉理解」，但名字里没有 vl / omni，
-          qwen3.8-max 连 plus 都没有 —— 只靠关键词会把它们全判成纯文本，用户贴图直接被拦。
-          同理不能把 max / flash 塞进关键词：qwen3.7-max 与阿里云百炼的 qwen-max 确实是纯文本，
-          放宽会把「界面说能发图、图片被静默丢弃」这个老坑重新打开。
+          按型号精确放行：
+          · 2026-12-10（千问AI平台官方能力表）：qwen4-max / qwen3.8-max / qwen3.8-flash / qwen3.6-flash
+            写明「视觉理解」，但名字里没有 vl / omni，qwen3.8-max 连 plus 都没有 —— 只靠关键词
+            会把它们全判成纯文本，用户贴图直接被拦。
+          · 2026-12-15（重写为阿里百炼适配器）：百炼 Token Plan / 按量付费上的第三方视觉模型
+            deepseek-v4.1-flash（官方模型页「输入模态：文本、图像」，快照 1017 / 1214 同族）必须放行，
+            否则用 Token Plan + deepseek 模型发图会被后端「模型不支持图像理解」直接拦下（用户实测报错）。
+          不能把 max / flash 塞进关键词：qwen3.7-max / qwen-max 与 deepseek-v4-pro / deepseek-v4-flash
+          确实是纯文本，放宽会把「界面说能发图、图片被静默丢弃」这个老坑重新打开。
           ⚠️ 前端 utils/provider-capability.ts 持有同一份名单，改一处必须同步另一处。
         */
         vision.setIncludeModels(list(
@@ -881,7 +936,8 @@ public final class ProviderRegistry {
                 "qwen3.8-max",
                 "qwen3.8-flash",
                 "qwen3.6-flash",
-                "qwen3.8-omni-flash"
+                "qwen3.8-omni-flash",
+                "deepseek-v4.1-flash"
         ));
         vision.setDefaultAllow(false);
         vision.setStripImageDetail(true);
@@ -889,9 +945,8 @@ public final class ProviderRegistry {
         p.setVision(vision);
 
         SearchSpec search = new SearchSpec();
-        search.setProvider(SearchProvider.QWEN_DIALOG);
-        // enableSearch 是布尔开关（不是凭证），searchApiKey 是可选凭证；任一出现即视为已就绪
-        search.setCredentialKeys(list("enableSearch", "searchApiKey"));
+        search.setProvider(SearchProvider.BAILIAN);
+        // Responses API 内置工具复用 Provider 自身 API Key，无需额外凭证
         p.setSearch(search);
 
         BalanceSpec balance = new BalanceSpec();
@@ -905,16 +960,17 @@ public final class ProviderRegistry {
 
         p.setPricingMode(PricingMode.TOKEN);
         /*
-          计费形态按 baseUrl 区分（2026-12-10）：
-          千问AI平台的 Token Plan 是 Credits 订阅套餐（额度按订阅月重置、用尽即阻断），
-          不存在「元 / 百万 token」单价 —— 套单价算出来的金额与真实消耗无关，所以判为 QUOTA
-          （语义：套餐制，永不估算金额）。同一个适配器连按量计费端点
-          （maas.qianwenaiapi.com / dashscope.aliyuncs.com）时仍按 TOKEN：那确实是按 token 扣费的。
-          ⚠️ 关键字只写 token-plan：按量计费的千问AI平台域名里没有它，不会误判。
+          计费形态按 baseUrl 区分：
+          · Token Plan 是 Credits 订阅套餐（token-plan.*.maas.aliyuncs.com，额度按订阅月重置、用尽即阻断），
+          · Coding Plan 也是套餐（coding.dashscope.aliyuncs.com）。
+          这类端点不存在「元 / 百万 token」单价 —— 套单价算出来的金额与真实消耗无关，所以判为 QUOTA
+          （语义：套餐制，永不估算金额）。按量计费端点（dashscope.aliyuncs.com /
+          {WorkspaceId}.{region}.maas.aliyuncs.com）仍按 TOKEN：那确实是按 token 扣费的。
+          ⚠️ 关键字只写 token-plan / coding.dashscope：按量计费域名里没有它们，不会误判。
         */
-        p.setQuotaModeUrlKeywords(list("token-plan"));
+        p.setQuotaModeUrlKeywords(list("token-plan", "coding.dashscope"));
         p.setHostDetection(new HostSpec(null, list("aliyuncs.com")));
-        p.setDisplay(display("通义千问", "", 6));
+        p.setDisplay(display("阿里百炼", "", 6));
         return p;
     }
 

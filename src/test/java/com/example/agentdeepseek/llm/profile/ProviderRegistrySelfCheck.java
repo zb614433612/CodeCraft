@@ -121,6 +121,11 @@ public class ProviderRegistrySelfCheck {
         check("A2b minimax-cn → MINIMAX", AdapterType.MINIMAX, ProviderRegistry.adapterTypeFor("minimax-cn"));
         check("A2b minimax-intl → MINIMAX", AdapterType.MINIMAX, ProviderRegistry.adapterTypeFor("minimax-intl"));
         check("A2b minimax-global → MINIMAX", AdapterType.MINIMAX, ProviderRegistry.adapterTypeFor("minimax-global"));
+        // 2026-12-15：百炼适配器重写（主名 bailian，历史名 qwen / dashscope / tongyi 仍指向同一实现）
+        check("A2b bailian → BAILIAN", AdapterType.BAILIAN, ProviderRegistry.adapterTypeFor("bailian"));
+        check("A2b qwen 历史别名 → BAILIAN", AdapterType.BAILIAN, ProviderRegistry.adapterTypeFor("qwen"));
+        check("A2b dashscope 历史别名 → BAILIAN", AdapterType.BAILIAN, ProviderRegistry.adapterTypeFor("dashscope"));
+        check("A2b tongyi 历史别名 → BAILIAN", AdapterType.BAILIAN, ProviderRegistry.adapterTypeFor("tongyi"));
 
         // A3：11 个内置档案（10 个适配器模板 + custom；mistral 于 2026-12-08 P4 加入）必须全部在表
         check("A3 档案总数", 11, ProviderRegistry.all().size());
@@ -134,7 +139,7 @@ public class ProviderRegistrySelfCheck {
         // 覆盖：5 个带规则的主名 + 8 个别名 + 2 个区域别名 + 3 个自定义前缀 code + 2 个无规则 code
         String[] codes = {
                 "deepseek", "volcengine", "ark", "doubao", "mimo", "xiaomi-mimo",
-                "minimax", "minimax-cn", "qwen", "dashscope", "tongyi",
+                "minimax", "minimax-cn", "bailian", "qwen", "dashscope", "tongyi",
                 "volc-deepseek", "ark-custom", "my-qwen-proxy",
                 "gpt", "openai", "anthropic", "ollama", "custom", "unknown-provider"
         };
@@ -185,6 +190,11 @@ public class ProviderRegistrySelfCheck {
                 {"volcengine", "kimi-k3.1-pro", "true"},
                 {"ark", "deepseek-v4.1-flash", "true"},
                 {"doubao", "deepseek-v4-pro", "false"},
+                // 阿里百炼（重写后）：Qwen 系列依旧，另含百炼托管的视觉模型 deepseek-v4.1-flash（1017/1214 同族）
+                {"bailian", "deepseek-v4.1-flash", "true"},
+                {"bailian", "deepseek-v4.1-flash-1017", "true"},
+                {"bailian", "deepseek-v4-pro", "false"},
+                {"bailian", "deepseek-v4-flash", "false"},
                 // 千问（plus 已放行；qwen-max 不放行）
                 {"qwen", "qwen-max", "false"},
                 {"qwen", "qwen-plus", "true"},
@@ -244,6 +254,10 @@ public class ProviderRegistrySelfCheck {
         if (containsAny(m, rule.getExcludeKeywords()) || startsWithAny(m, rule.getExcludePrefixes())) {
             return false;
         }
+        // 精确型号名单（前缀）优先于关键词 —— 与 ModelCapabilityRules.supportsVisionModel 一致
+        if (startsWithAny(m, rule.getIncludeModels())) {
+            return true;
+        }
         if (containsAny(m, rule.getIncludeKeywords())) {
             return true;
         }
@@ -279,7 +293,7 @@ public class ProviderRegistrySelfCheck {
                 ProviderRegistry.filesApiFor("deepseek").getProvider());
         check("D3 files anthropic", FilesApiProvider.ANTHROPIC,
                 ProviderRegistry.filesApiFor("anthropic").getProvider());
-        for (String t : List.of("volcengine", "ark", "doubao", "qwen", "minimax", "mimo",
+        for (String t : List.of("volcengine", "ark", "doubao", "bailian", "qwen", "minimax", "mimo",
                 "gpt", "openai", "ollama", "custom")) {
             check("D3 files 未适配 [" + t + "]", FilesApiProvider.NONE,
                     ProviderRegistry.filesApiFor(t).getProvider());
@@ -293,7 +307,9 @@ public class ProviderRegistrySelfCheck {
                 ProviderRegistry.balanceFor("deepseek").isApiKeyOnly());
         check("D4 balance 火山", BalanceProvider.VOLCENGINE_BILLING,
                 ProviderRegistry.balanceFor("volcengine").getProvider());
-        check("D4 balance 千问", BalanceProvider.ALIYUN_BILLING,
+        check("D4 balance 阿里百炼", BalanceProvider.ALIYUN_BILLING,
+                ProviderRegistry.balanceFor("bailian").getProvider());
+        check("D4 balance 千问（旧名同档案）", BalanceProvider.ALIYUN_BILLING,
                 ProviderRegistry.balanceFor("qwen").getProvider());
         check("D4 balance MiniMax", BalanceProvider.MINIMAX_PLAN,
                 ProviderRegistry.balanceFor("minimax").getProvider());
@@ -313,7 +329,9 @@ public class ProviderRegistrySelfCheck {
                 ProviderRegistry.searchFor("deepseek").getRequiredHostExact());
         check("D5 search MiniMax", SearchProvider.MINIMAX_PLAN,
                 ProviderRegistry.searchFor("minimax").getProvider());
-        check("D5 search 千问", SearchProvider.QWEN_DIALOG,
+        check("D5 search 阿里百炼", SearchProvider.BAILIAN,
+                ProviderRegistry.searchFor("bailian").getProvider());
+        check("D5 search 千问（历史名同档案）", SearchProvider.BAILIAN,
                 ProviderRegistry.searchFor("qwen").getProvider());
         for (String t : List.of("gpt", "openai", "anthropic", "ollama", "mimo", "custom")) {
             check("D5 search 无官方接口 [" + t + "]", SearchProvider.NONE,
@@ -346,8 +364,11 @@ public class ProviderRegistrySelfCheck {
                 ProviderRegistry.findByTemplate("volcengine").getHostDetection()
                         .matchesHost("ark.cn-beijing.volces.com"));
         check("D7 host 阿里云", true,
-                ProviderRegistry.findByTemplate("qwen").getHostDetection()
+                ProviderRegistry.findByTemplate("bailian").getHostDetection()
                         .matchesHost("dashscope.aliyuncs.com"));
+        check("D7 host 阿里百炼 Token Plan", true,
+                ProviderRegistry.findByTemplate("bailian").getHostDetection()
+                        .matchesHost("token-plan.cn-beijing.maas.aliyuncs.com"));
         check("D7 host MiniMax 国内", true,
                 ProviderRegistry.findByTemplate("minimax").getHostDetection()
                         .matchesHost("api.minimaxi.com"));
@@ -367,8 +388,8 @@ public class ProviderRegistrySelfCheck {
         // E1: 精确/别名命中
         check("E1 ark → volcengine", "volcengine", ProviderRegistry.findByTemplate("ark").getTemplate());
         check("E1 doubao → volcengine", "volcengine", ProviderRegistry.findByTemplate("doubao").getTemplate());
-        check("E1 dashscope → qwen", "qwen", ProviderRegistry.findByTemplate("dashscope").getTemplate());
-        check("E1 tongyi → qwen", "qwen", ProviderRegistry.findByTemplate("tongyi").getTemplate());
+        check("E1 dashscope → bailian", "bailian", ProviderRegistry.findByTemplate("dashscope").getTemplate());
+        check("E1 tongyi → bailian", "bailian", ProviderRegistry.findByTemplate("tongyi").getTemplate());
         check("E1 xiaomi-mimo → mimo", "mimo", ProviderRegistry.findByTemplate("xiaomi-mimo").getTemplate());
         // 大小写不敏感
         check("E1 大小写不敏感 ARK", "volcengine", ProviderRegistry.findByTemplate("ARK").getTemplate());

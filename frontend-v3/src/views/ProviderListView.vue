@@ -72,7 +72,7 @@
         <span>默认 <b>{{ defaultCount }}</b></span><span class="cc-dot" />
         <span title="仅统计默认模型确定支持多模态的 Provider">图片就绪 <b>{{ visionCount }}</b></span><span class="cc-dot" />
         <span title="默认模型非多模态或未配置，需切换模型才能发图">图片待切换 <b>{{ visionPendingCount }}</b></span><span class="cc-dot" />
-        <span title="平台官方搜索接口已就绪：火山 searchApiKey / 千问 enableSearch / MiniMax codingPlanKey / DeepSeek 走官方域名">搜索就绪 <b>{{ searchReadyCount }}</b></span><span class="cc-dot" />
+        <span title="平台官方搜索接口已就绪：火山 searchApiKey / 阿里百炼内置搜索（Responses API）/ MiniMax codingPlanKey / DeepSeek 走官方域名">搜索就绪 <b>{{ searchReadyCount }}</b></span><span class="cc-dot" />
         <span title="平台本来有官方搜索接口，但当前配置用不了（如 DeepSeek 走了第三方中转），联网只剩通用抓取">搜索待启用 <b>{{ searchPendingCount }}</b></span><span class="cc-dot" />
         <span>余额可查 <b>{{ balanceCount }}</b></span>
       </div>
@@ -252,7 +252,7 @@ const emptyTitle = computed(() => {
 /** 空状态说明：把「已停用筛选恒为空」的后端原因讲清楚，避免被当成 bug */
 const emptyDesc = computed(() => {
   if (!providers.value.length) {
-    return '接入一个平台（DeepSeek / 火山方舟 / 通义千问 / Claude 等）后即可选择模型'
+    return '接入一个平台（DeepSeek / 火山方舟 / 阿里百炼 / Claude 等）后即可选择模型'
   }
   if (stateFilter.value === 'off') {
     return '后端列表接口只返回已启用的 Provider（selectAllEnabled），停用项不会出现在这里'

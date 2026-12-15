@@ -435,7 +435,7 @@ public class WebFetchCoreLogicTest {
             config.setFetchMaxContentLength(10);
             ProxyResolver resolver = new ProxyResolver(config);
             WebFetchTool tool = new WebFetchTool(MAPPER, new ConnectivityChecker(config, resolver),
-                    config, resolver, null, null);
+                    config, resolver, null, null, null);
             String output = tool.formatResult("https://example.com", "本地抓取（直连）", "0123456789ABCDEFGHIJ");
             return output.contains("[抓取方式] 本地抓取（直连）")
                     && output.contains("仅显示前 10 字符")
@@ -445,7 +445,7 @@ public class WebFetchCoreLogicTest {
             NetworkToolConfig config = new NetworkToolConfig();
             ProxyResolver resolver = new ProxyResolver(config);
             WebFetchTool tool = new WebFetchTool(MAPPER, new ConnectivityChecker(config, resolver),
-                    config, resolver, null, null);
+                    config, resolver, null, null, null);
             String output = tool.formatResult("https://example.com", "官方抓取 API", "短内容");
             return output.startsWith("--- 网页内容: https://example.com ---")
                     && output.contains("短内容")

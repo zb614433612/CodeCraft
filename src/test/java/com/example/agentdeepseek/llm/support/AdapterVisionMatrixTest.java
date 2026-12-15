@@ -16,7 +16,7 @@ import com.example.agentdeepseek.llm.support.MiMoClient;
 import com.example.agentdeepseek.llm.support.MiniMaxClient;
 import com.example.agentdeepseek.llm.support.OllamaClient;
 import com.example.agentdeepseek.llm.support.OpenAIClient;
-import com.example.agentdeepseek.llm.support.QwenClient;
+import com.example.agentdeepseek.llm.support.BailianClient;
 
 /**
  * 适配器「图片识别」能力矩阵测试（main 方法，不依赖 JUnit / 网络）。
@@ -30,7 +30,7 @@ import com.example.agentdeepseek.llm.support.QwenClient;
  * <ol>
  *   <li><b>Ollama</b>：content 数组 → {@code images[]}（纯 base64、无 data: 前缀）；URL / file_id 跳过并计数</li>
  *   <li><b>openai / gpt</b>：公共契约与官方专精均按 OpenAI 规范原样透传（含 {@code detail}）</li>
- *   <li><b>qwen / minimax / mimo</b>：保留 image_url，剔除协议未声明的 {@code detail}</li>
+ *   <li><b>bailian / minimax / mimo</b>：保留 image_url，剔除协议未声明的 {@code detail}</li>
  *   <li><b>anthropic</b>：转 {@code image/source}（base64 与 url 两种分支）</li>
  *   <li><b>supportsVisionModel</b>：后端模型防线矩阵（deepseek / 火山 / qwen / minimax / mimo / 未知）</li>
  * </ol>
@@ -201,9 +201,9 @@ public class AdapterVisionMatrixTest {
     // ==================== 3. 剔除 detail 的三家 ====================
 
     private static void detailStrippedAdapters() {
-        check("qwen：剔除 detail", "false",
+        check("bailian：剔除 detail", "false",
                 String.valueOf(detailPresentAfter(
-                        new QwenClient(null, MAPPER, "qwen", "https://dashscope.aliyuncs.com", false, null),
+                        new BailianClient(null, MAPPER, "bailian", "https://dashscope.aliyuncs.com", false, null),
                         "qwen3-vl-plus")));
         check("minimax：剔除 detail", "false",
                 String.valueOf(detailPresentAfter(
@@ -233,7 +233,7 @@ public class AdapterVisionMatrixTest {
      */
     private static void declaredVsActualStripDetail() {
         // 上面 detailStrippedAdapters() 已实际验证会剔除 detail 的适配器（按档案主名登记）
-        java.util.Set<String> verified = java.util.Set.of("qwen", "minimax", "mimo");
+        java.util.Set<String> verified = java.util.Set.of("bailian", "minimax", "mimo");
 
         java.util.Set<String> declared = new java.util.LinkedHashSet<>();
         for (com.example.agentdeepseek.llm.profile.ProviderProfile profile
@@ -314,6 +314,15 @@ public class AdapterVisionMatrixTest {
                 String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen-max")));
         check("防线：qwen3-vl-plus 支持图", "true",
                 String.valueOf(FileVisionService.supportsVisionModel("qwen", "qwen3-vl-plus")));
+        // 阿里百炼（2026-12-15 重写）：百炼托管的第三方视觉模型 deepseek-v4.1-flash 放行，纯文本 v4-pro / v4-flash 拦截
+        check("防线：百炼 deepseek-v4.1-flash 支持图", "true",
+                String.valueOf(FileVisionService.supportsVisionModel("bailian", "deepseek-v4.1-flash")));
+        check("防线：百炼 deepseek-v4.1-flash-1017 支持图", "true",
+                String.valueOf(FileVisionService.supportsVisionModel("bailian", "deepseek-v4.1-flash-1017")));
+        check("防线：百炼 deepseek-v4-pro 不支持图", "false",
+                String.valueOf(FileVisionService.supportsVisionModel("bailian", "deepseek-v4-pro")));
+        check("防线：百炼 deepseek-v4-flash 不支持图", "false",
+                String.valueOf(FileVisionService.supportsVisionModel("bailian", "deepseek-v4-flash")));
         // MiniMax：M2 系纯文本，M3 多模态
         check("防线：MiniMax-M2 不支持图", "false",
                 String.valueOf(FileVisionService.supportsVisionModel("minimax", "MiniMax-M2")));

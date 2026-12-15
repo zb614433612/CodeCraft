@@ -321,15 +321,25 @@ public class ProviderCapabilityServiceImpl implements ProviderCapabilityService 
                                 + "联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用",
                         List.of("searchApiKey"));
             }
-            case QWEN_DIALOG -> {
-                if (isExtraTrue(extra, "enableSearch") || hasCredential(extra, "searchApiKey")) {
-                    return CapabilityItem.on("联网搜索",
-                            "通义千问联网搜索已开启（extraConfig.enableSearch 或 searchApiKey）");
+            case BAILIAN -> {
+                // 百炼官方搜索/抓取 = Responses API 模型内置工具（web_search / web_extractor），
+                // Token Plan 与按量付费均可用（复用 Provider 自身 API Key，无需 extraConfig 凭证）。
+                // （Chat Completions 的 enable_search 只是按量付费的对话级补充开关，不再作为“就绪”依据）
+                String baseUrl = config == null ? null : config.getBaseUrl();
+                if (baseUrl == null || baseUrl.isBlank()) {
+                    return CapabilityItem.warn("联网搜索",
+                            "阿里百炼内置联网搜索可用（Responses API web_search / 网页抓取 web_extractor）；"
+                                    + "填写百炼 Base URL 后生效。未配置时联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用",
+                            List.of());
                 }
-                return CapabilityItem.warn("联网搜索",
-                        "通义千问联网搜索未开启，在扩展配置设置 {\"enableSearch\":true} 即可用；"
-                                + "未开启时联网靠通用抓取（Bing / 百度 / Jina / 本地），仍可正常使用",
-                        List.of("enableSearch"));
+                if (isBailianHost(baseUrl)) {
+                    return CapabilityItem.on("联网搜索",
+                            "阿里百炼内置联网搜索可用（Responses API web_search / web_extractor，Token Plan 与按量付费均支持）");
+                }
+                return CapabilityItem.warn("联网搜索·通用抓取",
+                        "当前 Base URL（" + baseUrl + "）不是百炼域名，内置联网搜索不可用，"
+                                + "联网只能靠通用抓取（Bing / 百度 / Jina / 本地）",
+                        List.of());
             }
             case MINIMAX_PLAN -> {
                 if (hasAnyCredential(extra, "codingPlanKey", "coding_plan_key", "searchApiKey")) {
@@ -425,7 +435,7 @@ public class ProviderCapabilityServiceImpl implements ProviderCapabilityService 
             · resolveProfile 走 resolveFor，优先级是「名字优先」
               （template 精确 → template 前缀 → code 前缀 → baseUrl 域名）；
             · 而真正查余额的 ProviderBalanceService#queryBalance 走 balanceCandidateFor，
-              优先级是「平台顺序优先」（volcengine → deepseek → minimax → mimo → qwen，
+              优先级是「平台顺序优先」（volcengine → deepseek → minimax → mimo → bailian，
               先试 template 命中，再试 host 兜底，短路返回）。
 
           典型分歧配置：template=deepseek + baseUrl 指向 ark.cn-beijing.volces.com
@@ -710,6 +720,27 @@ public class ProviderCapabilityServiceImpl implements ProviderCapabilityService 
             return value.asBoolean();
         }
         return "true".equalsIgnoreCase(value.asText()) || "1".equals(value.asText());
+    }
+
+    /**
+     * Base URL 是否指向阿里百炼官方域名（{@code aliyuncs.com} 后缀：dashscope / maas / token-plan / coding）。
+     *
+     * <p>与 {@code BailianToolsApiClient} 的可用性判定一致：只认百炼官方域名（第三方中转不可靠）。</p>
+     */
+    private boolean isBailianHost(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return false;
+        }
+        try {
+            String host = java.net.URI.create(baseUrl.trim()).getHost();
+            if (host == null) {
+                return false;
+            }
+            ProviderProfile bailian = ProviderRegistry.findByTemplate("bailian");
+            return bailian != null && bailian.getHostDetection().matchesHost(host);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**

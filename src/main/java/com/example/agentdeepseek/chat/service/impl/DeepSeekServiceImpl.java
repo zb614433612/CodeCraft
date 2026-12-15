@@ -1010,7 +1010,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             /*
               ⚠️ T12 修复的真实 BUG：判定键必须用「模板」而不是「编码」。
 
-              视觉规则是按平台名注册的（deepseek / volcengine,ark,doubao / qwen,dashscope,tongyi …），
+              视觉规则是按平台名注册的（deepseek / volcengine,ark,doubao / bailian,qwen,dashscope,tongyi …），
               但用户可以自起 code —— 典型例子：火山方舟配成 code=huoshan、template=volcengine。
 
               旧实现传 providerCode 作判定键：
@@ -5188,7 +5188,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * <h3>为什么不能直接用 providerCode（T12 修复的真实 BUG）</h3>
      * <p>
      * 视觉规则按<b>平台名</b>注册（{@code deepseek} / {@code volcengine,ark,doubao} /
-     * {@code qwen,dashscope,tongyi} …），而 {@code providerCode} 是用户自起的。
+     * {@code bailian,qwen,dashscope,tongyi} …），而 {@code providerCode} 是用户自起的。
      * 典型反例：火山方舟配成 {@code code=huoshan} + {@code requestTemplate=volcengine}。
      * </p>
      * <p>

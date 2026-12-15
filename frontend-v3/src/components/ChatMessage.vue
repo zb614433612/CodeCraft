@@ -881,10 +881,9 @@ const processLabel = computed(() => props.message.processLabel || '思考过程'
 const toolsLabel = computed(() => {
   const total = tools.value.length
   if (!total) return ''
+  // 折叠行只显示「执行中」的进度；失败次数不在这里展示（逐条卡片里已经标了失败）
   const running = tools.value.filter(t => t.state === 'running').length
-  const failed = tools.value.filter(t => t.state === 'failed').length
-  const suffix = running ? ` · ${running} 个执行中` : failed ? ` · ${failed} 个失败` : ''
-  return `${total} 个工具调用${suffix}`
+  return running ? `${total} 个工具调用 · ${running} 个执行中` : `${total} 个工具调用`
 })
 
 /**

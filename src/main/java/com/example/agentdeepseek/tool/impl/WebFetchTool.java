@@ -2,6 +2,7 @@ package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.config.NetworkToolConfig;
 import com.example.agentdeepseek.config.ProxyResolver;
+import com.example.agentdeepseek.llm.support.BailianToolsApiClient;
 import com.example.agentdeepseek.llm.support.DeepSeekToolsApiClient;
 import com.example.agentdeepseek.llm.support.VolcengineSearchApiClient;
 import com.example.agentdeepseek.tool.Tool;
@@ -65,7 +66,8 @@ public class WebFetchTool implements Tool {
                         NetworkToolConfig config,
                         ProxyResolver proxyResolver,
                         DeepSeekToolsApiClient deepSeekToolsApi,
-                        VolcengineSearchApiClient volcengineSearchApi) {
+                        VolcengineSearchApiClient volcengineSearchApi,
+                        BailianToolsApiClient bailianToolsApi) {
         this.objectMapper = objectMapper;
         this.config = config;
         this.proxyResolver = proxyResolver;
@@ -75,7 +77,7 @@ public class WebFetchTool implements Tool {
 
         // 通道顺序即优先级：官方 API → 第三方渲染 → 本地抓取
         this.channels = List.of(
-                new OfficialApiChannel(deepSeekToolsApi, volcengineSearchApi),
+                new OfficialApiChannel(deepSeekToolsApi, volcengineSearchApi, bailianToolsApi),
                 new JinaChannel(config, proxyResolver),
                 new LocalHttpChannel(config, proxyResolver, connectivityChecker));
     }

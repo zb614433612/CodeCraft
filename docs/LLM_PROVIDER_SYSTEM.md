@@ -401,30 +401,30 @@ AK=AKLTtest  SK=secretKey  region=cn-beijing  X-Date=20240101T120000Z  body={}
 > - MiniMax `current_interval_usage_count` 语义为「**剩余**」而非已用（社区实测），解析时优先用 `current_interval_remaining_percent`，计数做兜底。
 > - MiMo 的 Cookie 只有约 24 小时有效期，属于平台限制；失效时前端会提示重新粘贴，而不是静默失败。
 
-### 4.7 通义千问（阿里云百炼 DashScope / QwenCloud）
+### 4.7 阿里百炼（阿里云 Model Studio）—— 2026-12-15 由「通义千问」适配器彻底重写
+
+模板主名 `bailian`，历史名 `qwen` / `dashscope` / `tongyi` 保留为别名（老配置无缝兼容）。
+适配器 `BailianClient`，支持三种计费形态 + **百炼托管的第三方模型**（DeepSeek V4/V4.1、GLM、Kimi…）：
+
+| 计费形态 | Base URL | API Key 形态 | 计费模式 |
+|---------|----------|--------------|---------|
+| Token Plan | `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（新加坡 `token-plan.ap-southeast-1...`） | `sk-sp-...` | QUOTA（Credits 套餐） |
+| 按量付费 | `https://dashscope.aliyuncs.com/compatible-mode/v1` 或 `https://{WorkspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1` | `sk-...` | TOKEN |
+| Coding Plan | `https://coding.dashscope.aliyuncs.com/v1` | Coding Plan Key | QUOTA |
 
 | 能力 | 支持情况 | 实现 / 配置 |
 |------|----------|-------------|
-| 对话 / 工具调用 | ✅ 支持 | `QwenClient`，OpenAI 兼容端点 `{baseUrl}/compatible-mode/v1/chat/completions`（端点自适应：裸域名自动补 `/compatible-mode/v1`，已写全则原样使用） |
-| 思考模式 | ✅ 支持 | Qwen 扩展参数：`enable_thinking`（`non-thinking→false`、`thinking / thinking_max→true`）+ `thinking_budget`（thinking_max 默认 8192，可用 `extraConfig.thinkingBudget` 覆盖；留空则不下发，交给模型默认策略） |
-| 图片识别 | ✅ 支持 | Qwen-VL / Qwen3-VL / Omni 系列走 chat 多模态 `image_url` 块；`qwen-plus` / `qwen-max` 等纯文本模型前置拦截并给出提示 |
-| 对话级联网搜索 | ✅ 可选 | `extraConfig` 配 `{"enableSearch": true}` → 请求体下发 `enable_search: true` + `search_options`（OpenAI 的 `web_search_options` DashScope 不支持） |
-| 余额查询 | ✅ 支持 | 阿里云费用中心 `QueryAccountBalance`（BssOpenApi 2017-12-14，RPC 风格 HMAC-SHA1 签名），需 `extraConfig` 的 `accessKey` / `secretKey`（账号级 AK/SK，与百炼 API Key 不同） |
-| 结构化网页搜索 | ❌ 无 | Qwen 的 `enable_search` 是"对话级"能力（模型自行决定检索并直接作答），不是"给定 query 返回结果列表"的结构化搜索接口 → `web_search` 工具仍走 Bing/百度 |
+| 对话 / 工具调用 | ✅ 支持 | `BailianClient`，OpenAI 兼容端点 `{baseUrl}/compatible-mode/v1/chat/completions`（端点自适应：裸域名自动补 `/compatible-mode/v1`，`/v1` 端点直接拼 `/chat/completions`，已写全则原样使用） |
+| 思考模式 | ✅ 支持 | 百炼扩展参数（流式）：`enable_thinking`（`non-thinking→false`、`thinking*→true`）+ `thinking_budget`（thinking_max 默认 8192，可用 `extraConfig.thinkingBudget` 覆盖）。**非流式请求（压缩/摘要/子任务）强制 `enable_thinking=false`** 并剥掉 budget 等 —— 官方错误码：非流式调思考模型 400（`parameter.enable_thinking must be set to false for non-streaming calls`）；混合思考模型默认开思考，不关会思考几万 token 撑爆 45s 压缩超时 |
+| reasoning_content 回传 | ⚠️ 按模型 | 官方「多轮对话」：默认**不要**回传 assistant 的 `reasoning_content`（可能 400）→ 默认移除；`preserve_thinking` 默认开启的 qwen 模型（qwen4-max / qwen3.8-max / qwen3.8-flash / qwen3.7-max / qwen3.7-plus / qwen3.6-plus / qwen3.7-flash / qwen3.6-flash / kimi-k2.6 / kimi-k2.7-code）保留原样 |
+| 图片识别 | ✅ 支持 | Qwen-VL / Omni / Plus 系列 + 百炼托管的视觉模型 `deepseek-v4.1-flash`（1017/1214 同族）；`qwen-max` / `deepseek-v4-pro` / `deepseek-v4-flash` 等纯文本模型前置拦截并给出提示 |
+| 官方联网搜索 / 网页抓取 | ✅ 支持 | **Responses API 模型内置工具**（`{baseUrl}/responses`，`tools: [{"type":"web_search"}]` / `web_extractor`）：`BailianToolsApiClient` 接入 `web_search` / `web_fetch` 工具。Token Plan 与按量付费均可用（Token Plan 按 Credits 抵扣；Chat Completions 不触发内置工具） |
+| 对话级联网搜索（按量付费） | ✅ 可选 | `extraConfig` 配 `{"enableSearch": true}` → 流式请求下发 `enable_search: true` + `search_options`（Token Plan 端点不下发） |
+| 余额查询 | ⚠️ 仅按量付费 | 阿里云费用中心 `QueryAccountBalance`（BssOpenApi），需 `extraConfig` 的 `accessKey` / `secretKey`。Token Plan / Coding Plan 端点判「不支持余额查询」（账户余额 ≠ 套餐额度） |
 
-配置示例（Provider 管理页「扩展配置」）：
-
-```json
-{
-  "enableSearch": true,          // 可选：对话级联网
-  "thinkingBudget": 4096,        // 可选：思考预算上限
-  "accessKey": "LTAI...",        // 余额查询：阿里云 AK
-  "secretKey": "..."             // 余额查询：阿里云 SK
-}
-```
-
-> 百炼 API Key 按地域绑定：用北京地域的 Key 调新加坡 endpoint 会返回 401 `invalid_api_key`；
-> Base URL 建议使用工作空间专属域名 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（旧域名 `https://dashscope.aliyuncs.com` 仍可用）。
+> ⚠️ 不要用 `openai` 公共契约模板接百炼：它故意不下发任何厂商参数，而百炼的深度思考模型（deepseek-v4.1-flash / deepseek-v4-pro 等）**默认开启思考** → 非流式压缩（45s 超时）会经常超时。必须用 `bailian` 模板（非流式会带 `enable_thinking=false`）。
+> Token Plan 与按量付费的 **API Key + Base URL 必须配套**（`sk-sp-` ↔ token-plan 域名、`sk-` ↔ dashscope/workspace 域名），混用会 401/403。
+> 官方文档：通用接入指南（`/model-studio/more-tools`）、Token Plan 常见问题、联网搜索（`/model-studio/web-search`）、网页抓取（`/model-studio/web-extractor`）、创建响应（`/model-studio/qwen-api-via-openai-responses`）。
 
 ### 4.8 OpenAI / Anthropic「公共契约」适配器
 
@@ -467,7 +467,7 @@ OpenAI 与 Anthropic 两个模板定位为**协议公共契约**：只要服务�
 |-----------------|----------|----------|----------|
 | `deepseek` | `DeepSeekClient` | DeepSeek 官方 API（`thinking.type` / `reasoning_effort` 原生语义） | 方舟上的 DeepSeek（用 `volcengine`）、中转站（用 `openai`） |
 | `volcengine` / `ark` / `doubao` | `VolcengineArkClient` | 火山方舟（豆包及方舟托管模型），`thinking.type=auto/enabled/disabled` | DeepSeek 官方、第三方兼容中转站 |
-| `qwen` / `dashscope` / `tongyi` | `QwenClient` | 阿里云百炼千问（含 Qwen-VL），`enable_thinking` / `enable_search` | 官方 GPT/o 系列（用 `gpt`）、其他兼容服务（用 `openai`） |
+| `bailian` / `qwen` / `dashscope` / `tongyi` | `BailianClient` | 阿里云百炼（Token Plan / 按量付费 / Coding Plan，含 DeepSeek 等百炼托管模型），`enable_thinking` / `enable_search`；Responses 内置搜索/抓取见 `BailianToolsApiClient` | DeepSeek 官方（用 `deepseek`）、火山方舟（用 `volcengine`）、其他兼容服务（用 `openai`） |
 | `gpt` / `gpt-official` / `chatgpt` | `GptClient` | OpenAI 官方 GPT / o 系列：`max_completion_tokens` + `reasoning_effort` 全档位 + `stream_options` | 任何第三方兼容服务 |
 | `openai` | `OpenAIClient` | **公共契约**：任意 OpenAI 兼容服务 | 官方 GPT 需要推理档位控制时（用 `gpt`） |
 | `anthropic` | `AnthropicClient` | **公共契约**：Anthropic 官方 / Claude 中转 / GLM、DeepSeek、MiniMax 的 `/anthropic` 兼容层 | OpenAI 协议服务 |
@@ -831,7 +831,7 @@ llm:
 | B4 | 端点路径 | `getChatEndpoint()`（默认 `/v1/chat/completions`） | 404 |
 | B5 | 图片识别 | `ProviderRegistry` 档案的 `vision` 声明（yml 的 `vision-rules` 是**可选覆盖层**）+ 适配器内块协议转换（`image_url → image/source`、剔除不认的 `detail`） | 发图 400 / 图片被静默丢弃 |
 | B6 | 文件上传（Files API） | 实现 `FilesApiClient` + 在档案的 `filesApi` 字段声明（T7 后 `FilesApiClientManager` 已查表）；未声明则**自动降级本地 + base64**，功能仍可用 | 只能走 inline base64，大文件超限报错 |
-| B7 | 联网搜索 | 在档案的 `search` 字段声明类型（`VOLCENGINE` / `QWEN_DIALOG` / `MINIMAX_PLAN` / `DEEPSEEK_OFFICIAL`）+ 实现对应 ApiClient（T8 后身份判定已查表） | 只剩通用抓取（Bing / 百度 / Jina），拿不到平台结构化结果 |
+| B7 | 联网搜索 | 在档案的 `search` 字段声明类型（`VOLCENGINE` / `BAILIAN` / `MINIMAX_PLAN` / `DEEPSEEK_OFFICIAL`）+ 实现对应 ApiClient（T8 后身份判定已查表） | 只剩通用抓取（Bing / 百度 / Jina），拿不到平台结构化结果 |
 | B8 | 余额 / 额度查询 | 在档案的 `balance` 字段声明类型（`DEEPSEEK_OFFICIAL` / `VOLCENGINE_BILLING` / `ALIYUN_BILLING` / `MINIMAX_PLAN` / `MIMO_COOKIE`）+ 必要时新增 BillingClient（T6 已删 5 个 `isXxx`，改为查表分派） | 余额按钮提示「不支持余额查询」 |
 | B9 | 输出上限 / 推理模型判定 | `llm.model-capabilities`（reasoning-model-prefixes 等）+ `extraConfig.maxTokens` | 输出被截断，或推理模型被塞 temperature 遭拒 |
 

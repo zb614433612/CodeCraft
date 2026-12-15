@@ -72,7 +72,7 @@ public class ModelCapabilityConfig {
     /**
      * 视觉（图像输入）能力规则表
      * <p>
-     * key 为 Provider 编码，支持<b>逗号分隔多个别名</b>（如 {@code "qwen,dashscope,tongyi"}），
+     * key 为 Provider 编码，支持<b>逗号分隔多个别名</b>（如 {@code "bailian,qwen,dashscope,tongyi"}），
      * 也支持<b>前缀匹配</b>（配置 {@code minimax} 可命中 {@code minimax-coding-plan}）。
      * 未命中任何 key 的 Provider 走 {@link #defaultAllowVision}（宽松放行，由 API 层兜底报错）。
      * </p>

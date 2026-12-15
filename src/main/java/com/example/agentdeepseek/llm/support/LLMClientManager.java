@@ -33,9 +33,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *     <td>DeepSeek 官方 API、任意第三方兼容中转站</td>
  *   </tr>
  *   <tr>
- *     <td>{@code qwen} / {@code dashscope} / {@code tongyi}</td><td>{@link QwenClient}</td>
- *     <td>阿里云百炼千问（含 Qwen-VL），enable_thinking / enable_search 扩展参数</td>
- *     <td>官方 GPT/o 系列（用 {@code gpt}）、其他兼容服务（用 {@code openai}）</td>
+ *     <td>{@code bailian} / {@code qwen} / {@code dashscope} / {@code tongyi}</td><td>{@link BailianClient}</td>
+ *     <td>阿里云百炼（Token Plan / 按量付费 / Coding Plan；含 DeepSeek 等百炼托管第三方模型），
+ *         enable_thinking / enable_search 扩展参数；Responses 内置搜索见 {@link BailianToolsApiClient}</td>
+ *     <td>DeepSeek 官方 API（用 {@code deepseek}）、火山方舟（用 {@code volcengine}）、其他兼容服务（用 {@code openai}）</td>
  *   </tr>
  *   <tr>
  *     <td>{@code gpt} / {@code gpt-official} / {@code chatgpt}</td><td>{@link GptClient}</td>
@@ -316,11 +317,45 @@ public class LLMClientManager {
     }
 
     /**
-     * 获取 Provider 的可用模型列表
+     * 获取 Provider 的默认模型。
+     *
+     * <p>2026-12-15：{@code defaultModel} 留空时回退到 {@code modelList} 的第一个非空模型。
+     * 用户常只在「模型列表」里填了模型、未单独选「默认模型」；而压缩 / 子任务 / 后台摘要等
+     * 都走本方法取模型 —— 返回空串会直接发出 {@code model: ""}，百炼网关报
+     * {@code The length of model should be between 1 and 512}（400）。</p>
      */
     public String getDefaultModel(String providerCode) {
         ProviderConfig config = configMap.get(providerCode);
-        return config != null ? config.getDefaultModel() : "deepseek-v4-pro";
+        if (config == null) {
+            return "deepseek-v4-pro";
+        }
+        String defaultModel = config.getDefaultModel();
+        if (defaultModel != null && !defaultModel.isBlank()) {
+            return defaultModel;
+        }
+        String fromList = firstModelInList(config.getModelList());
+        return fromList != null ? fromList : defaultModel;
+    }
+
+    /** 解析 modelList（JSON 数组）取第一个非空模型名；无法解析返回 null（包级可见供单测覆盖） */
+    static String firstModelInList(String modelList) {
+        if (modelList == null || modelList.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = new ObjectMapper().readTree(modelList);
+            if (node.isArray()) {
+                for (JsonNode item : node) {
+                    String text = item.asText("");
+                    if (!text.isBlank()) {
+                        return text.trim();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Provider modelList 解析失败，无法兜底默认模型: {}", e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -477,10 +512,11 @@ public class LLMClientManager {
                 var wc = webClientManager.getOrCreate(config);
                 yield new MiniMaxClient(wc, objectMapper, config.getCode());
             }
-            case QWEN -> {
-                // 通义千问（阿里云百炼 DashScope / QwenCloud），OpenAI 兼容 + Qwen 扩展参数
+            case BAILIAN -> {
+                // 阿里云百炼（Model Studio）：Token Plan / 按量付费 / Coding Plan，
+                // OpenAI 兼容 + 百炼扩展参数；托管第三方模型（DeepSeek 等）同一适配器
                 var wc = webClientManager.getOrCreate(config);
-                yield new QwenClient(wc, objectMapper, config.getCode(), config.getBaseUrl(),
+                yield new BailianClient(wc, objectMapper, config.getCode(), config.getBaseUrl(),
                         readExtraBoolean(config, "enableSearch"),
                         readExtraInt(config, "thinkingBudget"));
             }

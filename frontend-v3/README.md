@@ -546,7 +546,7 @@ CC_BACKEND_SRC=/path/to/src/main/java npm run check:api
 | --- | --- | --- |
 | `VolcengineArkClient`（火山 / ark / doubao） | `image_url` 保留，`detail=auto` 归一为 `extraConfig.imageDetail`（缺省 `high`） | 已完备 |
 | `OpenAIClient`（公共契约）/ `GptClient`（官方专精） | 原样透传 `image_url` 与 `detail` | 合规，**不剔除** `detail`（OpenAI 规范定义了该字段） |
-| `QwenClient` / `MiniMaxClient` / `MiMoClient` | 保留 `image_url`，剔除协议未声明的 `detail` | 已完备 |
+| `BailianClient`（阿里百炼） / `MiniMaxClient` / `MiMoClient` | 保留 `image_url`，剔除协议未声明的 `detail` | 已完备 |
 | `AnthropicClient` | `image_url` → `{"type":"image","source":{"type":"base64\|url"}}` | 已完备 |
 | `DeepSeekClient` | 透传 `image_url`（另有 Files API 走 `file` 块） | 已完备 |
 | `OllamaClient` | **原缺转换**：内部发的是 `content` 数组，而 Ollama `/api/chat` 要求 `messages[].images[]`（纯 base64，无 `data:` 前缀）→ 图片被服务端忽略、且不报错（静默失败） | **本次补齐** |

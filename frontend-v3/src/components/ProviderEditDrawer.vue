@@ -397,7 +397,8 @@ interface TemplateOption {
 const TEMPLATE_OPTIONS_FALLBACK: TemplateOption[] = [
   { value: 'deepseek', label: 'DeepSeek（deepseek）' },
   { value: 'volcengine', label: '火山方舟（volcengine）' },
-  { value: 'qwen', label: '通义千问（qwen）' },
+  { value: 'bailian', label: '阿里百炼（bailian）' },
+  { value: 'qwen', label: '通义千问（qwen，旧模板名）' },
   { value: 'gpt', label: 'GPT（gpt）' },
   { value: 'openai', label: 'OpenAI 兼容（openai）' },
   { value: 'anthropic', label: 'Anthropic（anthropic）' },
@@ -463,10 +464,10 @@ watch(
   { immediate: true }
 )
 
-/** 扩展配置快捷模板（火山方舟 / 千问 / MiniMax） */
+/** 扩展配置快捷模板（火山方舟 / 阿里百炼 / MiniMax） */
 const EXTRA_PRESETS: Array<{ key: string; label: string }> = [
   { key: 'volcengine', label: '火山引擎 AK/SK + 搜索 Key' },
-  { key: 'qwen', label: '通义千问 余额 + 联网' },
+  { key: 'qwen', label: '阿里百炼 余额 + 联网' },
   { key: 'minimax', label: 'MiniMax 套餐 Key' },
   { key: 'clear', label: '清空' }
 ]
