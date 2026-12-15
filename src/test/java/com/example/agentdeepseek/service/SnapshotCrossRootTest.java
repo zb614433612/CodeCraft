@@ -2,6 +2,7 @@ package com.example.agentdeepseek.service;
 
 import com.example.agentdeepseek.util.ProjectRootContext;
 import com.example.agentdeepseek.workspace.service.SnapshotService;
+import com.example.agentdeepseek.workspace.service.impl.SnapshotServiceImpl;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -44,7 +45,7 @@ public class SnapshotCrossRootTest {
             Files.createDirectories(outsideFile.getParent());
             Files.writeString(outsideFile, "line1\nline2\nline3\n", StandardCharsets.UTF_8);
 
-            SnapshotService service = new SnapshotService();
+            SnapshotService service = new SnapshotServiceImpl();
             service.init();
 
             // ---------- 1. 根外文件（同盘不同目录）能建快照 ----------

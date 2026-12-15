@@ -2,6 +2,7 @@ package com.example.agentdeepseek.workspace.service;
 
 import com.example.agentdeepseek.model.vo.DefinitionVO;
 import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
+import com.example.agentdeepseek.workspace.service.impl.CodeIndexServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
@@ -27,7 +28,7 @@ public final class CodeIndexSmokeTest {
     private static final Path PROJECT_ROOT = Paths.get("").toAbsolutePath();
 
     public static void main(String[] args) {
-        CodeIndexService service = new CodeIndexService(new JavaSourceIndexer(), new ObjectMapper());
+        CodeIndexService service = new CodeIndexServiceImpl(new JavaSourceIndexer(), new ObjectMapper());
         int failures = 0;
 
         // 用例 1：项目内接口

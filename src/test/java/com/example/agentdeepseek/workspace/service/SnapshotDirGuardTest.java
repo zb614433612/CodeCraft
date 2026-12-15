@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.workspace.service;
 
+import com.example.agentdeepseek.workspace.service.impl.SnapshotServiceImpl;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -55,7 +57,7 @@ public class SnapshotDirGuardTest {
             // 快照根目录 = {user.dir}/snapshots，改向临时目录做隔离
             System.setProperty("user.dir", tempRoot.toString());
 
-            SnapshotService svc = new SnapshotService();
+            SnapshotService svc = new SnapshotServiceImpl();
             svc.init();
 
             // ---------- 准备素材 ----------

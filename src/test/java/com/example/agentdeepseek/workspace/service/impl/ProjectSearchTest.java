@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.workspace.service.impl;
 
 import com.example.agentdeepseek.workspace.service.CodeIndexService;
+import com.example.agentdeepseek.workspace.service.impl.CodeIndexServiceImpl;
 import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -59,7 +60,7 @@ public class ProjectSearchTest {
         write(root, "src/main/resources/static/app.js", "// excluded by prefix");
 
         ProjectServiceImpl service = new ProjectServiceImpl(
-                new CodeIndexService(new JavaSourceIndexer(), new ObjectMapper()));
+                new CodeIndexServiceImpl(new JavaSourceIndexer(), new ObjectMapper()));
         String base = root.toString();
 
         // 1) 文件名命中 + 三类排除目录

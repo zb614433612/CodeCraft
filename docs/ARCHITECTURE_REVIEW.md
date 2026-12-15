@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.25 | 批次 9b 完成（`workspace` 接口化）：`CodeFormatService`（3 方法）、`CodeIndexService`（5）、`FimService`（1 + `Completion` 内部类）、`ProjectBuildService`（6 + 6 个 result record）、`SnapshotService`（11 + 9 个数据类）全部抽为接口，实现进 `workspace/service/impl`。内部类随接口暴露（调用方 `SnapshotService.SnapshotMetadata` 这类写法零改动）；`FimServiceImpl.fimBaseUrl` 由包级私有改为 public（测试跨包访问）。208 用例全绿 + 启动成功 |
 | v1.24 | 批次 9a 完成（`workspace` 域归位）：9 个文件进 `workspace/`（`ProjectService` 及实现、`SnapshotService`、`CodeIndexService`、`CodeFormatService`、`FimService`、`ProjectBuildService` + `CodeIndex` 数据类与 `JavaSourceIndexer`）；5 个测试类跟随被测类搬家。该域无独立数据表，不涉 SQL 外置。R2 零新增（服务间无反向引用）；208 用例全绿 + 启动成功 |
 | v1.23 | `ConversationServiceImpl` 注入方式收敛：9 处字段注入（`@Autowired`）→ 构造器注入（`final` 字段 + 显式构造器），符合 AGENTS.md 硬边界。关键发现：字段注入能容忍的循环依赖，改成构造器注入后全部暴露 —— 三个反向依赖（`AgentInvokeService` / `SubAgentQueryService` / `TokenUsageService`）必须在构造器参数上加 `@Lazy`；字段上的 `@Lazy` 对构造器注入无效。208 用例全绿 + 启动成功 |
 | v1.22 | 批次 8b 完成（会话查询门面）：`ConversationService` 新增 `getById` / `createConversation` / `getMessageById`；8 个周边调用方（用量统计 / P2P / 定时任务 / 智能体活跃度 / 跨智能体委托 / 子Agent 查询 / 两个工具）改走门面，不再直连会话域数据访问层。R2 跨域违规 16→7（仅剩对话引擎四个文件，计划批次 12）；白名单 29→21 条；启动时暴露两处循环依赖（工具链、委托服务）用 `@Lazy` 打破；208 用例全绿 + 启动成功 |
@@ -440,7 +441,7 @@ platform/
 | **7b** ✅ | `llm` 域接口化：`ModelListService` / `ProviderBalanceService` / `ProviderCapabilityService` 抽接口 + 失败路径测试；`ProviderRateLimiter` 归 support | 限流器是基础设施，抽接口无收益 | 1 天（已完成） | 7a |
 | **8a/8b** ✅ | `conversation` 会话域：数据层归位（3 Mapper + 38 条 SQL 外置）+ 查询门面（8 个周边调用方收口） | 对话引擎四个文件的 7 处直连留给批次 12 | 2 天（已完成） | 7b |
 | **9a** ✅ | `workspace` 归位：5 个服务 + 1 对接口/实现 + 2 个辅助类进 `workspace/`；无数据表，不涉 SQL | 该域只能做结构 + 接口化 | 1 天（已完成） | 8b |
-| **9b** ⬜ | `workspace` 接口化：`SnapshotService`（1139 行）/ `CodeIndexService` / `CodeFormatService` / `FimService` / `ProjectBuildService` 抽接口 | 五个都是无接口的类 | 1 天 | 9a |
+| **9b** ✅ | `workspace` 接口化：`SnapshotService`（11 方法 + 9 个静态类）/ `CodeIndexService` / `CodeFormatService` / `FimService` / `ProjectBuildService`（6 方法 + 6 record） | 内部类随接口暴露保证调用方零改动 | 1 天（已完成） | 9a |
 | **8（原）** | `workspace` 项目工作区 | 已拆为 9a/9b 执行 | — | — |
 | ~~9~~ | ~~`conversation` 会话消息~~ | **已并入 8a/8b 完成**（原表把 workspace 编为 8、conversation 编为 9，实际执行时先做了 conversation） | — | — |
 | **10** | `agent` 智能体与协作 | 含 95KB 子 Agent 管理 + 75KB 委托实现，几乎无测试 → **必须先补护栏** | 2~3 天 | 9 |

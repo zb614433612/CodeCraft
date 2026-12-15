@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.workspace.service;
 
+import com.example.agentdeepseek.workspace.service.impl.CodeFormatServiceImpl;
+
 /**
  * Java 格式化器冒烟验证（不依赖 Spring / JUnit，直接 main 跑）。
  *
@@ -15,7 +17,7 @@ package com.example.agentdeepseek.workspace.service;
 public final class FormatSmokeTest {
 
     public static void main(String[] args) {
-        CodeFormatService service = new CodeFormatService();
+        CodeFormatService service = new CodeFormatServiceImpl();
 
         // 一行挤在一起的代码：格式化后应该被规整成标准缩进
         String source = "package com.demo;\n"

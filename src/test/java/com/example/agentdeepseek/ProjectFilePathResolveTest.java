@@ -1,6 +1,7 @@
 package com.example.agentdeepseek;
 
 import com.example.agentdeepseek.workspace.service.CodeIndexService;
+import com.example.agentdeepseek.workspace.service.impl.CodeIndexServiceImpl;
 import com.example.agentdeepseek.workspace.support.JavaSourceIndexer;
 import com.example.agentdeepseek.workspace.service.impl.ProjectServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -56,7 +57,7 @@ public class ProjectFilePathResolveTest {
             touch(root, "src/main/resources/static/api/appearance.ts");
 
             ProjectServiceImpl svc = new ProjectServiceImpl(
-                    new CodeIndexService(new JavaSourceIndexer(), new ObjectMapper()));
+                    new CodeIndexServiceImpl(new JavaSourceIndexer(), new ObjectMapper()));
             String rootStr = root.toString();
 
             test("后缀匹配：api/appearance.ts → 唯一命中 frontend/src/api/appearance.ts（黑名单目录全部排除）", () -> {

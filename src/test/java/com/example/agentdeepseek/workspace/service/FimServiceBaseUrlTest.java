@@ -1,5 +1,7 @@
 package com.example.agentdeepseek.workspace.service;
 
+import com.example.agentdeepseek.workspace.service.impl.FimServiceImpl;
+
 /**
  * {@link FimService#fimBaseUrl(String)} 的用例。
  *
@@ -47,7 +49,7 @@ public class FimServiceBaseUrlTest {
     }
 
     private static void check(String input, String expected) {
-        String actual = FimService.fimBaseUrl(input);
+        String actual = FimServiceImpl.fimBaseUrl(input);
         if (expected.equals(actual)) {
             passed++;
             System.out.println("[OK]   " + display(input) + "  →  " + actual);
