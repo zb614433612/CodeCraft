@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.31 | 批次 10d-2 完成（`executeSubAgentCycle` 拆解 3/3）：460 → 约 291 行。③ 高危授权等待抽为 `SubAgentApprovalWaiter`（255 行，10 用例，四条返回路径 + 中断标志必须复位）。`AgentForkManager` 1579 → 1483 行。新增 28 个测试（19 + 10 中前两步 19、第三步 10）；296 用例全绿；启动成功 |
 | v1.30 | 批次 10d-2 进展（`executeSubAgentCycle` 按变化点隔离拆解）：460 → 约 387 行。① 完成判定抽为纯函数 `SubAgentCompletionJudge`（9 用例）；② 工具执行抽为 `SubAgentToolRunner`（10 用例，含授权工具集校验与高危判定两条安全规则）。`AgentForkManager` 1628 → 1579 行。286 用例全绿。未做：高危授权等待（122 行，三返回路径） |
 | v1.29 | 批次 10d-1 完成（`AgentForkManager` 抽辅助类）：1797 → 1636 行，抽出 `SubAgentPromptBuilder`（185 行，提示词与初始消息构建）+ `SubAgentFileChangeExtractor`（93 行，file_writer 结果文本解析）。267 用例全绿。踩坑：大括号配对脚本未跳过字符串字面量，`log.warn("{}…")` 的占位符被当成括号，一个方法吃掉 1453 行，已用 `git checkout` 恢复并改为字符状态机 |
 | v1.28 | 批次 10c 完成（`agent` 补护栏）：5 个零测试类全部建立行为护栏共 56 用例 —— `SubAgentStreamHub`（9）/ `AgentConfigServiceImpl`（15）/ `SubAgentQueryServiceImpl`（14）/ `AgentActivityServiceImpl`（7）/ `AgentInvokeServiceImpl`（11）。重点是 fail-closed 与降级语义：userId 为 null 一律拒绝、越权返回空/null 不泄露存在性、查库异常降级、任务心跳超时转 STALE；Hub 的「complete 后不重建 sink」约束固化。267 用例全绿 |
@@ -455,10 +456,10 @@ platform/
 | **10c** ✅ | `agent` 补护栏：5 个零测试类 56 用例（Hub 9 / Config 15 / Query 14 / Activity 7 / Invoke 11） | 267 用例全绿；Invoke 主链路留 10d | 1 天（已完成） | 10b |
 | **10d** ⬜ | `agent` 大类拆分：`AgentForkManager` 95KB / `AgentInvokeServiceImpl` 75KB | **不可提前**，依赖 10c | 1~1.5 天 | 10c |
 | **10d-1** ✅ | `AgentForkManager` 抽辅助类：`SubAgentPromptBuilder` + `SubAgentFileChangeExtractor`，1797 → 1636 行 | 纯函数，零风险 | 已完成 | 10c |
-| **10d-2** 🔄 | `AgentForkManager` 拆 `executeSubAgentCycle`（460 行）+ 清理 6 处孤立 javadoc | 按变化点隔离，已完成 2/3 | 已完成 2/3 | 10d-1 |
+| **10d-2** ✅ | `AgentForkManager` 拆 `executeSubAgentCycle`：460 → 约 291 行 | 按变化点隔离，三步全部完成 | 已完成 | 10d-1 |
 | ✅ 10d-2a | 完成判定抽为纯函数 `SubAgentCompletionJudge`（9 用例） | 零依赖，规则历史反复调过 | 已完成 | 10d-1 |
 | ✅ 10d-2b | 工具执行抽为 `SubAgentToolRunner`（10 用例） | 授权工具集校验 + 高危判定，两条安全规则 | 已完成 | 10d-2a |
-| ⬜ 10d-2c | 高危授权等待抽为 `SubAgentApprovalWaiter`（122 行，三返回路径 + 中断标志复位） | 最复杂，放最后 | 0.5 天 | 10d-2b |
+| ✅ 10d-2c | 高危授权等待抽为 `SubAgentApprovalWaiter`（10 用例） | 唯一阻塞 120s 的块；中断标志复位是历史 bug | 已完成 | 10d-2b |
 | **10d-3** ⬜ | `AgentInvokeServiceImpl`（1419 行）拆分 + poll 越权路径补测试 | 需先把内存注册表拆出才能测 | 0.5~1 天 | 10d-2 |
 | **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |

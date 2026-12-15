@@ -113,6 +113,8 @@ public class AgentForkManager {
     private final SubAgentFileChangeExtractor fileChangeExtractor;
     /** 单轮工具执行（批次 10d-2 抽出） */
     private final SubAgentToolRunner toolRunner;
+    /** 高危工具授权等待（批次 10d-2c 抽出） */
+    private final SubAgentApprovalWaiter approvalWaiter;
 
     /**
      * 创建子 Agent 线程池。
@@ -229,7 +231,8 @@ public class AgentForkManager {
             SubAgentStreamHub streamHub,
                                  SubAgentPromptBuilder promptBuilder,
                                  SubAgentFileChangeExtractor fileChangeExtractor,
-                                 SubAgentToolRunner toolRunner) {
+                                 SubAgentToolRunner toolRunner,
+                                 SubAgentApprovalWaiter approvalWaiter) {
         this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
@@ -248,6 +251,7 @@ public class AgentForkManager {
             this.promptBuilder = promptBuilder;
         this.fileChangeExtractor = fileChangeExtractor;
         this.toolRunner = toolRunner;
+        this.approvalWaiter = approvalWaiter;
 }
 
     // ================================================================
@@ -965,127 +969,27 @@ public class AgentForkManager {
             // 工具执行完：刷新快照（详情页能看到最新的工具结果）
             snapshotMessages(context, messages);
 
-            // 检查是否有受限工具需要用户授权
-            boolean hasRestricted = false;
-            StringBuilder restrictedSummary = new StringBuilder();
-            for (ToolExecutor.ToolCallResult tr : toolResults) {
-                if (tr.isRestricted()) {
-                    hasRestricted = true;
-                    restrictedSummary.append("• ").append(tr.getOperationSummary() != null
-                            ? tr.getOperationSummary() : tr.getToolName()).append("\n");
-                }
-            }
-            if (hasRestricted) {
-                // 通过主Agent事件通道发送 ask_user 事件，等待用户批准
-                Long convId = context.getConversationId();
-                if (convId != null && agentEventBus.hasSink(convId)) {
-                    String uuid = java.util.UUID.randomUUID().toString();
-                    String question = restrictedSummary.toString()
-                            + "子Agent「" + context.getName() + "」需要您的批准，回复「批准」继续或输入其他内容拒绝";
-                    PendingQuestion pq = new PendingQuestion(uuid, question, convId);
-                    pendingQuestionStore.put(uuid, pq);
-                    boolean sent = agentEventBus.emitAskUser(convId, uuid, question, "permission");
-                    if (!sent) {
-                        log.warn("子Agent {} 发送授权事件失败，跳过授权等待", context.getAgentId());
-                        pendingQuestionStore.remove(uuid);
-                    } else {
-                        log.info("子Agent {} 等待用户授权: uuid={}, question={}",
-                                context.getAgentId(), uuid, question);
-                        try {
-                            String answer = pq.getFuture().get(120, TimeUnit.SECONDS);
-                            // answer 格式: "__ACTION__:actionType:userMessage"
-                            // actionType 取值: approve / approve_all / reject / custom
-                            boolean isApproved = false;
-                            if (answer != null && answer.startsWith("__ACTION__:")) {
-                                String[] parts = answer.split(":", 3);
-                                if (parts.length >= 3) {
-                                    String action = parts[1];
-                                    isApproved = "approve".equals(action) || "approve_all".equals(action);
-                                }
-                            } else if (answer != null) {
-                                // 兼容旧格式：纯文本回答
-                                isApproved = true;
-                            }
-                            if (!isApproved) {
-                                log.warn("子Agent {} 工具调用被用户拒绝", context.getAgentId());
-                                // 用户拒绝，终止工具循环
-                                result.setSummary("用户拒绝了子Agent的工具调用");
-                                result.setIterationsUsed(iteration + 1);
-                                result.setCompileResult("not_run");
-                                result.setCompletionSuspicious(true); // 【退出路径收口】工作未完成，统一打疑似未完成标记
-                                break;
-                            }
-                            log.info("子Agent {} 工具调用已获用户批准", context.getAgentId());
-                            // 用户批准，设置会话级自动批准
-                            PermissionContext.setSessionApproved(convId);
-                            // 重新执行被拒绝的工具：遍历原始 toolCalls，找到被拒绝的工具直接执行
-                            for (JsonNode originalCall : originalToolCalls) {
-                                String origToolName = originalCall.path("function").path("name").asText();
-                                String origToolCallId = originalCall.path("id").asText();
-                                // 检查这个工具在 toolResults 中是否被拒绝
-                                boolean wasRestricted = false;
-                                for (ToolExecutor.ToolCallResult tr : toolResults) {
-                                    if (tr.getToolName().equals(origToolName) && tr.isRestricted()) {
-                                        wasRestricted = true;
-                                        break;
-                                    }
-                                }
-                                if (wasRestricted) {
-                                    // 直接执行工具（跳过权限检查）
-                                    Tool tool = toolRegistry.getTool(origToolName);
-                                    if (tool != null) {
-                                        try {
-                                            String argsStr = originalCall.path("function").path("arguments").asText();
-                                            JsonNode args = objectMapper.readTree(argsStr);
-                                            log.info("子Agent {} 重新执行被授权工具: {}", context.getAgentId(), origToolName);
-                                            String newResult = tool.execute(args);
-                                            // 替换原来被拒绝的 tool 消息（不追加，避免同 tool_call_id 重复）
-                                            for (int i = messages.size() - 1; i >= 0; i--) {
-                                                Map<String, Object> msg = messages.get(i);
-                                                if ("tool".equals(msg.get("role"))
-                                                        && origToolCallId.equals(msg.get("tool_call_id"))) {
-                                                    msg.put("content", newResult);
-                                                    break;
-                                                }
-                                            }
-                                            // 更新文件变更信息
-                                            if (newResult != null) {
-                                                fileChangeExtractor.extract(origToolName, newResult, modifiedFiles, createdFiles);
-                                            }
-                                        } catch (Exception e) {
-                                            log.warn("子Agent {} 重新执行工具 {} 失败: {}", context.getAgentId(), origToolName, e.getMessage());
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (java.util.concurrent.TimeoutException e) {
-                            log.warn("子Agent {} 等待用户授权超时(120s)，继续执行", context.getAgentId());
-                            pendingQuestionStore.remove(uuid);
-                        } catch (InterruptedException ie) {
-                            /*
-                              收集超时/取消会对执行线程 interrupt()，get() 抛出的 InterruptedException
-                              会清除中断标志（2026-12-07 修复）。
+            // 高危工具授权（批次 10d-2c）：等待、解析回答、批准后重执行全部在 SubAgentApprovalWaiter。
+            // 这里只把 outcome 翻译成循环动作——三种终态各自的收口口径必须保持原样：
+            //   REJECTED   → 终止并置疑似未完成（工作未完成，不能静默算成功）
+            //   INTERRUPTED → 直接返回 interrupted（中断标志已由 waiter 复位）
+            //   SKIPPED/NO_RESTRICTED/APPROVED → 继续下一轮
+            SubAgentApprovalWaiter.Outcome approval = approvalWaiter.await(
+                    toolResults, context, originalToolCalls, messages, modifiedFiles, createdFiles);
 
-                              旧实现被下面通用的 catch (Exception) 吞掉且不复位标志，下一轮的
-                              isInterrupted() 检查不再命中——取消形同虚设，孤儿线程继续跑完整工具循环烧 token。
-                             */
-                            Thread.currentThread().interrupt();
-                            pendingQuestionStore.remove(uuid);
-                            log.warn("子Agent {} 等待用户授权被中断（任务已取消或收集超时），停止执行",
-                                    context.getAgentId());
-                            SubAgentResult interrupted = SubAgentResult.timeout(context.getAgentId(), 0);
-                            interrupted.setSummary("等待用户授权时被主Agent中断（收集超时或取消）");
-                            interrupted.setErrorMessage("子Agent被中断，已迭代 " + (iteration + 1) + " 次");
-                            interrupted.setIterationsUsed(iteration + 1);
-                            return interrupted;
-                        } catch (Exception e) {
-                            log.warn("子Agent {} 等待用户授权异常: {}", context.getAgentId(), e.getMessage());
-                            pendingQuestionStore.remove(uuid);
-                        }
-                    }
-                } else {
-                    log.warn("子Agent {} 无SSE事件通道，跳过授权（仅记录日志）", context.getAgentId());
-                }
+            if (approval.status() == SubAgentApprovalWaiter.Outcome.Status.REJECTED) {
+                result.setSummary("用户拒绝了子Agent的工具调用");
+                result.setIterationsUsed(iteration + 1);
+                result.setCompileResult("not_run");
+                result.setCompletionSuspicious(true); // 退出路径收口：工作未完成，统一打疑似未完成标记
+                break;
+            }
+            if (approval.status() == SubAgentApprovalWaiter.Outcome.Status.INTERRUPTED) {
+                SubAgentResult interrupted = SubAgentResult.timeout(context.getAgentId(), 0);
+                interrupted.setSummary("等待用户授权时被主Agent中断（收集超时或取消）");
+                interrupted.setErrorMessage("子Agent被中断，已迭代 " + (iteration + 1) + " 次");
+                interrupted.setIterationsUsed(iteration + 1);
+                return interrupted;
             }
 
             // 检测重复调用（防止死循环）
