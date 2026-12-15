@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.ops.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.mcp.client.McpClientManager;
+import com.example.agentdeepseek.ops.mcp.client.McpClientManager;
 import com.example.agentdeepseek.ops.service.DataTransferService;
 import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
 import com.example.agentdeepseek.ops.service.UserService;

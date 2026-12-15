@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.server;
+package com.example.agentdeepseek.ops.mcp.server;
 
 import com.example.agentdeepseek.tool.Tool;
 import com.fasterxml.jackson.core.type.TypeReference;

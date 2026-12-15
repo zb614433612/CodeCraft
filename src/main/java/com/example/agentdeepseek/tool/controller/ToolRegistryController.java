@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.mcp.client.McpToolAdapter;
+import com.example.agentdeepseek.ops.mcp.client.McpToolAdapter;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.ToolExecutor;
 import com.example.agentdeepseek.tool.ToolRegistry;

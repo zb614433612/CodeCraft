@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.client;
+package com.example.agentdeepseek.ops.mcp.client;
 
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;

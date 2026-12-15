@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.server;
+package com.example.agentdeepseek.ops.mcp.server;
 
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;

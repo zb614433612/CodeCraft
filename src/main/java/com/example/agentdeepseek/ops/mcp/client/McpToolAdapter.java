@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.client;
+package com.example.agentdeepseek.ops.mcp.client;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;

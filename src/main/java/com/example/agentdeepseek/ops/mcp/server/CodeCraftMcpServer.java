@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.server;
+package com.example.agentdeepseek.ops.mcp.server;
 
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures;

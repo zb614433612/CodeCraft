@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.ops.service.impl;
 
 import com.example.agentdeepseek.ops.mapper.McpServerMapper;
-import com.example.agentdeepseek.mcp.client.McpClientManager;
-import com.example.agentdeepseek.mcp.client.McpConnection;
+import com.example.agentdeepseek.ops.mcp.client.McpClientManager;
+import com.example.agentdeepseek.ops.mcp.client.McpConnection;
 import com.example.agentdeepseek.ops.model.entity.McpServerConfig;
 import com.example.agentdeepseek.ops.model.vo.McpServerVO;
 import com.example.agentdeepseek.ops.service.McpServerService;

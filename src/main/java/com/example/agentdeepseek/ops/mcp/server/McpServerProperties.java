@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.mcp.server;
+package com.example.agentdeepseek.ops.mcp.server;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
