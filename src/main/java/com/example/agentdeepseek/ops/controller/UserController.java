@@ -6,7 +6,7 @@ import com.example.agentdeepseek.ops.model.dto.GetRandomCodeRequest;
 import com.example.agentdeepseek.ops.model.dto.LoginRequest;
 import com.example.agentdeepseek.ops.model.dto.LoginResponse;
 import com.example.agentdeepseek.ops.model.entity.User;
-import com.example.agentdeepseek.service.UserService;
+import com.example.agentdeepseek.ops.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;

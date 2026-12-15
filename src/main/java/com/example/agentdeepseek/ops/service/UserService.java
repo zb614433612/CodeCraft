@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.ops.service;
 
 import com.example.agentdeepseek.common.response.PageResult;
 import com.example.agentdeepseek.ops.model.dto.LoginRequest;

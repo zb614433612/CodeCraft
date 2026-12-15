@@ -4,7 +4,7 @@ import com.example.agentdeepseek.ops.mapper.McpServerMapper;
 import com.example.agentdeepseek.mcp.client.McpClientManager;
 import com.example.agentdeepseek.mcp.client.McpConnection;
 import com.example.agentdeepseek.ops.model.entity.McpServerConfig;
-import com.example.agentdeepseek.service.McpServerService;
+import com.example.agentdeepseek.ops.service.McpServerService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.ops.service;
 
 import com.example.agentdeepseek.ops.mapper.McpServerMapper;
 import com.example.agentdeepseek.mcp.client.McpClientManager;

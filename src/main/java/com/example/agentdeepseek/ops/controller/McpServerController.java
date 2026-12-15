@@ -2,7 +2,7 @@ package com.example.agentdeepseek.ops.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.ops.model.entity.McpServerConfig;
-import com.example.agentdeepseek.service.McpServerService;
+import com.example.agentdeepseek.ops.service.McpServerService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;

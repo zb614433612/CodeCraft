@@ -19,7 +19,7 @@ import com.example.agentdeepseek.p2p.protocol.MessageType;
 import com.example.agentdeepseek.p2p.service.P2pChatService;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.PendingQuestionStore;
-import com.example.agentdeepseek.service.UserService;
+import com.example.agentdeepseek.ops.service.UserService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;

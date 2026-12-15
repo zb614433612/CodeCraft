@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.ops.service;
 
 import com.example.agentdeepseek.ops.model.entity.Menu;
 import jakarta.servlet.http.HttpServletRequest;

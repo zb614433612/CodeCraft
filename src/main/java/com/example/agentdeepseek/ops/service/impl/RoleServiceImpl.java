@@ -1,9 +1,9 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.ops.service.impl;
 
 import com.example.agentdeepseek.ops.mapper.RoleMapper;
 import com.example.agentdeepseek.ops.mapper.RoleMenuMapper;
 import com.example.agentdeepseek.ops.model.entity.Role;
-import com.example.agentdeepseek.service.RoleService;
+import com.example.agentdeepseek.ops.service.RoleService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;

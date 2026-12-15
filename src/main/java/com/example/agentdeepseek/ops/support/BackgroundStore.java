@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.ops.support;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,54 +14,54 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 头像本地存储
+ * 应用外观图片本地存储（背景图）
  * <p>
- * 目录：{@code data/avatars/}（可配置 {@code avatar.store.dir}）；存储文件名 {@code <uuid>.<ext>}；
- * 返回给前端的 URL 形如 {@code /api/avatar/file/<uuid>.<ext>}，由 {@code AvatarController} 直接流式返回。
+ * 目录：{@code data/backgrounds/}（可配置 {@code background.store.dir}）；存储文件名 {@code <uuid>.<ext>}；
+ * 返回给前端的 URL 形如 {@code /api/appearance/file/<uuid>.<ext>}，由 {@code AppearanceController} 直接流式返回。
  * </p>
  * <p>
- * 设计说明：头像为本地图片（不上传云端 Files API）。用户表/Agent 表的 avatar 列直接存该相对 URL；
- * 当 avatar 值不是本前缀 URL 时（如默认 emoji），前端按 emoji/文字渲染。
+ * 设计说明：背景图与头像同构，均为本地图片（不上传云端 Files API）；后端只负责图片文件本身，
+ * 不透明度/模糊/开关等设置项由前端 settingsStore 持久化，不入库。
  * </p>
  */
 @Slf4j
 @Component
-public class AvatarStore {
+public class BackgroundStore {
 
-    /** 头像 URL 前缀（前端据此判定 avatar 是否为上传图片） */
-    public static final String URL_PREFIX = "/api/avatar/file/";
+    /** 背景图 URL 前缀（前端据此判定是否为上传图片，并用于 CSS background-image） */
+    public static final String URL_PREFIX = "/api/appearance/file/";
 
-    /** 单文件大小上限：5MB（头像） */
-    private static final long MAX_SIZE = 5 * 1024 * 1024L;
+    /** 单文件大小上限：10MB（背景图比头像大） */
+    private static final long MAX_SIZE = 10 * 1024 * 1024L;
 
     /** 允许的图片扩展名 */
     private static final Set<String> ALLOWED_EXT = Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp");
 
     private final Path storeDir;
 
-    public AvatarStore(@Value("${avatar.store.dir:data/avatars}") String dirPath) {
-        String resolved = (dirPath == null || dirPath.isBlank()) ? "data/avatars" : dirPath;
+    public BackgroundStore(@Value("${background.store.dir:data/backgrounds}") String dirPath) {
+        String resolved = (dirPath == null || dirPath.isBlank()) ? "data/backgrounds" : dirPath;
         this.storeDir = Path.of(resolved).toAbsolutePath().normalize();
         try {
             Files.createDirectories(this.storeDir);
-            log.info("头像本地存储目录: {}", this.storeDir);
+            log.info("背景图本地存储目录: {}", this.storeDir);
         } catch (IOException e) {
-            throw new RuntimeException("无法创建头像存储目录: " + resolved, e);
+            throw new RuntimeException("无法创建背景图存储目录: " + resolved, e);
         }
     }
 
     /**
-     * 保存上传的头像文件，返回可访问的相对 URL。
+     * 保存上传的背景图文件，返回可访问的相对 URL。
      *
      * @param file 上传文件（multipart）
-     * @return URL，形如 {@code /api/avatar/file/<uuid>.<ext>}
+     * @return URL，形如 {@code /api/appearance/file/<uuid>.<ext>}
      */
     public String save(MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("头像文件为空");
+            throw new IllegalArgumentException("背景图文件为空");
         }
         if (file.getSize() > MAX_SIZE) {
-            throw new IllegalArgumentException("头像文件不能超过 5MB");
+            throw new IllegalArgumentException("背景图文件不能超过 10MB");
         }
 
         String ext = resolveExtension(file);
@@ -70,9 +70,9 @@ public class AvatarStore {
         try (InputStream in = file.getInputStream()) {
             Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            throw new IllegalStateException("保存头像失败: " + e.getMessage(), e);
+            throw new IllegalStateException("保存背景图失败: " + e.getMessage(), e);
         }
-        log.info("头像已保存: {} ({} bytes)", storedName, file.getSize());
+        log.info("背景图已保存: {} ({} bytes)", storedName, file.getSize());
         return URL_PREFIX + storedName;
     }
 
@@ -85,14 +85,14 @@ public class AvatarStore {
         }
         Path path = storeDir.resolve(storedName).normalize();
         if (!path.startsWith(storeDir)) {
-            log.warn("非法的头像文件名（目录逃逸）: {}", storedName);
+            log.warn("非法的背景图文件名（目录逃逸）: {}", storedName);
             return null;
         }
         return path;
     }
 
     /**
-     * 按 URL best-effort 删除本地头像文件（非本前缀 URL 静默忽略）。
+     * 按 URL best-effort 删除本地背景图文件（非本前缀 URL 静默忽略）。
      */
     public void deleteByUrl(String url) {
         if (url == null || !url.startsWith(URL_PREFIX)) {
@@ -108,9 +108,9 @@ public class AvatarStore {
         }
         try {
             Files.deleteIfExists(path);
-            log.info("已删除旧头像文件: {}", name);
+            log.info("已删除旧背景图文件: {}", name);
         } catch (IOException e) {
-            log.warn("删除旧头像文件失败: {} - {}", name, e.getMessage());
+            log.warn("删除旧背景图文件失败: {} - {}", name, e.getMessage());
         }
     }
 
@@ -131,7 +131,6 @@ public class AvatarStore {
         if (ALLOWED_EXT.contains(ext)) {
             return ext;
         }
-        // 文件名无有效扩展名时按 Content-Type 兜底推断
         String fromType = extFromContentType(file.getContentType());
         if (fromType != null) {
             return fromType;

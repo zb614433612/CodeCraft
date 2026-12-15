@@ -1,6 +1,6 @@
 package com.example.agentdeepseek;
 
-import com.example.agentdeepseek.service.DataTransferService;
+import com.example.agentdeepseek.ops.service.DataTransferService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.core.io.ClassPathResource;

@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.filter;
 
-import com.example.agentdeepseek.service.UserService;
+import com.example.agentdeepseek.ops.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.annotation.Order;

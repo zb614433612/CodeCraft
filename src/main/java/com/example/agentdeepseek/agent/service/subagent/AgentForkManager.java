@@ -3,7 +3,7 @@ package com.example.agentdeepseek.agent.service.subagent;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.agent.mapper.SubAgentLogMapper;
 import com.example.agentdeepseek.model.SubAgentResult;
-import com.example.agentdeepseek.service.ConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import com.example.agentdeepseek.model.dto.ForkAgentRequest;
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 import com.example.agentdeepseek.agent.model.entity.SubAgentLog;

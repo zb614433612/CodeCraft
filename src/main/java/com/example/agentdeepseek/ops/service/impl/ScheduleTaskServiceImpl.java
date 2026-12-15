@@ -1,8 +1,8 @@
-package com.example.agentdeepseek.service.impl;
+package com.example.agentdeepseek.ops.service.impl;
 
 import com.example.agentdeepseek.ops.mapper.ScheduleTaskMapper;
 import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
-import com.example.agentdeepseek.service.ScheduleTaskService;
+import com.example.agentdeepseek.ops.service.ScheduleTaskService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;

@@ -17,7 +17,7 @@ import com.example.agentdeepseek.p2p.service.FileTransferManager;
 import com.example.agentdeepseek.p2p.signaling.ConnectionStringHelper;
 import com.example.agentdeepseek.p2p.signaling.QrCodeSignaling;
 import com.example.agentdeepseek.p2p.signaling.SignalingData;
-import com.example.agentdeepseek.service.ConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.channel.Channel;
 import org.slf4j.Logger;

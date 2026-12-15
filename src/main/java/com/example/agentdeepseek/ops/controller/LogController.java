@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.ops.controller;
 
-import com.example.agentdeepseek.log.LogService;
+import com.example.agentdeepseek.ops.service.LogService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;

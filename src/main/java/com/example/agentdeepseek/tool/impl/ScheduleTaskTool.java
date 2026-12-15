@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.tool.impl;
 
 import com.example.agentdeepseek.ops.model.entity.ScheduleTask;
-import com.example.agentdeepseek.service.ScheduleTaskService;
+import com.example.agentdeepseek.ops.service.ScheduleTaskService;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
