@@ -55,6 +55,7 @@ class AgentInvokeServiceImplTest {
     private AgentEventBus agentEventBus;
     private AgentInvokeLogMapper agentInvokeLogMapper;
     private InvokeRecordRegistry registry;
+    private InvokeMessageQuery messageQuery;
     private AgentInvokeServiceImpl service;
 
     private static final Long OWNER = 7L;
@@ -72,8 +73,9 @@ class AgentInvokeServiceImplTest {
         // 注册表用真实例：本类只测「不碰注册表」的路径（找不到记录、越权、降级），
         // 注册表自身的清理逻辑由 InvokeRecordRegistryTest 覆盖。
         registry = new InvokeRecordRegistry();
+        messageQuery = new InvokeMessageQuery(jdbcTemplate);
         service = new AgentInvokeServiceImpl(agentConfigMapper, conversationService, deepSeekService,
-                jdbcTemplate, agentEventBus, new ObjectMapper(), agentInvokeLogMapper, registry);
+                jdbcTemplate, agentEventBus, new ObjectMapper(), agentInvokeLogMapper, registry, messageQuery);
     }
 
     // ==================== poll ====================

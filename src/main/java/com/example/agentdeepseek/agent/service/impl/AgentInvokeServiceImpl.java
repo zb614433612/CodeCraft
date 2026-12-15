@@ -75,6 +75,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private final AgentInvokeLogMapper agentInvokeLogMapper;
     /** 调用记录注册表（批次 10d-3a 抽出，使 poll 越权路径可测） */
     private final InvokeRecordRegistry registry;
+    /** 进度与结果的消息/任务查询（批次 10d-3b 抽出） */
+    private final InvokeMessageQuery messageQuery;
 
 
 
@@ -85,7 +87,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                                   AgentEventBus agentEventBus,
                                   ObjectMapper objectMapper,
                                   AgentInvokeLogMapper agentInvokeLogMapper,
-                                  InvokeRecordRegistry registry) {
+                                  InvokeRecordRegistry registry,
+                                  InvokeMessageQuery messageQuery) {
         this.agentConfigMapper = agentConfigMapper;
         this.conversationService = conversationService;
         this.deepSeekService = deepSeekService;
@@ -94,6 +97,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         this.objectMapper = objectMapper;
         this.agentInvokeLogMapper = agentInvokeLogMapper;
         this.registry = registry;
+        this.messageQuery = messageQuery;
     }
 
     // ==================== invoke ====================
@@ -175,8 +179,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
 
         // 4. 记录基线（结果打包消息边界 + 任务行边界：只认本次调用之后的新消息/新任务行）
-        Long baselineMsgId = maxMessageId(sessionId);
-        Long baselineTaskId = maxTaskId(sessionId);
+        Long baselineMsgId = messageQuery.maxMessageId(sessionId);
+        Long baselineTaskId = messageQuery.maxTaskId(sessionId);
 
         // 5. 注册调用记录（callId）
         //    2026-12-03：补 callerAgentName / callerUserId（全局活动快照按用户归属过滤 + 展示调用方名称）
@@ -287,22 +291,22 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         Long baseline = record.baselineMsgId != null ? record.baselineMsgId : 0L;
         Long baselineTaskId = record.baselineTaskId != null ? record.baselineTaskId : 0L;
         // 查询当前任务行（只认本次调用之后创建的任务行，防读到 continue_session 历史旧行）
-        Map<String, Object> row = queryTaskRowAfter(record.sessionId, baselineTaskId);
+        Map<String, Object> row = messageQuery.queryTaskRowAfter(record.sessionId, baselineTaskId);
         if (row == null) {
             record.status = "PENDING";
             return ok(record, target, null, "PENDING", start,
                     "任务尚未开始（本次调用的任务记录尚未创建），请稍后重试"
                             + (record.degraded ? "\n（注意：内存调用记录缺失，按会话最新任务近似查询）" : ""));
         }
-        String status = str(row.get("status"));
+        String status = messageQuery.str(row.get("status"));
         if ("running".equals(status)) {
             record.status = "RUNNING";
-            return ok(record, target, num(row.get("id")), "RUNNING", start,
-                    buildRunningProgress(record, row, baseline));
+            return ok(record, target, messageQuery.num(row.get("id")), "RUNNING", start,
+                    messageQuery.buildRunningProgress(record, row, baseline));
         }
         record.status = status.toUpperCase();
-        AgentInvokeResult result = packResult(record, target, baseline, num(row.get("id")),
-                str(row.get("error_message")), start, effScope);
+        AgentInvokeResult result = packResult(record, target, baseline, messageQuery.num(row.get("id")),
+                messageQuery.str(row.get("error_message")), start, effScope);
         markFinishedIfTerminal(record);
         return result;
     }
@@ -361,12 +365,12 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     /** 刷新记录状态：查任务行并同步 rec.status；返回「是否已到终态」（任务行未创建=PENDING 不算终态） */
     private boolean refreshTerminal(InvokeRecord rec) {
         Long baselineTaskId = rec.baselineTaskId != null ? rec.baselineTaskId : 0L;
-        Map<String, Object> row = queryTaskRowAfter(rec.sessionId, baselineTaskId);
+        Map<String, Object> row = messageQuery.queryTaskRowAfter(rec.sessionId, baselineTaskId);
         if (row == null) {
             rec.status = "PENDING";
             return false;
         }
-        String status = str(row.get("status"));
+        String status = messageQuery.str(row.get("status"));
         if (status == null) {
             return false;
         }
@@ -386,23 +390,23 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             InvokeRecord rec = batch.get(i);
             Long baseline = rec.baselineMsgId != null ? rec.baselineMsgId : 0L;
             Long baselineTaskId = rec.baselineTaskId != null ? rec.baselineTaskId : 0L;
-            Map<String, Object> row = queryTaskRowAfter(rec.sessionId, baselineTaskId);
+            Map<String, Object> row = messageQuery.queryTaskRowAfter(rec.sessionId, baselineTaskId);
             sb.append("──────────\n");
             sb.append(i + 1).append(". ");
             if (row == null) {
                 sb.append("🕐 智能体 B「").append(rec.targetAgentName).append("」：任务尚未开始（callId=").append(rec.callId).append("）\n");
                 continue;
             }
-            String status = str(row.get("status"));
-            Long taskId = num(row.get("id"));
+            String status = messageQuery.str(row.get("status"));
+            Long taskId = messageQuery.num(row.get("id"));
             if ("running".equals(status)) {
                 rec.status = "RUNNING";
                 sb.append("⏳ 智能体 B「").append(rec.targetAgentName).append("」：仍在执行中 · 已运行 ")
-                        .append(formatElapsed(elapsedSinceRow(row.get("created_at"), rec.createdAt)));
+                        .append(messageQuery.formatElapsed(messageQuery.elapsedSinceRow(row.get("created_at"), rec.createdAt)));
                 sb.append("（callId=").append(rec.callId).append("）\n");
-                String action = queryLatestToolAction(rec.sessionId, baseline);
+                String action = messageQuery.queryLatestToolAction(rec.sessionId, baseline);
                 if (action != null && !action.isBlank()) {
-                    sb.append("   最近动作：").append(truncate(action, 120)).append("\n");
+                    sb.append("   最近动作：").append(messageQuery.truncate(action, 120)).append("\n");
                 }
             } else {
                 done++;
@@ -415,14 +419,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     sb.append("（任务 ").append(taskId).append("）");
                 }
                 sb.append("（callId=").append(rec.callId).append("）\n");
-                String errMsg = str(row.get("error_message"));
+                String errMsg = messageQuery.str(row.get("error_message"));
                 if ("FAILED".equals(up) && errMsg != null && !errMsg.isBlank()) {
-                    sb.append("   失败原因：").append(truncate(errMsg, 300)).append("\n");
+                    sb.append("   失败原因：").append(messageQuery.truncate(errMsg, 300)).append("\n");
                 }
-                String finalReply = queryFinalReply(rec.sessionId, baseline);
+                String finalReply = messageQuery.queryFinalReply(rec.sessionId, baseline);
                 if (finalReply != null && !finalReply.isBlank()) {
                     int cap = "full".equals(effScope) ? 2000 : ("final".equals(effScope) ? 300 : 500);
-                    sb.append("   最终答复：").append(truncate(finalReply, cap)).append("\n");
+                    sb.append("   最终答复：").append(messageQuery.truncate(finalReply, cap)).append("\n");
                 }
             }
         }
@@ -627,7 +631,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         // 委托进度心跳（2026-09-21）：进入等待立即发一次（前端尽早拿到 B 会话信息），之后每 ~5s 一次
         long lastHeartbeat = emitDelegateProgress(record, (System.currentTimeMillis() - start) / 1000);
         while (System.currentTimeMillis() < deadline) {
-            Map<String, Object> row = queryTaskRowAfter(record.sessionId, baselineTaskId);
+            Map<String, Object> row = messageQuery.queryTaskRowAfter(record.sessionId, baselineTaskId);
             if (row == null) {
                 if (emptyRetry-- > 0) {
                     sleepQuietly(300);
@@ -642,7 +646,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 return fail("ERROR", record.callId, record.sessionId,
                         "❌ 等待超时：任务记录未创建（B 会话启动失败？或 B 无工具纯文本任务无 agent_task 记录），可查看 B 会话或重试", start);
             }
-            String status = str(row.get("status"));
+            String status = messageQuery.str(row.get("status"));
             if ("running".equals(status)) {
                 if (System.currentTimeMillis() - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
                     lastHeartbeat = emitDelegateProgress(record, (System.currentTimeMillis() - start) / 1000);
@@ -653,8 +657,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             }
             record.status = status.toUpperCase();
             // 先打包（packResult 会把错误信息写进 record），再打终态点/落库，保证 error_message 不丢
-            AgentInvokeResult packed = packResult(record, target, baselineMsgId, num(row.get("id")),
-                    str(row.get("error_message")), start, scope);
+            AgentInvokeResult packed = packResult(record, target, baselineMsgId, messageQuery.num(row.get("id")),
+                    messageQuery.str(row.get("error_message")), start, scope);
             markFinishedIfTerminal(record);
             // 审计：委托任务终态（completed/failed/cancelled）
             log.info("[AgentInvoke] 委托任务终态: callId={}, callerConversationId={}, targetSessionId={}, "
@@ -711,9 +715,9 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         boolean finalOnly = "final".equals(scope);
         boolean full = "full".equals(scope);
-        String finalReply = queryFinalReply(record.sessionId, baselineMsgId);
-        List<String> trace = full ? queryToolTraceFull(record.sessionId, baselineMsgId)
-                : queryToolTraceSummary(record.sessionId, baselineMsgId);
+        String finalReply = messageQuery.queryFinalReply(record.sessionId, baselineMsgId);
+        List<String> trace = full ? messageQuery.queryToolTraceFull(record.sessionId, baselineMsgId)
+                : messageQuery.queryToolTraceSummary(record.sessionId, baselineMsgId);
 
         StringBuilder sb = new StringBuilder();
         String status = record.status != null ? record.status : "COMPLETED";
@@ -785,179 +789,24 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
 
     /** 查询指定会话在 baselineTaskId 之后创建的最新任务行（防读到历史旧行）；无新行返回 null。
      *  created_at / event_count 供「运行中进度快照」使用 */
-    private Map<String, Object> queryTaskRowAfter(Long conversationId, Long baselineTaskId) {
-        try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT id, status, error_message, created_at, event_count FROM agent_task "
-                            + "WHERE conversation_id = ? AND id > ? ORDER BY id DESC LIMIT 1",
-                    conversationId, baselineTaskId != null ? baselineTaskId : 0L);
-            return rows.isEmpty() ? null : rows.get(0);
-        } catch (Exception e) {
-            log.warn("[AgentInvoke] 查询任务状态失败: conversationId={}, err={}", conversationId, e.getMessage());
-            return null;
-        }
-    }
 
     /** 运行中进度快照：已运行时长 + 事件数 + 最近动作 + 等待建议（让 A 的查询有信息量，而非「仍在执行中」空转） */
-    private String buildRunningProgress(InvokeRecord record, Map<String, Object> row, Long baselineMsgId) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("⏳ 智能体 B「").append(record.targetAgentName).append("」任务仍在执行中\n");
-        sb.append("【调用 ID】").append(record.callId).append("\n");
-        sb.append("【B 会话 ID】").append(record.sessionId).append("\n");
-        Long taskId = num(row.get("id"));
-        sb.append("【进度】已运行 ").append(formatElapsed(elapsedSinceRow(row.get("created_at"), record.createdAt)));
-        if (taskId != null) {
-            sb.append("（任务 ").append(taskId).append("）");
-        }
-        Object eventCount = row.get("event_count");
-        if (eventCount != null) {
-            sb.append(" · 事件数 ").append(eventCount);
-        }
-        sb.append("\n");
-        String action = queryLatestToolAction(record.sessionId, baselineMsgId);
-        if (action != null && !action.isBlank()) {
-            sb.append("【最近动作】").append(truncate(action, 150)).append("\n");
-        }
-        sb.append("【建议】稍后再 poll；或 poll wait_sec=60 等待（任务完成会立即返回，无需空转轮询）");
-        if (record.degraded) {
-            sb.append("\n【注意】内存调用记录缺失，按会话最新任务/最近委托消息近似查询——多任务历史时请核对");
-        }
-        return sb.toString();
-    }
 
     /** 距任务行创建时间的已运行秒数（created_at 不可解析时回退到内存记录创建时间） */
-    private long elapsedSinceRow(Object createdAt, long fallbackStartMs) {
-        try {
-            if (createdAt instanceof java.sql.Timestamp ts) {
-                return Math.max(0, (System.currentTimeMillis() - ts.getTime()) / 1000);
-            }
-            if (createdAt instanceof java.time.LocalDateTime ldt) {
-                return Math.max(0, java.time.Duration.between(ldt, java.time.LocalDateTime.now()).getSeconds());
-            }
-        } catch (Exception ignored) {
-        }
-        return Math.max(0, (System.currentTimeMillis() - fallbackStartMs) / 1000);
-    }
 
     /** 秒数友好格式化（90 → 「1 分 30 秒」） */
-    private String formatElapsed(long sec) {
-        if (sec < 60) return sec + " 秒";
-        if (sec < 3600) return (sec / 60) + " 分 " + (sec % 60) + " 秒";
-        return (sec / 3600) + " 小时 " + ((sec % 3600) / 60) + " 分";
-    }
 
     /** 最近一条 TOOL 消息（截断由调用方处理；无则 null）——B 的「当前在做什么」 */
-    private String queryLatestToolAction(Long conversationId, Long baselineMsgId) {
-        try {
-            List<String> rows = jdbcTemplate.queryForList(
-                    "SELECT reasoning FROM conversation_message WHERE conversation_id = ? AND id > ? "
-                            + "AND role = 'TOOL' AND reasoning IS NOT NULL AND reasoning <> '' ORDER BY id DESC LIMIT 1",
-                    String.class, conversationId, baselineMsgId != null ? baselineMsgId : 0L);
-            return rows.isEmpty() ? null : rows.get(0);
-        } catch (Exception e) {
-            log.warn("[AgentInvoke] 查询最近工具动作失败: conversationId={}, err={}", conversationId, e.getMessage());
-            return null;
-        }
-    }
 
     /** 会话当前最大任务 id（await/poll 基线：只认本次调用之后的新行） */
-    private Long maxTaskId(Long conversationId) {
-        try {
-            Long max = jdbcTemplate.queryForObject(
-                    "SELECT COALESCE(MAX(id), 0) FROM agent_task WHERE conversation_id = ?",
-                    Long.class, conversationId);
-            return max != null ? max : 0L;
-        } catch (Exception e) {
-            return 0L;
-        }
-    }
 
-    private Long maxMessageId(Long conversationId) {
-        try {
-            Long max = jdbcTemplate.queryForObject(
-                    "SELECT COALESCE(MAX(id), 0) FROM conversation_message WHERE conversation_id = ?",
-                    Long.class, conversationId);
-            return max != null ? max : 0L;
-        } catch (Exception e) {
-            return 0L;
-        }
-    }
 
     /** 最终答复：注入点之后最后一条 assistant 消息（content 优先，reasoning 兜底——工具循环最终答复可能仅有 reasoning 落库）。
      *  ⚠️ role 列经 EnumTypeHandler 存储为枚举名（大写的 'ASSISTANT'），H2 比较大小写敏感，必须用大写匹配 */
-    private String queryFinalReply(Long conversationId, Long baselineMsgId) {
-        try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT content, reasoning FROM conversation_message WHERE conversation_id = ? AND id > ? "
-                            + "AND role = 'ASSISTANT' AND (content IS NOT NULL AND content <> '' "
-                            + "OR reasoning IS NOT NULL AND reasoning <> '') ORDER BY id DESC LIMIT 1",
-                    conversationId, baselineMsgId);
-            if (rows.isEmpty()) {
-                return null;
-            }
-            Map<String, Object> row = rows.get(0);
-            String content = (String) row.get("content");
-            String reasoning = (String) row.get("reasoning");
-            if (content != null && !content.isBlank()) {
-                return content;
-            }
-            if (reasoning != null && !reasoning.isBlank()) {
-                return reasoning;
-            }
-            return null;
-        } catch (Exception e) {
-            log.warn("[AgentInvoke] 查询最终答复失败: conversationId={}, err={}", conversationId, e.getMessage());
-            return null;
-        }
-    }
 
     /** 工具轨迹摘要：每条截断 300 字符、最多 20 条（role 列存枚举名 'TOOL'，大写匹配） */
-    private List<String> queryToolTraceSummary(Long conversationId, Long baselineMsgId) {
-        List<String> result = new ArrayList<>();
-        try {
-            List<String> rows = jdbcTemplate.queryForList(
-                    "SELECT reasoning FROM conversation_message WHERE conversation_id = ? AND id > ? "
-                            + "AND role = 'TOOL' AND reasoning IS NOT NULL AND reasoning <> '' ORDER BY id ASC",
-                    String.class, conversationId, baselineMsgId);
-            for (String line : rows) {
-                if (result.size() >= TRACE_MAX_LINES) {
-                    result.add("…共 " + rows.size() + " 条工具调用，其余省略（scope=full 查看完整轨迹）");
-                    break;
-                }
-                result.add(truncate(line, TRACE_PER_LINE_CHARS));
-            }
-        } catch (Exception e) {
-            log.warn("[AgentInvoke] 查询工具轨迹失败: conversationId={}, err={}", conversationId, e.getMessage());
-        }
-        return result;
-    }
 
     /** 工具轨迹全文（总长上限保护；role 列存枚举名 'TOOL'，大写匹配） */
-    private List<String> queryToolTraceFull(Long conversationId, Long baselineMsgId) {
-        List<String> result = new ArrayList<>();
-        int total = 0;
-        try {
-            List<String> rows = jdbcTemplate.queryForList(
-                    "SELECT reasoning FROM conversation_message WHERE conversation_id = ? AND id > ? "
-                            + "AND role = 'TOOL' AND reasoning IS NOT NULL AND reasoning <> '' ORDER BY id ASC",
-                    String.class, conversationId, baselineMsgId);
-            for (String line : rows) {
-                if (total >= TRACE_FULL_MAX_CHARS) {
-                    result.add("…轨迹总长超限（" + TRACE_FULL_MAX_CHARS + " 字符），已截断");
-                    break;
-                }
-                String t = line;
-                if (t.length() > 3000) {
-                    t = t.substring(0, 3000) + "…";
-                }
-                result.add(t);
-                total += t.length();
-            }
-        } catch (Exception e) {
-            log.warn("[AgentInvoke] 查询工具轨迹失败: conversationId={}, err={}", conversationId, e.getMessage());
-        }
-        return result;
-    }
 
     // ==================== 内部：注册表 / 工具方法 ====================
 
@@ -1018,7 +867,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     conv.getAgentConfigId(), targetName, sessionId, "unknown", List.of(),
                     null, callerConv.getUserId());
             record.degraded = true;
-            record.baselineMsgId = maxUserMessageId(sessionId); // 近似：最后一条 user 消息（委托指令）
+            record.baselineMsgId = messageQuery.maxUserMessageId(sessionId); // 近似：最后一条 user 消息（委托指令）
             record.baselineTaskId = 0L;                         // 近似：会话最新任务行
             log.info("[AgentInvoke] 内存记录未命中，按会话降级查询: sessionId={}, callerConversationId={}, target={}",
                     sessionId, callerConversationId, targetName);
@@ -1237,16 +1086,6 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     }
 
     /** 会话最后一条 USER 消息 id（降级模式的近似委托边界；UPPER 兼容枚举名大小写） */
-    private Long maxUserMessageId(Long conversationId) {
-        try {
-            Long max = jdbcTemplate.queryForObject(
-                    "SELECT COALESCE(MAX(id), 0) FROM conversation_message WHERE conversation_id = ? AND UPPER(role) = 'USER'",
-                    Long.class, conversationId);
-            return max != null ? max : 0L;
-        } catch (Exception e) {
-            return 0L;
-        }
-    }
 
     private String buildSessionName(AgentInvokeRequest req) {
         String raw = req.getInstructions().replaceAll("\\s+", " ").trim();
@@ -1309,20 +1148,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
     }
 
-    private String truncate(String s, int max) {
-        if (s == null) return "";
-        // 压缩空白便于阅读
-        String oneLine = s.replaceAll("\\s+", " ").trim();
-        return oneLine.length() > max ? oneLine.substring(0, max) + "…" : oneLine;
-    }
 
-    private String str(Object o) {
-        return o != null ? o.toString() : null;
-    }
 
-    private Long num(Object o) {
-        return o != null ? ((Number) o).longValue() : null;
-    }
 
     /** BUSY 会话异常（内部旁路 continue_session 的 busy 语义） */
     private static class BusySessionException extends RuntimeException {
