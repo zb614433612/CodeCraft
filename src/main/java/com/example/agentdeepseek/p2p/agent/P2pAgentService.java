@@ -1,8 +1,7 @@
 package com.example.agentdeepseek.p2p.agent;
 
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.*;
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
@@ -59,8 +58,7 @@ public class P2pAgentService {
     private final PendingQuestionStore pendingQuestionStore;
     private final P2pAgentAuthorizationMapper authMapper;
     private final P2pAgentConversationMapper convMappingMapper;
-    private final ConversationMapper conversationMapper;
-    private final ConversationMessageMapper conversationMessageMapper;
+    private final ConversationService conversationService;
     private final AgentConfigMapper agentConfigMapper;
     private final UserMapper userMapper;
     private final JdbcTemplate jdbcTemplate;
@@ -73,8 +71,7 @@ public class P2pAgentService {
                            PendingQuestionStore pendingQuestionStore,
                            P2pAgentAuthorizationMapper authMapper,
                            P2pAgentConversationMapper convMappingMapper,
-                           ConversationMapper conversationMapper,
-                           ConversationMessageMapper conversationMessageMapper,
+                           ConversationService conversationService,
                            AgentConfigMapper agentConfigMapper,
                            UserMapper userMapper,
                            JdbcTemplate jdbcTemplate) {
@@ -83,8 +80,7 @@ public class P2pAgentService {
         this.pendingQuestionStore = pendingQuestionStore;
         this.authMapper = authMapper;
         this.convMappingMapper = convMappingMapper;
-        this.conversationMapper = conversationMapper;
-        this.conversationMessageMapper = conversationMessageMapper;
+        this.conversationService = conversationService;
         this.agentConfigMapper = agentConfigMapper;
         this.userMapper = userMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -442,8 +438,8 @@ public class P2pAgentService {
         P2pAgentConversation mapping = convMappingMapper.findByPeerAndAgent(peerId, agentConfigId);
         if (mapping != null) {
             // ★ 检查 conversation 是否还存在（用户可能删除了聊天记录）
-            var existingConv = conversationMapper.selectById(mapping.getConversationId());
-            if (existingConv.isPresent()) {
+            var existingConv = conversationService.getById(mapping.getConversationId());
+            if (existingConv != null) {
                 convMappingMapper.updateTime(mapping.getId());
                 log.info("[P2P-Agent] Reusing conversation {} for peer={}, agent={}",
                         mapping.getConversationId(), peerId, agentConfigId);
@@ -464,7 +460,7 @@ public class P2pAgentService {
         conv.setAgentConfigId(agentConfigId);
         conv.setCreatedAt(LocalDateTime.now());
         conv.setUpdatedAt(LocalDateTime.now());
-        conversationMapper.insert(conv);
+        conversationService.createConversation(conv);
 
         // 保存映射
         P2pAgentConversation newMapping = new P2pAgentConversation(
@@ -575,7 +571,7 @@ public class P2pAgentService {
      */
     private String getLastAssistantContent(Long conversationId) {
         try {
-            List<ConversationMessage> messages = conversationMessageMapper.selectByConversationId(conversationId);
+            List<ConversationMessage> messages = conversationService.getMessagesByConversationId(conversationId);
             if (messages != null) {
                 // 从后往前找最后一条 assistant 消息
                 for (int i = messages.size() - 1; i >= 0; i--) {

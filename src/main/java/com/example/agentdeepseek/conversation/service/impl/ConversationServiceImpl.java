@@ -20,6 +20,7 @@ import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -47,7 +48,10 @@ public class ConversationServiceImpl implements ConversationService {
     @Autowired
     private SubAgentQueryService subAgentQueryService;
 
-    /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除） */
+    /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除）
+     *  @Lazy：批次 8b 后 AgentInvokeServiceImpl 反过来依赖本服务（建会话/查会话），
+     *        不延迟这里会形成双向依赖导致启动失败 */
+    @Lazy
     @Autowired
     private AgentInvokeService agentInvokeService;
 
@@ -114,6 +118,28 @@ public class ConversationServiceImpl implements ConversationService {
             return List.of();
         }
         return conversationMessageMapper.selectUserPromptsByTurnIds(conversationId, new ArrayList<>(turnIds));
+    }
+
+    @Override
+    public Conversation getById(Long conversationId) {
+        if (conversationId == null) {
+            return null;
+        }
+        return conversationMapper.selectById(conversationId).orElse(null);
+    }
+
+    @Override
+    public Long createConversation(Conversation conversation) {
+        conversationMapper.insert(conversation);
+        return conversation.getId();
+    }
+
+    @Override
+    public ConversationMessage getMessageById(Long messageId) {
+        if (messageId == null) {
+            return null;
+        }
+        return conversationMessageMapper.selectById(messageId);
     }
 
     @jakarta.annotation.PostConstruct

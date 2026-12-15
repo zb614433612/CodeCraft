@@ -55,22 +55,17 @@ final class ModuleBoundaryAllowlist {
 
             // ---- 批次 8 已外置：conversation 域三个 Mapper（共 38 条语句）----
 
-            // ---- 批次 8a：conversation 域 Mapper 被外部直接引用 ----
-            //  这是域化后暴露出来的既有耦合（此前所有 Mapper 平铺在同一个包里，不存在「跨域」概念）。
-            //  调用方全是「读会话 / 消息历史」，正确收口是给 conversation 域加一个查询门面，
-            //  与对话引擎（DeepSeekServiceImpl / ContextBuilder）的重构合并做，计划批次 8b。
-            entry("R2-跨域禁引他域数据访问层", "cost/service/impl/TokenUsageServiceImpl.java", "用量按会话聚合，需读会话表", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "p2p/agent/P2pAgentService.java", "P2P 调用需桥接会话与消息写入", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "scheduler/ScheduleTaskScheduler.java", "定时任务需按会话归属执行", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "service/agentactivity/AgentActivityServiceImpl.java", "智能体活跃度按会话统计", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "service/agentinvoke/AgentInvokeServiceImpl.java", "跨智能体委托需关联会话", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/CompactionService.java", "压缩链路读写消息与压缩记录", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/ContextBuilder.java", "上下文组装需读会话历史", "批次8b"),
+            // ---- 批次 8b：会话查询门面已建立，周边调用方全部收口 ----
+            //  已收口（批次 8b 删除本条）：TokenUsageServiceImpl / P2pAgentService /
+            //  ScheduleTaskScheduler / AgentActivityServiceImpl / AgentInvokeServiceImpl /
+            //  SubAgentQueryServiceImpl / AgentTool / QueryToolHistoryTool。
+            //
+            //  下列 4 个文件属于对话引擎主体，读写会话/消息是其本职（落库、上下文组装、压缩），
+            //  与 DeepSeekServiceImpl（427KB）的拆解合并做，计划批次 12。
+            entry("R2-跨域禁引他域数据访问层", "service/impl/CompactionService.java", "压缩链路读写消息与压缩记录，属对话引擎", "批次12"),
+            entry("R2-跨域禁引他域数据访问层", "service/impl/ContextBuilder.java", "上下文组装需读会话历史，属对话引擎", "批次12"),
             entry("R2-跨域禁引他域数据访问层", "service/impl/DeepSeekServiceImpl.java", "对话引擎读写会话与消息", "批次12"),
-            entry("R2-跨域禁引他域数据访问层", "service/impl/MessagePersister.java", "消息落库组件", "批次12"),
-            entry("R2-跨域禁引他域数据访问层", "service/subagent/SubAgentQueryServiceImpl.java", "子Agent 结果按会话查询", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "tool/impl/AgentTool.java", "工具需读取本会话消息", "批次8b"),
-            entry("R2-跨域禁引他域数据访问层", "tool/impl/QueryToolHistoryTool.java", "工具需查询历史工具调用", "批次8b"),
+            entry("R2-跨域禁引他域数据访问层", "service/impl/MessagePersister.java", "消息落库组件，属对话引擎", "批次12"),
 
             // ---- 批次 9：会话与消息域（其余）----
 

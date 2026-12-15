@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service.agentactivity;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.model.vo.AgentActivitySnapshotVO;
 import com.example.agentdeepseek.model.vo.AgentActivityVO;
@@ -60,14 +60,14 @@ public class AgentActivityServiceImpl implements AgentActivityService {
 
     private final JdbcTemplate jdbcTemplate;
     private final AgentInvokeService agentInvokeService;
-    private final ConversationMapper conversationMapper;
+    private final ConversationService conversationService;
 
     public AgentActivityServiceImpl(JdbcTemplate jdbcTemplate,
                                     AgentInvokeService agentInvokeService,
-                                    ConversationMapper conversationMapper) {
+                                    ConversationService conversationService) {
         this.jdbcTemplate = jdbcTemplate;
         this.agentInvokeService = agentInvokeService;
-        this.conversationMapper = conversationMapper;
+        this.conversationService = conversationService;
     }
 
     @Override

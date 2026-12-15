@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.service.agentinvoke;
 
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.mapper.AgentInvokeLogMapper;
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.model.dto.ChatRequest;
@@ -64,7 +64,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private static final int RECORD_MAX_SIZE = 5000;
 
     private final AgentConfigMapper agentConfigMapper;
-    private final ConversationMapper conversationMapper;
+    private final ConversationService conversationService;
     private final DeepSeekService deepSeekService;
     private final JdbcTemplate jdbcTemplate;
     /** 委托进度心跳通道（2026-09-21：await 阻塞期间向 A 会话发 delegate_progress 事件，供前端卡片进度展示） */
@@ -77,14 +77,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private final ConcurrentHashMap<String, InvokeRecord> records = new ConcurrentHashMap<>();
 
     public AgentInvokeServiceImpl(AgentConfigMapper agentConfigMapper,
-                                  ConversationMapper conversationMapper,
+                                  ConversationService conversationService,
                                   DeepSeekService deepSeekService,
                                   JdbcTemplate jdbcTemplate,
                                   AgentEventBus agentEventBus,
                                   ObjectMapper objectMapper,
                                   AgentInvokeLogMapper agentInvokeLogMapper) {
         this.agentConfigMapper = agentConfigMapper;
-        this.conversationMapper = conversationMapper;
+        this.conversationService = conversationService;
         this.deepSeekService = deepSeekService;
         this.jdbcTemplate = jdbcTemplate;
         this.agentEventBus = agentEventBus;
@@ -555,7 +555,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         LocalDateTime now = LocalDateTime.now();
         conv.setCreatedAt(now);
         conv.setUpdatedAt(now);
-        conversationMapper.insert(conv);
+        conversationService.createConversation(conv);
         return conv.getId();
     }
 
@@ -574,7 +574,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         if (sid == null) {
             return null;
         }
-        Conversation conv = conversationMapper.selectById(sid).orElse(null);
+        Conversation conv = conversationService.getById(sid);
         if (conv == null) {
             log.warn("[AgentInvoke] continue_session 会话不存在: sessionId={}", sid);
             return null;
@@ -1022,14 +1022,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
      */
     private InvokeRecord buildDegradedRecord(Long sessionId, Long callerConversationId) {
         try {
-            Conversation conv = conversationMapper.selectById(sessionId).orElse(null);
+            Conversation conv = conversationService.getById(sessionId);
             if (conv == null || conv.getAgentConfigId() == null) {
                 return null; // 非「智能体会话」（非委托目标）或已删除
             }
             if (callerConversationId == null) {
                 return null; // 无调用方上下文：无从校验归属
             }
-            Conversation callerConv = conversationMapper.selectById(callerConversationId).orElse(null);
+            Conversation callerConv = conversationService.getById(callerConversationId);
             if (callerConv == null) {
                 return null;
             }

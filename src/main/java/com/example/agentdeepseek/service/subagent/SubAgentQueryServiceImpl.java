@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service.subagent;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.SubAgentLogMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.SubAgentLog;
@@ -50,14 +50,14 @@ public class SubAgentQueryServiceImpl implements SubAgentQueryService {
     /** 运行中快照来源（同域服务：AgentForkManager 不反向依赖本服务，无循环） */
     private final AgentForkManager agentForkManager;
     /** 归属校验（只读）：子Agent记录必须属于当前用户的会话，禁止凭 agentId 越权读取 */
-    private final ConversationMapper conversationMapper;
+    private final ConversationService conversationService;
 
     public SubAgentQueryServiceImpl(SubAgentLogMapper subAgentLogMapper, ObjectMapper objectMapper,
-                                    AgentForkManager agentForkManager, ConversationMapper conversationMapper) {
+                                    AgentForkManager agentForkManager, ConversationService conversationService) {
         this.subAgentLogMapper = subAgentLogMapper;
         this.objectMapper = objectMapper;
         this.agentForkManager = agentForkManager;
-        this.conversationMapper = conversationMapper;
+        this.conversationService = conversationService;
     }
 
     @Override
@@ -190,7 +190,7 @@ public class SubAgentQueryServiceImpl implements SubAgentQueryService {
     private boolean ownsConversation(Long conversationId, Long userId) {
         if (conversationId == null || userId == null) return false;
         try {
-            Conversation conv = conversationMapper.selectById(conversationId).orElse(null);
+            Conversation conv = conversationService.getById(conversationId);
             return conv != null && userId.equals(conv.getUserId());
         } catch (Exception e) {
             log.warn("[SubAgent] 归属校验失败: conversationId={}, err={}", conversationId, e.getMessage());

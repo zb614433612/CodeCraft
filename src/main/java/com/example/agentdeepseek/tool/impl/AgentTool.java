@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.model.SubAgentResult;
 import com.example.agentdeepseek.model.dto.ForkAgentRequest;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
@@ -31,13 +31,13 @@ public class AgentTool implements Tool {
 
     private final ObjectMapper objectMapper;
     private final AgentForkManager agentForkManager;
-    private final ConversationMessageMapper messageMapper;
+    private final ConversationService conversationService;
 
     public AgentTool(ObjectMapper objectMapper, @Lazy AgentForkManager agentForkManager,
-                     ConversationMessageMapper messageMapper) {
+                     @Lazy ConversationService conversationService) {
         this.objectMapper = objectMapper;
         this.agentForkManager = agentForkManager;
-        this.messageMapper = messageMapper;
+        this.conversationService = conversationService;
     }
 
     // ==================== Tool 接口 ====================
@@ -374,7 +374,7 @@ public class AgentTool implements Tool {
     private String buildParentContext(Long conversationId, String contextMode) {
         if (conversationId == null || "none".equals(contextMode)) return null;
 
-        List<ConversationMessage> messages = messageMapper.selectByConversationId(conversationId);
+        List<ConversationMessage> messages = conversationService.getMessagesByConversationId(conversationId);
         if (messages == null || messages.isEmpty()) return null;
 
         if ("inherit_full".equals(contextMode)) {

@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.cost.service.impl;
 
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.config.TokenPricingConfig;
 import com.example.agentdeepseek.config.pricing.PeakPeriodPolicy;
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.cost.mapper.LlmTokenUsageMapper;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.cost.model.vo.TokenUsageGroupVO;
@@ -58,7 +58,7 @@ public class TokenUsageServiceImpl implements TokenUsageService {
     private static final int DEFAULT_TOP_LIMIT = 10;
 
     private final LlmTokenUsageMapper usageMapper;
-    private final ConversationMapper conversationMapper;
+    private final ConversationService conversationService;
     private final TokenPricingConfig pricingConfig;
     private final TokenUsageParser tokenUsageParser;
     /** 峰谷时段策略（用于「费用结构」按各时段单价拆分 + 展示当前时段） */
@@ -654,9 +654,11 @@ public class TokenUsageServiceImpl implements TokenUsageService {
         }
         try {
             Long cid = Long.parseLong(conversationIdStr);
-            return conversationMapper.selectById(cid)
-                    .map(c -> c.getName() == null || c.getName().isEmpty() ? "会话#" + cid : c.getName())
-                    .orElse("会话#" + cid + "（已删除）");
+            com.example.agentdeepseek.conversation.model.entity.Conversation conv = conversationService.getById(cid);
+            if (conv == null) {
+                return "会话#" + cid + "（已删除）";
+            }
+            return conv.getName() == null || conv.getName().isEmpty() ? "会话#" + cid : conv.getName();
         } catch (Exception e) {
             return "会话#" + conversationIdStr;
         }

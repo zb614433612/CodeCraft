@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.scheduler;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.ScheduleTaskMapper;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ScheduleTask;
@@ -26,7 +26,7 @@ public class ScheduleTaskScheduler {
     private ScheduleTaskMapper taskMapper;
 
     @Autowired
-    private ConversationMapper conversationMapper;
+    private ConversationService conversationService;
 
     @Autowired
     private DeepSeekService deepSeekService;
@@ -251,7 +251,7 @@ public class ScheduleTaskScheduler {
         conv.setAgentConfigId(task.getAgentConfigId());
         conv.setCreatedAt(LocalDateTime.now());
         conv.setUpdatedAt(LocalDateTime.now());
-        conversationMapper.insert(conv);
+        conversationService.createConversation(conv);
         return conv.getId();
     }
 
@@ -275,7 +275,7 @@ public class ScheduleTaskScheduler {
         Long lastId = task.getLastConversationId();
         if (lastId == null) return null;
         try {
-            if (conversationMapper.selectById(lastId).isEmpty()) {
+            if ((conversationService.getById(lastId) == null)) {
                 log.info("定时任务上次会话已被删除，本次新建: taskId={}, conversationId={}", task.getId(), lastId);
                 return null;
             }

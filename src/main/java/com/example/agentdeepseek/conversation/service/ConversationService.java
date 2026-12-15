@@ -141,4 +141,36 @@ public interface ConversationService {
      * @return 轮次与提问原文的对应关系（顺序不保证）
      */
     List<TurnPromptVO> getUserPromptsByTurnIds(Long conversationId, List<String> turnIds);
+
+    /**
+     * 按 ID 取会话（内部调用，不做归属校验）。
+     *
+     * <p><b>与 {@link #getOwnedConversation} 的区别</b>：那个是对外入口，
+     * 把「不存在」与「不属于当前用户」合并成 null 避免泄露；这个给内部链路用，
+     * 调用方已经在自己的语境里确认过归属（如工具只能操作本会话、
+     * 定时任务只能操作创建它的会话）。</p>
+     *
+     * @param conversationId 会话 ID
+     * @return 会话；不存在或入参为空时返回 {@code null}
+     */
+    Conversation getById(Long conversationId);
+
+    /**
+     * 新建会话。
+     *
+     * <p>存在的意义：多个调用方（P2P 会话桥接、定时任务、跨智能体委托）需要「建一个会话再往里写消息」，
+     * 而不应该自己持有数据访问层。</p>
+     *
+     * @param conversation 会话实体（createdAt / updatedAt 由调用方填）
+     * @return 回填后的会话 ID
+     */
+    Long createConversation(Conversation conversation);
+
+    /**
+     * 按 ID 取单条消息（历史工具调用查询用）。
+     *
+     * @param messageId 消息 ID
+     * @return 消息；不存在返回 {@code null}
+     */
+    ConversationMessage getMessageById(Long messageId);
 }

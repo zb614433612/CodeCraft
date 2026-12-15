@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.tool.Tool;
@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -30,12 +31,12 @@ import java.util.stream.Collectors;
 public class QueryToolHistoryTool implements Tool {
 
     private final ObjectMapper objectMapper;
-    private final ConversationMessageMapper conversationMessageMapper;
+    private final ConversationService conversationService;
 
     public QueryToolHistoryTool(ObjectMapper objectMapper,
-                                ConversationMessageMapper conversationMessageMapper) {
+                                @Lazy ConversationService conversationService) {
         this.objectMapper = objectMapper;
-        this.conversationMessageMapper = conversationMessageMapper;
+        this.conversationService = conversationService;
     }
 
     @Override
@@ -112,7 +113,7 @@ public class QueryToolHistoryTool implements Tool {
             // 如果指定了 message_id，直接查询单条消息
             long messageId = arguments.path("message_id").asLong(-1);
             if (messageId > 0) {
-                ConversationMessage msg = conversationMessageMapper.selectById(messageId);
+                ConversationMessage msg = conversationService.getMessageById(messageId);
                 if (msg == null) {
                     return "【未找到】消息ID " + messageId + " 不存在";
                 }
@@ -120,7 +121,7 @@ public class QueryToolHistoryTool implements Tool {
             }
 
             // 加载会话的全部消息
-            List<ConversationMessage> allMessages = conversationMessageMapper.selectByConversationId(effectiveConvId);
+            List<ConversationMessage> allMessages = conversationService.getMessagesByConversationId(effectiveConvId);
             if (allMessages == null || allMessages.isEmpty()) {
                 return "【无数据】会话 " + effectiveConvId + " 没有消息记录";
             }
