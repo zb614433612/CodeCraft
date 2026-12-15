@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.agent.service.AgentConfigService;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
@@ -46,14 +46,14 @@ public class AgentInvokeTool implements Tool {
 
     private final ObjectMapper objectMapper;
     private final AgentInvokeService agentInvokeService;
-    private final AgentConfigMapper agentConfigMapper;
+    private final AgentConfigService agentConfigService;
 
     public AgentInvokeTool(ObjectMapper objectMapper,
                            @Lazy AgentInvokeService agentInvokeService,
-                           AgentConfigMapper agentConfigMapper) {
+                           AgentConfigService agentConfigService) {
         this.objectMapper = objectMapper;
         this.agentInvokeService = agentInvokeService;
-        this.agentConfigMapper = agentConfigMapper;
+        this.agentConfigService = agentConfigService;
     }
 
     @Override
@@ -382,7 +382,7 @@ public class AgentInvokeTool implements Tool {
      */
     private String buildAgentRoster() {
         try {
-            List<AgentConfig> candidates = agentConfigMapper.selectAllEnabled();
+            List<AgentConfig> candidates = agentConfigService.listAllEnabled();
             Long selfId = ToolContext.getAgentConfigId();
             StringBuilder sb = new StringBuilder("【可用智能体清单】（委托目标的候选，推荐直接用 ID 调用）：");
             int listed = 0;
@@ -435,7 +435,7 @@ public class AgentInvokeTool implements Tool {
     private String resolveCallerName(Long callerAgentConfigId) {
         try {
             if (callerAgentConfigId != null) {
-                AgentConfig cfg = agentConfigMapper.selectById(callerAgentConfigId).orElse(null);
+                AgentConfig cfg = agentConfigService.getById(callerAgentConfigId);
                 if (cfg != null && cfg.getName() != null && !cfg.getName().isBlank()) {
                     return cfg.getName();
                 }

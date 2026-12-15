@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  子Agent 执行记录数据访问（sub_agent_log）。
+
+  批次 10b：从 SubAgentLogMapper 的注解 SQL 外置（原 10 条）。
+
+  两套列清单：
+  - Base_Columns：全量（含 full_messages，整段消息历史 JSON，单条可达数十 KB）
+  - Meta_Columns：轻量（不含 full_messages）
+  详情页元信息区与列表面板都走轻量版，否则一次请求就传输几百 KB 无用内容。
+-->
+<mapper namespace="com.example.agentdeepseek.agent.mapper.SubAgentLogMapper">
+
+    <resultMap id="subAgentLogResultMap" type="com.example.agentdeepseek.agent.model.entity.SubAgentLog">
+        <id property="id" column="id"/>
+        <result property="agentId" column="agent_id"/>
+        <result property="parentConversationId" column="parent_conversation_id"/>
+        <result property="parentTurnId" column="parent_turn_id"/>
+        <result property="name" column="name"/>
+        <result property="status" column="status"/>
+        <result property="instructions" column="instructions"/>
+        <result property="contextMode" column="context_mode"/>
+        <result property="tools" column="tools"/>
+        <result property="skills" column="skills"/>
+        <result property="summary" column="summary"/>
+        <result property="fullMessages" column="full_messages"/>
+        <result property="fileChanges" column="file_changes"/>
+        <result property="compileResult" column="compile_result"/>
+        <result property="iterationsUsed" column="iterations_used"/>
+        <result property="maxIterations" column="max_iterations"/>
+        <result property="errorMessage" column="error_message"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="completedAt" column="completed_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Columns">
+        id, agent_id, parent_conversation_id, parent_turn_id, name, status,
+        instructions, context_mode, tools, skills, summary, full_messages, file_changes,
+        compile_result, iterations_used, max_iterations, error_message, created_at, completed_at, updated_at
+    </sql>
+
+    <!-- 轻量列：去掉 full_messages -->
+    <sql id="Meta_Columns">
+        id, agent_id, parent_conversation_id, parent_turn_id, name, status,
+        instructions, context_mode, tools, skills, summary, file_changes,
+        compile_result, iterations_used, max_iterations, error_message, created_at, completed_at, updated_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sub_agent_log (agent_id, parent_conversation_id, parent_turn_id, name, status,
+        instructions, context_mode, tools, skills, summary, full_messages, file_changes,
+        compile_result, iterations_used, max_iterations, error_message, created_at, completed_at, updated_at)
+        VALUES (#{agentId}, #{parentConversationId}, #{parentTurnId}, #{name}, #{status},
+        #{instructions}, #{contextMode}, #{tools}, #{skills}, #{summary}, #{fullMessages}, #{fileChanges},
+        #{compileResult}, #{iterationsUsed}, #{maxIterations}, #{errorMessage}, #{createdAt}, #{completedAt}, #{updatedAt})
+    </insert>
+
+    <select id="selectById" resultMap="subAgentLogResultMap">
+        SELECT <include refid="Base_Columns"/>
+        FROM sub_agent_log WHERE id = #{id}
+    </select>
+
+    <select id="selectByAgentId" resultMap="subAgentLogResultMap">
+        SELECT <include refid="Base_Columns"/>
+        FROM sub_agent_log WHERE agent_id = #{agentId} ORDER BY created_at DESC LIMIT 1
+    </select>
+
+    <!-- 单条元信息（不含 full_messages）：消息历史由 selectByAgentId 单独取 -->
+    <select id="selectMetaByAgentId" resultMap="subAgentLogResultMap">
+        SELECT <include refid="Meta_Columns"/>
+        FROM sub_agent_log WHERE agent_id = #{agentId} ORDER BY created_at DESC LIMIT 1
+    </select>
+
+    <select id="selectByConversationId" resultMap="subAgentLogResultMap">
+        SELECT <include refid="Base_Columns"/>
+        FROM sub_agent_log WHERE parent_conversation_id = #{conversationId} ORDER BY created_at ASC
+    </select>
+
+    <!-- 列表查询（不含 full_messages）：面板只要状态/摘要/文件变更 -->
+    <select id="selectMetaByConversationId" resultMap="subAgentLogResultMap">
+        SELECT <include refid="Meta_Columns"/>
+        FROM sub_agent_log WHERE parent_conversation_id = #{conversationId} ORDER BY created_at ASC
+    </select>
+
+    <update id="update">
+        UPDATE sub_agent_log SET status = #{status}, summary = #{summary},
+        full_messages = #{fullMessages}, file_changes = #{fileChanges},
+        compile_result = #{compileResult}, iterations_used = #{iterationsUsed},
+        error_message = #{errorMessage}, completed_at = #{completedAt}, updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM sub_agent_log WHERE parent_conversation_id = #{conversationId}
+    </delete>
+
+    <delete id="deleteByParentTurnId">
+        DELETE FROM sub_agent_log WHERE parent_turn_id = #{turnId}
+    </delete>
+
+    <delete id="deleteById">
+        DELETE FROM sub_agent_log WHERE id = #{id}
+    </delete>
+</mapper>

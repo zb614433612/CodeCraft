@@ -67,19 +67,10 @@ final class ModuleBoundaryAllowlist {
             entry("R2-跨域禁引他域数据访问层", "service/impl/DeepSeekServiceImpl.java", "对话引擎读写会话与消息", "批次12"),
             entry("R2-跨域禁引他域数据访问层", "service/impl/MessagePersister.java", "消息落库组件，属对话引擎", "批次12"),
 
-            // ---- 批次 10a：agent 域归位后暴露的既有跨域（非新增耦合）----
-            //  两个文件原本直连平铺的 AgentConfigMapper，此前所有 Mapper 同包、不存在跨域概念。
-            //  归位到 agent/mapper/ 后被守卫识别。收口方式：改走 AgentConfigService 门面，计划 10b。
-            entry("R2-跨域禁引他域数据访问层", "p2p/agent/P2pAgentService.java", "P2P 代理读智能体配置，待改走 AgentConfigService", "批次10b"),
-            entry("R2-跨域禁引他域数据访问层", "tool/impl/AgentInvokeTool.java", "委托工具读调用方配置，待改走 AgentConfigService", "批次10b"),
-
             // ---- 批次 9：会话与消息域（其余）----
 
-            // ---- 批次 10 智能体域：10a 已把实现移入 agent/service/impl（R5 已收口）----
-            //  R4 三条路径随 10a 归位更新；SQL 外置与 R2 收口在 10b 完成
-            entry("R4", "agent/mapper/AgentConfigMapper.java", "注解 SQL 待外置 XML", "批次10b"),
-            entry("R4", "agent/mapper/AgentInvokeLogMapper.java", "注解 SQL 待外置 XML", "批次10b"),
-            entry("R4", "agent/mapper/SubAgentLogMapper.java", "注解 SQL 待外置 XML", "批次10b"),
+            // ---- 批次 10b 已外置：agent 域三个 Mapper（24 条语句）+ R2 两处收口 ----
+            //  SQL → resources/mapper/agent/；P2pAgentService / AgentInvokeTool 改走 AgentConfigService
 
             // ---- 批次 11：运维与接入域 ----
             entry("R4", "mapper/McpServerMapper.java", "注解 SQL 待外置 XML", "批次11"),

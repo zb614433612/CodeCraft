@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.p2p.agent;
 
-import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.agent.service.AgentConfigService;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.mapper.*;
@@ -61,7 +61,7 @@ public class P2pAgentService {
     private final P2pAgentAuthorizationMapper authMapper;
     private final P2pAgentConversationMapper convMappingMapper;
     private final ConversationService conversationService;
-    private final AgentConfigMapper agentConfigMapper;
+    private final AgentConfigService agentConfigService;
     private final UserMapper userMapper;
     private final JdbcTemplate jdbcTemplate;
 
@@ -74,7 +74,7 @@ public class P2pAgentService {
                            P2pAgentAuthorizationMapper authMapper,
                            P2pAgentConversationMapper convMappingMapper,
                            ConversationService conversationService,
-                           AgentConfigMapper agentConfigMapper,
+                           AgentConfigService agentConfigService,
                            UserMapper userMapper,
                            JdbcTemplate jdbcTemplate) {
         this.chatService = chatService;
@@ -83,7 +83,7 @@ public class P2pAgentService {
         this.authMapper = authMapper;
         this.convMappingMapper = convMappingMapper;
         this.conversationService = conversationService;
-        this.agentConfigMapper = agentConfigMapper;
+        this.agentConfigService = agentConfigService;
         this.userMapper = userMapper;
         this.jdbcTemplate = jdbcTemplate;
     }
@@ -203,9 +203,9 @@ public class P2pAgentService {
         List<AgentConfig> result = new ArrayList<>();
         for (P2pAgentAuthorization a : auths) {
             // 优先查本地 agent_config
-            var opt = agentConfigMapper.selectById(a.getAgentConfigId());
-            if (opt.isPresent() && (opt.get().getEnabled() == null || opt.get().getEnabled() == 1)) {
-                result.add(opt.get());
+            AgentConfig local = agentConfigService.getById(a.getAgentConfigId());
+            if (local != null && (local.getEnabled() == null || local.getEnabled() == 1)) {
+                result.add(local);
             } else {
                 // fallback：用授权记录中的冗余信息
                 AgentConfig ac = new AgentConfig();
@@ -672,9 +672,8 @@ public class P2pAgentService {
 
     private String getAgentName(Long agentConfigId) {
         try {
-            return agentConfigMapper.selectById(agentConfigId)
-                    .map(AgentConfig::getName)
-                    .orElse("Agent#" + agentConfigId);
+            AgentConfig cfg = agentConfigService.getById(agentConfigId);
+            return (cfg != null && cfg.getName() != null) ? cfg.getName() : "Agent#" + agentConfigId;
         } catch (Exception e) {
             return "Agent#" + agentConfigId;
         }
@@ -682,9 +681,8 @@ public class P2pAgentService {
 
     private String getAgentDescription(Long agentConfigId) {
         try {
-            return agentConfigMapper.selectById(agentConfigId)
-                    .map(AgentConfig::getDescription)
-                    .orElse("");
+            AgentConfig cfg = agentConfigService.getById(agentConfigId);
+            return (cfg != null && cfg.getDescription() != null) ? cfg.getDescription() : "";
         } catch (Exception e) {
             return "";
         }
@@ -692,9 +690,8 @@ public class P2pAgentService {
 
     private String getAgentAvatar(Long agentConfigId) {
         try {
-            return agentConfigMapper.selectById(agentConfigId)
-                    .map(a -> a.getAvatar() != null ? a.getAvatar() : "🤖")
-                    .orElse("🤖");
+            AgentConfig cfg = agentConfigService.getById(agentConfigId);
+            return (cfg != null && cfg.getAvatar() != null) ? cfg.getAvatar() : "🤖";
         } catch (Exception e) {
             return "🤖";
         }

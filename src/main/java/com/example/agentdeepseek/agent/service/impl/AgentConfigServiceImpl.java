@@ -165,6 +165,19 @@ public class AgentConfigServiceImpl implements AgentConfigService {
     }
 
     @Override
+    public AgentConfig getById(Long id) {
+        if (id == null) {
+            return null;
+        }
+        return agentConfigMapper.selectById(id).orElse(null);
+    }
+
+    @Override
+    public List<AgentConfig> listAllEnabled() {
+        return agentConfigMapper.selectAllEnabled();
+    }
+
+    @Override
     @Transactional
     public AgentConfig create(AgentConfig agentConfig) {
         agentConfig.setCreatedAt(LocalDateTime.now());
