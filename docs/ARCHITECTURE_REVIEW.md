@@ -438,7 +438,7 @@ platform/
 | **7b** ✅ | `llm` 域接口化：`ModelListService` / `ProviderBalanceService` / `ProviderCapabilityService` 抽接口 + 失败路径测试；`ProviderRateLimiter` 归 support | 限流器是基础设施，抽接口无收益 | 1 天（已完成） | 7a |
 | **8a/8b** ✅ | `conversation` 会话域：数据层归位（3 Mapper + 38 条 SQL 外置）+ 查询门面（8 个周边调用方收口） | 对话引擎四个文件的 7 处直连留给批次 12 | 2 天（已完成） | 7b |
 | **8** | `workspace` 项目工作区 | 含索引 / 补全 / 格式化 / 快照 / 构建，中等体量 | 1~2 天 | 7 |
-| **9** | `conversation` 会话消息 | 有分页测试；Mapper 19.5KB 外置是重点 | 1 天 | 8 |
+| ~~9~~ | ~~`conversation` 会话消息~~ | **已并入 8a/8b 完成**（原表把 workspace 编为 8、conversation 编为 9，实际执行时先做了 conversation） | — | — |
 | **10** | `agent` 智能体与协作 | 含 95KB 子 Agent 管理 + 75KB 委托实现，几乎无测试 → **必须先补护栏** | 2~3 天 | 9 |
 | **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
