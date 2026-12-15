@@ -56,6 +56,7 @@ class AgentInvokeServiceImplTest {
     private AgentInvokeLogMapper agentInvokeLogMapper;
     private InvokeRecordRegistry registry;
     private InvokeMessageQuery messageQuery;
+    private InvokeResultPacker resultPacker;
     private AgentInvokeServiceImpl service;
 
     private static final Long OWNER = 7L;
@@ -74,8 +75,10 @@ class AgentInvokeServiceImplTest {
         // 注册表自身的清理逻辑由 InvokeRecordRegistryTest 覆盖。
         registry = new InvokeRecordRegistry();
         messageQuery = new InvokeMessageQuery(jdbcTemplate);
+        resultPacker = new InvokeResultPacker(messageQuery);
         service = new AgentInvokeServiceImpl(agentConfigMapper, conversationService, deepSeekService,
-                jdbcTemplate, agentEventBus, new ObjectMapper(), agentInvokeLogMapper, registry, messageQuery);
+                jdbcTemplate, agentEventBus, new ObjectMapper(), agentInvokeLogMapper, registry, messageQuery,
+                resultPacker);
     }
 
     // ==================== poll ====================

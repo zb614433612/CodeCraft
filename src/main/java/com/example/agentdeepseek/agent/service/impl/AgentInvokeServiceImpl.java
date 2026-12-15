@@ -77,6 +77,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private final InvokeRecordRegistry registry;
     /** 进度与结果的消息/任务查询（批次 10d-3b 抽出） */
     private final InvokeMessageQuery messageQuery;
+    /** 结果文本打包（批次 10d-3c 抽出，只格式化不改状态） */
+    private final InvokeResultPacker resultPacker;
 
 
 
@@ -88,7 +90,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                                   ObjectMapper objectMapper,
                                   AgentInvokeLogMapper agentInvokeLogMapper,
                                   InvokeRecordRegistry registry,
-                                  InvokeMessageQuery messageQuery) {
+                                  InvokeMessageQuery messageQuery,
+                                  InvokeResultPacker resultPacker) {
         this.agentConfigMapper = agentConfigMapper;
         this.conversationService = conversationService;
         this.deepSeekService = deepSeekService;
@@ -98,6 +101,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         this.agentInvokeLogMapper = agentInvokeLogMapper;
         this.registry = registry;
         this.messageQuery = messageQuery;
+        this.resultPacker = resultPacker;
     }
 
     // ==================== invoke ====================
@@ -107,25 +111,25 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         long start = System.currentTimeMillis();
         // 基础校验
         if (req == null || req.getTargetAgent() == null || req.getTargetAgent().isBlank()) {
-            return fail("ERROR", null, null, "【参数错误】缺少目标智能体 target_agent（agent_config_id 或名称）", start);
+            return resultPacker.fail("ERROR", null, null, "【参数错误】缺少目标智能体 target_agent（agent_config_id 或名称）", start);
         }
         if (req.getInstructions() == null || req.getInstructions().isBlank()) {
-            return fail("ERROR", null, null, "【参数错误】缺少任务指令 instructions", start);
+            return resultPacker.fail("ERROR", null, null, "【参数错误】缺少任务指令 instructions", start);
         }
         String mode = req.getMode() != null ? req.getMode() : "create_session";
         if (!"create_session".equals(mode) && !"continue_session".equals(mode)) {
-            return fail("ERROR", null, null, "【参数错误】mode 仅支持 create_session / continue_session", start);
+            return resultPacker.fail("ERROR", null, null, "【参数错误】mode 仅支持 create_session / continue_session", start);
         }
         String scope = req.getScope() != null ? req.getScope() : "summary";
 
         // 1. resolveAgent：目标 B（id 数字 or 名称；名称仅查 enabled 配置，沿用 selectByUser 语义）
         AgentConfig target = resolveAgent(req.getTargetAgent());
         if (target == null) {
-            return fail("AGENT_NOT_FOUND", null, null,
+            return resultPacker.fail("AGENT_NOT_FOUND", null, null,
                     "❌ 智能体不存在或未启用: " + req.getTargetAgent() + "\n【建议】用名称时确认拼写；用 ID 时确认 agent_config_id", start);
         }
         if (target.getEnabled() == null || target.getEnabled() != 1) {
-            return fail("AGENT_DISABLED", null, null,
+            return resultPacker.fail("AGENT_DISABLED", null, null,
                     "❌ 智能体「" + target.getName() + "」已停用（enabled=0），无法被调用", start);
         }
         Long callerAgent = req.getCallerAgentConfigId();
@@ -137,19 +141,19 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         if (callerAgent != null) {
             if (callerAgent.equals(target.getId())) {
-                return fail("SELF_INVOKE", null, null,
+                return resultPacker.fail("SELF_INVOKE", null, null,
                         "❌ 智能体不能调用自己（" + target.getName() + "），请选择其他智能体或让上层智能体委托", start);
             }
             if (!chain.contains(callerAgent)) {
                 chain.add(callerAgent);
             }
             if (chain.contains(target.getId())) {
-                return fail("CYCLE", null, null,
+                return resultPacker.fail("CYCLE", null, null,
                         "❌ 检测到调用环：信任链 " + chain + " 中已包含目标智能体「" + target.getName()
                                 + "」，拒绝调用（防止 A→B→A 死循环）", start);
             }
             if (chain.size() >= MAX_TRUST_DEPTH) {
-                return fail("DEPTH_LIMIT", null, null,
+                return resultPacker.fail("DEPTH_LIMIT", null, null,
                         "❌ 信任链深度已达上限（" + MAX_TRUST_DEPTH + " 层，当前 " + chain + "），拒绝更深层调用", start);
             }
         }
@@ -166,12 +170,12 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             try {
                 sid = resolveContinueSession(req, target, callerAgent);
             } catch (BusySessionException e) {
-                return fail("BUSY", null, null,
+                return resultPacker.fail("BUSY", null, null,
                         "❌ 智能体 B「" + target.getName() + "」的目标会话 #" + e.getSessionId()
                                 + " 正忙（有任务在执行），无法继续会话。\n【建议】等待当前任务完成；或改用 create_session 新建会话", start);
             }
             if (sid == null) {
-                return fail("SESSION_NOT_FOUND", null, null,
+                return resultPacker.fail("SESSION_NOT_FOUND", null, null,
                         "❌ 无法继续会话：会话不存在或不属于智能体「" + target.getName()
                                 + "」。\n【建议】确认 session_id 正确；或改用 create_session 新建会话", start);
             }
@@ -226,7 +230,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     record.callId, record.targetAgentName, e);
             record.status = "FAILED";
             persistTerminal(record);
-            return fail("ERROR", record.callId, record.sessionId,
+            return resultPacker.fail("ERROR", record.callId, record.sessionId,
                     "❌ 委托派发失败：" + e.getMessage(), start);
         }
 
@@ -234,7 +238,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         boolean await = req.getAwait() == null || req.getAwait();
         if (!await) {
             record.status = "INVOKED";
-            AgentInvokeResult r = ok(record, target, null, null, start, buildImmediateMessage(record, target, start));
+            AgentInvokeResult r = resultPacker.ok(record, target, null, null, start, buildImmediateMessage(record, target, start));
             log.info("[AgentInvoke] 已异步派发: callId={}, sessionId={}, target={}", callId, sessionId, target.getName());
             return r;
         }
@@ -258,12 +262,12 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         int wait = Math.max(0, Math.min(waitSec, MAX_POLL_WAIT_SEC));
         InvokeRecord record = resolveRecord(callId, sessionId, callerConversationId);
         if (record == null) {
-            return fail("ERROR", callId, sessionId, "❌ 找不到调用记录（callId/sessionId 均无法定位）", start);
+            return resultPacker.fail("ERROR", callId, sessionId, "❌ 找不到调用记录（callId/sessionId 均无法定位）", start);
         }
         if (notOwnedBy(record, callerConversationId)) {
             log.warn("[AgentInvoke] poll 归属校验失败: callId={}, sessionId={}, callerConversationId={}, record.callerConversationId={}",
                     callId, sessionId, callerConversationId, record.callerConversationId);
-            return fail("NOT_ALLOWED", callId, sessionId,
+            return resultPacker.fail("NOT_ALLOWED", callId, sessionId,
                     "❌ 无权查询该委托任务（不属于当前会话发起），仅可 poll 本会话通过 agent_invoke 发起的调用", start);
         }
         AgentConfig target = agentConfigMapper.selectById(record.targetAgentConfigId).orElse(null);
@@ -294,18 +298,18 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         Map<String, Object> row = messageQuery.queryTaskRowAfter(record.sessionId, baselineTaskId);
         if (row == null) {
             record.status = "PENDING";
-            return ok(record, target, null, "PENDING", start,
+            return resultPacker.ok(record, target, null, "PENDING", start,
                     "任务尚未开始（本次调用的任务记录尚未创建），请稍后重试"
                             + (record.degraded ? "\n（注意：内存调用记录缺失，按会话最新任务近似查询）" : ""));
         }
         String status = messageQuery.str(row.get("status"));
         if ("running".equals(status)) {
             record.status = "RUNNING";
-            return ok(record, target, messageQuery.num(row.get("id")), "RUNNING", start,
+            return resultPacker.ok(record, target, messageQuery.num(row.get("id")), "RUNNING", start,
                     messageQuery.buildRunningProgress(record, row, baseline));
         }
         record.status = status.toUpperCase();
-        AgentInvokeResult result = packResult(record, target, baseline, messageQuery.num(row.get("id")),
+        AgentInvokeResult result = resultPacker.packResult(record, target, baseline, messageQuery.num(row.get("id")),
                 messageQuery.str(row.get("error_message")), start, effScope);
         markFinishedIfTerminal(record);
         return result;
@@ -317,7 +321,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     public AgentInvokeResult waitBatch(List<String> callIds, String mode, int timeoutSec, String scope, Long callerConversationId) {
         long start = System.currentTimeMillis();
         if (callIds == null || callIds.isEmpty()) {
-            return fail("ERROR", null, null, "【参数错误】wait 需要至少一个 callId（invoke 返回的调用 ID）", start);
+            return resultPacker.fail("ERROR", null, null, "【参数错误】wait 需要至少一个 callId（invoke 返回的调用 ID）", start);
         }
         String effScope = scope != null ? scope : "summary";
         boolean anyMode = "any".equalsIgnoreCase(mode != null ? mode.trim() : "");
@@ -341,7 +345,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             batch.add(rec);
         }
         if (batch.isEmpty()) {
-            return fail("ERROR", null, null,
+            return resultPacker.fail("ERROR", null, null,
                     "❌ 批次中没有可等待的委托：\n" + String.join("\n", errors), start);
         }
         // 轮询等待：all=全部终态 / any=任一终态；到点返回最新状态快照
@@ -380,7 +384,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     }
 
     /** 批量等待汇总：每个委托一节（终态=状态+最终答复截断；运行中=进度快照）；附解析失败项 */
-    private AgentInvokeResult buildBatchSummary(List<InvokeRecord> batch, List<String> errors,
+        private AgentInvokeResult buildBatchSummary(List<InvokeRecord> batch, List<String> errors,
                                                 boolean anyMode, int timeout, String effScope, long start) {
         StringBuilder sb = new StringBuilder();
         sb.append("⏱ 批量等待结果（").append(anyMode ? "任一完成即返回" : "全部完成")
@@ -388,46 +392,14 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         int done = 0;
         for (int i = 0; i < batch.size(); i++) {
             InvokeRecord rec = batch.get(i);
-            Long baseline = rec.baselineMsgId != null ? rec.baselineMsgId : 0L;
             Long baselineTaskId = rec.baselineTaskId != null ? rec.baselineTaskId : 0L;
             Map<String, Object> row = messageQuery.queryTaskRowAfter(rec.sessionId, baselineTaskId);
-            sb.append("──────────\n");
-            sb.append(i + 1).append(". ");
-            if (row == null) {
-                sb.append("🕐 智能体 B「").append(rec.targetAgentName).append("」：任务尚未开始（callId=").append(rec.callId).append("）\n");
-                continue;
-            }
-            String status = messageQuery.str(row.get("status"));
-            Long taskId = messageQuery.num(row.get("id"));
-            if ("running".equals(status)) {
-                rec.status = "RUNNING";
-                sb.append("⏳ 智能体 B「").append(rec.targetAgentName).append("」：仍在执行中 · 已运行 ")
-                        .append(messageQuery.formatElapsed(messageQuery.elapsedSinceRow(row.get("created_at"), rec.createdAt)));
-                sb.append("（callId=").append(rec.callId).append("）\n");
-                String action = messageQuery.queryLatestToolAction(rec.sessionId, baseline);
-                if (action != null && !action.isBlank()) {
-                    sb.append("   最近动作：").append(messageQuery.truncate(action, 120)).append("\n");
-                }
-            } else {
+            // 文案交给 packer，状态计数与终态打点留在本类（打点会写库，属于业务副作用）
+            InvokeResultPacker.BatchEntry entry = resultPacker.describeBatchEntry(i + 1, rec, row, effScope);
+            sb.append(entry.text());
+            if (entry.terminal()) {
                 done++;
-                String up = status.toUpperCase();
-                rec.status = up;
                 markFinishedIfTerminal(rec);
-                String icon = "COMPLETED".equals(up) ? "✅" : ("FAILED".equals(up) ? "❌" : "ℹ️");
-                sb.append(icon).append(" 智能体 B「").append(rec.targetAgentName).append("」：").append(up);
-                if (taskId != null) {
-                    sb.append("（任务 ").append(taskId).append("）");
-                }
-                sb.append("（callId=").append(rec.callId).append("）\n");
-                String errMsg = messageQuery.str(row.get("error_message"));
-                if ("FAILED".equals(up) && errMsg != null && !errMsg.isBlank()) {
-                    sb.append("   失败原因：").append(messageQuery.truncate(errMsg, 300)).append("\n");
-                }
-                String finalReply = messageQuery.queryFinalReply(rec.sessionId, baseline);
-                if (finalReply != null && !finalReply.isBlank()) {
-                    int cap = "full".equals(effScope) ? 2000 : ("final".equals(effScope) ? 300 : 500);
-                    sb.append("   最终答复：").append(messageQuery.truncate(finalReply, cap)).append("\n");
-                }
             }
         }
         sb.append("──────────\n");
@@ -439,7 +411,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             sb.append("\n【未纳入】\n").append(String.join("\n", errors));
         }
         sb.append("\n【详情】单条完整结果：agent_invoke action=poll call_id=<ID> scope=full");
-        return ok(null, null, null, null, start, sb.toString());
+        return resultPacker.ok(null, null, null, null, start, sb.toString());
     }
 
     @Override
@@ -447,12 +419,12 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         long start = System.currentTimeMillis();
         InvokeRecord record = resolveRecord(callId, sessionId, callerConversationId);
         if (record == null) {
-            return fail("ERROR", callId, sessionId, "❌ 找不到调用记录（callId/sessionId 均无法定位）", start);
+            return resultPacker.fail("ERROR", callId, sessionId, "❌ 找不到调用记录（callId/sessionId 均无法定位）", start);
         }
         if (notOwnedBy(record, callerConversationId)) {
             log.warn("[AgentInvoke] cancel 归属校验失败: callId={}, sessionId={}, callerConversationId={}, record.callerConversationId={}",
                     callId, sessionId, callerConversationId, record.callerConversationId);
-            return fail("NOT_ALLOWED", callId, sessionId,
+            return resultPacker.fail("NOT_ALLOWED", callId, sessionId,
                     "❌ 无权取消该委托任务（不属于当前会话发起），仅可 cancel 本会话通过 agent_invoke 发起的调用", start);
         }
         // 走现有会话级取消链路（置位取消标志 + 注销上下文，检查点自然终止）
@@ -460,11 +432,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             deepSeekService.cancelTask(record.sessionId);
         } catch (Exception e) {
             log.warn("[AgentInvoke] 取消任务异常: callId={}, sessionId={}, error={}", callId, record.sessionId, e.getMessage());
-            return fail("ERROR", record.callId, record.sessionId, "❌ 取消失败，请查看服务端日志后重试", start);
+            return resultPacker.fail("ERROR", record.callId, record.sessionId, "❌ 取消失败，请查看服务端日志后重试", start);
         }
         record.status = "CANCELLED";
         markFinishedIfTerminal(record);
-        AgentInvokeResult r = ok(record, null, null, null, start,
+        AgentInvokeResult r = resultPacker.ok(record, null, null, null, start,
                 "✅ 已请求取消智能体 B「" + record.targetAgentName + "」的任务（callId=" + record.callId
                         + ", sessionId=" + record.sessionId + "），取消检查点将终止工具循环"
                         + (record.degraded ? "\n（注意：内存调用记录缺失，按会话直查降级定位）" : ""));
@@ -643,7 +615,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                  */
                 record.status = "FAILED";
                 persistTerminal(record);
-                return fail("ERROR", record.callId, record.sessionId,
+                return resultPacker.fail("ERROR", record.callId, record.sessionId,
                         "❌ 等待超时：任务记录未创建（B 会话启动失败？或 B 无工具纯文本任务无 agent_task 记录），可查看 B 会话或重试", start);
             }
             String status = messageQuery.str(row.get("status"));
@@ -657,7 +629,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             }
             record.status = status.toUpperCase();
             // 先打包（packResult 会把错误信息写进 record），再打终态点/落库，保证 error_message 不丢
-            AgentInvokeResult packed = packResult(record, target, baselineMsgId, messageQuery.num(row.get("id")),
+            AgentInvokeResult packed = resultPacker.packResult(record, target, baselineMsgId, messageQuery.num(row.get("id")),
                     messageQuery.str(row.get("error_message")), start, scope);
             markFinishedIfTerminal(record);
             // 审计：委托任务终态（completed/failed/cancelled）
@@ -671,7 +643,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         record.status = "TIMEOUT";
         // 超时不是终态（B 仍在跑），单独落库；后续 poll 到终态会再 UPDATE
         persistTerminal(record);
-        AgentInvokeResult r = ok(record, target, null, null, start,
+        AgentInvokeResult r = resultPacker.ok(record, target, null, null, start,
                 "⏰ 等待超时（" + timeout + " 秒），B 的任务仍在后台执行（超时≠失败，请勿重复委托）。\n"
                         + "【继续查】agent_invoke action=poll call_id=" + record.callId + " wait_sec=60（等待最多 60 秒，完成立即返回）\n"
                         + "【取消】agent_invoke action=cancel call_id=" + record.callId);
@@ -708,105 +680,6 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     }
 
     /** 结果打包：状态 + 最终答复 + 工具轨迹摘要（注入消息 id 之后的范围） */
-    private AgentInvokeResult packResult(InvokeRecord record, AgentConfig target, Long baselineMsgId,
-                                         Long taskId, String errorMessage, long start, String scope) {
-        if (errorMessage != null && !errorMessage.isBlank()) {
-            record.errorMessage = errorMessage;
-        }
-        boolean finalOnly = "final".equals(scope);
-        boolean full = "full".equals(scope);
-        String finalReply = messageQuery.queryFinalReply(record.sessionId, baselineMsgId);
-        List<String> trace = full ? messageQuery.queryToolTraceFull(record.sessionId, baselineMsgId)
-                : messageQuery.queryToolTraceSummary(record.sessionId, baselineMsgId);
-
-        StringBuilder sb = new StringBuilder();
-        String status = record.status != null ? record.status : "COMPLETED";
-        // B 达到工具循环迭代上限：由 DeepSeekServiceImpl.endDelegatedByIterationLimit 写入此前缀
-        boolean iterationLimit = errorMessage != null && errorMessage.startsWith("ITERATION_LIMIT");
-        if (iterationLimit) {
-            sb.append("⏹️ 智能体 B「").append(record.targetAgentName).append("」达到工具循环迭代上限，已停止\n");
-        } else if ("COMPLETED".equals(status)) {
-            sb.append("✅ 智能体 B「").append(record.targetAgentName).append("」任务已完成\n");
-        } else if ("FAILED".equals(status)) {
-            sb.append("❌ 智能体 B「").append(record.targetAgentName).append("」任务失败\n");
-        } else {
-            sb.append("ℹ️ 智能体 B「").append(record.targetAgentName).append("」任务状态：").append(status).append("\n");
-        }
-        sb.append("【状态】").append(iterationLimit ? "ITERATION_LIMIT（未完成，已达工具循环上限）" : status)
-                .append("（耗时 ").append((System.currentTimeMillis() - start) / 1000).append(" 秒）\n");
-        sb.append("【模式】").append("create_session".equals(record.mode) ? "create_session（新建会话）" : "continue_session（续跑会话）").append("\n");
-        sb.append("【B 会话 ID】").append(record.sessionId).append("\n");
-        sb.append("【调用 ID】").append(record.callId).append("\n");
-        if (taskId != null) {
-            sb.append("【任务 ID】").append(taskId).append("\n");
-        }
-        if (iterationLimit) {
-            String detail = errorMessage.length() > "ITERATION_LIMIT|".length()
-                    ? errorMessage.substring("ITERATION_LIMIT|".length()) : "";
-            if (!detail.isBlank()) {
-                sb.append("【停止原因】").append(detail).append("\n");
-            }
-        } else if ("FAILED".equals(status) && errorMessage != null && !errorMessage.isBlank()) {
-            sb.append("【失败原因】").append(errorMessage.length() > 500 ? errorMessage.substring(0, 500) : errorMessage).append("\n");
-        }
-        if (!finalOnly) {
-            sb.append("──────────────────────────────\n");
-        }
-        if (finalReply != null && !finalReply.isBlank()) {
-            sb.append("【最终答复】\n").append(finalReply).append("\n");
-        } else if (!finalOnly) {
-            sb.append("【最终答复】（无文本回复）\n");
-        }
-        if (!finalOnly && !trace.isEmpty()) {
-            sb.append("【工具轨迹摘要】共 ").append(trace.size()).append(" 条\n");
-            for (int i = 0; i < trace.size(); i++) {
-                sb.append("  ").append(i + 1).append(". ").append(trace.get(i)).append("\n");
-            }
-            if (!full) {
-                sb.append("（如需完整轨迹：agent_invoke action=poll call_id=").append(record.callId).append(" scope=full）\n");
-            }
-        }
-        if (record.degraded) {
-            sb.append("【注意】内存调用记录缺失，按会话最新任务/最近委托消息近似查询——多任务历史时请核对\n");
-        }
-        if (iterationLimit) {
-            sb.append("【下一步二选一】\n")
-                    .append("  1) 续跑（给 B 追加预算）：agent_invoke action=invoke mode=continue_session session_id=")
-                    .append(record.sessionId).append(" max_iterations=80 instructions=\"继续完成：...\"\n")
-                    .append("  2) 结束并重新委托：把未完成部分拆小后 create_session 重新派发\n");
-        } else {
-            sb.append("【后续】继续让 B 干活：agent_invoke action=invoke mode=continue_session session_id=")
-                    .append(record.sessionId).append(" instructions=\"...\"");
-        }
-        AgentInvokeResult r = ok(record, target, taskId, iterationLimit ? "ITERATION_LIMIT" : null, start, sb.toString());
-        if (!iterationLimit && !"COMPLETED".equals(status)) {
-            r.setCode(status.equals("FAILED") ? "FAILED" : "CANCELLED");
-        }
-        return r;
-    }
-
-    // ==================== 内部：消息/任务查询 ====================
-
-    /** 查询指定会话在 baselineTaskId 之后创建的最新任务行（防读到历史旧行）；无新行返回 null。
-     *  created_at / event_count 供「运行中进度快照」使用 */
-
-    /** 运行中进度快照：已运行时长 + 事件数 + 最近动作 + 等待建议（让 A 的查询有信息量，而非「仍在执行中」空转） */
-
-    /** 距任务行创建时间的已运行秒数（created_at 不可解析时回退到内存记录创建时间） */
-
-    /** 秒数友好格式化（90 → 「1 分 30 秒」） */
-
-    /** 最近一条 TOOL 消息（截断由调用方处理；无则 null）——B 的「当前在做什么」 */
-
-    /** 会话当前最大任务 id（await/poll 基线：只认本次调用之后的新行） */
-
-
-    /** 最终答复：注入点之后最后一条 assistant 消息（content 优先，reasoning 兜底——工具循环最终答复可能仅有 reasoning 落库）。
-     *  ⚠️ role 列经 EnumTypeHandler 存储为枚举名（大写的 'ASSISTANT'），H2 比较大小写敏感，必须用大写匹配 */
-
-    /** 工具轨迹摘要：每条截断 300 字符、最多 20 条（role 列存枚举名 'TOOL'，大写匹配） */
-
-    /** 工具轨迹全文（总长上限保护；role 列存枚举名 'TOOL'，大写匹配） */
 
     // ==================== 内部：注册表 / 工具方法 ====================
 
@@ -1117,28 +990,7 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                 + "【取消】agent_invoke action=cancel call_id=" + record.callId;
     }
 
-    private AgentInvokeResult ok(InvokeRecord record, AgentConfig target, Long taskId,
-                                 String code, long start, String message) {
-        AgentInvokeResult r = new AgentInvokeResult();
-        r.setCode(code != null ? code : "OK");
-        r.setMessage(message);
-        r.setCallId(record != null ? record.callId : null);
-        r.setSessionId(record != null ? record.sessionId : null);
-        r.setTaskId(taskId);
-        r.setTargetAgentName(target != null ? target.getName() : (record != null ? record.targetAgentName : null));
-        r.setElapsedSec((System.currentTimeMillis() - start) / 1000);
-        return r;
-    }
 
-    private AgentInvokeResult fail(String code, String callId, Long sessionId, String message, long start) {
-        AgentInvokeResult r = new AgentInvokeResult();
-        r.setCode(code);
-        r.setMessage(message);
-        r.setCallId(callId);
-        r.setSessionId(sessionId);
-        r.setElapsedSec((System.currentTimeMillis() - start) / 1000);
-        return r;
-    }
 
     private void sleepQuietly(long ms) {
         try {
