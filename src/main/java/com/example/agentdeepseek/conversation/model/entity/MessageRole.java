@@ -1,4 +1,4 @@
-package com.example.agentdeepseek.model.entity;
+package com.example.agentdeepseek.conversation.model.entity;
 
 /**
  * 消息角色枚举

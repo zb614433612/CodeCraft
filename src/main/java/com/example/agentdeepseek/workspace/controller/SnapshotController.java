@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.workspace.controller;
 
 import com.example.agentdeepseek.model.vo.TurnPromptVO;
-import com.example.agentdeepseek.service.ConversationService;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.service.SnapshotService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;

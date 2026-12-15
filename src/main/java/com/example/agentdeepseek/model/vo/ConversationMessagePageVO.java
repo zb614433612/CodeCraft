@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.model.vo;
 
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;

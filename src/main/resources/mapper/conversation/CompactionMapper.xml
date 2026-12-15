@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  上下文压缩记录数据访问（conversation 域）
+
+  批次 8a 从「注解 SQL」迁到 XML：8 条语句与迁移前逐条等价。
+
+  压缩模型（写法B）：每会话只需一条有效记录，摘要本身是累进的完整记录
+  （每次压缩把旧摘要一起作为输入压进新摘要）。因此 superseded 标记与
+  selectLatestActive 是配套口径，不要只留其中一个。
+-->
+<mapper namespace="com.example.agentdeepseek.conversation.mapper.CompactionMapper">
+
+    <sql id="columns">
+        id, conversation_id, summary, start_message_id, end_message_id, token_savings, superseded, created_at
+    </sql>
+
+    <resultMap id="compactionResultMap"
+               type="com.example.agentdeepseek.conversation.model.entity.CompactionRecord">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="summary" column="summary"/>
+        <result property="startMessageId" column="start_message_id"/>
+        <result property="endMessageId" column="end_message_id"/>
+        <result property="tokenSavings" column="token_savings"/>
+        <result property="superseded" column="superseded"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="createTable" resultType="int">
+        SELECT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.conversation.model.entity.CompactionRecord">
+        INSERT INTO conversation_compaction
+            (conversation_id, summary, start_message_id, end_message_id, token_savings, superseded, created_at)
+        VALUES (#{conversationId}, #{summary}, #{startMessageId}, #{endMessageId},
+                #{tokenSavings}, #{superseded}, #{createdAt})
+    </insert>
+
+    <select id="selectById" resultMap="compactionResultMap">
+        SELECT <include refid="columns"/> FROM conversation_compaction WHERE id = #{id}
+    </select>
+
+    <select id="selectActiveByConversationId" resultMap="compactionResultMap">
+        SELECT <include refid="columns"/> FROM conversation_compaction
+        WHERE conversation_id = #{conversationId} AND superseded = false
+        ORDER BY created_at ASC
+    </select>
+
+    <!-- 只取最新一条有效记录：写法B 下这就是当前生效的完整摘要 -->
+    <select id="selectLatestActive" resultMap="compactionResultMap">
+        SELECT <include refid="columns"/> FROM conversation_compaction
+        WHERE conversation_id = #{conversationId} AND superseded = false
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <!-- 新记录产出后废弃同会话其余有效记录（旧摘要内容已并入新摘要，废弃是安全的） -->
+    <update id="markSupersededExcept">
+        UPDATE conversation_compaction SET superseded = true
+        WHERE conversation_id = #{conversationId} AND id &lt;&gt; #{keepId} AND superseded = false
+    </update>
+
+    <update id="markSuperseded">
+        UPDATE conversation_compaction SET superseded = true WHERE id = #{id}
+    </update>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM conversation_compaction WHERE conversation_id = #{conversationId}
+    </delete>
+
+</mapper>

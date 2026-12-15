@@ -2,11 +2,11 @@ package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.mapper.CompactionMapper;
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.model.entity.CompactionRecord;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.conversation.mapper.CompactionMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.model.entity.CompactionRecord;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.util.TokenEstimator;

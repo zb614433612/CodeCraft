@@ -1,6 +1,11 @@
 package com.example.agentdeepseek.p2p.agent;
 
 import com.example.agentdeepseek.mapper.*;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 import com.example.agentdeepseek.model.dto.PendingQuestion;
 import com.example.agentdeepseek.model.entity.*;

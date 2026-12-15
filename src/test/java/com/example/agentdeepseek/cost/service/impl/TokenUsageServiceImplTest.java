@@ -5,7 +5,7 @@ import com.example.agentdeepseek.config.pricing.PeakPeriodPolicy;
 import com.example.agentdeepseek.cost.mapper.LlmTokenUsageMapper;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.cost.model.vo.TokenUsageSummaryVO;
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.llm.support.TokenUsageParser;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

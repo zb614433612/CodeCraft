@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.ToolPermission;

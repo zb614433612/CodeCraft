@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.scheduler;
 
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.mapper.ScheduleTaskMapper;
-import com.example.agentdeepseek.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.ScheduleTask;
 import com.example.agentdeepseek.service.DeepSeekService;
 import jakarta.annotation.PostConstruct;

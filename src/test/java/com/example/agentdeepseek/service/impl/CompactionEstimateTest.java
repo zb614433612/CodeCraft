@@ -1,7 +1,7 @@
 package com.example.agentdeepseek.service.impl;
 
-import com.example.agentdeepseek.model.entity.ConversationMessage;
-import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.util.TokenEstimator;
 
 import java.time.LocalDateTime;

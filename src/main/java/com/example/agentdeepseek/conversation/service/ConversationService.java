@@ -1,7 +1,7 @@
-package com.example.agentdeepseek.service;
+package com.example.agentdeepseek.conversation.service;
 
-import com.example.agentdeepseek.model.entity.Conversation;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
 import com.example.agentdeepseek.model.vo.TurnPromptVO;
 

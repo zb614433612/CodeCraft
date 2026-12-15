@@ -2,7 +2,7 @@ package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
@@ -13,16 +13,16 @@ import com.example.agentdeepseek.llm.profile.ProviderRegistry;
 import com.example.agentdeepseek.cost.service.TokenUsageService;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 
 import com.example.agentdeepseek.model.entity.AgentTask;
 import com.example.agentdeepseek.model.entity.AgentConfig;
-import com.example.agentdeepseek.model.entity.Conversation;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileAsset;
-import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 

@@ -1,10 +1,10 @@
 package com.example.agentdeepseek.conversation.controller;
 
 import com.example.agentdeepseek.common.response.ApiResponse;
-import com.example.agentdeepseek.model.entity.Conversation;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
-import com.example.agentdeepseek.service.ConversationService;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;

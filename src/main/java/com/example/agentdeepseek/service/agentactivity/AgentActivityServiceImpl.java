@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.service.agentactivity;
 
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.model.vo.AgentActivitySnapshotVO;
 import com.example.agentdeepseek.model.vo.AgentActivityVO;

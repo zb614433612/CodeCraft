@@ -1,7 +1,8 @@
 package com.example.agentdeepseek.service;
 
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.model.vo.TurnPromptVO;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.Configuration;
@@ -9,13 +10,16 @@ import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.List;
 
 /**
- * 验证 {@link ConversationMessageMapper#selectUserPromptsByTurnIds} 的 MyBatis 注解 SQL。
+ * 验证 {@link ConversationMessageMapper#selectUserPromptsByTurnIds} 的 XML SQL。
  *
  * <p>这条 SQL 是「改动回滚面板显示该轮提问」的数据源，必须确认：</p>
  * <ul>
@@ -60,8 +64,12 @@ public class SnapshotPromptMapperTest {
         UnpooledDataSource ds = new UnpooledDataSource("org.h2.Driver", URL, "sa", "");
         Environment env = new Environment("test", new JdbcTransactionFactory(), ds);
         Configuration cfg = new Configuration(env);
-        // addMapper 会解析 @Select 里的 <script>/<foreach>，语法有错这里就会抛
+        // 批次 8a 起 SQL 已外置 XML：addMapper 只注册接口，语句必须由 XMLMapperBuilder 解析
         cfg.addMapper(ConversationMessageMapper.class);
+        String xmlPath = "src/main/resources/mapper/conversation/ConversationMessageMapper.xml";
+        try (InputStream in = Files.newInputStream(Paths.get(xmlPath))) {
+            new XMLMapperBuilder(in, cfg, xmlPath, cfg.getSqlFragments()).parse();
+        }
 
         try (SqlSession session = new SqlSessionFactoryBuilder().build(cfg).openSession(true)) {
             ConversationMessageMapper mapper = session.getMapper(ConversationMessageMapper.class);

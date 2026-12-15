@@ -2,14 +2,14 @@ package com.example.agentdeepseek.service.agentinvoke;
 
 import com.example.agentdeepseek.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.mapper.AgentInvokeLogMapper;
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.model.dto.AgentInvokeResult;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 import com.example.agentdeepseek.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.model.entity.AgentConfig;
 import com.example.agentdeepseek.model.entity.AgentInvokeLog;
-import com.example.agentdeepseek.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.service.DeepSeekService;
 import com.example.agentdeepseek.service.impl.AgentEventBus;
 import com.example.agentdeepseek.model.vo.AgentInvokeVO;

@@ -2,13 +2,13 @@ package com.example.agentdeepseek.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.mapper.ConversationMapper;
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.asset.service.FileAssetService;
-import com.example.agentdeepseek.model.entity.Conversation;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileReference;
-import com.example.agentdeepseek.model.entity.MessageRole;
+import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.service.LatestReminderService;
 import com.example.agentdeepseek.asset.support.FileVisionService;
 import com.example.agentdeepseek.llm.support.LLMClient;

@@ -1,8 +1,8 @@
 package com.example.agentdeepseek.service.subagent;
 
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.mapper.SubAgentLogMapper;
-import com.example.agentdeepseek.model.entity.Conversation;
+import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.model.entity.SubAgentLog;
 import com.example.agentdeepseek.model.vo.SubAgentMessageVO;
 import com.example.agentdeepseek.model.vo.SubAgentMessagesVO;

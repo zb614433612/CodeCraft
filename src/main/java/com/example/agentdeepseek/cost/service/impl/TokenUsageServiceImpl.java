@@ -2,7 +2,7 @@ package com.example.agentdeepseek.cost.service.impl;
 
 import com.example.agentdeepseek.config.TokenPricingConfig;
 import com.example.agentdeepseek.config.pricing.PeakPeriodPolicy;
-import com.example.agentdeepseek.mapper.ConversationMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.cost.mapper.LlmTokenUsageMapper;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.cost.model.vo.TokenUsageGroupVO;

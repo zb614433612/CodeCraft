@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.21 | 批次 8a 完成（会话域数据层归位）：`ConversationMapper` / `ConversationMessageMapper` / `CompactionMapper` + 对应实体与 `MessageRole` 枚举进 `conversation/`；38 条注解 SQL 外置 XML（含 `<script>` / `<foreach>` / 枚举 typeHandler / `${offset}` 字面量）；`ConversationService` 及其实现同批归位；补 5 个数据访问用例。R4 150→111，白名单 17→29（新增 12 条 R2，均为域化后暴露的既有跨域耦合，计划 8b 收口）；208 用例全绿 + 启动成功 |
 | v1.20 | 批次 7b 完成（模型接入域接口化）：`ModelListService`（1 方法）/ `ProviderBalanceService`（1）/ `ProviderCapabilityService`（3）抽为接口，实现改名为 `XxxServiceImpl` 进 `llm/service/impl`；接口沿用原类名，调用方零改动；`ProviderRateLimiter` 作为基础设施（信号量限流器，无多实现需求）归 `llm/support` 不抽接口；补 4 个失败路径用例。203 用例全绿 + 启动成功 |
 | v1.19 | 批次 7a 完成（模型接入域归位）：`ProviderConfigMapper` + `ProviderConfig` 进 `llm/`；6 条注解 SQL 外置 XML；`service/llm/` 下 33 个文件（5 业务服务 + 1 实现 + 25 客户端与工具 + 2 profile）按职责归入 `llm/service`、`llm/support`、`llm/profile`；14 个测试类跟随被测类进对应子包；2 处跨域直连数据访问层收口到 `ProviderConfigService` 门面；补 4 个数据访问用例。R4 156→150，白名单 21→20；199 用例全绿 + 启动成功 |
 | v1.18 | 批次 6c-3 完成，**批次 6（knowledge 域）全部结束**：从 `LessonService` 拆出 `LessonRecordService`（写入与反馈闭环，6 个方法 + RecordResult），原类删除；1160→531→0。记录组三条硬规则（同坑不重复入库 / 只补空不覆盖 / 转正靠验证）已写入接口注释；补 5 个用例（新增/去重/并发降级/只补空/反馈容错）。195 个用例全绿 + 启动成功 |
@@ -404,7 +405,7 @@ platform/
 
 **结论**：P0 与 P1 **全局一次做完**；从 P2 起改为**一次一个域、域内把搬迁 + 测试 + SQL 外置 + 注入收敛一次做完**（垂直切片），而不是「P2 全量搬完、再 P2.5 全量外置、再 P3 拆中枢」这种按阶段横向推。
 
-> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、**7a+7b（`llm` 模型接入域 结构归位 + 接口化）✅**。验证：编译通过；203 个用例全绿；守卫未豁免违规 0；实际启动成功。
+> **执行进度（2026-12-15）**：批次 0 ✅、1 ✅、2（`cost`）✅、3（`datasource`）✅、4（`asset`）✅、5/5b（`git`）✅、6a~6c-3（`knowledge` 全域）✅、7a+7b（`llm` 模型接入域）✅、**8a（`conversation` 会话域数据层）✅**。验证：编译通过；208 个用例全绿；守卫未豁免违规 0；实际启动成功。下一步 8b（会话查询门面 + 拆解 16 处跨域直连）。
 
 **为什么不按阶段全量横向推**：
 

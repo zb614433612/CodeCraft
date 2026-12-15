@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  会话消息数据访问（conversation 域）
+
+  批次 8a 从「注解 SQL」迁到 XML：21 条语句与迁移前逐条等价。
+
+  三个不能动的口径：
+  1) role 是枚举，写入与读取都必须带 EnumTypeHandler，否则会按 ordinal/name 错位；
+  2) selectNthUserMessageIdFromTail 的 OFFSET 用 ${offset} 字面量拼接 ——
+     H2 对参数化 OFFSET 兼容性不稳定，而 offset 由 Service 层限定在 0~49，
+     不存在注入风险，改成 #{} 会让分页在 H2 上直接失效；
+  3) selectForContext 是按压缩水位线增量拉取，是长会话（实测单会话 3 万条 / 4400 万字符）
+     不被打爆内存的关键，过滤条件与 countRealSystemMessages 必须保持一致口径。
+-->
+<mapper namespace="com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper">
+
+    <sql id="columns">
+        id, conversation_id, role, content, reasoning, tool_calls, turn_id, message_type,
+        latest_reminder, tool_status, tool_error_code, created_at
+    </sql>
+
+    <resultMap id="ConversationMessageResultMap"
+               type="com.example.agentdeepseek.conversation.model.entity.ConversationMessage">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="role" column="role" typeHandler="org.apache.ibatis.type.EnumTypeHandler"/>
+        <result property="content" column="content"/>
+        <result property="reasoning" column="reasoning"/>
+        <result property="toolCalls" column="tool_calls"/>
+        <result property="turnId" column="turn_id"/>
+        <result property="messageType" column="message_type"/>
+        <result property="latestReminder" column="latest_reminder"/>
+        <result property="toolStatus" column="tool_status"/>
+        <result property="toolErrorCode" column="tool_error_code"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <resultMap id="TurnPromptResultMap" type="com.example.agentdeepseek.model.vo.TurnPromptVO">
+        <result property="turnId" column="turn_id"/>
+        <result property="content" column="content"/>
+    </resultMap>
+
+    <select id="createTable" resultType="int">
+        SELECT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.conversation.model.entity.ConversationMessage">
+        INSERT INTO conversation_message
+            (conversation_id, role, content, reasoning, tool_calls, turn_id, message_type,
+             latest_reminder, tool_status, tool_error_code, created_at)
+        VALUES (#{conversationId}, #{role, typeHandler=org.apache.ibatis.type.EnumTypeHandler},
+                #{content}, #{reasoning}, #{toolCalls}, #{turnId}, #{messageType},
+                #{latestReminder}, #{toolStatus}, #{toolErrorCode}, #{createdAt})
+    </insert>
+
+    <!-- 内存改写后同步落库：限定 role='USER' 防止误改其它角色 -->
+    <update id="updateUserContent">
+        UPDATE conversation_message SET content = #{content} WHERE id = #{id} AND role = 'USER'
+    </update>
+
+    <select id="selectByConversationId" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId} ORDER BY id ASC
+    </select>
+
+    <!-- 真实系统提示词：role=SYSTEM，message_type 为空或 base_system，且不含旧的动态注入标记 -->
+    <select id="countRealSystemMessages" resultType="long">
+        SELECT COUNT(1) FROM conversation_message WHERE conversation_id = #{conversationId}
+        AND role = 'SYSTEM' AND (message_type IS NULL OR message_type = 'base_system')
+        AND (content IS NULL OR content NOT LIKE '%[动态运行时注入]%')
+    </select>
+
+    <select id="countByTurnIdAndMessageType" resultType="long">
+        SELECT COUNT(1) FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND turn_id = #{turnId} AND message_type = #{messageType}
+    </select>
+
+    <select id="selectLatestByMessageType" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND message_type = #{messageType}
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <select id="selectByTurnIdAndMessageType" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND turn_id = #{turnId} AND message_type = #{messageType}
+        ORDER BY id ASC
+    </select>
+
+    <!-- 水位线增量拉取：只保留真实系统提示词 + 水位线之后的消息，避免整会话加载 -->
+    <select id="selectForContext" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId}
+        AND ((role = 'SYSTEM' AND (message_type IS NULL OR message_type = 'base_system')
+              AND (content IS NULL OR content NOT LIKE '%[动态运行时注入]%'))
+             OR id &gt; #{afterId})
+        ORDER BY id ASC
+    </select>
+
+    <!--
+      倒数第 offset+1 个正常用户消息的 id，作为按轮分页的页起点。
+      只算 role=USER 且类型不是 desktop_inject / supplement_inject / inject_summary 的消息：
+      前两者前端不渲染成用户气泡，inject_summary 是系统拼装的汇总指令，都不能单独占一轮。
+    -->
+    <select id="selectNthUserMessageIdFromTail" resultType="java.lang.Long">
+        SELECT id FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND role = 'USER'
+        AND (message_type IS NULL OR message_type NOT IN ('desktop_inject', 'supplement_inject', 'inject_summary'))
+        AND id &lt; COALESCE(#{beforeId}, 9223372036854775807)
+        ORDER BY id DESC LIMIT 1 OFFSET ${offset}
+    </select>
+
+    <!-- 按字符量而非轮数统计增长：一轮可能是几千字符，也可能上百万 -->
+    <select id="sumTextLengthAfterId" resultType="long">
+        SELECT COALESCE(SUM(COALESCE(CHAR_LENGTH(content), 0) + COALESCE(CHAR_LENGTH(reasoning), 0)), 0)
+        FROM conversation_message WHERE conversation_id = #{conversationId} AND id &gt; #{afterId}
+    </select>
+
+    <select id="selectRange" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId}
+        <if test="startId != null">AND id &gt;= #{startId}</if>
+        <if test="beforeId != null">AND id &lt; #{beforeId}</if>
+        ORDER BY id ASC
+    </select>
+
+    <!-- 从尾部倒序取最近 N 条（调用方自行反转）：长工具循环会话只有 1 条提问却有上千条工具消息 -->
+    <select id="selectLatest" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message
+        WHERE conversation_id = #{conversationId}
+        <if test="beforeId != null">AND id &lt; #{beforeId}</if>
+        ORDER BY id DESC LIMIT #{limit}
+    </select>
+
+    <select id="countBefore" resultType="long">
+        SELECT COUNT(1) FROM conversation_message WHERE conversation_id = #{conversationId} AND id &lt; #{startId}
+    </select>
+
+    <select id="selectById" resultMap="ConversationMessageResultMap">
+        SELECT <include refid="columns"/> FROM conversation_message WHERE id = #{id}
+    </select>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM conversation_message WHERE conversation_id = #{conversationId}
+    </delete>
+
+    <!-- 「从该轮起删除」的起点：后端只给 user 消息写 turn_id，多条时取最小 id -->
+    <select id="selectFirstIdByTurnId" resultType="java.lang.Long">
+        SELECT id FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND turn_id = #{turnId}
+        ORDER BY id ASC LIMIT 1
+    </select>
+
+    <!-- 重新生成：丢弃该轮及其后内容，限定 conversationId 防误删 -->
+    <delete id="deleteFromId">
+        DELETE FROM conversation_message WHERE conversation_id = #{conversationId} AND id &gt;= #{fromId}
+    </delete>
+
+    <!-- 改动回滚面板按 turnId 取提问原文；返回 VO 而非 Map，避免 CLOB 类型判断 -->
+    <select id="selectUserPromptsByTurnIds" resultMap="TurnPromptResultMap">
+        SELECT turn_id AS turn_id, content AS content FROM conversation_message
+        WHERE conversation_id = #{conversationId} AND role = 'USER' AND turn_id IN
+        <foreach collection="turnIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+        ORDER BY id ASC
+    </select>
+
+    <delete id="delete">
+        DELETE FROM conversation_message WHERE id = #{id}
+    </delete>
+
+    <update id="updateContent">
+        UPDATE conversation_message SET content = #{content} WHERE id = #{id}
+    </update>
+
+    <update id="updateReasoning">
+        UPDATE conversation_message SET reasoning = #{reasoning} WHERE id = #{id}
+    </update>
+
+</mapper>

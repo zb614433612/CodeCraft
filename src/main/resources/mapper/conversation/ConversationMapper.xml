@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  会话数据访问（conversation 域）
+
+  批次 8a 从「注解 SQL」迁到 XML：9 条语句与迁移前逐条等价。
+
+  排序口径保持 updated_at DESC：每轮对话开始时 ContextBuilder 会刷新 updated_at，
+  所以它代表「最近活跃时间」。改成 created_at 会让老会话永远沉在底部，侧栏无法置顶最新会话。
+-->
+<mapper namespace="com.example.agentdeepseek.conversation.mapper.ConversationMapper">
+
+    <sql id="columns">
+        id, name, user_id, agent_type, agent_config_id, work_dir, created_at, updated_at
+    </sql>
+
+    <resultMap id="conversationResultMap" type="com.example.agentdeepseek.conversation.model.entity.Conversation">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="userId" column="user_id"/>
+        <result property="agentType" column="agent_type"/>
+        <result property="agentConfigId" column="agent_config_id"/>
+        <result property="workDir" column="work_dir"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!-- 建表探测：表由 schema.sql 创建，这里只用于启动时确认连接可用 -->
+    <select id="createTable" resultType="int">
+        SELECT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.conversation.model.entity.Conversation">
+        INSERT INTO conversation (name, user_id, agent_type, agent_config_id, work_dir, created_at, updated_at)
+        VALUES (#{name}, #{userId}, #{agentType}, #{agentConfigId}, #{workDir}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <select id="selectById" resultMap="conversationResultMap">
+        SELECT <include refid="columns"/> FROM conversation WHERE id = #{id}
+    </select>
+
+    <select id="selectAll" resultMap="conversationResultMap">
+        SELECT <include refid="columns"/> FROM conversation ORDER BY updated_at DESC
+    </select>
+
+    <select id="selectByUserId" resultMap="conversationResultMap">
+        SELECT <include refid="columns"/> FROM conversation WHERE user_id = #{userId} ORDER BY updated_at DESC
+    </select>
+
+    <select id="selectByUserIdAndAgentType" resultMap="conversationResultMap">
+        SELECT <include refid="columns"/> FROM conversation
+        WHERE user_id = #{userId} AND agent_type = #{agentType}
+        ORDER BY updated_at DESC
+    </select>
+
+    <select id="selectByUserIdAndAgentConfigId" resultMap="conversationResultMap">
+        SELECT <include refid="columns"/> FROM conversation
+        WHERE user_id = #{userId} AND agent_config_id = #{agentConfigId}
+        ORDER BY updated_at DESC
+    </select>
+
+    <!-- 只更新名称与更新时间：其余字段（work_dir / agent_config_id）绑定后不允许被会话重命名链路改掉 -->
+    <update id="update" parameterType="com.example.agentdeepseek.conversation.model.entity.Conversation">
+        UPDATE conversation SET name = #{name}, updated_at = #{updatedAt} WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM conversation WHERE id = #{id}
+    </delete>
+
+</mapper>

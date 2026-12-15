@@ -1,9 +1,9 @@
 package com.example.agentdeepseek.tool.impl;
 
-import com.example.agentdeepseek.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
 import com.example.agentdeepseek.model.SubAgentResult;
 import com.example.agentdeepseek.model.dto.ForkAgentRequest;
-import com.example.agentdeepseek.model.entity.ConversationMessage;
+import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.service.subagent.AgentForkManager;
 import com.example.agentdeepseek.tool.Tool;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
