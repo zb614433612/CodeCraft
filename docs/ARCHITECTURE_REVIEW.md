@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.29 | 批次 10d-1 完成（`AgentForkManager` 抽辅助类）：1797 → 1636 行，抽出 `SubAgentPromptBuilder`（185 行，提示词与初始消息构建）+ `SubAgentFileChangeExtractor`（93 行，file_writer 结果文本解析）。267 用例全绿。踩坑：大括号配对脚本未跳过字符串字面量，`log.warn("{}…")` 的占位符被当成括号，一个方法吃掉 1453 行，已用 `git checkout` 恢复并改为字符状态机 |
 | v1.28 | 批次 10c 完成（`agent` 补护栏）：5 个零测试类全部建立行为护栏共 56 用例 —— `SubAgentStreamHub`（9）/ `AgentConfigServiceImpl`（15）/ `SubAgentQueryServiceImpl`（14）/ `AgentActivityServiceImpl`（7）/ `AgentInvokeServiceImpl`（11）。重点是 fail-closed 与降级语义：userId 为 null 一律拒绝、越权返回空/null 不泄露存在性、查库异常降级、任务心跳超时转 STALE；Hub 的「complete 后不重建 sink」约束固化。267 用例全绿 |
 | v1.27 | 批次 10b 完成（`agent` SQL 外置 + R2 收口）：3 个 Mapper 共 24 条注解 SQL 外置到 `resources/mapper/agent/`，接口净减 146 行；`P2pAgentService` / `AgentInvokeTool` 改走 `AgentConfigService`（新增 `getById` / `listAllEnabled`）。新增 `AgentMapperXmlTest` 3 用例（H2 真实执行 24 条语句，含轻量版不查 `full_messages` 的断言）。白名单 20→15 条，豁免 121→95 处；211 用例全绿 |
 | v1.26 | 批次 10a 完成（`agent` 智能体域归位）：13 个 service 类 + 3 个 mapper + 11 个 model + 3 个测试进 `agent/`；实现全部移入 `agent/service/impl/`（R5 三条豁免清空，白名单 21→20）；`SubAgentContext` 由包级私有改 public（跨包读运行中快照）；`P2pAgentService` 通配符 import 失效补充显式 import。208 用例全绿 + 守卫 0 违规 |
@@ -450,7 +451,10 @@ platform/
 | **10a** ✅ | `agent` 归位：13 service + 3 mapper + 11 model + 3 测试进 `agent/`；实现移入 `impl`，R5 三条豁免清空 | 纯移动，两个大文件不拆 | 0.5 天（已完成） | 9b |
 | **10b** ✅ | `agent` SQL 外置（24 条 / 3 个 Mapper → `resources/mapper/agent/`）+ R2 收口（`P2pAgentService` / `AgentInvokeTool` 改走 `AgentConfigService`） | 白名单 20→15 条，豁免 121→95 处 | 0.5 天（已完成） | 10a |
 | **10c** ✅ | `agent` 补护栏：5 个零测试类 56 用例（Hub 9 / Config 15 / Query 14 / Activity 7 / Invoke 11） | 267 用例全绿；Invoke 主链路留 10d | 1 天（已完成） | 10b |
-| **10d** ⬜ | `agent` 大类拆分：`AgentForkManager` 95KB / `AgentInvokeServiceImpl` 75KB 接口化与拆分 | 依赖 10c 的护栏，不可提前 | 1~1.5 天 | 10c |
+| **10d** ⬜ | `agent` 大类拆分：`AgentForkManager` 95KB / `AgentInvokeServiceImpl` 75KB | **不可提前**，依赖 10c | 1~1.5 天 | 10c |
+| **10d-1** ✅ | `AgentForkManager` 抽辅助类：`SubAgentPromptBuilder` + `SubAgentFileChangeExtractor`，1797 → 1636 行 | 纯函数，零风险 | 已完成 | 10c |
+| **10d-2** ⬜ | `AgentForkManager` 拆 `executeSubAgentCycle`（460 行核心循环）+ 清理 6 处孤立 javadoc | 需单独立项：循环状态多 | 0.5 天 | 10d-1 |
+| **10d-3** ⬜ | `AgentInvokeServiceImpl`（1419 行）拆分 + poll 越权路径补测试 | 需先把内存注册表拆出才能测 | 0.5~1 天 | 10d-2 |
 | **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |

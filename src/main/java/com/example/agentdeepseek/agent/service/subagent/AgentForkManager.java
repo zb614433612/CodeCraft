@@ -107,6 +107,10 @@ public class AgentForkManager {
 
     /** 子Agent实时消息流（2026-12-08，P3）：运行中把正文/思考增量推给详情页 */
     private final SubAgentStreamHub streamHub;
+    /** 系统提示词与初始消息构建（批次 10d 抽出） */
+    private final SubAgentPromptBuilder promptBuilder;
+    /** 文件变更提取（批次 10d 抽出） */
+    private final SubAgentFileChangeExtractor fileChangeExtractor;
 
     /**
      * 创建子 Agent 线程池。
@@ -220,7 +224,9 @@ public class AgentForkManager {
             LLMClientManager llmClientManager,
             ProjectContextProvider projectContextProvider,
             SubAgentStreamAggregator streamAggregator,
-            SubAgentStreamHub streamHub) {
+            SubAgentStreamHub streamHub,
+                                 SubAgentPromptBuilder promptBuilder,
+                                 SubAgentFileChangeExtractor fileChangeExtractor) {
         this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
@@ -236,7 +242,9 @@ public class AgentForkManager {
         this.projectContextProvider = projectContextProvider;
         this.streamAggregator = streamAggregator;
         this.streamHub = streamHub;
-    }
+            this.promptBuilder = promptBuilder;
+        this.fileChangeExtractor = fileChangeExtractor;
+}
 
     // ================================================================
     //  公开接口
@@ -269,10 +277,10 @@ public class AgentForkManager {
         }
 
         // 1. 构建子Agent的系统提示词
-        String systemPrompt = buildSubAgentSystemPrompt(request, parentContext, userId);
+        String systemPrompt = promptBuilder.buildSystemPrompt(request, parentContext, userId);
 
         // 2. 构建初始消息列表
-        List<Map<String, Object>> messages = buildSubAgentMessages(systemPrompt, request.getInstructions());
+        List<Map<String, Object>> messages = promptBuilder.buildMessages(systemPrompt, request.getInstructions());
 
         // 3. 创建结果Future和上下文
         CompletableFuture<SubAgentResult> future = new CompletableFuture<>();
@@ -1007,7 +1015,7 @@ public class AgentForkManager {
 
                 // 从工具结果中提取文件变更信息（启发式解析）
                 if (content != null) {
-                    extractFileChanges(toolName, content, modifiedFiles, createdFiles);
+                    fileChangeExtractor.extract(toolName, content, modifiedFiles, createdFiles);
                 }
             }
 
@@ -1099,7 +1107,7 @@ public class AgentForkManager {
                                             }
                                             // 更新文件变更信息
                                             if (newResult != null) {
-                                                extractFileChanges(origToolName, newResult, modifiedFiles, createdFiles);
+                                                fileChangeExtractor.extract(origToolName, newResult, modifiedFiles, createdFiles);
                                             }
                                         } catch (Exception e) {
                                             log.warn("子Agent {} 重新执行工具 {} 失败: {}", context.getAgentId(), origToolName, e.getMessage());
@@ -1208,96 +1216,10 @@ public class AgentForkManager {
     /**
      * 构建子Agent的system prompt
      */
-    private String buildSubAgentSystemPrompt(ForkAgentRequest request, String parentContext, Long userId) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("你是主Agent创建的子Agent「").append(request.getName()).append("」。\n\n");
-        sb.append("## 你的任务\n").append(request.getInstructions()).append("\n\n");
-
-        // 注入工作目录信息（让子Agent知道项目根路径）
-        String workDir = ProjectRootContext.get();
-        sb.append("## 工作目录\n");
-        sb.append("当前项目根目录：").append(workDir).append("\n");
-        sb.append("所有文件操作（file_explorer/file_writer 等）和命令执行（command）都基于此目录。\n");
-        sb.append("使用相对路径时以此目录为基准，例如 \"src/main/java/App.java\" 表示 \"").append(workDir).append("/src/main/java/App.java\"。\n\n");
-
-        // 注入项目说明书（AGENTS.md / CLAUDE.md）：子 Agent 与主 Agent 在同一个项目里干活，
-        // 规矩当然一样。不继承会出现「主 Agent 用 pnpm、子 Agent 用 npm」这种自相矛盾的行为，
-        // 而这类冲突恰恰是最难排查的——两个 Agent 各说各话，报告都对，产物却互相打架。
-        String agentsSection = projectContextProvider.buildAgentsSection(workDir);
-        if (agentsSection != null && !agentsSection.isBlank()) {
-            sb.append(agentsSection).append("\n");
-        }
-
-        // 注入技能（如果指定了skills）
-        if (request.getSkills() != null && !request.getSkills().isEmpty()) {
-            sb.append("## 可用技能\n");
-            sb.append("以下技能可用于指导你的工作流程，根据任务情况自动匹配使用：\n\n");
-            try {
-                List<Skill> skills = loadSkillsByNameOrId(request.getSkills(), userId);
-                for (Skill skill : skills) {
-                    sb.append("### ").append(skill.getName()).append("\n");
-                    sb.append(skill.getDescription()).append("\n");
-                    if (skill.getInstructions() != null && !skill.getInstructions().isBlank()) {
-                        sb.append("使用说明：\n").append(skill.getInstructions()).append("\n");
-                    }
-                    sb.append("\n");
-                }
-            } catch (Exception e) {
-                log.warn("加载技能失败: {}", e.getMessage());
-            }
-        }
-
-        // 上下文摘要
-        if (parentContext != null && !parentContext.isEmpty()) {
-            sb.append("## 父Agent上下文摘要\n").append(parentContext).append("\n\n");
-        }
-
-        sb.append("## 可用工具\n");
-        if (request.getTools() != null) {
-            for (String toolName : request.getTools()) {
-                Tool tool = toolRegistry.getTool(toolName);
-                if (tool != null) {
-                    sb.append("- **").append(tool.getName()).append("**：").append(tool.getDescription()).append("\n");
-                }
-            }
-        }
-
-        sb.append("\n## 执行要求\n");
-        sb.append("1. 独立完成分配给你的子任务，完成后输出详细的结果报告\n");
-        sb.append("2. 报告应包含：完成了什么、修改了哪些文件、关键决策及理由\n");
-        sb.append("3. 如果发现现有代码的问题，请在报告中记录\n");
-        sb.append("4. 如果尝试了多种方案，请记录试错过程\n");
-        sb.append("5. 请使用中文思考和回复\n");
-        sb.append("6. **【重要】最终输出的汇总报告必须写在 content 字段中**（而不是只写在 reasoning/思考过程中），\n");
-        sb.append("   以确保主Agent能清晰看到你的执行结果。最终报告格式如下：\n");
-        sb.append("   【任务完成】（必须作为最终报告的第一行）\n");
-        sb.append("   【已完成】简述完成了什么\n");
-        sb.append("   【文件变更】列出创建/修改/删除的文件路径\n");
-        sb.append("   【关键决策】记录重要方案选择的理由\n");
-        sb.append("   【其他说明】试错记录、意外发现等\n");
-        sb.append("7. **【完成标记（强制）】任务未全部完成之前，每一轮回复都必须继续调用工具推进任务，禁止只输出计划/小结文字，也不得输出【任务完成】标记；确认全部完成后，最终报告的第一行必须以【任务完成】开头。**\n");
-
-        return sb.toString();
-    }
 
     /**
      * 构建子Agent初始消息列表
      */
-    private List<Map<String, Object>> buildSubAgentMessages(String systemPrompt, String instructions) {
-        List<Map<String, Object>> messages = new ArrayList<>();
-
-        Map<String, Object> systemMsg = new HashMap<>();
-        systemMsg.put("role", "system");
-        systemMsg.put("content", systemPrompt);
-        messages.add(systemMsg);
-
-        Map<String, Object> userMsg = new HashMap<>();
-        userMsg.put("role", "user");
-        userMsg.put("content", "请开始执行你的任务：\n" + instructions);
-        messages.add(userMsg);
-
-        return messages;
-    }
 
     /**
      * 构建工具定义JSON
@@ -1393,102 +1315,19 @@ public class AgentForkManager {
     /**
      * 通过名称或ID加载技能
      */
-    private List<Skill> loadSkillsByNameOrId(List<String> skillRefs, Long userId) {
-        if (skillRefs == null || skillRefs.isEmpty()) return List.of();
-        List<Skill> result = new ArrayList<>();
-        List<Skill> allSkills = null;  // 延迟加载，只在需要按名称匹配时加载
-        
-        for (String ref : skillRefs) {
-            try {
-                Long id = Long.parseLong(ref);
-                Skill skill = skillService.getSkillById(id);
-                if (skill != null) {
-                    result.add(skill);
-                }
-            } catch (NumberFormatException e) {
-                // 按名称匹配
-                if (allSkills == null) {
-                    // 延迟加载当前用户的技能
-                    allSkills = skillService.listSkills(userId);
-                }
-                boolean found = false;
-                for (Skill skill : allSkills) {
-                    if (ref.equals(skill.getName())) {
-                        result.add(skill);
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) {
-                    log.warn("技能引用未找到: {}", ref);
-                }
-            }
-        }
-        return result;
-    }
 
     /**
      * 从工具结果中提取文件变更信息
      * 支持：file_writer（写入成功：路径 / 编辑成功：路径 / 文件已删除：路径）
      */
-    private void extractFileChanges(String toolName, String content,
-                                     List<String> modifiedFiles, List<String> createdFiles) {
-        if (content == null || content.isBlank()) return;
-        if (!"file_writer".equals(toolName)) return;
-
-        // file_writer action=write：✅ 写入成功：/path/to/file
-        if (content.contains("写入成功")) {
-            String path = extractPathAfterPrefix(content, "写入成功：");
-            if (path != null) { createdFiles.add(normalizePath(path)); }
-            return;
-        }
-        // file_writer action=edit：✅ 编辑成功：/path/to/file
-        if (content.contains("编辑成功")) {
-            String path = extractPathAfterPrefix(content, "编辑成功：");
-            if (path == null) path = extractPathAfterPrefix(content, "编辑成功（宽松匹配）：");
-            if (path != null) { modifiedFiles.add(normalizePath(path)); }
-            return;
-        }
-        // file_writer action=delete：✅ 文件已删除：/path/to/file
-        if (content.contains("文件已删除") || content.contains("目录已删除")) {
-            String path = extractPathAfterPrefix(content, "文件已删除：");
-            if (path == null) path = extractPathAfterPrefix(content, "目录已删除：");
-            if (path != null) { modifiedFiles.add("[已删除] " + normalizePath(path)); }
-        }
-    }
 
     /**
      * 从文本中提取指定前缀后的文件路径（取到行尾或第一个空白/换行符）
      */
-    private String extractPathAfterPrefix(String text, String prefix) {
-        int idx = text.indexOf(prefix);
-        if (idx < 0) return null;
-        int start = idx + prefix.length();
-        if (start >= text.length()) return null;
-        // 取到行尾
-        int end = text.indexOf('\n', start);
-        if (end < 0) end = text.indexOf('\r', start);
-        if (end < 0) end = text.length();
-        String path = text.substring(start, end).trim();
-        return path.isEmpty() ? null : path;
-    }
 
     /**
      * 规范化文件路径：如果路径在项目根目录下，转为相对路径
      */
-    private String normalizePath(String absPath) {
-        if (absPath == null) return null;
-        String projectRoot = ProjectRootContext.get();
-        if (projectRoot != null && absPath.startsWith(projectRoot)) {
-            String relative = absPath.substring(projectRoot.length());
-            // 去掉前导分隔符
-            if (relative.startsWith("/") || relative.startsWith("\\")) {
-                relative = relative.substring(1);
-            }
-            return relative;
-        }
-        return absPath;
-    }
 
     /**
      * 检测最近工具调用是否重复
