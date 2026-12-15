@@ -10,6 +10,7 @@
 |---|---|
 | v1.1 | 按项目负责人口径确定两条硬规范：①业务接口与实现**分包**——`service/` 放接口、`service/impl/` 放实现、类名统一 `Impl` 后缀（**与 `AGENTS.md` 原句口径一致**，仅需把表述写明确，避免被读成「同包相邻」）；②数据访问层**强制 XML 映射**、禁止代码内写 SQL（26 个注解式 Mapper 列为存量欠账，新增 P2.5 外置阶段）。同时补充 `mapper-locations` 未配置的事实与 XML 放置约定 |
 | v1.2 | 把「依赖注入只用构造器注入」写入强制规范（`final` + Lombok `@RequiredArgsConstructor`，禁止字段注入、多实现用 `@Qualifier`）；同步修改 `AGENTS.md` 第 1 节注入写法、第 2 节「实现放 `impl` 子包」；记录存量 65 处与巨型类改造顺序风险 |
+| v1.35 | 批次 11a 完成（ops 域归位）：33 个文件迁入（七 mapper 到 ops/mapper，七 entity 与三 dto 到 ops/model，五对服务接口与实现到 ops/service 与 impl，两存储辅助与调度器到 ops/support，LogService 到 ops/service），同时收口 p2p 直连用户表的跨域引用；空包 log 已删。验证教训：跨包搬家必须清 target 产物重编译，增量编译通过会掩盖同包访问失效。333 用例全绿 + 启动成功 |
 | v1.34 | 批次 10d-3c 完成（10d 系列收束）：结果打包抽为 `InvokeResultPacker`（221 行，15 用例）。`AgentInvokeServiceImpl` 1169 → 1021 行（1419 → 1021，累计减 398）；同时清理 10d-3b 留下的 24 行孤立 javadoc。333 用例全绿 |
 | v1.33 | 批次 10d-3b 完成：消息/任务查询抽为 `InvokeMessageQuery`（272 行，11 个查询 + 3 个整形工具，12 用例）。`AgentInvokeServiceImpl` 1342 → 1169 行。317 用例全绿 |
 | v1.32 | 批次 10d-3a 完成（`AgentInvokeServiceImpl` 拆出注册表）：1419 → 1342 行。`InvokeRecord` 提为独立文件，新增 `InvokeRecordRegistry`（容量淘汰 + TTL 清理 + 按会话查找，9 用例）。开放包级构造器（可注入 TTL/ 容量）使清理逻辑首次可测。305 用例全绿；启动成功 |
@@ -467,7 +468,10 @@ platform/
 | ✅ 10d-3a | 注册表拆为 `InvokeRecordRegistry` + `InvokeRecord` 提独立文件（9 用例） | 解开「poll 越权路径测不了」的结 | 已完成 | 10d-2c |
 | ✅ 10d-3b | 消息/任务查询抽为 `InvokeMessageQuery`（272 行、11 个查询，13 用例） | 纯数据访问，可 mock 单测 | 已完成 | 10d-3a |
 | ✅ 10d-3c | 结果打包抽为 `InvokeResultPacker`（221 行，15 用例） | 只格式化不改状态 | 已完成 | 10d-3b |
-| **11** | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 2 天 | 10 |
+| **11** 🔄 | `ops` 运维与接入 | 涉及鉴权过滤器与启动初始化，影响面大，放在控制面稳定后做 | 已完成 11a | 10 |
+| ✅ 11a | 归位：7 mapper + 7 entity + 3 dto + 16 service（含接口分包） | 只需改包声明 | 已完成 | 10 |
+| ⬜ 11b | SQL 外置 XML（46 条：UserMapper 10、ScheduleTaskMapper 9、MenuMapper 8、McpServerMapper 6、RoleMapper 6、RoleMenuMapper 4、SysConfigMapper 3） | 规范硬要求 | 1 天 | 11a |
+| ⬜ 11c | 结构收敛：McpServerService 与 DataTransferService 抽接口、mcp 包归位、main 自检转 JUnit | 规范符合 | 0.5 天 | 11b |
 | **12** | `chat` 对话引擎（含 P3 拆中枢） | 它依赖所有域，**必须最后**；拆分前先写行为护栏 | 3~5 天 | 11 |
 | **13** | `p2p` | 已成型，只做最小对齐（命名与守卫白名单），不动结构 | 0.5 天 | 12 |
 
