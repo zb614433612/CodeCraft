@@ -4448,40 +4448,9 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                       旧实现只把「能生成摘要」的工具塞进 summaries，前端按 index 取 →
                                       从第一个无摘要工具起，后面所有工具的摘要全部错位。
                                     */
-                                    List<String> invokingToolNames = extractToolNames(completeToolCalls);
-                                    List<ToolLoopManager.ToolCallInfo> toolCallInfos = new ArrayList<>();
-                                    List<String> operationSummaryEvents = new ArrayList<>();
-                                    for (int i = 0; i < completeToolCalls.size(); i++) {
-                                        JsonNode tc = completeToolCalls.get(i);
-                                        String tcToolName = tc.path("function").path("name").asText();
-                                        String tcCallId = tc.path("id").asText("");
-                                        String argsStr = tc.path("function").path("arguments").asText();
-                                        String tcAction = "";
-                                        String summary = null;
-                                        if (!argsStr.isEmpty() && !"null".equals(argsStr)) {
-                                            try {
-                                                JsonNode args = objectMapper.readTree(argsStr);
-                                                tcAction = args.path("action").asText("");
-                                                summary = detailGenerator.generate(tcToolName, args);
-                                                // ★ 技能加载（skill action=load）→ 生成「命中技能」摘要：
-                                                //   技能目录已改为「全量简介注入」，前端不再展示全量匹配列表；
-                                                //   仅当 LLM 真正加载执行技能时才动态展示「命中技能」。
-                                                if (summary == null && "skill".equals(tcToolName)) {
-                                                    summary = buildSkillHitSummary(args);
-                                                }
-                                                if (summary != null) {
-                                                    operationSummaryEvents.add(createReasoningSSEEvent(summary));
-                                                }
-                                            } catch (Exception e) {
-                                                log.debug("生成操作摘要失败: {}", e.getMessage());
-                                            }
-                                        }
-                                        toolCallInfos.add(new ToolLoopManager.ToolCallInfo(tcCallId, tcToolName, tcAction, summary));
-                                    }
-
-                                    // 发送工具调用开始事件（calls[] 为权威数据；tools/summaries 保留给旧前端）
-                                    String toolCallStartEvent = toolLoopManager.createToolCallStartEventWithCalls(toolCallInfos);
-                                    log.debug("发送工具调用开始事件: {}，结构化调用数: {}", invokingToolNames, toolCallInfos.size());
+                                    ToolCallStartInfo startInfo = buildToolCallStartInfo(completeToolCalls);
+                                    List<String> operationSummaryEvents = startInfo.operationSummaryEvents();
+                                    String toolCallStartEvent = startInfo.toolCallStartEvent();
 
                                     // 提取执行上下文
                                     String currentProjectRoot = (String) apiRequest.get("_projectRoot");
@@ -4495,468 +4464,19 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                     //   导致内存里的 assistant 消息缺正文（模型下一轮看不到自己说过什么）。
                                     String collectedContentStr = content != null ? content : "";
 
-                                    // ===== 权限预检：判断是否需要弹窗审批 =====
-                                    // 层面一（manual）：affectsData=true
-                                    // 层面二（manual）：isPathSensitive + 路径越界
-                                    // 层面三（auto）：highRisk=true
-                                    boolean hasRestrictedTools = false;
-                                    boolean hasHighRiskTools = false;
-                                    for (int i = 0; i < completeToolCalls.size(); i++) {
-                                        JsonNode tc = completeToolCalls.get(i);
-                                        String tcName = tc.path("function").path("name").asText();
-                                        if (permissionRegistry.requiresDataApproval(tcName)) {
-                                            hasRestrictedTools = true;
-                                        }
-                                        if (permissionRegistry.isHighRisk(tcName)) {
-                                            hasHighRiskTools = true;
-                                        }
-                                        if ("manual".equals(currentExecutionMode)
-                                                && permissionRegistry.isPathSensitive(tcName)) {
-                                            String argsStr = tc.path("function").path("arguments").asText();
-                                            if (!argsStr.isEmpty() && !"null".equals(argsStr)) {
-                                                try {
-                                                    JsonNode tcArgs = objectMapper.readTree(argsStr);
-                                                    if (pathSecurityChecker.hasCrossPathViolation(tcName, tcArgs)) {
-                                                        hasRestrictedTools = true;
-                                                    }
-                                                } catch (Exception e) {
-                                                    // ignore parse errors
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // manual 模式需审批 = 有受限制工具；auto 模式需审批 = 有高危工具
-                                    boolean needsApproval = ("manual".equals(currentExecutionMode) && hasRestrictedTools)
-                                            || ("auto".equals(currentExecutionMode) && hasHighRiskTools);
-
-                                    // 检查会话级别自动批准（用户选择了「全部同意」，会话级持续生效）
-                                    boolean isSessionApproved = PermissionContext.isSessionApproved(conversationId);
-                                    if (isSessionApproved) {
-                                        // 已获本轮对话全部批准，跳过所有权限弹窗
-                                        needsApproval = false;
-                                        log.debug("会话 {} 已获「全部同意」授权，跳过权限审批", conversationId);
-                                    }
-
-                                    // Phase 19 智能体互调：内部委托调用（_internalTrust，信任链已由
-                                    // AgentInvokeService 校验：环/深度/B enabled）→ 跳过审批弹窗，
-                                    // 按「委托即授权」语义放行 B 工具集内全部操作（下方异步执行路径会 setApproved）
-                                    if (Boolean.TRUE.equals(apiRequest.get("_internalTrust"))) {
-                                        needsApproval = false;
-                                        log.debug("内部委托调用（智能体互调）跳过权限审批: conversationId={}", conversationId);
-                                    }
+                                    ToolCallPhaseContext phaseCtx = new ToolCallPhaseContext(
+                                            conversationId, storageConversationId, apiRequest, messages, iteration, maxIterations,
+                                            currentProjectRoot, currentExecutionMode, agentType, userId, currentTurnId, currentAgentConfigId);
+                                    boolean needsApproval = evaluateToolApprovalNeeded(completeToolCalls,
+                                            currentExecutionMode, conversationId, apiRequest);
 
                                     if (needsApproval) {
-                                        // 构建授权审批事件流
-                                        List<String> approvalEvents = new ArrayList<>();
-                                        approvalEvents.add(toolCallStartEvent);
-                                        approvalEvents.addAll(operationSummaryEvents);
-
-                                        // 从工具调用参数生成审批摘要文本
-                                        StringBuilder summarySb = new StringBuilder();
-                                        boolean isAuto = "auto".equals(currentExecutionMode);
-                                        String firstToolName = null;
-                                        String firstFilePath = null;
-                                        String firstFullDetail = null;
-                                        for (int i = 0; i < completeToolCalls.size(); i++) {
-                                            JsonNode tc = completeToolCalls.get(i);
-                                            String tcToolName = tc.path("function").path("name").asText();
-                                            // manual 模式：汇总所有受限工具；auto 模式：只汇总高危工具
-                                            if (isAuto
-                                                    ? !permissionRegistry.isHighRisk(tcToolName)
-                                                    : !detailGenerator.isRestricted(tcToolName)) {
-                                                continue;
-                                            }
-                                            String argsStr = tc.path("function").path("arguments").asText();
-                                            if (argsStr.isEmpty() || "null".equals(argsStr)) continue;
-                                            try {
-                                                JsonNode args = objectMapper.readTree(argsStr);
-                                                String detail = detailGenerator.generate(tcToolName, args);
-                                                if (detail != null) {
-                                                    if (firstToolName == null) {
-                                                        firstToolName = tcToolName;
-                                                        firstFilePath = args.path("file_path").asText("");
-                                                        firstFullDetail = detail;
-                                                    }
-                                                    // 取第一行实质内容（去掉 markdown 区块引用标记和首尾空白）
-                                                    String firstLine = detail.lines()
-                                                            .map(String::trim)
-                                                            .filter(l -> !l.isEmpty() && !l.equals(">"))
-                                                            .findFirst().orElse("");
-                                                    String plain = firstLine.replaceAll("^>\\s*", "").replaceAll("[*`]", "");
-                                                    summarySb.append("• ").append(plain).append("\n");
-                                                }
-                                            } catch (Exception e) {
-                                                // ignore
-                                            }
-                                        }
-
-                                        String uuid = UUID.randomUUID().toString();
-                                        String prefix = isAuto ? "【自动模式 - 高危操作】\n" : "";
-                                        String question = prefix + summarySb.toString()
-                                                + "需要您的批准，回复「批准」继续或输入其他内容拒绝";
-                                        com.example.agentdeepseek.model.dto.PendingQuestion pq =
-                                                new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
-                                        pendingQuestionStore.put(uuid, pq);
-                                        // 持久化待审批问题到任务记录（支持页面刷新后重连展示）
-                                        updatePendingQuestion(conversationId, uuid, question);
-                                        approvalEvents.add(createAskUserEvent(uuid, question, "permission",
-                                                firstToolName, firstFilePath, firstFullDetail));
-
-                                        return Flux.fromIterable(approvalEvents)
-                                                .concatWith(Mono.fromFuture(pq.getFuture())
-                                                        // ★ timeout 只限制"等待用户授权"阶段：
-                                                        // 放在 flatMapMany 之前，避免把同步工具执行（command 可能耗时 5-10 分钟）
-                                                        // 和后续迭代时间也计入 5 分钟超时，导致用户已授权仍误报"等待用户授权超时"
-                                                        // ★ P4 修复：超时不再抛 TimeoutException 终止整个任务，
-                                                        // 而是切换到 __AUTH_TIMEOUT__ 标记，按"拒绝"语义跳过该操作继续工具循环（下方处理）
-                                                        .timeout(java.time.Duration.ofMinutes(AUTH_WAIT_TIMEOUT_MINUTES),
-                                                                Mono.just("__AUTH_TIMEOUT__"))
-                                                        // ★ 2026-09-16 修复（错误归因）：错误处理仅覆盖"等待用户授权"阶段。
-                                                        // 批准之后（工具执行、后续迭代、下一轮 LLM 调用等）的异常向上传播，
-                                                        // 由任务级错误处理上报真实原因（"后台任务失败: xxx"），
-                                                        // 不再被误报为"等待用户授权超时 / 处理用户授权时出错"（实测 DNS 失败被误报为授权错误）。
-                                                        .onErrorResume(e -> {
-                                                            pendingQuestionStore.remove(uuid);
-                                                            clearPendingQuestionByUuid(conversationId, uuid);
-                                                            if (e instanceof java.util.concurrent.TimeoutException) {
-                                                                log.warn("等待用户授权超时: uuid={}", uuid, e);
-                                                                return Mono.just("__AUTH_WAIT_TIMEOUT__");
-                                                            }
-                                                            log.error("等待用户授权阶段出错: uuid={}", uuid, e);
-                                                            return Mono.just("__AUTH_WAIT_ERROR__");
-                                                        })
-                                                        .flatMapMany(answer -> {
-                                                            // 等待阶段异常标记：发出提示事件并结束本轮（保持原有用户可见语义）
-                                                            if ("__AUTH_WAIT_TIMEOUT__".equals(answer)) {
-                                                                return Flux.just(createReasoningSSEEvent("等待用户授权超时，请重新发送消息。"));
-                                                            }
-                                                            if ("__AUTH_WAIT_ERROR__".equals(answer)) {
-                                                                return Flux.just(createReasoningSSEEvent("处理用户授权时出错，请重新发送消息。"));
-                                                            }
-                                                            pendingQuestionStore.remove(uuid);
-                                                            clearPendingQuestionByUuid(conversationId, uuid);
-
-                                                            // P4：授权等待超时（TTL 通知）——emit 提示事件 + 跳过该操作继续循环
-                                                            if ("__AUTH_TIMEOUT__".equals(answer)) {
-                                                                log.info("授权等待超时（{} 分钟未响应），跳过受限操作: conversationId={}",
-                                                                        AUTH_WAIT_TIMEOUT_MINUTES, conversationId);
-                                                                String timeoutEvent = createReasoningSSEEvent(
-                                                                        "⏰ 授权等待超时（" + AUTH_WAIT_TIMEOUT_MINUTES
-                                                                                + " 分钟未响应），该操作已跳过，任务继续执行。");
-                                                                return Flux.just(timeoutEvent)
-                                                                        .concatWith(continueAfterRejectedTools(
-                                                                                conversationId, storageConversationId, apiRequest,
-                                                                                messages, iteration, maxIterations,
-                                                                                collectedContentStr, reasoning, completeToolCalls,
-                                                                                "授权等待超时（" + AUTH_WAIT_TIMEOUT_MINUTES
-                                                                                        + " 分钟未响应），该操作已跳过"));
-                                                            }
-
-                                                            // 解析 action 和用户实际回答
-                                                            // answer 格式: "__ACTION__:actionType:userMessage"
-                                                            String action = "approve";
-                                                            String userAnswer = answer;
-                                                            if (answer != null && answer.startsWith("__ACTION__:")) {
-                                                                String[] parts = answer.split(":", 3);
-                                                                if (parts.length >= 3) {
-                                                                    action = parts[1];
-                                                                    userAnswer = parts[2];
-                                                                }
-                                                            }
-                                                            log.info("用户授权结果: action={}, userAnswer={}", action, userAnswer);
-
-                                                            // 对于 reject 和 custom，不执行工具，直接继续工具循环
-                                                            if ("reject".equals(action)) {
-                                                                log.info("用户拒绝了操作，继续工具循环");
-                                                                return continueAfterRejectedTools(
-                                                                        conversationId, storageConversationId, apiRequest,
-                                                                        messages, iteration, maxIterations,
-                                                                        collectedContentStr, reasoning, completeToolCalls,
-                                                                        "用户拒绝了该操作");
-                                                            }
-
-                                                            if ("custom".equals(action)) {
-                                                                log.info("用户输入自定义消息: {}", userAnswer);
-                                                                // 将用户输入的自定义消息作为 tool 结果注入到消息列表
-                                                                String customMsg = "用户指示: " + userAnswer;
-                                                                Map<String, Object> tcMsg = new HashMap<>();
-                                                                tcMsg.put("role", "assistant");
-                                                                if (!collectedContentStr.isEmpty()) {
-                                                                    tcMsg.put("content", collectedContentStr);
-                                                                }
-                                                                tcMsg.put("tool_calls", completeToolCalls);
-                                                                // 【缓存一致性】本轮 assistant 的 reasoning_content 必须与「下一轮重建历史」
-                                                                //   取同一个值（见 ReasoningPassback 的长注释）：
-                                                                //   full → 真实思考链；balanced/compact → 空串占位。
-                                                                //   历史若用全局默认值而非请求生效值，会产生「历史空串 / 本轮真实值」的第三种形态，
-                                                                //   使下一次请求的 prompt 不再是本次请求的前缀 → 跨轮全量重新 prefill。
-                                                                ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
-                                                                        ReasoningPassback.modeOf(apiRequest));
-                                                                appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
-
-                                                                // 为每个工具调用添加 tool 结果消息（内容均为用户自定义指示）
-                                                                if (completeToolCalls.isArray()) {
-                                                                    for (int i = 0; i < completeToolCalls.size(); i++) {
-                                                                        Map<String, Object> toolMsg = new HashMap<>();
-                                                                        toolMsg.put("role", "tool");
-                                                                        toolMsg.put("content", customMsg);
-                                                                        toolMsg.put("tool_call_id",
-                                                                                completeToolCalls.get(i).path("id").asText("call_custom_" + i));
-                                                                         /*
-                                                                          * 统一入口：add + 落库原子完成。
-                                                                          * assistant(tool_calls) 已在工具调用完成时落库（saveAssistantReasoning），
-                                                                          * 这里补 tool 结果；否则下一轮重建时该 tool_call 无对应结果，
-                                                                          * 会被 ToolCallSequenceSanitizer 剔除，assistant 形态改变、前缀断裂。
-                                                                          * 落库内容与内存 content 逐字节一致（不带展示包装，重建时 strip 原样返回）。
-                                                                          */
-                                                                         appendAndPersist(messages, toolMsg,
-                                                                                 () -> messagePersister.saveToolMessage(storageConversationId, customMsg));
-                                                                     }
-                                                                 }
-
-                                                                String customEvent = createReasoningSSEEvent(
-                                                                        "用户消息: " + userAnswer);
-                                                                return Flux.just(customEvent)
-                                                                        .concatWith(handleToolCallIteration(
-                                                                                conversationId, storageConversationId, apiRequest,
-                                                                                messages, iteration + 1, maxIterations));
-                                                            }
-
-                                                            // approve 或 approve_all：执行工具
-                                                            boolean approveAll = "approve_all".equals(action);
-
-                                                            /*
-                                                              授权等待期间任务可能已被用户停止（2026-12-07 补）。
-
-                                                              取消检查点只在每轮迭代开头；等待授权是长阻塞，期间用户点「停止」
-                                                              无法中断它。不在这里补一次检查的话，残留审批弹窗被批准时，
-                                                              已取消的任务会继续执行受限工具（取消形同虚设）。
-                                                             */
-                                                            TaskContext authCtx = (TaskContext) apiRequest.get("_taskContext");
-                                                            if (authCtx != null && authCtx.isCancelled()) {
-                                                                log.info("任务已取消，跳过授权后的工具执行: conversationId={}", conversationId);
-                                                                return Flux.just(createReasoningSSEEvent("【任务已取消】"));
-                                                            }
-
-                                                            // 设置工具执行上下文
-                                                            if (currentProjectRoot != null && !currentProjectRoot.isEmpty()) {
-                                                                ProjectRootContext.set(currentProjectRoot);
-                                                            }
-                                                            ToolContext.set(currentExecutionMode, conversationId,
-                                                                    agentType, userId);
-                                                            if (currentTurnId != null) {
-                                                                ToolContext.setTurnId(currentTurnId);
-                                                            }
-                                                            if (currentAgentConfigId != null) {
-                                                                ToolContext.setAgentConfigId(currentAgentConfigId);
-                                                            }
-                                                            ToolContext.setProviderCode(
-                                                                    ((LLMClient) apiRequest.get("_llmClient")) != null
-                                                                            ? ((LLMClient) apiRequest.get("_llmClient")).getProviderCode()
-                                                                            : null);
-                                                            // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
-                                                            ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
-                                                            // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
-                                                            ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
-                                                            // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
-                                                            ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
-                                                            ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
-                                                            PermissionContext.set(pendingQuestionStore, objectMapper);
-                                                            PermissionContext.setTaskPermissionLevel(
-                                                                    (String) apiRequest.get("_permissionLevel"));
-                                                            PermissionContext.setApproved();
-
-                                                            // 如果是「全部同意」，设置会话级别授权（会话级持续生效）
-                                                            if (approveAll) {
-                                                                PermissionContext.setSessionApproved(conversationId);
-                                                            }
-
-                                                            List<ToolExecutor.ToolCallResult> innerResults;
-                                                            try {
-                                                                innerResults = toolExecutor.executeToolCalls(completeToolCalls);
-                                                            } finally {
-                                                                PermissionContext.clear();
-                                                                ProjectRootContext.clear();
-                                                                ToolContext.clear();
-                                                            }
-
-                                                            // 将工具调用消息添加到消息列表
-                                                            Map<String, Object> tcMsg = new HashMap<>();
-                                                            tcMsg.put("role", "assistant");
-                                                            if (!collectedContentStr.isEmpty()) {
-                                                                tcMsg.put("content", collectedContentStr);
-                                                            }
-                                                            tcMsg.put("tool_calls", completeToolCalls);
-                                                            // 【缓存一致性】与下一轮历史重建取同一值（见 ReasoningPassback 长注释）
-                                                            ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
-                                                                    ReasoningPassback.modeOf(apiRequest));
-                                                            appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
-
-                                                            // 构建工具结果消息并保存（M5：统一封装，含截图等工具的 user 消息注入）
-                                                            appendToolResultMessages(messages, completeToolCalls, innerResults,
-                                                                    storageConversationId, apiRequest);
-
-                                                            // 📝 成长体系 F3：每轮先检查注入追踪（P1 修复：先检查后注入，
-                                                            //    避免「触发注入的失败」被误判为「注入后的再次失败」→ 注入即判无效）
-                                                            lessonTracker.checkLessonTracking(storageConversationId, innerResults, completeToolCalls);
-                                                            // P1-D：LLM 主动 search 命中并入 F3 追踪（先检查后登记，避免当轮误判）
-                                                            lessonTracker.drainSearchHitsToTrack(conversationId, storageConversationId);
-
-                                                            // 📝 成长体系：工具失败后被动注入相关经验提示（手动授权路径同样生效，会话级去重）
-                                                            injectLessonHint(messages, innerResults, completeToolCalls, currentProjectRoot, storageConversationId, (String) apiRequest.get("_turnId"));
-
-                                                            // 创建工具结果事件流（先发 resume 恢复前端流）
-                                                            List<String> resultEvents = new ArrayList<>();
-                                                            resultEvents.add(createResumeEvent());
-                                                            for (ToolExecutor.ToolCallResult tr : innerResults) {
-                                                                // 先发结构化状态（前端据此转 success/error/cancelled），再发文本包装（模型上下文/历史）
-                                                                addStructuredResultEvent(resultEvents, tr);
-                                                                resultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
-                                                            }
-
-                                                            return Flux.fromIterable(resultEvents)
-                                                                    .concatWith(handleToolCallIteration(
-                                                                            conversationId, storageConversationId, apiRequest,
-                                                                            messages, iteration + 1, maxIterations));
-                                                        })
-                                                );
+                                        return handleToolApprovalFlow(phaseCtx, completeToolCalls, collectedContentStr,
+                                                reasoning, toolCallStartEvent, operationSummaryEvents);
                                     }
 
-                                    // ---- 自动模式：异步执行工具（先发加载事件，工具执行完再发结果） ----
-                                    // ★ 核心优化：把工具调用开始事件+操作摘要作为 preEvents 先发，
-                                    //    工具执行通过 Mono.fromCallable 异步化，让前端在工具执行期间显示加载动画
-
-                                    // preEvents：工具调用开始（JSON事件）+ 操作摘要（thinking事件）
-                                    Flux<String> preEvents = Flux.just(toolCallStartEvent);
-                                    for (String summaryEvent : operationSummaryEvents) {
-                                        preEvents = preEvents.concatWith(Flux.just(summaryEvent));
-                                    }
-
-                                    // 异步执行工具（在 boundedElastic 线程池中，避免阻塞 Netty 线程）
-                                    Mono<List<ToolExecutor.ToolCallResult>> toolExecutionMono = Mono.fromCallable(() -> {
-                                        if (currentProjectRoot != null && !currentProjectRoot.isEmpty()) {
-                                            ProjectRootContext.set(currentProjectRoot);
-                                        }
-                                        ToolContext.set(currentExecutionMode, conversationId, agentType, userId);
-                                        if (currentTurnId != null) {
-                                            ToolContext.setTurnId(currentTurnId);
-                                        }
-                                        if (currentAgentConfigId != null) {
-                                            ToolContext.setAgentConfigId(currentAgentConfigId);
-                                        }
-                                        // ★ 让 fork/评委跟随主Agent的Provider选择
-                                        LLMClient tempCli = (LLMClient) apiRequest.get("_llmClient");
-                                        ToolContext.setProviderCode(tempCli != null ? tempCli.getProviderCode() : null);
-                                        // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
-                                        ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
-                                        // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
-                                        ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
-                                        // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
-                                        ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
-                                        ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
-                                        PermissionContext.set(pendingQuestionStore, objectMapper);
-                                        PermissionContext.setTaskPermissionLevel(
-                                                (String) apiRequest.get("_permissionLevel"));
-                                        // Phase 19 智能体互调：内部委托调用 → 批次级 approved（三层授权放行），
-                                        // 不持久 setSessionApproved，避免污染 B 会话后续手动操作的正常授权流程
-                                        if (Boolean.TRUE.equals(apiRequest.get("_internalTrust"))) {
-                                            PermissionContext.setApproved();
-                                        }
-                                        /*
-                                          定时任务 full 档（2026-12-08）：用户显式选择「允许高危」时，
-                                          与批次级批准等价——三层权限检查全部放行。
-                                          安全性由创建任务时的显式选择承担（默认档位 workspace 仍拒绝高危）。
-                                         */
-                                        if ("full".equals(apiRequest.get("_permissionLevel"))) {
-                                            PermissionContext.setApproved();
-                                        }
-                                        try {
-                                            return toolExecutor.executeToolCalls(completeToolCalls);
-                                        } finally {
-                                            PermissionContext.clear();
-                                            ProjectRootContext.clear();
-                                            ToolContext.clear();
-                                        }
-                                    }).subscribeOn(Schedulers.boundedElastic());
-
-                                    // postEvents：处理工具结果（含 askUser 检查、消息持久化、工具结果事件）
-                                    Flux<String> postEvents = toolExecutionMono.flatMapMany(toolResults -> {
-                                        /*
-                                          耗时埋点（2026-12-08，排查「工具完成后 172 秒无日志」）：
-                                          旧实现这整段只有 log.debug，INFO 级别下完全不可见——
-                                          线上出现「工具卡片已完成、后面没了」时无法定位卡在哪一步。
-                                          三个固定埋点（开始 / 结果落库后 / 下一轮入口）成本极低，一出现即能定位。
-                                         */
-                                        long postStartAt = System.currentTimeMillis();
-                                        log.info("[工具循环] 工具结果处理开始: count={}, iteration={}", toolResults.size(), iteration);
-                                        log.debug("工具调用执行完成，结果数量: {}", toolResults.size());
-
-                                        // 检查是否有 ask_user 问题
-                                        ToolExecutor.ToolCallResult askUserResult = findAskUserResult(toolResults);
-                                        if (askUserResult != null) {
-                                            // 先发送所有工具的结果事件（含 ask_user），让前端 pending 卡片更新为完成状态，
-                                            // 然后再发送 ask_user 问题让用户确认
-                                            List<String> allResultEvents = new ArrayList<>();
-                                            for (ToolExecutor.ToolCallResult tr : toolResults) {
-                                                addStructuredResultEvent(allResultEvents, tr);
-                                                allResultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
-                                            }
-                                            return Flux.fromIterable(allResultEvents)
-                                                    .concatWith(handleAskUserFlow(askUserResult, toolResults, completeToolCalls,
-                                                            messages, toolCallStartEvent, collectedContentStr, reasoning,
-                                                            conversationId, storageConversationId, apiRequest, iteration, maxIterations));
-                                        }
-
-                                        // 将工具调用消息添加到消息列表
-                                        Map<String, Object> toolCallMessage = new HashMap<>();
-                                        toolCallMessage.put("role", "assistant");
-                                        if (!collectedContentStr.isEmpty()) {
-                                            toolCallMessage.put("content", collectedContentStr);
-                                        }
-                                        toolCallMessage.put("tool_calls", completeToolCalls);
-                                        // 【缓存一致性】reasoning_content 取值必须与下一轮历史重建完全一致：
-                                        //   本轮真实值 / 下轮空串 会让下一次请求断掉前缀关系 → 跨轮全量 prefill
-                                        //   （长上下文时表现为首 token 等十几到几十秒）。详见 ReasoningPassback。
-                                        ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
-                                                ReasoningPassback.modeOf(apiRequest));
-                                        appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
-
-                                        // 创建工具结果事件流
-                                        List<String> toolResultEvents = new ArrayList<>();
-                                        for (ToolExecutor.ToolCallResult toolResult : toolResults) {
-                                            addStructuredResultEvent(toolResultEvents, toolResult);
-                                            String toolResultEvent = createToolResultEvent(toolResult.getToolName(), toolResult.getContent());
-                                            toolResultEvents.add(toolResultEvent);
-                                            log.debug("创建工具结果事件，内容长度: {}", toolResult.getContent() != null ? toolResult.getContent().length() : 0);
-                                        }
-
-                                        // 将工具结果消息添加到消息列表并保存（M5：统一封装，含截图等工具的 user 消息注入）
-                                        appendToolResultMessages(messages, completeToolCalls, toolResults,
-                                                storageConversationId, apiRequest);
-
-                                        // 📝 成长体系 F3：每轮先检查注入追踪（P1 修复：先检查后注入，
-                                        //    避免「触发注入的失败」被误判为「注入后的再次失败」→ 注入即判无效）
-                                        lessonTracker.checkLessonTracking(storageConversationId, toolResults, completeToolCalls);
-                                        // P1-D：LLM 主动 search 命中并入 F3 追踪（先检查后登记，避免当轮误判）
-                                        lessonTracker.drainSearchHitsToTrack(conversationId, storageConversationId);
-
-                                        // 📝 成长体系：工具失败后被动注入相关经验提示（仅失败轮、仅 Top-1、会话级去重、零常驻成本）
-                                        injectLessonHint(messages, toolResults, completeToolCalls, currentProjectRoot, storageConversationId, (String) apiRequest.get("_turnId"));
-
-                                        // 工具结果事件 + 下一轮迭代
-                                        log.info("[工具循环] 工具结果已落库，准备下一轮: iteration={} → {}, postEvents 耗时={}ms",
-                                                iteration, iteration + 1, System.currentTimeMillis() - postStartAt);
-                                        Flux<String> resultFlux = Flux.fromIterable(toolResultEvents);
-                                        Flux<String> nextIteration = handleToolCallIteration(
-                                                conversationId, storageConversationId, apiRequest,
-                                                messages, iteration + 1, maxIterations);
-                                        return Flux.concat(resultFlux, nextIteration);
-                                    });
-
-                                    // preEvents 先发出（前端收到后显示加载动画），
-                                    // 然后 postEvents 在工具执行完成后发出（更新为完成状态）
-                                    return Flux.concat(preEvents, postEvents);
+                                    return executeToolsInAutoMode(phaseCtx, completeToolCalls, collectedContentStr, reasoning,
+                                            toolCallStartEvent, operationSummaryEvents);
                                 } else {
                                     // 数据还不完整，继续累积，不转发事件
                                     log.debug("工具调用数据还不完整，继续累积");
@@ -4997,255 +4517,9 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                     // 其他事件实时转发
                     return Flux.just(data);
                 })
-                .doOnComplete(() -> {
-                    // 检查是否有未完成的工具调用累积
-                    if (accumulatingToolCalls.get()) {
-                        /*
-                           区分「模型参数写错」与「流真被截断」（2026-12-08 按用户实时日志定位）。
-
-                           实测用户 app.log（conversationId=1605，deepseek-flash）：
-                             arguments = {"action":"read", "file_path":"...", "ranges": 240-360}
-                           —— ranges 的值少写引号，不是合法 JSON。旧实现把它当「流没传完」，
-                           落库成「连接中断」，用户以为网络断了、排查方向被带偏；实际流是完整的，
-                           是模型自己写错了参数。
-
-                           所以这里按状态分流：JSON 非法 → 明确告诉用户「不是网络问题」；
-                           其余（缺 id/name、参数为空）才保留「可能被截断」的口径。
-                         */
-                        ToolLoopManager.ToolCallCheckStatus check = checkToolCallsStatus(accumulatedToolCalls);
-                        String finishReasonNow = finishReasonRef.get();
-                        log.warn("流式调用在工具调用参数累积过程中结束: 原因={}, finishReason={}, 累积数据={}",
-                                check, finishReasonNow, accumulatedToolCalls);
-                        /*
-                          取解析错误详情（每轮最多一次）：既用于日志定位，也随 _toolArgsJsonError
-                          传给外层续写文案。checkToolCallsStatus 为不刷屏而不打异常详情，这里补齐。
-                         */
-                        String jsonError = "";
-                        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
-                            for (ObjectNode tc : accumulatedToolCalls.values()) {
-                                String argsText = tc.path("function").path("arguments").asText("");
-                                try {
-                                    objectMapper.readTree(argsText);
-                                } catch (Exception ex) {
-                                    jsonError = ex.getMessage();
-                                    log.warn("工具参数 JSON 非法位置: name={}, err={}",
-                                            tc.path("function").path("name").asText(""), jsonError);
-                                    break;
-                                }
-                            }
-                        }
-                        // P0-4：中断出口只清理追踪（不判账）——同上（异常中断不承接自动验证）
-                        lessonTracker.clearLessonTracking(storageConversationId);
-                        // 尝试将已累积的部分数据作为最后一条消息保存，避免内容丢失
-                        String partialContent = contentCollector.toString();
-                        String messageContent;
-                        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
-                            /*
-                              参数语法错：流其实已完整结束，只是模型把 JSON 写坏了（实测 {"ranges": 240-360}）。
-                              不再让用户手动重发——打上 tool_args_invalid_json 标记，
-                              由外层续写通道重新发起（与 length/empty 同一条路）。
-                             */
-                            String tip = "⚠️ 模型生成的工具参数不是合法 JSON（不是网络中断），本次已自动重新发起";
-                            messageContent = partialContent.isEmpty()
-                                    ? tip + (jsonError == null || jsonError.isEmpty() ? "" : "（错误：" + jsonError + "）")
-                                    : partialContent + "\n\n" + tip;
-                            apiRequest.put("_finishReason", "tool_args_invalid_json");
-                            apiRequest.put("_toolArgsJsonError", jsonError);
-                        } else {
-                            /*
-                              其余不完整（缺 id/name、参数为空、没有 [DONE]、流真被截断）：
-                              同样不再判死任务，走 tool_args_incomplete 续写通道重新发起。
-                             */
-                            String tip = "⚠️ 工具调用参数未接收完整（不是网络中断），本次已自动重新发起";
-                            messageContent = partialContent.isEmpty() ? tip : partialContent + "\n\n" + tip;
-                            apiRequest.put("_finishReason", "tool_args_incomplete");
-                        }
-                        messagePersister.saveAssistantMessage(storageConversationId, messageContent, null);
-                        log.info("已保存中断的工具调用累积内容: len={}, 原因={}", partialContent.length(), check);
-                        /*
-                          中断出口到此为止（2026-12-07 修复）。
-
-                          <p>此处 shouldContinue 仍为 true（工具调用没收集完整，从未置 false），
-                          继续往下会进入「最终回复」分支，把同一份 content 再落一条 assistant 消息
-                          —— 同一条回复在库里出现两次，且本条只落库不进内存，下一轮重建前缀错位。</p>
-                         */
-                        return;
-                    }
-
-                    // 只有在没有检测到工具调用（shouldContinue为true）且流正常完成时才保存助手消息
-                    if (shouldContinue.get()) {
-                        /*
-                          ★★ 关键修复（2026-11-16）：finish_reason=length 绝不能当「任务说完」
-
-                          旧行为：只要本轮没有 tool_calls，就无条件走「保存最终回复 → 任务收尾」。
-                          但 finish_reason=length 表示**输出被 max_tokens 截断**，模型话没说完、
-                          tool_calls 也根本没机会吐出来。把它当正常结束，用户看到的就是
-                          「输出『开始。』后秒断」，而日志里每轮都是漂亮的 [DONE]，完全查不出问题。
-
-                          实测差异（同一任务、同一会话 324）：
-                            DeepSeek 官网 → 稳定带 tool_calls 回来，跑到 iteration=125；
-                            火山方舟     → 思考链吃掉输出额度，十几轮就碰一次 length，
-                                         被当成正常结束 → 每轮都在 iteration≈18~19 收工。
-
-                          处理策略：length 时**不**保存为最终回复，改为「截断续写」——
-                          标记 _finishReason=length，交由外层 doOnComplete 之后的兜底逻辑
-                          追加一条「继续」的 user 消息重新进入工具循环。
-                          这样模型能把没说完的话说完，而不是把任务判死。
-                        */
-                        String finishReason = finishReasonRef.get();
-                        boolean truncated = "length".equals(finishReason);
-                        if (truncated) {
-                            log.warn("本轮输出被截断（finish_reason=length）：provider={}, iteration={}, " +
-                                            "已有 content 长度={}。不判定为任务完成，将追加续写请求。",
-                                    ChatRequestFields.resolveProviderCode(apiRequest), iteration,
-                                    contentCollector.length());
-                            apiRequest.put("_finishReason", "length");
-                        }
-
-                        // 📝 成长体系 F3：工具循环自然结束（无工具调用、输出最终回复）→ 清算注入追踪
-                        //    剩余追踪条目按 baseline 对比自动反馈有效（LLM 已主动反馈过的跳过）
-                        //    ⚠️ 截断场景不结算：任务还没做完，按「当年自然结束」记账会污染经验有效性
-                        if (!truncated) {
-                            lessonTracker.settleLessonTracking(storageConversationId);
-                        }
-
-                        // 📝 成长体系 C2：工具循环自然结束 → 异步对话复盘
-                        //    工具把错误包装成友好提示（不抛异常）时自动捕获不触发，由复盘兜底提炼经验
-                        //    同理，截断场景不做复盘（内容不完整，复盘结论会失真）
-                        if (!truncated) {
-                            triggerLessonReview(conversationId, apiRequest, messages);
-                        }
-
-                        String fullResponse = responseBuilder.toString();
-                        Map<String, String> extracted = contextBuilder.extractContentAndReasoningFromStreamResponse(fullResponse);
-                        String content = extracted.get("content");
-                        String reasoning = extracted.get("reasoning");
-                        if (content == null || content.isEmpty()) {
-                            content = contentCollector.toString();
-                            if (content.isEmpty()) {
-                                // 只接受「能提取出正文」的清洗结果：cleanSseContent 遇到
-                                // 「多帧拼接的原始 SSE JSON」会返回空串（详见其方法注释）。
-                                // 这样下面的空回合检测（emptyRound，以 content 非空为前提）
-                                // 才能生效，走 `_finishReason=empty` 追加续写，
-                                // 而不是把 6 万字符的原始 JSON 当正文存库（用户侧表现为「秒断 + 一坨 JSON」）。
-                                content = contextBuilder.cleanSseContent(fullResponse);
-                                if (content == null || content.isBlank()) {
-                                    content = "";
-                                    log.warn("工具循环中未能提取正文（清洗后无有效文本），将走空回合续写判定");
-                                } else {
-                                    log.warn("工具循环中未能从流式响应解析出content, 使用清洗后的 fullResponse（len={}）",
-                                            content.length());
-                                }
-                            }
-                        }
-
-                        /*
-                          ★ 2026-11-17 修复「任务静默中断」（用户侧「真断了」的根因）。
-
-                          现象（实测 conversationId=257 @21:49:48）：
-                            finish_reason="stop"、completion_tokens=1850（其中 reasoning_tokens=1817）、
-                            delta.content 全为空、也没有 tool_calls —— 模型把输出额度全花在思考链上，
-                           正文一个字符都没吐。
-                          旧行为：因为「没有 tool_calls」就直接判定「任务说完」，保存一条空 assistant
-                          消息并收尾。前端计时器停止、输入框恢复，用户以为任务被中断，实际是被系统
-                          判了「已完成」，而日志里 finish_reason 还是漂亮的 stop，毫无线索可查。
-
-                          现在：content 为空且无 tool_calls 视为「空回合」，不保存、不收尾，
-                          标记 _finishReason=empty，由外层 handleToolCallIteration 的 concatWith
-                          追加续写请求重新进入工具循环（与 finish_reason=length 共用同一重试通道）。
-                          连续超过 MAX_EMPTY_ROUNDS 次才真正放弃，避免死循环。
-
-                          注意：本段必须放在下方 truncated 分支之前 —— 那个分支会 return 走截断续写，
-                          若空回合落在它之后将永远不执行。
-                        */
-                        boolean emptyRound = (content == null || content.trim().isEmpty());
-                        if (emptyRound) {
-                            int emptyRounds = 1;
-                            Object prevEmpty = apiRequest.get("_emptyRounds");
-                            if (prevEmpty instanceof Number prevNum) {
-                                emptyRounds = prevNum.intValue() + 1;
-                            }
-                            apiRequest.put("_emptyRounds", emptyRounds);
-                            if (emptyRounds <= MAX_EMPTY_ROUNDS) {
-                                log.warn("检测到空回复（content 为空且无 tool_calls）：provider={}, iteration={}, "
-                                                + "reasoning长度={}, 连续第{}次。不判定任务完成，将追加续写请求。",
-                                        ChatRequestFields.resolveProviderCode(apiRequest), iteration,
-                                        reasoning != null ? reasoning.length() : 0, emptyRounds);
-                                apiRequest.put("_finishReason", "empty");
-                                // 本轮的空回复与 reasoning 一并入上下文，模型下轮才能接着写
-                                Map<String, Object> emptyAssistant = new HashMap<>();
-                                emptyAssistant.put("role", "assistant");
-                                ReasoningPassback.putHistory(emptyAssistant, reasoning,
-                                        ReasoningPassback.modeOf(apiRequest));
-                                /*
-                                 * 统一入口：add + 落库原子完成。
-                                 * 空回合 assistant 是下一轮工具循环历史的一部分；只进内存不落库，
-                                 * 下一轮 buildMessagesFromHistory 重建时该条消失，
-                                 * 其后所有消息整体前移一位，从该位置起全部重新 prefill。
-                                 */
-                                appendAndPersist(messages, emptyAssistant,
-                                        () -> messagePersister.saveAssistantReasoning(storageConversationId, reasoning, null));
-                                return;
-                            }
-                            log.error("连续 {} 次空回复，放弃续写以免死循环：provider={}, iteration={}，"
-                                            + "建议排查 max_tokens 是否过小（思考链可能挤占正文额度）",
-                                    emptyRounds, ChatRequestFields.resolveProviderCode(apiRequest), iteration);
-                        }
-
-                        /*
-                          截断场景（finish_reason=length）走这里的特殊分支：
-                          把已输出的半截内容作为 assistant 消息入上下文（模型下轮才能接着写），
-                          但**不做**「最终回复」的收尾动作（不复盘、不收尾），
-                          由外层 handleToolCallIteration 的 concatWith 检测 _finishReason 后追加续写请求。
-                        */
-                        if (truncated) {
-                            Map<String, Object> partialAssistant = new HashMap<>();
-                            partialAssistant.put("role", "assistant");
-                            if (content != null && !content.isEmpty()) {
-                                partialAssistant.put("content", content);
-                            }
-                            ReasoningPassback.putHistory(partialAssistant, reasoning,
-                                    ReasoningPassback.modeOf(apiRequest));
-                            /*
-                             * 统一入口：add + 落库原子完成。
-                             * 截断续写的半截 assistant 会作为下一轮历史的一部分参与重建；
-                             * 只进内存 → 下一轮该条消失 → 其后所有消息整体前移一位、前缀全断。
-                             */
-                            String partialContent = content != null && !content.isEmpty() ? content : null;
-                            appendAndPersist(messages, partialAssistant,
-                                    () -> messagePersister.saveConversationMessage(storageConversationId,
-                                            MessageRole.ASSISTANT, partialContent, reasoning, null));
-                            log.info("截断内容已作为中间 assistant 消息入上下文: content长度={}, provider={}",
-                                    content != null ? content.length() : 0, ChatRequestFields.resolveProviderCode(apiRequest));
-                            return;
-                        }
-
-                        log.debug("流式调用完成，保存助手消息，content长度: {}, reasoning长度: {}",
-                                content != null ? content.length() : 0, reasoning != null ? reasoning.length() : 0);
-                        // 将助手消息添加到消息列表，以便后续迭代使用（虽然此时应该没有后续迭代）
-                        Map<String, Object> assistantMessage = new HashMap<>();
-                        assistantMessage.put("role", "assistant");
-                        // 只有当有内容时才添加content字段
-                        if (content != null && !content.isEmpty()) {
-                            assistantMessage.put("content", content);
-                        }
-                        // 【缓存一致性】assistant 消息一律携带 reasoning_content 字段（缺失即 400）。
-                        //   本条是「无工具调用的最终回复」，它会在下一次请求时由
-                        //   ContextBuilder 从 DB 重建，因此这里必须用「请求生效的 mode」而不是
-                        //   全局配置默认值 —— 否则同一消息会出现第三种取值形态，跨轮前缀再次断裂。
-                        ReasoningPassback.putHistory(assistantMessage, reasoning,
-                                ReasoningPassback.modeOf(apiRequest));
-                        // 统一入口：add + 落库原子完成（落库与内存使用同一份 content/reasoning）
-                        String finalContent = content;
-                        String finalReasoning = reasoning;
-                        appendAndPersist(messages, assistantMessage,
-                                () -> saveAssistantMessage(storageConversationId, finalContent, finalReasoning));
-
-                        // 📝 成长体系 C3：弯路通道（最终回复已追加到 messages 后触发——
-                        //    先解析【方案取舍】块直接入库短路，再信号扫描异步判定提炼）
-                        triggerDetourReview(conversationId, apiRequest, messages);
-                    }
-                })
+                .doOnComplete(() -> handleStreamComplete(conversationId, storageConversationId, apiRequest, messages,
+                        iteration, shouldContinue.get(), accumulatingToolCalls.get(), finishReasonRef.get(),
+                        accumulatedToolCalls, responseBuilder, contentCollector))
                 .doOnError(error -> {
                     if (error instanceof WebClientResponseException wcre) {
                         log.error("DeepSeek API {} 调用失败，状态码: {}, 响应体: {}",
@@ -5297,6 +4571,904 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                             ChatRequestFields.readEstimatedPromptTokens(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
                             requestStartedAt);
                 });
+    }
+
+    /** 工具调用开始事件与操作摘要的打包结果（12d-4 从 handleStreamingPhase 抽出） */
+    private record ToolCallStartInfo(List<String> invokingToolNames,
+                                     List<String> operationSummaryEvents,
+                                     String toolCallStartEvent) {
+    }
+
+    /** 一次工具调用周期的固定上下文（12d-4 抽出，避免审批流/自动执行两条分支各传一串参数） */
+    private record ToolCallPhaseContext(Long conversationId, Long storageConversationId,
+                                        Map<String, Object> apiRequest, List<Map<String, Object>> messages,
+                                        int iteration, int maxIterations,
+                                        String currentProjectRoot, String currentExecutionMode,
+                                        String agentType, Long userId, String currentTurnId,
+                                        Long currentAgentConfigId) {
+    }
+
+    /**
+     * 构建「工具调用开始」事件与每个调用的操作摘要（12d-4 从 handleStreamingPhase 抽出）。
+     * summaries 必须与 tools 等长（没有摘要填 null），否则前端按 index 取会错位。
+     */
+    private ToolCallStartInfo buildToolCallStartInfo(JsonNode completeToolCalls) {
+        List<String> invokingToolNames = extractToolNames(completeToolCalls);
+        List<ToolLoopManager.ToolCallInfo> toolCallInfos = new ArrayList<>();
+        List<String> operationSummaryEvents = new ArrayList<>();
+        for (int i = 0; i < completeToolCalls.size(); i++) {
+            JsonNode tc = completeToolCalls.get(i);
+            String tcToolName = tc.path("function").path("name").asText();
+            String tcCallId = tc.path("id").asText("");
+            String argsStr = tc.path("function").path("arguments").asText();
+            String tcAction = "";
+            String summary = null;
+            if (!argsStr.isEmpty() && !"null".equals(argsStr)) {
+                try {
+                    JsonNode args = objectMapper.readTree(argsStr);
+                    tcAction = args.path("action").asText("");
+                    summary = detailGenerator.generate(tcToolName, args);
+                    // ★ 技能加载（skill action=load）→ 生成「命中技能」摘要：
+                    //   技能目录已改为「全量简介注入」，前端不再展示全量匹配列表；
+                    //   仅当 LLM 真正加载执行技能时才动态展示「命中技能」。
+                    if (summary == null && "skill".equals(tcToolName)) {
+                        summary = buildSkillHitSummary(args);
+                    }
+                    if (summary != null) {
+                        operationSummaryEvents.add(createReasoningSSEEvent(summary));
+                    }
+                } catch (Exception e) {
+                    log.debug("生成操作摘要失败: {}", e.getMessage());
+                }
+            }
+            toolCallInfos.add(new ToolLoopManager.ToolCallInfo(tcCallId, tcToolName, tcAction, summary));
+        }
+
+        // 发送工具调用开始事件（calls[] 为权威数据；tools/summaries 保留给旧前端）
+        String toolCallStartEvent = toolLoopManager.createToolCallStartEventWithCalls(toolCallInfos);
+        log.debug("发送工具调用开始事件: {}，结构化调用数: {}", invokingToolNames, toolCallInfos.size());
+        return new ToolCallStartInfo(invokingToolNames, operationSummaryEvents, toolCallStartEvent);
+    }
+
+    /**
+     * 权限预检（12d-4 从 handleStreamingPhase 抽出）：判断本轮工具调用是否需要弹窗审批。
+     * 层面一（manual）：affectsData=true；层面二（manual）：isPathSensitive + 路径越界；
+     * 层面三（auto）：highRisk=true。会话级「全部同意」与内部委托信任直接放行。
+     */
+    private boolean evaluateToolApprovalNeeded(JsonNode completeToolCalls, String currentExecutionMode,
+                                               Long conversationId, Map<String, Object> apiRequest) {
+        boolean hasRestrictedTools = false;
+        boolean hasHighRiskTools = false;
+        for (int i = 0; i < completeToolCalls.size(); i++) {
+            JsonNode tc = completeToolCalls.get(i);
+            String tcName = tc.path("function").path("name").asText();
+            if (permissionRegistry.requiresDataApproval(tcName)) {
+                hasRestrictedTools = true;
+            }
+            if (permissionRegistry.isHighRisk(tcName)) {
+                hasHighRiskTools = true;
+            }
+            if ("manual".equals(currentExecutionMode)
+                    && permissionRegistry.isPathSensitive(tcName)) {
+                String argsStr = tc.path("function").path("arguments").asText();
+                if (!argsStr.isEmpty() && !"null".equals(argsStr)) {
+                    try {
+                        JsonNode tcArgs = objectMapper.readTree(argsStr);
+                        if (pathSecurityChecker.hasCrossPathViolation(tcName, tcArgs)) {
+                            hasRestrictedTools = true;
+                        }
+                    } catch (Exception e) {
+                        // ignore parse errors
+                    }
+                }
+            }
+        }
+
+        // manual 模式需审批 = 有受限制工具；auto 模式需审批 = 有高危工具
+        boolean needsApproval = ("manual".equals(currentExecutionMode) && hasRestrictedTools)
+                || ("auto".equals(currentExecutionMode) && hasHighRiskTools);
+
+        // 检查会话级别自动批准（用户选择了「全部同意」，会话级持续生效）
+        boolean isSessionApproved = PermissionContext.isSessionApproved(conversationId);
+        if (isSessionApproved) {
+            // 已获本轮对话全部批准，跳过所有权限弹窗
+            needsApproval = false;
+            log.debug("会话 {} 已获「全部同意」授权，跳过权限审批", conversationId);
+        }
+
+        // Phase 19 智能体互调：内部委托调用（_internalTrust，信任链已由
+        // AgentInvokeService 校验：环/深度/B enabled）→ 跳过审批弹窗，
+        // 按「委托即授权」语义放行 B 工具集内全部操作（下方异步执行路径会 setApproved）
+        if (Boolean.TRUE.equals(apiRequest.get("_internalTrust"))) {
+            needsApproval = false;
+            log.debug("内部委托调用（智能体互调）跳过权限审批: conversationId={}", conversationId);
+        }
+        return needsApproval;
+    }
+
+    /**
+     * 需要审批时的授权等待流程（12d-4 从 handleStreamingPhase 抽出）。
+     * 先发出 tool_call_start + 操作摘要，再发 ask_user 审批问题并等待用户答复。
+     */
+    private Flux<String> handleToolApprovalFlow(ToolCallPhaseContext ctx, JsonNode completeToolCalls,
+                                                String collectedContentStr, String reasoning,
+                                                String toolCallStartEvent, List<String> operationSummaryEvents) {
+        Long conversationId = ctx.conversationId();
+        Map<String, Object> apiRequest = ctx.apiRequest();
+        String currentExecutionMode = ctx.currentExecutionMode();
+
+        // 构建授权审批事件流
+        List<String> approvalEvents = new ArrayList<>();
+        approvalEvents.add(toolCallStartEvent);
+        approvalEvents.addAll(operationSummaryEvents);
+
+        // 从工具调用参数生成审批摘要文本
+        StringBuilder summarySb = new StringBuilder();
+        boolean isAuto = "auto".equals(currentExecutionMode);
+        String firstToolName = null;
+        String firstFilePath = null;
+        String firstFullDetail = null;
+        for (int i = 0; i < completeToolCalls.size(); i++) {
+            JsonNode tc = completeToolCalls.get(i);
+            String tcToolName = tc.path("function").path("name").asText();
+            // manual 模式：汇总所有受限工具；auto 模式：只汇总高危工具
+            if (isAuto
+                    ? !permissionRegistry.isHighRisk(tcToolName)
+                    : !detailGenerator.isRestricted(tcToolName)) {
+                continue;
+            }
+            String argsStr = tc.path("function").path("arguments").asText();
+            if (argsStr.isEmpty() || "null".equals(argsStr)) continue;
+            try {
+                JsonNode args = objectMapper.readTree(argsStr);
+                String detail = detailGenerator.generate(tcToolName, args);
+                if (detail != null) {
+                    if (firstToolName == null) {
+                        firstToolName = tcToolName;
+                        firstFilePath = args.path("file_path").asText("");
+                        firstFullDetail = detail;
+                    }
+                    // 取第一行实质内容（去掉 markdown 区块引用标记和首尾空白）
+                    String firstLine = detail.lines()
+                            .map(String::trim)
+                            .filter(l -> !l.isEmpty() && !l.equals(">"))
+                            .findFirst().orElse("");
+                    String plain = firstLine.replaceAll("^>\\s*", "").replaceAll("[*`]", "");
+                    summarySb.append("• ").append(plain).append("\n");
+                }
+            } catch (Exception e) {
+                // ignore
+            }
+        }
+
+        String uuid = UUID.randomUUID().toString();
+        String prefix = isAuto ? "【自动模式 - 高危操作】\n" : "";
+        String question = prefix + summarySb.toString()
+                + "需要您的批准，回复「批准」继续或输入其他内容拒绝";
+        com.example.agentdeepseek.model.dto.PendingQuestion pq =
+                new com.example.agentdeepseek.model.dto.PendingQuestion(uuid, question, conversationId);
+        pendingQuestionStore.put(uuid, pq);
+        // 持久化待审批问题到任务记录（支持页面刷新后重连展示）
+        updatePendingQuestion(conversationId, uuid, question);
+        approvalEvents.add(createAskUserEvent(uuid, question, "permission",
+                firstToolName, firstFilePath, firstFullDetail));
+
+        return Flux.fromIterable(approvalEvents)
+                .concatWith(Mono.fromFuture(pq.getFuture())
+                        // ★ timeout 只限制"等待用户授权"阶段：
+                        //    放在 flatMapMany 之前，避免把同步工具执行（command 可能耗时 5-10 分钟）
+                        //    和后续迭代时间也计入 5 分钟超时，导致用户已授权仍误报"等待用户授权超时"
+                        // ★ P4 修复：超时不再抛 TimeoutException 终止整个任务，
+                        //    而是切换到 __AUTH_TIMEOUT__ 标记，按"拒绝"语义跳过该操作继续工具循环（下方处理）
+                        .timeout(java.time.Duration.ofMinutes(AUTH_WAIT_TIMEOUT_MINUTES),
+                                Mono.just("__AUTH_TIMEOUT__"))
+                        // ★ 2026-09-16 修复（错误归因）：错误处理仅覆盖"等待用户授权"阶段。
+                        //    批准之后（工具执行、后续迭代、下一轮 LLM 调用等）的异常向上传播，
+                        //    由任务级错误处理上报真实原因（"后台任务失败: xxx"），
+                        //    不再被误报为"等待用户授权超时 / 处理用户授权时出错"（实测 DNS 失败被误报为授权错误）。
+                        .onErrorResume(e -> {
+                            pendingQuestionStore.remove(uuid);
+                            clearPendingQuestionByUuid(conversationId, uuid);
+                            if (e instanceof java.util.concurrent.TimeoutException) {
+                                log.warn("等待用户授权超时: uuid={}", uuid, e);
+                                return Mono.just("__AUTH_WAIT_TIMEOUT__");
+                            }
+                            log.error("等待用户授权阶段出错: uuid={}", uuid, e);
+                            return Mono.just("__AUTH_WAIT_ERROR__");
+                        })
+                        .flatMapMany(answer -> handleApprovalAnswer(answer, ctx, completeToolCalls,
+                                collectedContentStr, reasoning, uuid)));
+    }
+
+    /**
+     * 授权等待拿到用户答复后的分支处理（12d-4 从 handleStreamingPhase 抽出）：
+     * 错误标记 / 超时跳过 / reject / custom / approve|approve_all。
+     */
+    @SuppressWarnings("unchecked")
+    private Flux<String> handleApprovalAnswer(String answer, ToolCallPhaseContext ctx,
+                                              JsonNode completeToolCalls, String collectedContentStr,
+                                              String reasoning, String uuid) {
+        Long conversationId = ctx.conversationId();
+        Long storageConversationId = ctx.storageConversationId();
+        Map<String, Object> apiRequest = ctx.apiRequest();
+        List<Map<String, Object>> messages = ctx.messages();
+        int iteration = ctx.iteration();
+        int maxIterations = ctx.maxIterations();
+        String currentProjectRoot = ctx.currentProjectRoot();
+        String currentExecutionMode = ctx.currentExecutionMode();
+        String agentType = ctx.agentType();
+        Long userId = ctx.userId();
+        String currentTurnId = ctx.currentTurnId();
+        Long currentAgentConfigId = ctx.currentAgentConfigId();
+
+        // 等待阶段异常标记：发出提示事件并结束本轮（保持原有用户可见语义）
+        if ("__AUTH_WAIT_TIMEOUT__".equals(answer)) {
+            return Flux.just(createReasoningSSEEvent("等待用户授权超时，请重新发送消息。"));
+        }
+        if ("__AUTH_WAIT_ERROR__".equals(answer)) {
+            return Flux.just(createReasoningSSEEvent("处理用户授权时出错，请重新发送消息。"));
+        }
+        pendingQuestionStore.remove(uuid);
+        clearPendingQuestionByUuid(conversationId, uuid);
+
+        // P4：授权等待超时（TTL 通知）——emit 提示事件 + 跳过该操作继续循环
+        if ("__AUTH_TIMEOUT__".equals(answer)) {
+            log.info("授权等待超时（{} 分钟未响应），跳过受限操作: conversationId={}",
+                    AUTH_WAIT_TIMEOUT_MINUTES, conversationId);
+            String timeoutEvent = createReasoningSSEEvent(
+                    "⏰ 授权等待超时（" + AUTH_WAIT_TIMEOUT_MINUTES
+                            + " 分钟未响应），该操作已跳过，任务继续执行。");
+            return Flux.just(timeoutEvent)
+                    .concatWith(continueAfterRejectedTools(
+                            conversationId, storageConversationId, apiRequest,
+                            messages, iteration, maxIterations,
+                            collectedContentStr, reasoning, completeToolCalls,
+                            "授权等待超时（" + AUTH_WAIT_TIMEOUT_MINUTES
+                                    + " 分钟未响应），该操作已跳过"));
+        }
+
+        // 解析 action 和用户实际回答
+        // answer 格式: "__ACTION__:actionType:userMessage"
+        String action = "approve";
+        String userAnswer = answer;
+        if (answer != null && answer.startsWith("__ACTION__:")) {
+            String[] parts = answer.split(":", 3);
+            if (parts.length >= 3) {
+                action = parts[1];
+                userAnswer = parts[2];
+            }
+        }
+        log.info("用户授权结果: action={}, userAnswer={}", action, userAnswer);
+
+        // 对于 reject 和 custom，不执行工具，直接继续工具循环
+        if ("reject".equals(action)) {
+            log.info("用户拒绝了操作，继续工具循环");
+            return continueAfterRejectedTools(
+                    conversationId, storageConversationId, apiRequest,
+                    messages, iteration, maxIterations,
+                    collectedContentStr, reasoning, completeToolCalls,
+                    "用户拒绝了该操作");
+        }
+
+        if ("custom".equals(action)) {
+            log.info("用户输入自定义消息: {}", userAnswer);
+            // 将用户输入的自定义消息作为 tool 结果注入到消息列表
+            String customMsg = "用户指示: " + userAnswer;
+            Map<String, Object> tcMsg = new HashMap<>();
+            tcMsg.put("role", "assistant");
+            if (!collectedContentStr.isEmpty()) {
+                tcMsg.put("content", collectedContentStr);
+            }
+            tcMsg.put("tool_calls", completeToolCalls);
+            // 【缓存一致性】本轮 assistant 的 reasoning_content 必须与「下一轮重建历史」
+            //   取同一个值（见 ReasoningPassback 的长注释）：
+            //   full → 真实思考链；balanced/compact → 空串占位。
+            //   历史若用全局默认值而非请求生效值，会产生「历史空串 / 本轮真实值」的第三种形态，
+            //   使下一次请求的 prompt 不再是本次请求的前缀 → 跨轮全量重新 prefill。
+            ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
+                    ReasoningPassback.modeOf(apiRequest));
+            appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
+
+            // 为每个工具调用添加 tool 结果消息（内容均为用户自定义指示）
+            if (completeToolCalls.isArray()) {
+                for (int i = 0; i < completeToolCalls.size(); i++) {
+                    Map<String, Object> toolMsg = new HashMap<>();
+                    toolMsg.put("role", "tool");
+                    toolMsg.put("content", customMsg);
+                    toolMsg.put("tool_call_id",
+                            completeToolCalls.get(i).path("id").asText("call_custom_" + i));
+                    /*
+                     * 统一入口：add + 落库原子完成。
+                     * assistant(tool_calls) 已在工具调用完成时落库（saveAssistantReasoning），
+                     * 这里补 tool 结果；否则下一轮重建时该 tool_call 无对应结果，
+                     * 会被 ToolCallSequenceSanitizer 剔除，assistant 形态改变、前缀断裂。
+                     * 落库内容与内存 content 逐字节一致（不带展示包装，重建时 strip 原样返回）。
+                     */
+                    appendAndPersist(messages, toolMsg,
+                            () -> messagePersister.saveToolMessage(storageConversationId, customMsg));
+                }
+            }
+
+            String customEvent = createReasoningSSEEvent(
+                    "用户消息: " + userAnswer);
+            return Flux.just(customEvent)
+                    .concatWith(handleToolCallIteration(
+                            conversationId, storageConversationId, apiRequest,
+                            messages, iteration + 1, maxIterations));
+        }
+
+        // approve 或 approve_all：执行工具
+        boolean approveAll = "approve_all".equals(action);
+
+        /*
+          授权等待期间任务可能已被用户停止（2026-12-07 补）。
+
+          取消检查点只在每轮迭代开头；等待授权是长阻塞，期间用户点「停止」
+          无法中断它。不在这里补一次检查的话，残留审批弹窗被批准时，
+          已取消的任务会继续执行受限工具（取消形同虚设）。
+         */
+        TaskContext authCtx = (TaskContext) apiRequest.get("_taskContext");
+        if (authCtx != null && authCtx.isCancelled()) {
+            log.info("任务已取消，跳过授权后的工具执行: conversationId={}", conversationId);
+            return Flux.just(createReasoningSSEEvent("【任务已取消】"));
+        }
+
+        // 设置工具执行上下文
+        if (currentProjectRoot != null && !currentProjectRoot.isEmpty()) {
+            ProjectRootContext.set(currentProjectRoot);
+        }
+        ToolContext.set(currentExecutionMode, conversationId,
+                agentType, userId);
+        if (currentTurnId != null) {
+            ToolContext.setTurnId(currentTurnId);
+        }
+        if (currentAgentConfigId != null) {
+            ToolContext.setAgentConfigId(currentAgentConfigId);
+        }
+        ToolContext.setProviderCode(
+                ((LLMClient) apiRequest.get("_llmClient")) != null
+                        ? ((LLMClient) apiRequest.get("_llmClient")).getProviderCode()
+                        : null);
+        // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
+        ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
+        // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
+        ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
+        // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
+        ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
+        ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
+        PermissionContext.set(pendingQuestionStore, objectMapper);
+        PermissionContext.setTaskPermissionLevel(
+                (String) apiRequest.get("_permissionLevel"));
+        PermissionContext.setApproved();
+
+        // 如果是「全部同意」，设置会话级别授权（会话级持续生效）
+        if (approveAll) {
+            PermissionContext.setSessionApproved(conversationId);
+        }
+
+        List<ToolExecutor.ToolCallResult> innerResults;
+        try {
+            innerResults = toolExecutor.executeToolCalls(completeToolCalls);
+        } finally {
+            PermissionContext.clear();
+            ProjectRootContext.clear();
+            ToolContext.clear();
+        }
+
+        // 将工具调用消息添加到消息列表
+        Map<String, Object> tcMsg = new HashMap<>();
+        tcMsg.put("role", "assistant");
+        if (!collectedContentStr.isEmpty()) {
+            tcMsg.put("content", collectedContentStr);
+        }
+        tcMsg.put("tool_calls", completeToolCalls);
+        // 【缓存一致性】与下一轮历史重建取同一值（见 ReasoningPassback 长注释）
+        ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
+                ReasoningPassback.modeOf(apiRequest));
+        appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
+
+        // 构建工具结果消息并保存（M5：统一封装，含截图等工具的 user 消息注入）
+        appendToolResultMessages(messages, completeToolCalls, innerResults,
+                storageConversationId, apiRequest);
+
+        // 📝 成长体系 F3：每轮先检查注入追踪（P1 修复：先检查后注入，
+        //    避免「触发注入的失败」被误判为「注入后的再次失败」→ 注入即判无效）
+        lessonTracker.checkLessonTracking(storageConversationId, innerResults, completeToolCalls);
+        // P1-D：LLM 主动 search 命中并入 F3 追踪（先检查后登记，避免当轮误判）
+        lessonTracker.drainSearchHitsToTrack(conversationId, storageConversationId);
+
+        // 📝 成长体系：工具失败后被动注入相关经验提示（手动授权路径同样生效，会话级去重）
+        injectLessonHint(messages, innerResults, completeToolCalls, currentProjectRoot, storageConversationId, (String) apiRequest.get("_turnId"));
+
+        // 创建工具结果事件流（先发 resume 恢复前端流）
+        List<String> resultEvents = new ArrayList<>();
+        resultEvents.add(createResumeEvent());
+        for (ToolExecutor.ToolCallResult tr : innerResults) {
+            // 先发结构化状态（前端据此转 success/error/cancelled），再发文本包装（模型上下文/历史）
+            addStructuredResultEvent(resultEvents, tr);
+            resultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
+        }
+
+        return Flux.fromIterable(resultEvents)
+                .concatWith(handleToolCallIteration(
+                        conversationId, storageConversationId, apiRequest,
+                        messages, iteration + 1, maxIterations));
+    }
+
+    /**
+     * 无需审批（或已获授权）时的工具执行流程（12d-4 从 handleStreamingPhase 抽出）。
+     * preEvents 先发（前端显示加载动画），工具在 boundedElastic 异步执行，postEvents 处理结果。
+     */
+    @SuppressWarnings("unchecked")
+    private Flux<String> executeToolsInAutoMode(ToolCallPhaseContext ctx, JsonNode completeToolCalls,
+                                                String collectedContentStr, String reasoning,
+                                                String toolCallStartEvent, List<String> operationSummaryEvents) {
+        Long conversationId = ctx.conversationId();
+        Long storageConversationId = ctx.storageConversationId();
+        Map<String, Object> apiRequest = ctx.apiRequest();
+        List<Map<String, Object>> messages = ctx.messages();
+        int iteration = ctx.iteration();
+        int maxIterations = ctx.maxIterations();
+        String currentProjectRoot = ctx.currentProjectRoot();
+        String currentExecutionMode = ctx.currentExecutionMode();
+        String agentType = ctx.agentType();
+        Long userId = ctx.userId();
+        String currentTurnId = ctx.currentTurnId();
+        Long currentAgentConfigId = ctx.currentAgentConfigId();
+
+        // ---- 自动模式：异步执行工具（先发加载事件，工具执行完再发结果） ----
+        // ★ 核心优化：把工具调用开始事件+操作摘要作为 preEvents 先发，
+        //    工具执行通过 Mono.fromCallable 异步化，让前端在工具执行期间显示加载动画
+
+        // preEvents：工具调用开始（JSON事件）+ 操作摘要（thinking事件）
+        Flux<String> preEvents = Flux.just(toolCallStartEvent);
+        for (String summaryEvent : operationSummaryEvents) {
+            preEvents = preEvents.concatWith(Flux.just(summaryEvent));
+        }
+
+        // 异步执行工具（在 boundedElastic 线程池中，避免阻塞 Netty 线程）
+        Mono<List<ToolExecutor.ToolCallResult>> toolExecutionMono = Mono.fromCallable(() -> {
+            if (currentProjectRoot != null && !currentProjectRoot.isEmpty()) {
+                ProjectRootContext.set(currentProjectRoot);
+            }
+            ToolContext.set(currentExecutionMode, conversationId, agentType, userId);
+            if (currentTurnId != null) {
+                ToolContext.setTurnId(currentTurnId);
+            }
+            if (currentAgentConfigId != null) {
+                ToolContext.setAgentConfigId(currentAgentConfigId);
+            }
+            // ★ 让 fork/评委跟随主Agent的Provider选择
+            LLMClient tempCli = (LLMClient) apiRequest.get("_llmClient");
+            ToolContext.setProviderCode(tempCli != null ? tempCli.getProviderCode() : null);
+            // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
+            ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
+            // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
+            ToolContext.setTaskId((Long) apiRequest.get("_taskId"));
+            // ★ 修复（P0 工具授权）：同步允许工具集（请求级授权白名单，供 ToolExecutor 执行前校验）
+            ToolContext.setAllowedTools((List<String>) apiRequest.get("_allowedToolNames"));
+            ToolContext.setUnattended(Boolean.TRUE.equals(apiRequest.get("_unattended")));
+            PermissionContext.set(pendingQuestionStore, objectMapper);
+            PermissionContext.setTaskPermissionLevel(
+                    (String) apiRequest.get("_permissionLevel"));
+            // Phase 19 智能体互调：内部委托调用 → 批次级 approved（三层授权放行），
+            // 不持久 setSessionApproved，避免污染 B 会话后续手动操作的正常授权流程
+            if (Boolean.TRUE.equals(apiRequest.get("_internalTrust"))) {
+                PermissionContext.setApproved();
+            }
+            /*
+              定时任务 full 档（2026-12-08）：用户显式选择「允许高危」时，
+              与批次级批准等价——三层权限检查全部放行。
+              安全性由创建任务时的显式选择承担（默认档位 workspace 仍拒绝高危）。
+             */
+            if ("full".equals(apiRequest.get("_permissionLevel"))) {
+                PermissionContext.setApproved();
+            }
+            try {
+                return toolExecutor.executeToolCalls(completeToolCalls);
+            } finally {
+                PermissionContext.clear();
+                ProjectRootContext.clear();
+                ToolContext.clear();
+            }
+        }).subscribeOn(Schedulers.boundedElastic());
+
+        // postEvents：处理工具结果（含 askUser 检查、消息持久化、工具结果事件）
+        Flux<String> postEvents = toolExecutionMono.flatMapMany(toolResults -> {
+            /*
+              耗时埋点（2026-12-08，排查「工具完成后 172 秒无日志」）：
+              旧实现这整段只有 log.debug，INFO 级别下完全不可见——
+              线上出现「工具卡片已完成、后面没了」时无法定位卡在哪一步。
+              三个固定埋点（开始 / 结果落库后 / 下一轮入口）成本极低，一出现即能定位。
+             */
+            long postStartAt = System.currentTimeMillis();
+            log.info("[工具循环] 工具结果处理开始: count={}, iteration={}", toolResults.size(), iteration);
+            log.debug("工具调用执行完成，结果数量: {}", toolResults.size());
+
+            // 检查是否有 ask_user 问题
+            ToolExecutor.ToolCallResult askUserResult = findAskUserResult(toolResults);
+            if (askUserResult != null) {
+                // 先发送所有工具的结果事件（含 ask_user），让前端 pending 卡片更新为完成状态，
+                // 然后再发送 ask_user 问题让用户确认
+                List<String> allResultEvents = new ArrayList<>();
+                for (ToolExecutor.ToolCallResult tr : toolResults) {
+                    addStructuredResultEvent(allResultEvents, tr);
+                    allResultEvents.add(createToolResultEvent(tr.getToolName(), tr.getContent()));
+                }
+                return Flux.fromIterable(allResultEvents)
+                        .concatWith(handleAskUserFlow(askUserResult, toolResults, completeToolCalls,
+                                messages, toolCallStartEvent, collectedContentStr, reasoning,
+                                conversationId, storageConversationId, apiRequest, iteration, maxIterations));
+            }
+
+            // 将工具调用消息添加到消息列表
+            Map<String, Object> toolCallMessage = new HashMap<>();
+            toolCallMessage.put("role", "assistant");
+            if (!collectedContentStr.isEmpty()) {
+                toolCallMessage.put("content", collectedContentStr);
+            }
+            toolCallMessage.put("tool_calls", completeToolCalls);
+            // 【缓存一致性】reasoning_content 取值必须与下一轮历史重建完全一致：
+            //   本轮真实值 / 下轮空串 会让下一次请求断掉前缀关系 → 跨轮全量 prefill
+            //   （长上下文时表现为首 token 等十几到几十秒）。详见 ReasoningPassback。
+            ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
+                    ReasoningPassback.modeOf(apiRequest));
+            appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
+
+            // 创建工具结果事件流
+            List<String> toolResultEvents = new ArrayList<>();
+            for (ToolExecutor.ToolCallResult toolResult : toolResults) {
+                addStructuredResultEvent(toolResultEvents, toolResult);
+                String toolResultEvent = createToolResultEvent(toolResult.getToolName(), toolResult.getContent());
+                toolResultEvents.add(toolResultEvent);
+                log.debug("创建工具结果事件，内容长度: {}", toolResult.getContent() != null ? toolResult.getContent().length() : 0);
+            }
+
+            // 将工具结果消息添加到消息列表并保存（M5：统一封装，含截图等工具的 user 消息注入）
+            appendToolResultMessages(messages, completeToolCalls, toolResults,
+                    storageConversationId, apiRequest);
+
+            // 📝 成长体系 F3：每轮先检查注入追踪（P1 修复：先检查后注入，
+            //    避免「触发注入的失败」被误判为「注入后的再次失败」→ 注入即判无效）
+            lessonTracker.checkLessonTracking(storageConversationId, toolResults, completeToolCalls);
+            // P1-D：LLM 主动 search 命中并入 F3 追踪（先检查后登记，避免当轮误判）
+            lessonTracker.drainSearchHitsToTrack(conversationId, storageConversationId);
+
+            // 📝 成长体系：工具失败后被动注入相关经验提示（仅失败轮、仅 Top-1、会话级去重、零常驻成本）
+            injectLessonHint(messages, toolResults, completeToolCalls, currentProjectRoot, storageConversationId, (String) apiRequest.get("_turnId"));
+
+            // 工具结果事件 + 下一轮迭代
+            log.info("[工具循环] 工具结果已落库，准备下一轮: iteration={} → {}, postEvents 耗时={}ms",
+                    iteration, iteration + 1, System.currentTimeMillis() - postStartAt);
+            Flux<String> resultFlux = Flux.fromIterable(toolResultEvents);
+            Flux<String> nextIteration = handleToolCallIteration(
+                    conversationId, storageConversationId, apiRequest,
+                    messages, iteration + 1, maxIterations);
+            return Flux.concat(resultFlux, nextIteration);
+        });
+
+        // preEvents 先发出（前端收到后显示加载动画），
+        // 然后 postEvents 在工具执行完成后发出（更新为完成状态）
+        return Flux.concat(preEvents, postEvents);
+    }
+
+    /**
+     * 流式响应完成（doOnComplete）的处理入口（12d-4 从 handleStreamingPhase 抽出）。
+     * 两条路径：工具调用参数没攒完（中断自愈） / 正常无工具调用（最终回复）。
+     */
+    private void handleStreamComplete(Long conversationId, Long storageConversationId,
+                                      Map<String, Object> apiRequest, List<Map<String, Object>> messages,
+                                      int iteration,
+                                      boolean shouldContinueVal, boolean accumulatingToolCallsVal,
+                                      String finishReason,
+                                      Map<Integer, ObjectNode> accumulatedToolCalls,
+                                      StringBuilder responseBuilder, StringBuilder contentCollector) {
+        // 检查是否有未完成的工具调用累积
+        if (accumulatingToolCallsVal) {
+            handleIncompleteToolCalls(storageConversationId, apiRequest, contentCollector,
+                    accumulatedToolCalls, finishReason);
+            return;
+        }
+
+        // 只有在没有检测到工具调用（shouldContinue为true）且流正常完成时才保存助手消息
+        if (shouldContinueVal) {
+            handleFinalReply(finishReason, conversationId, storageConversationId, apiRequest, messages,
+                    iteration, responseBuilder, contentCollector);
+        }
+    }
+
+    /**
+     * 场景一：流结束时工具调用参数还没攒完（12d-4 抽出）。
+     * 分流「模型把参数 JSON 写错」与「流真被截断」，打 _finishReason 交给外层续写；
+     * 中断出口只清理追踪（不判账），并保证不把同一份内容重复落库。
+     */
+    private void handleIncompleteToolCalls(Long storageConversationId, Map<String, Object> apiRequest,
+                                           StringBuilder contentCollector,
+                                           Map<Integer, ObjectNode> accumulatedToolCalls,
+                                           String finishReason) {
+        /*
+           区分「模型参数写错」与「流真被截断」（2026-12-08 按用户实时日志定位）。
+
+           实测用户 app.log（conversationId=1605，deepseek-flash）：
+              arguments = {"action":"read", "file_path":"...", "ranges": 240-360}
+           —— ranges 的值少写引号，不是合法 JSON。旧实现把它当「流没传完」，
+           落库成「连接中断」，用户以为网络断了、排查方向被带偏；实际流是完整的，
+           是模型自己写错了参数。
+
+           所以这里按状态分流：JSON 非法 → 明确告诉用户「不是网络问题」；
+           其余（缺 id/name、参数为空）才保留「可能被截断」的口径。
+         */
+        ToolLoopManager.ToolCallCheckStatus check = checkToolCallsStatus(accumulatedToolCalls);
+        log.warn("流式调用在工具调用参数累积过程中结束: 原因={}, finishReason={}, 累积数据={}",
+                check, finishReason, accumulatedToolCalls);
+        /*
+          取解析错误详情（每轮最多一次）：既用于日志定位，也随 _toolArgsJsonError
+          传给外层续写文案。checkToolCallsStatus 为不刷屏而不打异常详情，这里补齐。
+         */
+        String jsonError = "";
+        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
+            for (ObjectNode tc : accumulatedToolCalls.values()) {
+                String argsText = tc.path("function").path("arguments").asText("");
+                try {
+                    objectMapper.readTree(argsText);
+                } catch (Exception ex) {
+                    jsonError = ex.getMessage();
+                    log.warn("工具参数 JSON 非法位置: name={}, err={}",
+                            tc.path("function").path("name").asText(""), jsonError);
+                    break;
+                }
+            }
+        }
+        // P0-4：中断出口只清理追踪（不判账）——同上（异常中断不承接自动验证）
+        lessonTracker.clearLessonTracking(storageConversationId);
+        // 尝试将已累积的部分数据作为最后一条消息保存，避免内容丢失
+        String partialContent = contentCollector.toString();
+        String messageContent;
+        if (check == ToolLoopManager.ToolCallCheckStatus.INVALID_JSON) {
+            /*
+              参数语法错：流其实已完整结束，只是模型把 JSON 写坏了（实测 {"ranges": 240-360}）。
+              不再让用户手动重发——打上 tool_args_invalid_json 标记，
+              由外层续写通道重新发起（与 length/empty 同一条路）。
+             */
+            String tip = "⚠️ 模型生成的工具参数不是合法 JSON（不是网络中断），本次已自动重新发起";
+            messageContent = partialContent.isEmpty()
+                    ? tip + (jsonError == null || jsonError.isEmpty() ? "" : "（错误：" + jsonError + "）")
+                    : partialContent + "\n\n" + tip;
+            apiRequest.put("_finishReason", "tool_args_invalid_json");
+            apiRequest.put("_toolArgsJsonError", jsonError);
+        } else {
+            /*
+              其余不完整（缺 id/name、参数为空、没有 [DONE]、流真被截断）：
+              同样不再判死任务，走 tool_args_incomplete 续写通道重新发起。
+             */
+            String tip = "⚠️ 工具调用参数未接收完整（不是网络中断），本次已自动重新发起";
+            messageContent = partialContent.isEmpty() ? tip : partialContent + "\n\n" + tip;
+            apiRequest.put("_finishReason", "tool_args_incomplete");
+        }
+        messagePersister.saveAssistantMessage(storageConversationId, messageContent, null);
+        log.info("已保存中断的工具调用累积内容: len={}, 原因={}", partialContent.length(), check);
+        /*
+          中断出口到此为止（2026-12-07 修复）。
+
+          <p>此处 shouldContinue 仍为 true（工具调用没收集完整，从未置 false），
+          继续往下会进入「最终回复」分支，把同一份 content 再落一条 assistant 消息
+          —— 同一条回复在库里出现两次，且本条只落库不进内存，下一轮重建前缀错位。</p>
+         */
+    }
+
+    /**
+     * 从流式响应提取正文（12d-4 从 handleFinalReply 抽出）：回放解析为空时回退逐帧收集器，
+     * 仍为空再用 cleanSseContent 清洗；只有「能提取出正文」的清洗结果才算数。
+     */
+    private String extractFinalReplyContent(String fullResponse, String content, StringBuilder contentCollector) {
+        if (content != null && !content.isEmpty()) {
+            return content;
+        }
+        String collected = contentCollector.toString();
+        if (!collected.isEmpty()) {
+            return collected;
+        }
+        // 只接受「能提取出正文」的清洗结果：cleanSseContent 遇到
+        // 「多帧拼接的原始 SSE JSON」会返回空串（详见其方法注释）。
+        // 这样下面的空回合检测（emptyRound，以 content 非空为前提）
+        // 才能生效，走 `_finishReason=empty` 追加续写，
+        // 而不是把 6 万字符的原始 JSON 当正文存库（用户侧表现为「秒断 + 一坨 JSON」）。
+        String cleaned = contextBuilder.cleanSseContent(fullResponse);
+        if (cleaned == null || cleaned.isBlank()) {
+            log.warn("工具循环中未能提取正文（清洗后无有效文本），将走空回合续写判定");
+            return "";
+        }
+        log.warn("工具循环中未能从流式响应解析出content, 使用清洗后的 fullResponse（len={}）", cleaned.length());
+        return cleaned;
+    }
+
+    /**
+     * 空回合判定与续写标记（12d-4 从 handleFinalReply 抽出）。
+     * 返回 true 表示已处理完毕（本轮以空回合结束，外层应 return）；
+     * 返回 false 表示超过重试上限或不是空回合，继续走后续分支。
+     */
+    private boolean handleEmptyRoundIfNeeded(boolean emptyRound, Long storageConversationId,
+                                             Map<String, Object> apiRequest, List<Map<String, Object>> messages,
+                                             int iteration, String reasoning) {
+        if (!emptyRound) {
+            return false;
+        }
+        int emptyRounds = 1;
+        Object prevEmpty = apiRequest.get("_emptyRounds");
+        if (prevEmpty instanceof Number prevNum) {
+            emptyRounds = prevNum.intValue() + 1;
+        }
+        apiRequest.put("_emptyRounds", emptyRounds);
+        if (emptyRounds <= MAX_EMPTY_ROUNDS) {
+            log.warn("检测到空回复（content 为空且无 tool_calls）：provider={}, iteration={}, "
+                            + "reasoning长度={}, 连续第{}次。不判定任务完成，将追加续写请求。",
+                    ChatRequestFields.resolveProviderCode(apiRequest), iteration,
+                    reasoning != null ? reasoning.length() : 0, emptyRounds);
+            apiRequest.put("_finishReason", "empty");
+            // 本轮的空回复与 reasoning 一并入上下文，模型下轮才能接着写
+            Map<String, Object> emptyAssistant = new HashMap<>();
+            emptyAssistant.put("role", "assistant");
+            ReasoningPassback.putHistory(emptyAssistant, reasoning,
+                    ReasoningPassback.modeOf(apiRequest));
+            /*
+             * 统一入口：add + 落库原子完成。
+             * 空回合 assistant 是下一轮工具循环历史的一部分；只进内存不落库，
+             * 下一轮 buildMessagesFromHistory 重建时该条消失，
+             * 其后所有消息整体前移一位，从该位置起全部重新 prefill。
+             */
+            appendAndPersist(messages, emptyAssistant,
+                    () -> messagePersister.saveAssistantReasoning(storageConversationId, reasoning, null));
+            return true;
+        }
+        log.error("连续 {} 次空回复，放弃续写以免死循环：provider={}, iteration={}，"
+                        + "建议排查 max_tokens 是否过小（思考链可能挤占正文额度）",
+                emptyRounds, ChatRequestFields.resolveProviderCode(apiRequest), iteration);
+        return false;
+    }
+
+    /**
+     * 截断续写处理（12d-4 从 handleFinalReply 抽出）：finish_reason=length 时把半截内容
+     * 作为中间 assistant 消息入上下文（落库），不做收尾。返回 true 表示已处理，外层应 return。
+     */
+    private boolean handleTruncatedReplyIfNeeded(boolean truncated, Long storageConversationId,
+                                                 Map<String, Object> apiRequest, List<Map<String, Object>> messages,
+                                                 String content, String reasoning) {
+        if (!truncated) {
+            return false;
+        }
+        /*
+          截断场景（finish_reason=length）走这里的特殊分支：
+          把已输出的半截内容作为 assistant 消息入上下文（模型下轮才能接着写），
+          但**不做**「最终回复」的收尾动作（不复盘、不收尾），
+          由外层 handleToolCallIteration 的 concatWith 检测 _finishReason 后追加续写请求。
+         */
+        Map<String, Object> partialAssistant = new HashMap<>();
+        partialAssistant.put("role", "assistant");
+        if (content != null && !content.isEmpty()) {
+            partialAssistant.put("content", content);
+        }
+        ReasoningPassback.putHistory(partialAssistant, reasoning,
+                ReasoningPassback.modeOf(apiRequest));
+        /*
+         * 统一入口：add + 落库原子完成。
+         * 截断续写的半截 assistant 会作为下一轮历史的一部分参与重建；
+         * 只进内存 → 下一轮该条消失 → 其后所有消息整体前移一位、前缀全断。
+         */
+        String partialContent = content != null && !content.isEmpty() ? content : null;
+        appendAndPersist(messages, partialAssistant,
+                () -> messagePersister.saveConversationMessage(storageConversationId,
+                        MessageRole.ASSISTANT, partialContent, reasoning, null));
+        log.info("截断内容已作为中间 assistant 消息入上下文: content长度={}, provider={}",
+                content != null ? content.length() : 0, ChatRequestFields.resolveProviderCode(apiRequest));
+        return true;
+    }
+
+    /**
+     * 场景二：没有 tool_calls 的正常结束（12d-4 从 handleStreamComplete 抽出）。
+     * 处理截断续写、空回合、最终回复落库与收尾（复盘/弯路通道）。
+     */
+    private void handleFinalReply(String finishReason, Long conversationId, Long storageConversationId,
+                                  Map<String, Object> apiRequest, List<Map<String, Object>> messages,
+                                  int iteration, StringBuilder responseBuilder, StringBuilder contentCollector) {
+        /*
+          ★★ 关键修复（2026-11-16）：finish_reason=length 绝不能当「任务说完」
+
+          旧行为：只要本轮没有 tool_calls，就无条件走「保存最终回复 → 任务收尾」。
+          但 finish_reason=length 表示**输出被 max_tokens 截断**，模型话没说完、
+          tool_calls 也根本没机会吐出来。把它当正常结束，用户看到的就是
+          「输出『开始。』后秒断」，而日志里每轮都是漂亮的不出问题。
+
+          实测差异（同一任务、同一会话 324）：
+            DeepSeek 官网 → 稳定带 tool_calls 回来，跑到 iteration=125；
+            火山方舟     → 思考链吃掉输出额度，十几轮就碰一次 length，
+                         被当成正常结束 → 每轮都在 iteration≈18~19 收工。
+
+          处理策略：length 时**不**保存为最终回复，改为「截断续写」——
+          标记 _finishReason=length，交由外层 doOnComplete 之后的兜底逻辑
+          追加一条「继续」的 user 消息重新进入工具循环。
+          这样模型能把没说完的话说完，而不是把任务判死。
+         */
+        boolean truncated = "length".equals(finishReason);
+        if (truncated) {
+            log.warn("本轮输出被截断（finish_reason=length）：provider={}, iteration={}, " +
+                            "已有 content 长度={}。不判定为任务完成，将追加续写请求。",
+                    ChatRequestFields.resolveProviderCode(apiRequest), iteration,
+                    contentCollector.length());
+            apiRequest.put("_finishReason", "length");
+        }
+
+        // 📝 成长体系 F3：工具循环自然结束（无工具调用、输出最终回复）→ 清算注入追踪
+        //    剩余追踪条目按 baseline 对比自动反馈有效（LLM 已主动反馈过的跳过）
+        //    ⚠️ 截断场景不结算：任务还没做完，按「当年自然结束」记账会污染经验有效性
+        if (!truncated) {
+            lessonTracker.settleLessonTracking(storageConversationId);
+        }
+
+        // 📝 成长体系 C2：工具循环自然结束 → 异步对话复盘
+        //    工具把错误包装成友好提示（不抛异常）时自动捕获不触发，由复盘兜底提炼经验
+        //    同理，截断场景不做复盘（内容不完整，复盘结论会失真）
+        if (!truncated) {
+            triggerLessonReview(conversationId, apiRequest, messages);
+        }
+
+        String fullResponse = responseBuilder.toString();
+        Map<String, String> extracted = contextBuilder.extractContentAndReasoningFromStreamResponse(fullResponse);
+        String content = extracted.get("content");
+        String reasoning = extracted.get("reasoning");
+        content = extractFinalReplyContent(fullResponse, content, contentCollector);
+
+        /*
+          ★ 2026-11-17 修复「任务静默中断」（用户侧「真断了」的根因）。
+
+          现象（实测 conversationId=257 @21:49:48）：
+            finish_reason="stop"、completion_tokens=1850（其中 reasoning_tokens=1817）、
+            delta.content 全为空、也没有 tool_calls —— 模型把输出额度全花在思考链上，
+            正文一个字符都没吐。
+          旧行为：因为「没有 tool_calls」就直接判定「任务说完」，保存一条空 assistant
+          消息并收尾。前端计时器停止、输入框恢复，用户以为任务被中断，实际是被系统
+          判了「已完成」，而日志里 finish_reason 还是漂亮的 stop，毫无线索可查。
+
+          现在：content 为空且无 tool_calls 视为「空回合」，不保存、不收尾，
+          标记 _finishReason=empty，由外层 handleToolCallIteration 的 concatWith
+          追加续写请求重新进入工具循环（与 finish_reason=length 共用同一重试通道）。
+          连续超过 MAX_EMPTY_ROUNDS 次才真正放弃，避免死循环。
+
+          注意：本段必须放在下方 truncated 分支之前 —— 那个分支会 return 走截断续写，
+          若空回合落在它之后将永远不执行。
+         */
+        boolean emptyRound = (content == null || content.trim().isEmpty());
+        if (handleEmptyRoundIfNeeded(emptyRound, storageConversationId, apiRequest, messages, iteration, reasoning)) {
+            return;
+        }
+
+        if (handleTruncatedReplyIfNeeded(truncated, storageConversationId, apiRequest, messages, content, reasoning)) {
+            return;
+        }
+
+        log.debug("流式调用完成，保存助手消息，content长度: {}, reasoning长度: {}",
+                content != null ? content.length() : 0, reasoning != null ? reasoning.length() : 0);
+        // 将助手消息添加到消息列表，以便后续迭代使用（虽然此时应该没有后续迭代）
+        Map<String, Object> assistantMessage = new HashMap<>();
+        assistantMessage.put("role", "assistant");
+        // 只有当有内容时才添加content字段
+        if (content != null && !content.isEmpty()) {
+            assistantMessage.put("content", content);
+        }
+        // 【缓存一致性】assistant 消息一律携带 reasoning_content 字段（缺失即 400）。
+        //   本条是「无工具调用的最终回复」，它会在下一次请求时由
+        //   ContextBuilder 从 DB 重建，因此这里必须用「请求生效的 mode」而不是
+        //   全局配置默认值 —— 否则同一消息会出现第三种取值形态，跨轮前缀再次断裂。
+        ReasoningPassback.putHistory(assistantMessage, reasoning,
+                ReasoningPassback.modeOf(apiRequest));
+        // 统一入口：add + 落库原子完成（落库与内存使用同一份 content/reasoning）
+        String finalContent = content;
+        String finalReasoning = reasoning;
+        appendAndPersist(messages, assistantMessage,
+                () -> saveAssistantMessage(storageConversationId, finalContent, finalReasoning));
+
+        // 📝 成长体系 C3：弯路通道（最终回复已追加到 messages 后触发——
+        //    先解析【方案取舍】块直接入库短路，再信号扫描异步判定提炼）
+        triggerDetourReview(conversationId, apiRequest, messages);
     }
 
     /**
