@@ -19,8 +19,8 @@ import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.util.TokenEstimator;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -38,48 +38,64 @@ import java.util.List;
 @Service
 public class ConversationServiceImpl implements ConversationService {
 
-    @Autowired
-    private ConversationMapper conversationMapper;
+    private final ConversationMapper conversationMapper;
 
-    @Autowired
-    private ConversationMessageMapper conversationMessageMapper;
+    private final ConversationMessageMapper conversationMessageMapper;
 
     /** 子Agent 日志级联清理（2026-12-08：改走 subagent 域服务，不再直连 Mapper） */
-    @Autowired
-    private SubAgentQueryService subAgentQueryService;
+    private final SubAgentQueryService subAgentQueryService;
 
-    /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除）
-     *  @Lazy：批次 8b 后 AgentInvokeServiceImpl 反过来依赖本服务（建会话/查会话），
-     *        不延迟这里会形成双向依赖导致启动失败 */
-    @Lazy
-    @Autowired
-    private AgentInvokeService agentInvokeService;
+    /** 委托记录级联清理（2026-12-08：agent_invoke_log 同样随轮次删除） */
+    private final AgentInvokeService agentInvokeService;
 
-    @Autowired
-    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate jdbcTemplate;
 
     /** M2：文件资产服务（删除会话后"引用归零"级联清理 + 引用关系读写，经 asset 门面） */
-    @Autowired
-    private FileAssetService fileAssetService;
+    private final FileAssetService fileAssetService;
 
     /** 成本可观测：会话删除时级联清理该会话的用量记录（走 cost 域门面，不再直连 Mapper） */
-    @Autowired
-    private TokenUsageService tokenUsageService;
+    private final TokenUsageService tokenUsageService;
 
     /** 上下文压缩记录（供分页接口回传「上下文重建起点」，前端上下文口径需要它） */
-    @Autowired
-    private CompactionMapper compactionMapper;
+    private final CompactionMapper compactionMapper;
 
     /**
      * 上下文模式默认值解析（2026-11-25）。
      *
-     * <p>前端分页接口会显式传 {@code contextMode}；未传时用
-     * {@link DeepSeekConfig#resolveContextMode()} 解析，保证与真实请求的默认口径
-     * （请求参数 &gt; sys_config &gt; 配置文件 &gt; DEFAULT）完全一致，
-     * 避免「界面按 balanced 算、实际按 full 发」的错位。</p>
+     * <p>前端分页接口会显式传 {@code contextMode}；未传时用它解析默认口径，
+     * 保证与真实请求完全一致，避免「界面按 balanced 算、实际按 full 发」的错位。</p>
      */
-    @Autowired
-    private DeepSeekConfig deepSeekConfig;
+    private final DeepSeekConfig deepSeekConfig;
+
+    /**
+     * 构造器注入（AGENTS.md 硬边界）。
+     *
+     * <p><b>{@code @Lazy} 必须写在构造器参数上</b>，且下面三个都要：
+     * 批次 8b 把会话查询门面开放给周边模块后，AgentInvokeServiceImpl、
+     * SubAgentQueryServiceImpl、TokenUsageServiceImpl 都反过来依赖本服务，
+     * 而本服务也需要它们做级联清理 —— 双向依赖。
+     * 用字段注入（旧写法）时 Spring 会先建 bean 再填字段，能容忍一部分环；
+     * 改成构造器注入后所有依赖必须在构造时解析，环会立刻暴露成启动失败。</p>
+     */
+    public ConversationServiceImpl(ConversationMapper conversationMapper,
+                                   ConversationMessageMapper conversationMessageMapper,
+                                   @Lazy SubAgentQueryService subAgentQueryService,
+                                   @Lazy AgentInvokeService agentInvokeService,
+                                   JdbcTemplate jdbcTemplate,
+                                   FileAssetService fileAssetService,
+                                   @Lazy TokenUsageService tokenUsageService,
+                                   CompactionMapper compactionMapper,
+                                   DeepSeekConfig deepSeekConfig) {
+        this.conversationMapper = conversationMapper;
+        this.conversationMessageMapper = conversationMessageMapper;
+        this.subAgentQueryService = subAgentQueryService;
+        this.agentInvokeService = agentInvokeService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.fileAssetService = fileAssetService;
+        this.tokenUsageService = tokenUsageService;
+        this.compactionMapper = compactionMapper;
+        this.deepSeekConfig = deepSeekConfig;
+    }
 
     /**
      * 按 ID 取会话并校验归属（控制器不再直连数据访问层）。
