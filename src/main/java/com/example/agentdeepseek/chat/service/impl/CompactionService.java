@@ -2,8 +2,7 @@ package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.conversation.mapper.CompactionMapper;
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.conversation.model.entity.CompactionRecord;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
@@ -210,8 +209,8 @@ public class CompactionService {
     private static final String HISTORY_SUMMARY_SUFFIX = "\n----- 历史记录结束 -----";
 
     private final DeepSeekConfig deepSeekConfig;
-    private final CompactionMapper compactionMapper;
-    private final ConversationMessageMapper conversationMessageMapper;
+    /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
+    private final ConversationService conversationService;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final LLMClientManager llmClientManager;
 
@@ -306,13 +305,11 @@ public class CompactionService {
 
     @Autowired
     public CompactionService(DeepSeekConfig deepSeekConfig,
-                             CompactionMapper compactionMapper,
-                             ConversationMessageMapper conversationMessageMapper,
+                             ConversationService conversationService,
                              LLMClientManager llmClientManager,
                              PlatformTransactionManager transactionManager) {
         this.deepSeekConfig = deepSeekConfig;
-        this.compactionMapper = compactionMapper;
-        this.conversationMessageMapper = conversationMessageMapper;
+        this.conversationService = conversationService;
         this.llmClientManager = llmClientManager;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
@@ -323,7 +320,7 @@ public class CompactionService {
     @PostConstruct
     public void init() {
         try {
-            compactionMapper.createTable();
+            conversationService.ensureTables();
             log.info("压缩记录表初始化完成");
         } catch (Exception e) {
             log.warn("压缩记录表初始化失败: {}", e.getMessage());
@@ -539,9 +536,9 @@ public class CompactionService {
                 CompactState state = loadState(conversationId);
                 List<ConversationMessage> dbMessages;
                 if (state.watermark > 0) {
-                    dbMessages = conversationMessageMapper.selectForContext(conversationId, state.watermark);
+                    dbMessages = conversationService.getMessagesForContext(conversationId, state.watermark);
                 } else {
-                    dbMessages = conversationMessageMapper.selectByConversationId(conversationId);
+                    dbMessages = conversationService.getMessagesByConversationId(conversationId);
                 }
                 if (dbMessages == null || dbMessages.size() < 6) {
                     return;
@@ -632,7 +629,7 @@ public class CompactionService {
             if (state.watermark <= 0) {
                 return false;
             }
-            long charsAfter = conversationMessageMapper.sumTextLengthAfterId(
+            long charsAfter = conversationService.sumTextLengthAfterId(
                     conversationId, state.watermark);
             return charsAfter < COMPACT_COOLDOWN_CHARS;
         } catch (Exception e) {
@@ -652,7 +649,7 @@ public class CompactionService {
      * @return 合并后的状态；无记录时 summary=null、watermark=0
      */
     private CompactState loadState(Long conversationId) {
-        List<CompactionRecord> actives = compactionMapper.selectActiveByConversationId(conversationId);
+        List<CompactionRecord> actives = conversationService.getActiveCompactions(conversationId);
         if (actives == null || actives.isEmpty()) {
             return new CompactState(null, 0L);
         }
@@ -822,7 +819,7 @@ public class CompactionService {
         // 2. 冷却：水位线之后至少再积累 COMPACT_COOLDOWN_CHARS 字符，避免「刚压完又压」
         //    ⚠️ 紧急路径（上下文已越过压缩阈值）必须绕过：否则冷却期内涨到上限就是直接 400。
         if (!ignoreCooldown) {
-            long charsAfter = conversationMessageMapper.sumTextLengthAfterId(conversationId, watermark);
+            long charsAfter = conversationService.sumTextLengthAfterId(conversationId, watermark);
             if (charsAfter < COMPACT_COOLDOWN_CHARS) {
                 log.debug("压缩跳过：冷却期内（水位线之后新增 {} 字符 < {}）, conversationId={}",
                         charsAfter, COMPACT_COOLDOWN_CHARS, conversationId);
@@ -868,7 +865,7 @@ public class CompactionService {
         //    protectRounds=0 时 offset 取 0 → 上界 = 最后一条 user，区间 = 它之前全部，
         //    即「本轮永不压、历史全可压」，语义正确。
         int boundaryOffset = Math.max(0, cfg.getProtectRounds() - 1);
-        Long boundaryExclusive = conversationMessageMapper.selectNthUserMessageIdFromTail(
+        Long boundaryExclusive = conversationService.getNthUserMessageIdFromTail(
                 conversationId, null, boundaryOffset);
         if (boundaryExclusive == null || boundaryExclusive <= watermark) {
             // 无历史可压：如果刚刚做过「旧摘要归并」，仍要落库把它固化下来（自愈），
@@ -898,7 +895,7 @@ public class CompactionService {
           处理本来就是丢弃（只保留 base_system 形态的真实系统提示词），两边口径因此一致。</p>
          */
         long lastIdInRange = watermark;
-        for (ConversationMessage m : conversationMessageMapper.selectRange(
+        for (ConversationMessage m : conversationService.getMessageRange(
                 conversationId, startInclusive, boundaryExclusive)) {
             if (m.getId() != null && m.getId() > lastIdInRange) {
                 lastIdInRange = m.getId();
@@ -946,7 +943,7 @@ public class CompactionService {
             newWatermark = progress.newWatermark;
             completedBefore = progress.completedBatches;
             List<ConversationMessage> remaining = new ArrayList<>();
-            for (ConversationMessage m : conversationMessageMapper.selectRange(
+            for (ConversationMessage m : conversationService.getMessageRange(
                     conversationId, newWatermark + 1, boundaryExclusive)) {
                 if (m.getRole() != MessageRole.SYSTEM) {
                     remaining.add(m);
@@ -1078,8 +1075,8 @@ public class CompactionService {
      */
     private CompactionRecord persistRecordAtomically(CompactionRecord record) {
         transactionTemplate.executeWithoutResult(status -> {
-            compactionMapper.insert(record);
-            compactionMapper.markSupersededExcept(record.getConversationId(), record.getId());
+            conversationService.insertCompaction(record);
+            conversationService.markCompactionSupersededExcept(record.getConversationId(), record.getId());
         });
         return record;
     }

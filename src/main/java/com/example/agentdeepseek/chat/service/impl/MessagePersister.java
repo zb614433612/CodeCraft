@@ -1,6 +1,6 @@
 package com.example.agentdeepseek.chat.service.impl;
 
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.tool.ToolException;
@@ -101,10 +101,11 @@ public class MessagePersister {
      */
     public static final String TYPE_INTERRUPTED_PARTIAL = "interrupted_partial";
 
-    private final ConversationMessageMapper conversationMessageMapper;
+    /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
+    private final ConversationService conversationService;
 
-    public MessagePersister(ConversationMessageMapper conversationMessageMapper) {
-        this.conversationMessageMapper = conversationMessageMapper;
+    public MessagePersister(ConversationService conversationService) {
+        this.conversationService = conversationService;
     }
 
     /**
@@ -128,7 +129,7 @@ public class MessagePersister {
         ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.USER, content, null, null);
         msg.setTurnId(turnId);
         msg.setLatestReminder(latestReminder);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         return msg.getId();
     }
 
@@ -147,7 +148,7 @@ public class MessagePersister {
         if (messageId == null || content == null) {
             return;
         }
-        conversationMessageMapper.updateUserContent(messageId, content);
+        conversationService.updateUserContent(messageId, content);
     }
 
     /**
@@ -162,7 +163,7 @@ public class MessagePersister {
     public Long saveInjectedUserMessage(Long conversationId, String content) {
         ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.USER, content, null, null);
         msg.setMessageType(TYPE_DESKTOP_INJECT);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         return msg.getId();
     }
 
@@ -192,7 +193,7 @@ public class MessagePersister {
         msg.setTurnId(turnId);
         msg.setMessageType(TYPE_SUPPLEMENT_INJECT);
         msg.setLatestReminder(latestReminder);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         return msg.getId();
     }
 
@@ -212,7 +213,7 @@ public class MessagePersister {
         ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.USER, content, null, null);
         msg.setTurnId(turnId);
         msg.setMessageType(TYPE_INJECT_SUMMARY);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         return msg.getId();
     }
 
@@ -232,7 +233,7 @@ public class MessagePersister {
         ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.SYSTEM, content, null, null);
         msg.setMessageType(messageType);
         msg.setTurnId(turnId);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         log.debug("保存SYSTEM注入块: conversationId={}, type={}, turnId={}, contentLength={}",
                 conversationId, messageType, turnId, content != null ? content.length() : 0);
         return msg.getId();
@@ -250,7 +251,7 @@ public class MessagePersister {
         if (conversationId == null || messageType == null || turnId == null) {
             return false;
         }
-        return conversationMessageMapper.countByTurnIdAndMessageType(conversationId, turnId, messageType) > 0;
+        return conversationService.existsByTurnIdAndMessageType(conversationId, turnId, messageType);
     }
 
     // existsSystemInjectionByContent 已移除：无 turnId 时改为每轮落库并记录告警，不再按内容跳过。
@@ -278,7 +279,7 @@ public class MessagePersister {
     public void saveInterruptedAssistantMessage(Long conversationId, String content) {
         ConversationMessage msg = new ConversationMessage(conversationId, MessageRole.ASSISTANT, content, null, null);
         msg.setMessageType(TYPE_INTERRUPTED_PARTIAL);
-        conversationMessageMapper.insert(msg);
+        conversationService.insertMessage(msg);
         log.info("保存中断残留消息（不参与上下文重建）: conversationId={}, len={}",
                 conversationId, content != null ? content.length() : 0);
     }
@@ -311,7 +312,7 @@ public class MessagePersister {
         ConversationMessage message = new ConversationMessage(conversationId, MessageRole.TOOL, null, content, null);
         message.setToolStatus(clipToColumn(toolStatus, TOOL_STATUS_MAX));
         message.setToolErrorCode(clipToColumn(toolErrorCode, TOOL_ERROR_CODE_MAX));
-        conversationMessageMapper.insert(message);
+        conversationService.insertMessage(message);
         log.debug("保存TOOL消息: conversationId={}, status={}, errorCode={}, contentLength={}",
                 conversationId, toolStatus, toolErrorCode, content != null ? content.length() : 0);
     }
@@ -361,7 +362,7 @@ public class MessagePersister {
      */
     public void saveConversationMessage(Long conversationId, MessageRole role, String content, String reasoning, String toolCalls) {
         ConversationMessage message = new ConversationMessage(conversationId, role, content, reasoning, toolCalls);
-        conversationMessageMapper.insert(message);
+        conversationService.insertMessage(message);
         log.debug("保存{}消息: conversationId={}, contentLength={}, reasoningLength={}, toolCallsLength={}",
                 role, conversationId,
                 content != null ? content.length() : 0,

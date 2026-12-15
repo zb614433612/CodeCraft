@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.conversation.service;
 
+import com.example.agentdeepseek.conversation.model.entity.CompactionRecord;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.model.vo.ConversationMessagePageVO;
@@ -173,4 +174,88 @@ public interface ConversationService {
      * @return 消息；不存在返回 {@code null}
      */
     ConversationMessage getMessageById(Long messageId);
+
+    // ==================== 对话引擎门面（批次 12b 新增） ====================
+    // 对话引擎（chat 域）原来直接调用本域三个 Mapper，属跨域引用数据访问层。
+    // 下列方法把它们收进会话域门面，语义与底层查询保持一致。
+
+    /**
+     * 确保会话相关表存在（conversation / conversation_message / compaction 三张表）。
+     *
+     * <p>这三张表由 schema.sql 创建，这里的 createTable 只是启动时的连接探测。</p>
+     */
+    void ensureTables();
+
+    /**
+     * 写入一条消息。
+     */
+    void insertMessage(ConversationMessage message);
+
+    /**
+     * 内存改写后同步落库（限定 role='USER'，防止误改其它角色）。
+     */
+    void updateUserContent(Long messageId, String content);
+
+    /**
+     * 某轮某类型消息是否已存在（注入块幂等去重用）。
+     */
+    boolean existsByTurnIdAndMessageType(Long conversationId, String turnId, String messageType);
+
+    /**
+     * 按压缩水位线增量拉取构建上下文所需的消息。
+     *
+     * <p><b>为什么保留这个窄查询</b>：消息表实测单会话曾达 3 万条 / 4400 万字符，
+     * 有水位线时必须增量拉，不能回退到全量列表。</p>
+     *
+     * @param afterId 压缩水位线（某条消息 id）
+     */
+    List<ConversationMessage> getMessagesForContext(Long conversationId, long afterId);
+
+    /**
+     * 某条消息之后累计的文本字符量（content + reasoning），用于压缩冷却判断。
+     */
+    long sumTextLengthAfterId(Long conversationId, Long afterId);
+
+    /**
+     * 倒数第 offset+1 个正常用户消息的 id（按轮分页的页起点）。
+     *
+     * @param beforeId 分页游标，首页传 null
+     * @param offset   倒数偏移量，限定 0~49
+     */
+    Long getNthUserMessageIdFromTail(Long conversationId, Long beforeId, int offset);
+
+    /**
+     * 区间消息查询（压缩批量处理用）。
+     */
+    List<ConversationMessage> getMessageRange(Long conversationId, Long startId, Long beforeId);
+
+    /**
+     * 真实系统提示词数量（排除各类注入块）。
+     */
+    long countRealSystemMessages(Long conversationId);
+
+    /**
+     * 某类型最新一条消息（对话引擎按类型取上下文用）。
+     */
+    ConversationMessage getLatestMessageByType(Long conversationId, String messageType);
+
+    /**
+     * 更新会话（只更新名称与更新时间，其余绑定字段不允许被改名链路改掉）。
+     */
+    void updateConversation(Conversation conversation);
+
+    /**
+     * 写入一条上下文压缩记录。
+     */
+    void insertCompaction(CompactionRecord record);
+
+    /**
+     * 新压缩记录产出后，废弃同会话其余有效记录（写法B：每会话只保留一条有效摘要）。
+     */
+    void markCompactionSupersededExcept(Long conversationId, Long keepId);
+
+    /**
+     * 查询会话的有效压缩记录。
+     */
+    List<CompactionRecord> getActiveCompactions(Long conversationId);
 }

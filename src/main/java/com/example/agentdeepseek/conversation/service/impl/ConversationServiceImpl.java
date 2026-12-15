@@ -616,4 +616,80 @@ public class ConversationServiceImpl implements ConversationService {
             cleanupTask.run();
         }
     }
+
+    // ==================== 对话引擎门面（批次 12b 新增） ====================
+    // 每个方法都是对底层 Mapper 的直接转发，语义/参数/返回值与原调用完全一致，
+    // 目的只是把 chat 域的跨域直连数据访问层收进会话域门面。
+
+    @Override
+    public void ensureTables() {
+        conversationMapper.createTable();
+        conversationMessageMapper.createTable();
+        compactionMapper.createTable();
+    }
+
+    @Override
+    public void insertMessage(ConversationMessage message) {
+        conversationMessageMapper.insert(message);
+    }
+
+    @Override
+    public void updateUserContent(Long messageId, String content) {
+        conversationMessageMapper.updateUserContent(messageId, content);
+    }
+
+    @Override
+    public boolean existsByTurnIdAndMessageType(Long conversationId, String turnId, String messageType) {
+        return conversationMessageMapper.countByTurnIdAndMessageType(conversationId, turnId, messageType) > 0;
+    }
+
+    @Override
+    public List<ConversationMessage> getMessagesForContext(Long conversationId, long afterId) {
+        return conversationMessageMapper.selectForContext(conversationId, afterId);
+    }
+
+    @Override
+    public long sumTextLengthAfterId(Long conversationId, Long afterId) {
+        return conversationMessageMapper.sumTextLengthAfterId(conversationId, afterId);
+    }
+
+    @Override
+    public Long getNthUserMessageIdFromTail(Long conversationId, Long beforeId, int offset) {
+        return conversationMessageMapper.selectNthUserMessageIdFromTail(conversationId, beforeId, offset);
+    }
+
+    @Override
+    public List<ConversationMessage> getMessageRange(Long conversationId, Long startId, Long beforeId) {
+        return conversationMessageMapper.selectRange(conversationId, startId, beforeId);
+    }
+
+    @Override
+    public long countRealSystemMessages(Long conversationId) {
+        return conversationMessageMapper.countRealSystemMessages(conversationId);
+    }
+
+    @Override
+    public ConversationMessage getLatestMessageByType(Long conversationId, String messageType) {
+        return conversationMessageMapper.selectLatestByMessageType(conversationId, messageType);
+    }
+
+    @Override
+    public void updateConversation(Conversation conversation) {
+        conversationMapper.update(conversation);
+    }
+
+    @Override
+    public void insertCompaction(CompactionRecord record) {
+        compactionMapper.insert(record);
+    }
+
+    @Override
+    public void markCompactionSupersededExcept(Long conversationId, Long keepId) {
+        compactionMapper.markSupersededExcept(conversationId, keepId);
+    }
+
+    @Override
+    public List<CompactionRecord> getActiveCompactions(Long conversationId) {
+        return compactionMapper.selectActiveByConversationId(conversationId);
+    }
 }

@@ -60,13 +60,11 @@ final class ModuleBoundaryAllowlist {
             //  ScheduleTaskScheduler / AgentActivityServiceImpl / AgentInvokeServiceImpl /
             //  SubAgentQueryServiceImpl / AgentTool / QueryToolHistoryTool。
             //
-            //  下列 4 个文件属于对话引擎主体，读写会话/消息是其本职（落库、上下文组装、压缩），
-            //  与 DeepSeekServiceImpl（427KB）的拆解合并做，计划批次 12b。
-            //  批次 12a 把对话引擎搬进 chat 域，故路径从 service/impl/ 改为 chat/service/impl/。
-            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/CompactionService.java", "压缩链路读写消息与压缩记录，属对话引擎", "批次12b"),
-            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/ContextBuilder.java", "上下文组装需读会话历史，属对话引擎", "批次12b"),
-            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/DeepSeekServiceImpl.java", "对话引擎读写会话与消息", "批次12b"),
-            entry("R2-跨域禁引他域数据访问层", "chat/service/impl/MessagePersister.java", "消息落库组件，属对话引擎", "批次12b"),
+            // ---- 批次 12b：对话引擎 4 个文件已改走会话域门面，最后 4 条 R2 豁免已删除 ----
+            //  ConversationService 新增 14 个门面方法（ensureTables / insertMessage /
+            //  existsByTurnIdAndMessageType / getMessagesForContext / insertCompaction 等），
+            //  chat 域不再直连 conversation / agent 域的 mapper；DeepSeekServiceImpl 的
+            //  AgentConfigMapper 字段注入也一并改为 AgentConfigService 构造器注入。
 
             // ---- 批次 9：会话与消息域（其余）----
 

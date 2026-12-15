@@ -2,8 +2,7 @@ package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
@@ -102,8 +101,8 @@ public class ContextBuilder {
     private static final String TOOL_RESULT_WRAPPER_PREFIX =
             "\n\n" + "-".repeat(48) + "工具调用:" + "-".repeat(48) + "\n";
 
-    private final ConversationMapper conversationMapper;
-    private final ConversationMessageMapper conversationMessageMapper;
+    /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
+    private final ConversationService conversationService;
     private final CompactionService compactionService;
     private final DeepSeekConfig deepSeekConfig;
     /** 工具结果体积预算（与 ToolExecutor 共用同一份规则，保证截断幂等、前缀稳定） */
@@ -117,8 +116,7 @@ public class ContextBuilder {
     private final LatestReminderService latestReminderService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public ContextBuilder(ConversationMapper conversationMapper,
-                          ConversationMessageMapper conversationMessageMapper,
+    public ContextBuilder(ConversationService conversationService,
                           CompactionService compactionService,
                           DeepSeekConfig deepSeekConfig,
                           ToolResultBudget toolResultBudget,
@@ -126,8 +124,7 @@ public class ContextBuilder {
                           FileVisionService fileVisionService,
                           LLMClientManager llmClientManager,
                           LatestReminderService latestReminderService) {
-        this.conversationMapper = conversationMapper;
-        this.conversationMessageMapper = conversationMessageMapper;
+        this.conversationService = conversationService;
         this.compactionService = compactionService;
         this.deepSeekConfig = deepSeekConfig;
         this.toolResultBudget = toolResultBudget;
@@ -165,11 +162,10 @@ public class ContextBuilder {
     public Conversation getOrCreateConversation(Long sessionId, String userMessage, Long userId,
                                                  String agentType, Long agentConfigId, String workDir) {
         if (sessionId != null) {
-            Optional<Conversation> conversationOpt = conversationMapper.selectById(sessionId);
-            if (conversationOpt.isPresent()) {
-                Conversation conversation = conversationOpt.get();
+            Conversation conversation = conversationService.getById(sessionId);
+            if (conversation != null) {
                 conversation.setUpdatedAt(LocalDateTime.now());
-                conversationMapper.update(conversation);
+                conversationService.updateConversation(conversation);
                 return conversation;
             }
             log.warn("指定的会话ID {} 不存在，将创建新会话", sessionId);
@@ -182,7 +178,7 @@ public class ContextBuilder {
         if (workDir != null) {
             conversation.setWorkDir(workDir);
         }
-        conversationMapper.insert(conversation);
+        conversationService.createConversation(conversation);
         log.debug("创建新会话: ID={}, Name={}, UserId={}, AgentType={}, AgentConfigId={}, WorkDir={}",
                 conversation.getId(), conversation.getName(), userId, agentType, agentConfigId, workDir);
         return conversation;
@@ -200,7 +196,7 @@ public class ContextBuilder {
         if (conversationId == null) {
             return false;
         }
-        return conversationMessageMapper.countRealSystemMessages(conversationId) > 0;
+        return conversationService.countRealSystemMessages(conversationId) > 0;
     }
 
     /**
@@ -250,10 +246,10 @@ public class ContextBuilder {
         // 桌面截图注入消息落库只存纯文本；重建时需按 file_reference 补回 file 块，
         // 否则内存态（text+file）与重建态（纯文本）不一致，跨轮前缀会从该条起断裂。
         Long conversationUserId = null;
-        if (conversationId != null && conversationMapper != null) {
+        if (conversationId != null && conversationService != null) {
             try {
-                conversationUserId = conversationMapper.selectById(conversationId)
-                        .map(Conversation::getUserId).orElse(null);
+                Conversation conv = conversationService.getById(conversationId);
+                conversationUserId = conv == null ? null : conv.getUserId();
             } catch (Exception e) {
                 log.warn("查询会话用户ID失败（桌面截图消息将回退纯文本）: conversationId={}, err={}",
                         conversationId, e.getMessage());
@@ -277,12 +273,12 @@ public class ContextBuilder {
         // 2. 加载消息：有水位线走增量查询，否则全量（首次会话 / 从未压缩过）
         List<ConversationMessage> dbMessages;
         if (compactionState.watermark() > 0) {
-            dbMessages = conversationMessageMapper.selectForContext(conversationId, compactionState.watermark());
+            dbMessages = conversationService.getMessagesForContext(conversationId, compactionState.watermark());
             // 2.1 摘要插回「第一条非 SYSTEM 消息之前」（system 归位后会变成 system + 摘要 + 后续对话）
             compactionService.insertSummaryBefore(conversationId, dbMessages,
                     compactionState.summary(), compactionState.watermark());
         } else {
-            dbMessages = conversationMessageMapper.selectByConversationId(conversationId);
+            dbMessages = conversationService.getMessagesByConversationId(conversationId);
         }
 
         // 2.2 一次性加载「消息 → 资产引用」，供 user 消息重建多模态块（避免逐条查询）

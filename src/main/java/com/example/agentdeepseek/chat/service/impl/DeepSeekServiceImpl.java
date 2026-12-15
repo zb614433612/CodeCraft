@@ -6,7 +6,6 @@ import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
 import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
 import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
-import com.example.agentdeepseek.conversation.mapper.ConversationMapper;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
@@ -17,8 +16,8 @@ import com.example.agentdeepseek.llm.profile.ProviderRegistry;
 import com.example.agentdeepseek.cost.service.TokenUsageService;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
-import com.example.agentdeepseek.conversation.mapper.ConversationMessageMapper;
-import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
+import com.example.agentdeepseek.conversation.service.ConversationService;
+import com.example.agentdeepseek.agent.service.AgentConfigService;
 import com.example.agentdeepseek.model.dto.ChatRequest;
 
 import com.example.agentdeepseek.model.entity.AgentTask;
@@ -116,8 +115,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
     private WebClient webClient;
     private final DeepSeekConfig deepSeekConfig;
-    private final ConversationMapper conversationMapper;
-    private final ConversationMessageMapper conversationMessageMapper;
+    /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
+    private final ConversationService conversationService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ToolExecutor toolExecutor;
@@ -215,8 +214,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     @Autowired
     private ConfigService configService;
 
-    @Autowired
-    private AgentConfigMapper agentConfigMapper;
+    /** 智能体配置门面（批次 12b：原来字段注入 AgentConfigMapper，现走门面 + 构造器注入） */
+    private final AgentConfigService agentConfigService;
 
     // 📝 Phase 18：任务上下文注册表（取消时精确置位 cancelFlag）
     @Autowired
@@ -327,8 +326,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
     public DeepSeekServiceImpl(WebClient deepSeekWebClient,
                                DeepSeekConfig deepSeekConfig,
-                               ConversationMapper conversationMapper,
-                               ConversationMessageMapper conversationMessageMapper,
+                               ConversationService conversationService,
+                               AgentConfigService agentConfigService,
                                JdbcTemplate jdbcTemplate,
                                ToolExecutor toolExecutor,
                                PendingQuestionStore pendingQuestionStore,
@@ -361,8 +360,8 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
                                      LatestReminderService latestReminderService) {
         this.webClient = deepSeekWebClient;
         this.deepSeekConfig = deepSeekConfig;
-        this.conversationMapper = conversationMapper;
-        this.conversationMessageMapper = conversationMessageMapper;
+        this.conversationService = conversationService;
+        this.agentConfigService = agentConfigService;
         this.jdbcTemplate = jdbcTemplate;
         this.toolExecutor = toolExecutor;
         this.pendingQuestionStore = pendingQuestionStore;
@@ -422,8 +421,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
     public void afterPropertiesSet() {
         try {
             // 创建表（如果不存在）
-            conversationMapper.createTable();
-            conversationMessageMapper.createTable();
+            conversationService.ensureTables();
 
             // 修改现有表的列类型为LONGTEXT（如果还是TEXT类型）
             try {
@@ -964,7 +962,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
 
         if (agentConfigId != null) {
             // ===== 使用自定义 Agent 配置 =====
-            AgentConfig agentConfig = agentConfigMapper.selectById(agentConfigId).orElse(null);
+            AgentConfig agentConfig = agentConfigService.getById(agentConfigId);
             if (agentConfig == null) {
                 log.warn("Agent 配置不存在: agentConfigId={}, 回退到默认配置", agentConfigId);
                 promptContent = PromptUtil.getPrompt("code_agent_prompt.txt");
@@ -1207,7 +1205,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
         String entryProviderCode = request.getProviderCode();
         if (entryProviderCode == null || entryProviderCode.isEmpty()) {
             if (agentConfigId != null) {
-                AgentConfig agentCfgForHistory = agentConfigMapper.selectById(agentConfigId).orElse(null);
+                AgentConfig agentCfgForHistory = agentConfigService.getById(agentConfigId);
                 if (agentCfgForHistory != null) {
                     /*
                      * 与下方「LLM 选型」保持同一优先级：
@@ -1323,7 +1321,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             // Agent 绑定解析：providerCode（语义源，UI 每次切换都会写）优先于 providerId ——
             // 历史数据可能存在「code 已更新、id 残留旧值」的错位（v3 切 Provider 无效的根因），
             // code 命中失败再回退 providerId，最后兜底第一个可用 Provider
-            AgentConfig agentCfg = agentConfigMapper.selectById(agentConfigId).orElse(null);
+            AgentConfig agentCfg = agentConfigService.getById(agentConfigId);
             if (agentCfg != null) {
                 String agentProviderCode = agentCfg.getProviderCode();
                 // getProviderConfig 只含已启用的 Provider：停用/已删除的 code 不命中，回退 providerId
@@ -3700,7 +3698,7 @@ public class DeepSeekServiceImpl implements DeepSeekService, InitializingBean {
             return null;
         }
         try {
-            ConversationMessage latest = conversationMessageMapper.selectLatestByMessageType(
+            ConversationMessage latest = conversationService.getLatestMessageByType(
                     conversationId, MessagePersister.TYPE_INJECT_AGENTS);
             if (latest == null || latest.getContent() == null || latest.getContent().isBlank()) {
                 return null;
