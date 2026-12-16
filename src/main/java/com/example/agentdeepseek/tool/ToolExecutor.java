@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.tool;
 
+import com.example.agentdeepseek.conversation.service.ToolResultRawService;
 import com.example.agentdeepseek.knowledge.service.projectcontext.TaskLedgerService;
 import com.example.agentdeepseek.workspace.service.SnapshotService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonRecorder;
@@ -45,6 +46,9 @@ public class ToolExecutor {
     private final LessonRecorder lessonRecorder;
     private final ToolResultBudget toolResultBudget;
 
+    /** 工具结果原文存档：统一截断后把原文落库，供 read_tool_result 分页读取（2026-12-17） */
+    private final ToolResultRawService toolResultRawService;
+
     /**
      * 任务台账：把本轮工具失败记进 {@code .codecraft/tasks/<domain>/findings.md}。
      *
@@ -72,6 +76,7 @@ public class ToolExecutor {
                         ToolDetailService detailGenerator,
                         LessonRecorder lessonRecorder,
                         ToolResultBudget toolResultBudget,
+                        ToolResultRawService toolResultRawService,
                         TaskLedgerService taskLedgerService,
                         TaskProgressSupport taskProgressSupport,
                         TaskProgressConfig taskProgressConfig) {
@@ -83,6 +88,7 @@ public class ToolExecutor {
         this.detailGenerator = detailGenerator;
         this.lessonRecorder = lessonRecorder;
         this.toolResultBudget = toolResultBudget;
+        this.toolResultRawService = toolResultRawService;
         this.taskLedgerService = taskLedgerService;
         this.taskProgressSupport = taskProgressSupport;
         this.taskProgressConfig = taskProgressConfig;
@@ -798,12 +804,23 @@ public class ToolExecutor {
      * </p>
      */
     public List<ObjectNode> buildToolMessages(List<ToolCallResult> toolCallResults) {
+        return buildToolMessages(toolCallResults, null);
+    }
+
+    /**
+     * 按工具预算统一裁剪 + 把被截断结果的原文存档（2026-12-17）。
+     *
+     * <p>裁剪用的 result_id 就是 tool_call_id，与落库的原文行、截断提示里写给模型的
+     * result_id 三者同一个值——任何一处对不上，read_tool_result 就查不到原文。</p>
+     *
+     * @param toolCallResults 工具调用结果
+     * @param conversationId  会话ID（null / <=0 时不存原文，截断提示里也不会给 result_id）
+     */
+    public List<ObjectNode> buildToolMessages(List<ToolCallResult> toolCallResults, Long conversationId) {
         List<ObjectNode> messages = new ArrayList<>();
         for (ToolCallResult result : toolCallResults) {
             ObjectNode message = objectMapper.createObjectNode();
             message.put("role", "tool");
-            // ★ 单条工具结果按工具预算裁剪：防止文件读取/搜索结果直接撑爆上下文
-            message.put("content", toolResultBudget.apply(result.getToolName(), result.getContent()));
             // 防御：tool_call_id 为 null / 空 / "null" 时生成 fallback，
             // 避免 API 返回 400 "id is null"
             String tcId = result.getToolCallId();
@@ -811,11 +828,34 @@ public class ToolExecutor {
                 tcId = "call_" + java.util.UUID.randomUUID().toString().substring(0, 8);
                 log.warn("tool_call_id 无效，使用 fallback: {} -> {}", result.getToolName(), tcId);
             }
+            // ★ 单条工具结果按工具预算统一裁剪（去尾保留头部 + 剩余字符数提示 + 分页引用号）
+            String raw = result.getContent();
+            boolean canArchive = conversationId != null && conversationId > 0;
+            // 不能存档（无会话ID）时传 null 引用号：提示里不会承诺「原文已存档 + result_id」，
+            // 避免模型照着提示调用 read_tool_result 却查不到（提示与实际不一致）
+            String trimmed = toolResultBudget.apply(result.getToolName(), raw, canArchive ? tcId : null);
+            message.put("content", trimmed);
+            // 被截断过 → 把原文整份存档（不进上下文），供 read_tool_result 分页读取
+            if (canArchive
+                    && ToolResultBudget.isTruncated(trimmed)
+                    && (raw == null || !trimmed.equals(raw))) {
+                saveRawToolResult(conversationId, tcId, result.getToolName(), raw);
+            }
             message.put("tool_call_id", tcId);
             message.put("tool_name", result.getToolName());
             messages.add(message);
         }
         return messages;
+    }
+
+    /** 保存被截断工具结果的原文；失败只记日志，不影响结果回传 */
+    private void saveRawToolResult(Long conversationId, String toolCallId, String toolName, String content) {
+        try {
+            toolResultRawService.saveRaw(conversationId, toolCallId, toolName, content);
+        } catch (Exception e) {
+            log.error("保存工具结果原文失败（该结果将无法通过 read_tool_result 分页读取）: conversationId={}, tool={}, toolCallId={}",
+                    conversationId, toolName, toolCallId, e);
+        }
     }
 
     /**
@@ -924,7 +964,13 @@ public class ToolExecutor {
               模型漏传 action 时不会被前置拦截，要等工具执行到内部才报错，白白多烧一轮。
               推断策略一律「只猜意图明确且安全的」，写操作/破坏性动作绝不猜（见各自 inferXxx 方法）。
              */
-            "agent_invoke", "browser", "excel_edit", "lesson", "mcp_server_manager", "word_edit"
+            "agent_invoke", "browser", "excel_edit", "lesson", "mcp_server_manager", "word_edit",
+            /*
+              2026-12-15 新增：模型自管理智能体。
+              写操作（update_tools / update_prompt）绝不猜——参数里带 tools / system_prompt 才自证，
+              其余靠 list / get 的读操作兜底（见 inferAgentConfigManagerAction）。
+             */
+            "agent_config_manager"
     );
 
     /**
@@ -1135,6 +1181,7 @@ public class ToolExecutor {
         table.put("web_search", Map.of("", new String[]{"query"}));
         table.put("ask_clarification", Map.of("", new String[]{"question"}));
         table.put("project_info", Map.of("", new String[]{"scope"}));
+        table.put("read_tool_result", Map.of("", new String[]{"result_id"}));
 
         return table;
     }
@@ -1234,6 +1281,7 @@ public class ToolExecutor {
             case "lesson" -> inferLessonAction(args);
             case "mcp_server_manager" -> inferMcpServerManagerAction(args);
             case "word_edit" -> inferWordEditAction(args);
+            case "agent_config_manager" -> inferAgentConfigManagerAction(args);
             default -> null;
         };
     }
@@ -1524,6 +1572,27 @@ public class ToolExecutor {
         return null;
     }
 
+    /**
+     * agent_config_manager 的动作推断（2026-12-15 新增）。
+     *
+     * <p>只推断「参数足以自证意图」的两种：</p>
+     * <ul>
+     *   <li>带 {@code tools} 数组 → {@code update_tools}（写工具清单，参数形态唯一）；</li>
+     *   <li>带 {@code system_prompt} → {@code update_prompt}（写提示词，参数形态唯一）。</li>
+     * </ul>
+     * <p>其余一律不猜：{@code list} / {@code get} 都是只读，猜错的代价是白跑一轮；
+     * 而写操作猜错会真的改掉别人的智能体配置。</p>
+     */
+    private String inferAgentConfigManagerAction(JsonNode args) {
+        if (args.has("tools") && args.path("tools").isArray()) {
+            return "update_tools";
+        }
+        if (args.has("system_prompt") && !args.path("system_prompt").isNull()) {
+            return "update_prompt";
+        }
+        return null;
+    }
+
     private boolean isNonEmpty(JsonNode node, String key) {
         if (!node.has(key) || node.get(key).isNull()) return false;
         return !node.path(key).asText("").isEmpty();
@@ -1627,6 +1696,7 @@ public class ToolExecutor {
             case "lesson" -> "search / record / complete / feedback / list";
             case "mcp_server_manager" -> "list / create / update / delete / connect / disconnect / refresh / tools";
             case "word_edit" -> "read / replace_text / set_paragraph / set_table_cell";
+            case "agent_config_manager" -> "list / get / update_tools / update_prompt";
             default -> "（未知）";
         };
     }
@@ -1653,6 +1723,7 @@ public class ToolExecutor {
             case "lesson" -> "list";
             case "mcp_server_manager" -> "list";
             case "word_edit" -> "read";
+            case "agent_config_manager" -> "list";
             default -> "";
         };
     }
@@ -1686,6 +1757,9 @@ public class ToolExecutor {
             case "lesson" -> "{ \"action\": \"list\" } 或 { \"action\": \"search\", \"query\": \"编译 依赖\" }";
             case "mcp_server_manager" -> "{ \"action\": \"list\" }";
             case "word_edit" -> "{ \"action\": \"read\", \"file_path\": \"docs/报告.docx\" }";
+            case "agent_config_manager" -> "{ \"action\": \"list\" }"
+                    + " 或 { \"action\": \"get\", \"agent_config_id\": 1 }"
+                    + " 或 { \"action\": \"update_tools\", \"agent_config_id\": 1, \"tools\": [\"file_explorer\",\"command\"] }";
             default -> "{ \"action\": \"...\" }";
         };
     }

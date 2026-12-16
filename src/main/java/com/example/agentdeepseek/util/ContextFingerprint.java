@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * =第 N 条起断（通常「内存态 vs DB 重建」口径不一致）；{@code [缓存告警] 系统提示词前缀变更}=头部真的变了。</p>
  *
  * <p><b>本来就该变化的东西</b>：时间戳/UUID/会话ID/实时状态/每轮统计、工具集增删。
- * 压缩与上下文模式切换属合法变更，已识别并跳过判定。</p>
+ * 压缩属合法变更，已识别并跳过判定。</p>
  */
 @Slf4j
 @Component
@@ -64,14 +64,20 @@ public class ContextFingerprint {
     /** conversationId → 上一次的 tools 段指纹 */
     private final Map<Long, String> lastToolsFingerprints = new ConcurrentHashMap<>();
 
+    /**
+     * conversationId → 本次工具集变化是否由系统主动重算引起（工具循环中途刷新）。
+     *
+     * <p>工具集中途变化必然打断工具段缓存前缀（这是功能本身的代价，不可避免），
+     * 在日志里报「缓存告警 + 请排查热改配置」只会变成干扰信号。
+     * 登记后只记一条 info 说明「合法变更」，不会消掉真正的意外告警。</p>
+     */
+    private final Map<Long, String> pendingToolsChanges = new ConcurrentHashMap<>();
+
     /** conversationId → 上一次请求的逐条消息指纹（用于定位断裂点） */
     private final Map<Long, List<MessageFp>> lastMessageFingerprints = new ConcurrentHashMap<>();
 
     /** conversationId → 上一次请求的逐条「原始下标」（与指纹列表一一对应，跳过动态块后的位置映射） */
     private final Map<Long, List<Integer>> lastRawIndexes = new ConcurrentHashMap<>();
-
-    /** 上下文模式追踪：切档（full/balanced/compact）属合法变更，不按断裂告警（见 ContextModeTracker） */
-    private final ContextModeTracker contextModes = new ContextModeTracker();
 
     /** 单条消息的轻量指纹：role + 长度 + 内容 hash（每条几十字节，长会话也不撑堆） */
     private record MessageFp(String role, int length, int hash) {
@@ -84,21 +90,19 @@ public class ContextFingerprint {
      * @param toolsJson    工具定义 JSON（顺序参与计算）
      */
     public void check(Long conversationId, int iteration, String systemPrompt, String toolsJson) {
-        check(conversationId, iteration, systemPrompt, toolsJson, null);
-    }
-
-    /** 带上下文模式的版本（2026-12-08）：切档会让 system 段（精简档追加指令）变化，不告警 */
-    public void check(Long conversationId, int iteration, String systemPrompt, String toolsJson,
-                      String contextMode) {
         if (conversationId == null) {
             return;
         }
         try {
-            // 模式切换：只看不写基线（写入留给 checkMessages，否则它比对不出变化）
-            if (contextModes.changed(conversationId, contextMode)) {
-                log.info("[前缀追踪] 会话={} 上下文模式切换为 {} —— 跳过系统/工具指纹告警", conversationId, contextMode);
-                return;
-            }
+            /*
+              一次性消费「已知合法变更」标记（2026-12-17 修）：
+              旧实现只在「本次确实检测到 tools 段变化」时才 remove —— 若登记后紧接着的这次
+              比对里 tools 段并无变化（同一轮又刷回原清单、或本次 check 因异常跳过），标记会残留，
+              被下一次**真正的**意外变更（如配置被热改）误认成合法、只记 info 不告警。
+              现在每次 check 都取走它（本轮用不掉就作废），保证「一次登记只解释一次变更」。
+             */
+            String pendingToolsReason = pendingToolsChanges.remove(conversationId);
+
             String systemFp = sha256(systemPrompt);
             String toolsFp = sha256(toolsJson);
 
@@ -112,10 +116,16 @@ public class ContextFingerprint {
                         conversationId, iteration, shortHash(prevSystem), shortHash(systemFp));
             }
             if (prevTools != null && !prevTools.equals(toolsFp)) {
-                log.warn("[缓存告警] 工具定义前缀变更 —— 会话={} 轮次={} {} → {}。"
-                                + "常见原因：工具集增删（Agent 配置被热改）或工具定义顺序被重新排序。"
-                                + "建议配置变更走「新会话生效」，不要在会话中途热改。",
-                        conversationId, iteration, shortHash(prevTools), shortHash(toolsFp));
+                if (pendingToolsReason != null) {
+                    log.info("[前缀追踪] 会话={} 轮次={} 工具集合法变更（{}）—— {} → {}。"
+                                    + "已按「旧工具顺序保留 + 新工具追加末尾」刷新，前缀只有尾部未命中",
+                            conversationId, iteration, pendingToolsReason, shortHash(prevTools), shortHash(toolsFp));
+                } else {
+                    log.warn("[缓存告警] 工具定义前缀变更 —— 会话={} 轮次={} {} → {}。"
+                                    + "常见原因：工具集增删（Agent 配置被热改）或工具定义顺序被重新排序。"
+                                    + "建议配置变更走「新会话生效」，不要在会话中途热改。",
+                            conversationId, iteration, shortHash(prevTools), shortHash(toolsFp));
+                }
             }
 
             if (lastSystemFingerprints.size() > MAX_TRACKED_CONVERSATIONS) {
@@ -123,7 +133,7 @@ public class ContextFingerprint {
                 lastToolsFingerprints.clear();
                 lastMessageFingerprints.clear();
                 lastRawIndexes.clear();
-                contextModes.clear();
+                pendingToolsChanges.clear();
                 log.debug("前缀指纹追踪表已清理（超过 {} 个会话）", MAX_TRACKED_CONVERSATIONS);
             }
         } catch (Exception e) {
@@ -152,7 +162,7 @@ public class ContextFingerprint {
      * 检查并记录「逐消息前缀指纹」，定位第一条被改写的消息。
      *
      * <p>判定语义：以上一次请求为基准逐条比对，全部一致=正常增长，某条不一致=断裂点；
-     * 压缩/裁剪/上下文模式切换属合法变更，清基线并跳过判定。按「上一次请求」比对是因为
+     * 压缩/裁剪属合法变更，清基线并跳过判定。按「上一次请求」比对是因为
      * 工具循环相邻迭代天然是「前缀+追加」，跨轮重建时第一个撞上的就是被改写那条，
      * 不需要额外维护「轮次边界」；动态注入块不参与比对（见 {@link #isDynamicRuntimeBlock}）。</p>
      *
@@ -160,26 +170,12 @@ public class ContextFingerprint {
      * @param messagesObj 本次即将发送的完整消息列表；类型不符或为空时直接跳过
      */
     public void checkMessages(Long conversationId, String turnPart, int iteration, Object messagesObj) {
-        checkMessages(conversationId, turnPart, iteration, messagesObj, null);
-    }
-
-    /** 带上下文模式的版本（2026-12-08）：切档属合法变更，清基线后跳过本轮（见 ContextModeTracker） */
-    public void checkMessages(Long conversationId, String turnPart, int iteration, Object messagesObj,
-                              String contextMode) {
         if (conversationId == null || !(messagesObj instanceof List<?> list) || list.isEmpty()) {
             return;
         }
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> messages = (List<Map<String, Object>>) list;
         try {
-            if (contextModes.changed(conversationId, contextMode)) {
-                clearBaselines(conversationId);
-                contextModes.put(conversationId, contextMode);
-                log.info("[前缀追踪] 会话={} 上下文模式切换为 {} —— 基线已清理，本轮不做断裂判定",
-                        conversationId, contextMode);
-                return;
-            }
-            contextModes.put(conversationId, contextMode);
             int size = Math.min(messages.size(), MAX_TRACKED_MESSAGES);
             List<MessageFp> current = new ArrayList<>(size);
             List<Integer> rawIndexes = new ArrayList<>(size);
@@ -331,6 +327,17 @@ public class ContextFingerprint {
     }
 
     /**
+     * 登记「本会话下一次 tools 段变化属已知合法变更」，避免误报缓存告警。
+     *
+     * @param reason 给日志看的理由（如「模型用 agent_config_manager 改了工具清单」）
+     */
+    public void markToolsChangeExpected(Long conversationId, String reason) {
+        if (conversationId != null) {
+            pendingToolsChanges.put(conversationId, reason == null ? "工具集重算" : reason);
+        }
+    }
+
+    /**
      * 会话结束时清理该会话的追踪记录
      */
     public void forget(Long conversationId) {
@@ -341,7 +348,7 @@ public class ContextFingerprint {
         lastToolsFingerprints.remove(conversationId);
         lastMessageFingerprints.remove(conversationId);
         lastRawIndexes.remove(conversationId);
-        contextModes.remove(conversationId);
+        pendingToolsChanges.remove(conversationId);
     }
 
     /**

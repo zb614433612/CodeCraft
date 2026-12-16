@@ -111,10 +111,26 @@ public class ScreenCaptureTextTest {
                 List.of(new DetectedElement("D", "Button", 0, 0, 10, 10, false, "", "invoke")), target);
         assertContains("能力标注：禁用", disabledText, "当前已禁用");
 
-        // 无能力 → 不加标注（保持清单干净）
+        // 无能力 → 元素行上不加标注（保持清单干净）
+        // 注意：只能看元素行本身——清单尾部的「标注说明」段固定含 [当前焦点] 等字样，
+        // 拿整段文本判 contains("[") 会把说明当成元素标注（batch5 修）。
         String plainText = ScreenCaptureTool.buildElementListText(
                 List.of(new DetectedElement("E", "Pane", 0, 0, 10, 10)), target);
-        assertTrue("能力标注：无能力时不加后缀", !plainText.contains("["));
+        String plainLine = elementLine(plainText, "E");
+        assertTrue("能力标注：无能力时元素行不加后缀", plainLine != null && !plainLine.contains("["));
+    }
+
+    /** 从元素清单整段文本里取出某个元素所在的那一行（按「名称」匹配；找不到返回 null） */
+    private static String elementLine(String text, String name) {
+        if (text == null) {
+            return null;
+        }
+        for (String line : text.split("\n")) {
+            if (line.contains("「" + name + "」")) {
+                return line;
+            }
+        }
+        return null;
     }
 
     private static void testClampNormalization() {

@@ -93,6 +93,8 @@ public final class DesktopActionSummary {
             case "set_value" -> "写入元素 " + describeElementTarget(act) + " 文本 "
                     + act.path("value").asText("").length() + " 字符（不移动鼠标）";
             case "focus_element" -> "聚焦元素 " + describeElementTarget(act) + "（不移动鼠标）";
+            case "windows" -> "列出可操作窗口清单";
+            case "focus_window" -> "把窗口 #" + act.path("window").asInt(0) + " 切到前台";
             default -> "未知动作(" + (type.isBlank() ? "缺少 action" : type) + ")";
         };
     }

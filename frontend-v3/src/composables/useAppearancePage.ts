@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
 import { useSettingsStore } from '../store/settings'
-import { uploadBackground } from '../api/appearance'
-import type { ThemeMode } from '../views/AppearanceView.vue'
+import { deleteBackground, uploadBackground } from '../api/appearance'
+import type { ThemeMode } from '../utils/themes'
+import { BACKGROUND_URL_PREFIX, isVideoBackground, validateBackgroundFile } from '../utils/appearance'
 import { readErrorMessage } from '../utils/api-error'
 import { toast } from '../utils/toast'
 
@@ -12,7 +13,7 @@ import { toast } from '../utils/toast'
  * App.vue 原先只是「双向 computed + 事件转发」的中间层。下沉后页面直接读写 store，
  * AppShell 读同一个 store 应用主题与背景层，所以改完立刻能看到效果。</p>
  *
- * <p><b>数据接缝</b>：POST /api/appearance/background（multipart）→ { url }；
+ * <p><b>数据接缝</b>：POST /api/appearance/background（multipart）→ { url }（图片或 mp4/webm 视频）；
  * 其余设置（theme / bgOpacity / bgBlur / windowOpacity）不入库。</p>
  */
 export function useAppearancePage() {
@@ -64,46 +65,55 @@ export function useAppearancePage() {
     get: () => settings.layoutMode,
     set: (value: string) => settings.setLayoutMode(value === 'code' ? 'code' : 'chat')
   })
+  /** 界面字体 id（系统自带 / 开源内置，清单见 utils/fonts.ts）；AppShell 据此写 <html data-font> */
+  const fontFamily = computed({
+    get: () => settings.getFontFamily(),
+    set: (value: string) => settings.setFontFamily(value)
+  })
 
-  /** 背景图上传中（只锁上传按钮，不阻塞其它设置项） */
+  /** 背景上传中（只锁上传按钮，不阻塞其它设置项） */
   const uploading = ref(false)
-
-  /** 背景图大小上限：与后端 AppearanceController 校验一致（10MB） */
-  const MAX_BG_BYTES = 10 * 1024 * 1024
 
   function themeChange(value: ThemeMode) {
     settings.setTheme(value)
   }
 
   async function uploadBg(file: File) {
-    if (!file.type.startsWith('image/')) {
-      toast.warning('请选择图片文件（png / jpg / webp / gif / bmp）')
-      return
-    }
-    if (file.size > MAX_BG_BYTES) {
-      toast.warning('背景图不能超过 10MB')
+    // 类型与体积校验统一在 utils/appearance（图片 ≤10MB、视频 ≤500MB，视频仅 mp4/webm）
+    const invalid = validateBackgroundFile(file)
+    if (invalid) {
+      toast.warning(invalid)
       return
     }
     if (uploading.value) return
     uploading.value = true
     try {
-      const res = await uploadBackground(file)
+      // 带上旧背景地址：后端在新文件落盘成功后删旧文件，磁盘不会越攒越大
+      const res = await uploadBackground(file, settings.bgImageUrl)
       const url = res.data?.url ?? ''
-      if (!url) throw new Error('后端未返回背景图地址')
-      // 后端返回相对路径（/api/appearance/file/xxx.png），可直接作为 background-image
+      if (!url) throw new Error('后端未返回背景地址')
+      // 后端返回相对路径（/api/appearance/file/xxx.png|.mp4），AppShell 按后缀分流渲染
       settings.bgImageUrl = url
-      toast.success('背景图已更新')
+      toast.success(isVideoBackground(url) ? '背景视频已更新' : '背景图已更新')
     } catch (err) {
-      toast.error(readErrorMessage(err, '背景图上传失败'))
+      toast.error(readErrorMessage(err, '背景上传失败'))
     } finally {
       uploading.value = false
     }
   }
 
   function removeBg() {
-    // 只清本机引用；后端文件保留（后端无删除接口，重新上传会生成新文件）
+    const url = settings.bgImageUrl
+    // 先清本机引用（界面立刻恢复），再通知后端删文件
     settings.bgImageUrl = ''
-    toast.success('已移除背景图')
+    toast.success('已移除背景')
+    // 只通知后端删本机上传的那些（外链 / 空值不涉及本地文件）
+    if (url.startsWith(BACKGROUND_URL_PREFIX)) {
+      // best-effort：删除失败不回滚已移除的状态
+      void deleteBackground(url).catch(() => {
+        /* 文件可能本来就不在，忽略 */
+      })
+    }
   }
 
   function resetLook() {
@@ -115,6 +125,7 @@ export function useAppearancePage() {
 
   return {
     theme,
+    fontFamily,
     bgImageUrl,
     bgOpacity,
     bgBlur,

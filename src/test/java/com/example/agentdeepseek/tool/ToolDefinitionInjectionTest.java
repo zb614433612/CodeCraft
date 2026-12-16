@@ -112,7 +112,7 @@ public class ToolDefinitionInjectionTest {
 
     /** 构造一个只用于测试注入逻辑的执行器（其余依赖传 null，构造器只赋值不调用） */
     private static ToolExecutor executor(ObjectMapper mapper, TaskProgressConfig config) {
-        return new ToolExecutor(null, mapper, null, null, null, null, null, null, null, null, config);
+        return new ToolExecutor(null, mapper, null, null, null, null, null, null, null, null, null, config);
     }
 
     private static TaskProgressConfig config(boolean enabled) {

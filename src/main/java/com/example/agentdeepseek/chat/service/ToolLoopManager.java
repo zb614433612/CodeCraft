@@ -311,6 +311,20 @@ public class ToolLoopManager {
                     yield "mcp_server_manager:" + action + (id.isEmpty() ? "" : ":" + id);
                 }
                 /*
+                  2026-12-15 新增：动作补齐体系（第 8 张表）同步。
+                  签名口径：动作 + 关键参数。list / get 靠 agent_config_id 区分不同智能体，
+                  update_tools 靠「被改的智能体 + 清单长度」区分（同智能体重复改同一份不算打转）。
+                 */
+                case "agent_config_manager" -> {
+                    String action = args.path("action").asText("");
+                    String configId = args.path("agent_config_id").asText("");
+                    String detail = configId;
+                    if ("update_tools".equals(action) && args.path("tools").isArray()) {
+                        detail = configId + ":" + args.path("tools").size();
+                    }
+                    yield "agent_config_manager:" + action + (detail.isEmpty() ? "" : ":" + detail);
+                }
+                /*
                   2026-12-07 补齐（自检 R8 挖出的历史缺失，与本次修复无关但同类）。
 
                   这五个工具一直是「只按工具名签名」：连续做

@@ -282,12 +282,8 @@ public class GitQueryTool implements InternalTool {
         if (output.isBlank()) {
             return "该提交没有可显示的内容（可能是空提交或路径不匹配）。";
         }
-        // 防止输出过大挤占上下文
-        final int maxLen = 20000;
-        if (output.length() > maxLen) {
-            return output.substring(0, maxLen)
-                    + "\n\n【提示】输出过长已截断（仅显示前 " + maxLen + " 字符）。可用 stat=true 先看文件统计，或用 file 参数缩小范围。";
-        }
+        // 输出超长统一由 ToolResultBudget 处理（去尾截断 + 原文存档 + read_tool_result 分页），
+        // 这里不再自行按 20000 字符截断
         return output;
     }
 }

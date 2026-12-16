@@ -245,7 +245,7 @@ public class ReadFileEnhancementTest {
             FileReadResult result = new FileReadResult(fakePath, StandardCharsets.UTF_8,
                     List.of("line1", "line2"),
                     1, 2, 320, 858,
-                    true, false, true);
+                    true, false);
             String out = FileOutputFormatter.format(result);
             return out.contains("总行数: 858")
                     && out.contains("本次显示: 第 1 - 2 行")
@@ -256,7 +256,7 @@ public class ReadFileEnhancementTest {
 
         test("格式: 已读到末尾时不显示剩余量", () -> {
             FileReadResult result = new FileReadResult(fakePath, StandardCharsets.UTF_8,
-                    List.of("line1"), 1, 1, 1, 1, false, false, false);
+                    List.of("line1"), 1, 1, 1, 1, false, false);
             String out = FileOutputFormatter.format(result);
             return out.contains("总行数: 1") && !out.contains("剩余:");
         });
@@ -264,30 +264,11 @@ public class ReadFileEnhancementTest {
         test("格式: 总行数统计失败时降级为「至少 N 行」", () -> {
             FileReadResult result = new FileReadResult(fakePath, StandardCharsets.UTF_8,
                     List.of("line1"), 1, 1, 320, -1,
-                    true, false, true);
+                    true, false);
             String out = FileOutputFormatter.format(result);
             return out.contains("行数: 至少 320 行");
         });
 
-        test("格式: 骨架响应包含结构与读取指引", () -> {
-            CodeOutline.Outline outline = CodeOutline.build(List.of(
-                    "public class Demo {",
-                    "    public void run() {",
-                    "    }",
-                    "}"), "Demo.java");
-            String out = FileOutputFormatter.formatOutline(fakePath, 45000, outline, 4);
-            return out.contains("结构骨架")
-                    && out.contains("Demo")
-                    && out.contains("run")
-                    && out.contains("symbol=")
-                    && out.contains("start_line=");
-        });
-
-        test("格式: 骨架为空时给出替代方案", () -> {
-            CodeOutline.Outline empty = CodeOutline.build(List.of("hello"), "a.txt");
-            String out = FileOutputFormatter.formatOutline(fakePath, 45000, empty, 1);
-            return out.contains("未识别出结构");
-        });
     }
 
     // ==================== 断言辅助 ====================

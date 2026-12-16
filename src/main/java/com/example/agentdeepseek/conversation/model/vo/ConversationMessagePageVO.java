@@ -74,26 +74,18 @@ public class ConversationMessagePageVO {
      */
     private int contextTokens;
 
-    /** contextTokens 的来源标记：{@code mode} = 按当前上下文模式现算；{@code real} / {@code estimate} 为旧值 */
+    /** contextTokens 的来源标记：{@code real} = 最近一次请求的真实 prompt_tokens；{@code estimate} = 压缩后的即时估算 */
     private String contextTokensSource;
 
     /**
      * 最近一次<b>真实</b>请求的 {@code usage.prompt_tokens}（含 tools 定义）。
      *
-     * <p>用途：作为 {@link #contextTokens} 的对照值 —— 前者是「按当前模式算的」，
-     * 本字段是「上一次实际发出去多少」。两者在模式切换后必然不一致（这正是预期行为），
-     * 前端放在 tooltip 里让用户能对照，而不是混成一个数。</p>
+     * <p>用途：作为 {@link #contextTokens} 的对照值 —— 前者是压缩后的即时估算，
+     * 本字段是「上一次实际发出去多少」。
      *
      * <p>为 0 表示该会话从未发起过请求。</p>
      */
     private int lastPromptTokens;
-
-    /**
-     * 本次 {@link #contextTokens} 计算所用的上下文模式（{@code full} / {@code balanced} / {@code compact}）。
-     *
-     * <p>前端据此校验「显示的数字确实对应当前选中的模式」，也可在模式切换后立刻判断是否需要重拉。</p>
-     */
-    private String contextMode;
 
     public ConversationMessagePageVO() {
     }
@@ -139,14 +131,6 @@ public class ConversationMessagePageVO {
 
     public void setLastPromptTokens(int lastPromptTokens) {
         this.lastPromptTokens = lastPromptTokens;
-    }
-
-    public String getContextMode() {
-        return contextMode;
-    }
-
-    public void setContextMode(String contextMode) {
-        this.contextMode = contextMode;
     }
 
     public void setCompactedSummaryTokens(int compactedSummaryTokens) {

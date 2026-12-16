@@ -41,9 +41,9 @@ public class CompactionEstimateTest {
 
         // A 组：toApiMessages 转换口径
         testToolMessageUsesReasoningAsContent();
-        testToolMessageNotDroppedByStrip();
+        testToolMessageIsFullyCounted();
         testToolMessageFallbackToContent();
-        testAssistantReasoningRespectsStrip();
+        testAssistantReasoningKept();
         testAssistantToolCallsCounted();
         testOneToOneMapping();
         testSystemSummaryMessage();
@@ -66,66 +66,60 @@ public class CompactionEstimateTest {
      */
     private static void testToolMessageUsesReasoningAsContent() {
         ConversationMessage tool = msg(1L, MessageRole.TOOL, null, "TOOL_RESULT_BODY_12345", null);
-        List<Map<String, Object>> api = CompactionService.toApiMessages(List.of(tool), true);
+        List<Map<String, Object>> api = CompactionService.toApiMessages(List.of(tool));
         check("A1 TOOL 消息条数", 1, api.size());
         check("A1 TOOL role", "tool", api.get(0).get("role"));
         check("A1 TOOL content 取 reasoning", "TOOL_RESULT_BODY_12345", api.get(0).get("content"));
     }
 
     /**
-     * 关键回归点：stripHistoryReasoning=true 时 TOOL 消息<b>不能</b>被丢弃。
+     * 关键回归点：TOOL 消息的工具结果必须完整计入估算（上下文固定全量，工具结果原样保留）。
      * 旧实现把 TOOL 的 reasoning 当思考链剥掉，导致整个工具结果不计入估算。
      */
-    private static void testToolMessageNotDroppedByStrip() {
+    private static void testToolMessageIsFullyCounted() {
         String body = repeat("x", 4000);
         ConversationMessage tool = msg(1L, MessageRole.TOOL, null, body, null);
 
-        List<Map<String, Object>> stripped = CompactionService.toApiMessages(List.of(tool), true);
-        List<Map<String, Object>> full = CompactionService.toApiMessages(List.of(tool), false);
+        List<Map<String, Object>> api = CompactionService.toApiMessages(List.of(tool));
 
-        check("A2 strip=true 时 TOOL content 非空", body, stripped.get(0).get("content"));
-        int strippedTokens = TokenEstimator.estimateMessages(stripped);
-        int fullTokens = TokenEstimator.estimateMessages(full);
-        check("A2 strip 开关不影响 TOOL 估算", fullTokens, strippedTokens);
-        checkTrue("A2 TOOL 估算应接近正文规模（>=500 token）", strippedTokens >= 500);
+        check("A2 TOOL content 非空", body, api.get(0).get("content"));
+        int tokens = TokenEstimator.estimateMessages(api);
+        checkTrue("A2 TOOL 估算应接近正文规模（>=500 token）", tokens >= 500);
     }
 
     /** TOOL 消息 reasoning 为空时回退到 content。 */
     private static void testToolMessageFallbackToContent() {
         ConversationMessage tool = msg(1L, MessageRole.TOOL, "FALLBACK", null, null);
-        List<Map<String, Object>> api = CompactionService.toApiMessages(List.of(tool), true);
+        List<Map<String, Object>> api = CompactionService.toApiMessages(List.of(tool));
         check("A3 TOOL reasoning 为空回退 content", "FALLBACK", api.get(0).get("content"));
 
         ConversationMessage bothNull = msg(2L, MessageRole.TOOL, null, null, null);
-        List<Map<String, Object>> api2 = CompactionService.toApiMessages(List.of(bothNull), true);
+        List<Map<String, Object>> api2 = CompactionService.toApiMessages(List.of(bothNull));
         check("A3 TOOL 双空给空串（不抛异常）", "", api2.get(0).get("content"));
     }
 
-    /** ASSISTANT 的 reasoning_content 严格跟随 strip 开关。 */
-    private static void testAssistantReasoningRespectsStrip() {
+    /** ASSISTANT 的 reasoning_content 固定保留（上下文固定全量）。 */
+    private static void testAssistantReasoningKept() {
         ConversationMessage asst = msg(1L, MessageRole.ASSISTANT, "answer", "thinking...", null);
 
-        Map<String, Object> kept = CompactionService.toApiMessages(List.of(asst), false).get(0);
-        check("A4 strip=false 保留 reasoning_content", "thinking...", kept.get("reasoning_content"));
-
-        Map<String, Object> stripped = CompactionService.toApiMessages(List.of(asst), true).get(0);
-        checkTrue("A4 strip=true 不下发 reasoning_content", !stripped.containsKey("reasoning_content"));
-        check("A4 strip 不影响正文", "answer", stripped.get("content"));
+        Map<String, Object> kept = CompactionService.toApiMessages(List.of(asst)).get(0);
+        check("A4 保留 reasoning_content", "thinking...", kept.get("reasoning_content"));
+        check("A4 不影响正文", "answer", kept.get("content"));
     }
 
     /** ASSISTANT 的 tool_calls 必须计入（有 token 开销）。 */
     private static void testAssistantToolCallsCounted() {
         String calls = "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"command\",\"arguments\":\"{}\"}}]";
         ConversationMessage withCalls = msg(1L, MessageRole.ASSISTANT, null, null, calls);
-        Map<String, Object> map = CompactionService.toApiMessages(List.of(withCalls), true).get(0);
+        Map<String, Object> map = CompactionService.toApiMessages(List.of(withCalls)).get(0);
         check("A5 tool_calls 被保留", calls, map.get("tool_calls"));
 
         ConversationMessage emptyCalls = msg(2L, MessageRole.ASSISTANT, "hi", null, "");
-        Map<String, Object> map2 = CompactionService.toApiMessages(List.of(emptyCalls), true).get(0);
+        Map<String, Object> map2 = CompactionService.toApiMessages(List.of(emptyCalls)).get(0);
         checkTrue("A5 空 tool_calls 不下发", !map2.containsKey("tool_calls"));
 
         ConversationMessage nullCalls = msg(3L, MessageRole.ASSISTANT, "hi", null, null);
-        Map<String, Object> map3 = CompactionService.toApiMessages(List.of(nullCalls), true).get(0);
+        Map<String, Object> map3 = CompactionService.toApiMessages(List.of(nullCalls)).get(0);
         checkTrue("A5 null tool_calls 不下发", !map3.containsKey("tool_calls"));
     }
 
@@ -141,7 +135,7 @@ public class CompactionEstimateTest {
         input.add(msg(4L, MessageRole.TOOL, null, "tool result", null));
         input.add(msg(5L, MessageRole.ASSISTANT, "done", "think", null));
 
-        List<Map<String, Object>> api = CompactionService.toApiMessages(input, true);
+        List<Map<String, Object>> api = CompactionService.toApiMessages(input);
         check("A6 条数一一对应", input.size(), api.size());
 
         // role 缺失（脏数据）时也必须占位，不能少条
@@ -149,17 +143,17 @@ public class CompactionEstimateTest {
         broken.setId(9L);
         broken.setConversationId(1L);
         broken.setRole(null);
-        List<Map<String, Object>> api2 = CompactionService.toApiMessages(List.of(broken), true);
+        List<Map<String, Object>> api2 = CompactionService.toApiMessages(List.of(broken));
         check("A6 role=null 仍占位一条", 1, api2.size());
 
-        List<Map<String, Object>> api3 = CompactionService.toApiMessages(null, true);
+        List<Map<String, Object>> api3 = CompactionService.toApiMessages(null);
         check("A6 null 入参返回空列表", 0, api3.size());
     }
 
     /** 压缩摘要（SYSTEM 角色）正常转换。 */
     private static void testSystemSummaryMessage() {
         ConversationMessage summary = msg(-7L, MessageRole.SYSTEM, "【上下文摘要】...", null, null);
-        Map<String, Object> map = CompactionService.toApiMessages(List.of(summary), true).get(0);
+        Map<String, Object> map = CompactionService.toApiMessages(List.of(summary)).get(0);
         check("A7 摘要 role", "system", map.get("role"));
         check("A7 摘要 content", "【上下文摘要】...", map.get("content"));
         checkTrue("A7 摘要无 reasoning_content", !map.containsKey("reasoning_content"));
@@ -196,7 +190,7 @@ public class CompactionEstimateTest {
         effective.add(msg(-1L, MessageRole.SYSTEM, "【上下文摘要】已完成 30 次命令调用，输出均为构建日志。", null, null));
         effective.add(dbMessages.get(dbMessages.size() - 1));
 
-        List<Map<String, Object>> apiMessages = CompactionService.toApiMessages(effective, true);
+        List<Map<String, Object>> apiMessages = CompactionService.toApiMessages(effective);
         int effectiveTokens = TokenEstimator.estimateMessages(apiMessages);
 
         System.out.println("    [B1] 旧口径(全量原文)=" + legacyTokens + " tokens, 新口径(应用压缩记录)="
@@ -224,13 +218,13 @@ public class CompactionEstimateTest {
         list.add(msg(1L, MessageRole.ASSISTANT, "ok", null, null));
         list.add(msg(2L, MessageRole.TOOL, null, repeat("A", 8000), null));
 
-        List<Map<String, Object>> api = CompactionService.toApiMessages(list, true);
+        List<Map<String, Object>> api = CompactionService.toApiMessages(list);
         Map<String, Object> toolMap = api.get(1);
         Object content = toolMap.get("content");
         checkTrue("B2 TOOL content 存在", content instanceof String && !((String) content).isEmpty());
 
         int toolTokens = TokenEstimator.estimateMessages(api);
-        int assistantOnlyTokens = TokenEstimator.estimateMessages(CompactionService.toApiMessages(List.of(list.get(0)), true));
+        int assistantOnlyTokens = TokenEstimator.estimateMessages(CompactionService.toApiMessages(List.of(list.get(0))));
         System.out.println("    [B2] TOOL 消息估算=" + toolTokens + " tokens, 仅 assistant=" + assistantOnlyTokens + " tokens");
 
         checkTrue("B2 TOOL 结果应主导估算（>=10 倍 assistant）", toolTokens >= assistantOnlyTokens * 10);

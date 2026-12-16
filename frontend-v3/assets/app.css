@@ -5646,8 +5646,35 @@ html[data-theme="dark"] .cc-log-toast { background: rgba(232, 230, 242, .94); co
 .cc-look-card__desc { font-size: var(--fs-xs); color: var(--text-3); }
 .cc-look-card__hint { margin-left: auto; font-size: var(--fs-xs); color: var(--text-4); }
 
-/* 主题三选一 */
+/* 主题选择：基础三态一行三列；皮肤每行四列（皮肤多，三列会拉得很长） */
 .cc-look-themes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.cc-look-themes--skins { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cc-look-skin-group__title { margin-top: var(--sp-2); font-size: var(--fs-xs); color: var(--text-3); }
+
+/* 字体选项：三列卡片，按钮文字用对应字体本身渲染（内联 font-family 由页面给） */
+.cc-look-fonts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.cc-look-font {
+  display: block;
+  width: 100%;
+  padding: 10px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  font-size: var(--fs-base);
+  line-height: 1.4;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color var(--tr), color var(--tr), box-shadow var(--tr);
+}
+.cc-look-font:hover { border-color: var(--border-strong); color: var(--text-1); }
+.cc-look-font.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
 .cc-look-theme {
   display: flex;
   flex-direction: column;
@@ -5690,6 +5717,16 @@ html[data-theme="dark"] .cc-log-toast { background: rgba(232, 230, 242, .94); co
   background-size: cover;
   background-position: center;
   transition: opacity var(--tr), filter var(--tr);
+}
+
+/* 视频背景预览：与铺图同框，视频撑满裁切（不吃模糊，只吃不透明度） */
+.cc-look-bg__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity var(--tr);
 }
 .cc-look-bg__empty {
   display: flex;
@@ -6421,6 +6458,16 @@ html.cc-electron .cc-toast-host { top: 44px; }
   background-size: cover;
   background-repeat: no-repeat;
   transition: opacity var(--tr);
+}
+
+/* 视频背景（mp4/webm）：铺满裁切，不拦截鼠标；::after 纱层 DOM 在其后，自然压在视频之上 */
+.cc-app-bg__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
 }
 
 /* 背景图明暗校正（关键）：
@@ -11432,6 +11479,8 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
   .cc-mp-panel__head { flex-wrap: wrap; }
   .cc-look-card--wide { grid-column: auto; }
   .cc-look-themes { grid-template-columns: 1fr; }
+  .cc-look-themes--skins { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cc-look-fonts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cc-look-range__label { width: 64px; }
   /* 智能体抽屉：角色性格两列改单列（窄屏下两列各只剩约 150px，读不下中文标签） */
   .cc-char__grid { grid-template-columns: 1fr; }

@@ -12,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -83,7 +82,7 @@ public class OcrTextDetector {
      * @return 识别结果（不可为 null）
      */
     public OcrDetection detect(BufferedImage image, Rectangle region) {
-        if (!isWindows()) {
+        if (!DesktopPlatforms.isWindows()) {
             return OcrDetection.empty("当前系统不是 Windows");
         }
         if (image == null || image.getWidth() <= 0 || image.getHeight() <= 0) {
@@ -207,9 +206,5 @@ public class OcrTextDetector {
             // 临时文件清理失败不影响主链
         }
     }
-
-    /** 当前系统是否为 Windows */
-    private static boolean isWindows() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-    }
 }
+

@@ -1038,3 +1038,20 @@ ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS trusted INT DEFAULT 0;
 ALTER TABLE p2p_known_peer ADD COLUMN trusted INT DEFAULT 0;
 ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS permissions VARCHAR(100) DEFAULT 'chat,file,agent';
 ALTER TABLE p2p_known_peer ADD COLUMN permissions VARCHAR(100) DEFAULT 'chat,file,agent';
+
+-- ============================================================
+-- 2026-12-17：工具结果原文表（统一截断的原文存档，供 read_tool_result 分页读取）
+--   上下文里只放截断后的内容（去尾 + 剩余字符数提示），被截断的工具结果原文整份存这里。
+--   查询键是 (conversation_id, tool_call_id)：截断标记里的 result_id 就是 tool_call_id。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS tool_result_raw (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+  conversation_id BIGINT NOT NULL COMMENT '会话ID',
+  tool_call_id VARCHAR(64) NOT NULL COMMENT '工具调用ID（截断提示里的引用号 result_id）',
+  tool_name VARCHAR(64) COMMENT '工具名',
+  content LONGTEXT NOT NULL COMMENT '工具结果原文（未截断，不进入上下文）',
+  total_chars INT NOT NULL DEFAULT 0 COMMENT '原文字符数',
+  created_at DATETIME NOT NULL COMMENT '创建时间',
+  FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_tool_result_raw_conv_tc ON tool_result_raw (conversation_id, tool_call_id);

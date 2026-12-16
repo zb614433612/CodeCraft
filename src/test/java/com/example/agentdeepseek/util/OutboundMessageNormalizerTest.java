@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.util;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -47,11 +46,11 @@ public class OutboundMessageNormalizerTest {
         currentTurn.put("tool_calls", toolCalls);
         currentTurn.put("role", "assistant");
         currentTurn.put("_messageType", "tool_loop");
-        ReasoningPassback.putCurrentTurn(currentTurn, "本轮思考", ContextMode.BALANCED);
+        ReasoningPassback.putCurrentTurn(currentTurn, "本轮思考");
 
         // 重建态：ContextBuilder 走统一构造入口
         Map<String, Object> rebuilt = OutboundMessageNormalizer.assistantWithToolCalls(
-                null, "本轮思考", toolCalls, ContextMode.BALANCED);
+                null, "本轮思考", toolCalls);
 
         Map<String, Object> a = OutboundMessageNormalizer.reorder(currentTurn);
         Map<String, Object> b = OutboundMessageNormalizer.reorder(rebuilt);
@@ -106,7 +105,7 @@ public class OutboundMessageNormalizerTest {
     private static void testReorderIdempotent() throws Exception {
         Map<String, Object> assistant = OutboundMessageNormalizer.reorder(
                 OutboundMessageNormalizer.assistantWithToolCalls(
-                        "正文", "思考", buildToolCalls(), ContextMode.BALANCED));
+                        "正文", "思考", buildToolCalls()));
         String once = MAPPER.writeValueAsString(assistant);
         String twice = MAPPER.writeValueAsString(OutboundMessageNormalizer.reorder(assistant));
         check("reorder 幂等", once.equals(twice));

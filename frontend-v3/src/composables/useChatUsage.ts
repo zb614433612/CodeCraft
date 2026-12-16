@@ -1,4 +1,4 @@
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, ref, type Ref } from 'vue'
 import { getUsageSummary, getUsageTurns, type TokenUsageSummary, type TokenUsageTurn } from '../api/token-usage'
 import { getProviderBalance } from '../api/llm-provider'
 import { getConversationContextStats } from '../api/conversation'
@@ -25,8 +25,6 @@ export interface UseChatUsageOptions {
   activeConversationId: Ref<string>
   /** 当前 Provider code（余额查询按它走） */
   chatProviderCode: Ref<string>
-  /** 当前上下文模式（full / balanced / compact） */
-  chatContextMode: Ref<string>
   /** 会话 → 消息列表（按轮用量要贴到消息对象上；上下文估算也要读它） */
   messagesMap: Ref<Record<string, ChatMessageModel[]>>
   /** 会话 key → 落库 id（草稿返回 null） */
@@ -37,23 +35,20 @@ export interface UseChatUsageOptions {
   compactedSummaryTokensMap: Ref<Record<string, number>>
 }
 
-/** 后端透传的上下文统计（按上下文模式区分，2026-11-25） */
+/** 后端透传的上下文统计 */
 export interface RealContextStat {
-  /** 后端按「当前上下文模式」现算的 token 数（含 tools 固定地板） */
+  /** 后端口径的当前上下文 token 数（含 tools 固定地板） */
   tokens: number
-  /** 数值来源：mode=按模式现算（新）；real/estimate=旧后端兼容值 */
+  /** 数值来源：real=最近一次请求的真实值；estimate=压缩后的即时估算 */
   source: string
   /** 最近一次真实请求的 prompt_tokens（含 tools），0 表示该会话从未请求过 */
   lastPromptTokens?: number
-  /** 该数字对应的上下文模式（full / balanced / compact），用于校验与当前选择是否一致 */
-  mode?: string
 }
 
 export function useChatUsage(options: UseChatUsageOptions) {
   const {
     activeConversationId,
     chatProviderCode,
-    chatContextMode,
     messagesMap,
     keyToSessionId,
     compactedUpToMap,
@@ -112,29 +107,21 @@ export function useChatUsage(options: UseChatUsageOptions) {
   const MSG_TOKEN_CACHE_MAX = 4000
 
   /** 单条消息进入上下文的 token 估算（口径见 refreshContextTokens） */
-  function estimateMessageTokens(
-    msg: ChatMessageModel,
-    compact: boolean,
-    isHistoryRound: boolean
-  ): number {
+  function estimateMessageTokens(msg: ChatMessageModel): number {
     const processChars = (msg.process ?? []).reduce((n, p) => n + (p.text?.length ?? 0), 0)
     const toolChars = (msg.tools ?? []).reduce(
       (n, t) => n + (t.detail?.length ?? 0) + (t.summary?.length ?? 0),
       0
     )
-    const fp = `${compact ? 'c' : 'f'}:${isHistoryRound ? 'h' : 'n'}:${msg.content?.length ?? 0}:${processChars}:${toolChars}:${msg.tools?.length ?? 0}`
+    const fp = `${msg.content?.length ?? 0}:${processChars}:${toolChars}:${msg.tools?.length ?? 0}`
     const hit = msgTokenCache.get(msg.id)
     if (hit && hit.fp === fp) return hit.tokens
 
+    // 上下文固定全量注入：正文 + 思考过程 + 工具明细都计入
     let tokens = estimateTokenCount(msg.content || '')
-    if (!isHistoryRound) {
-      // 本轮或全量模式：思考与工具明细都进上下文
-      for (const part of msg.process ?? []) tokens += estimateTokenCount(part.text || '')
-      for (const tool of msg.tools ?? []) tokens += estimateTokenCount(tool.detail || tool.summary || '')
-    } else {
-      // 历史轮次：思考被移除，工具只留一条摘要（后端按 tool 消息整条降级）
-      tokens += (msg.tools?.length ?? 0) * 30
-    }
+    for (const part of msg.process ?? []) tokens += estimateTokenCount(part.text || '')
+    for (const tool of msg.tools ?? []) tokens += estimateTokenCount(tool.detail || tool.summary || '')
+
 
     /*
       缓存上限保护（2026-11-16 改进）。
@@ -157,14 +144,7 @@ export function useChatUsage(options: UseChatUsageOptions) {
   }
 
   /**
-   * 重新估算某个会话的上下文 Token（正文 + 思考 + 工具明细）。
-   *
-   * <p>口径随上下文模式变化（对齐后端 compactHistoryMessages 的实际行为）：</p>
-   * <ul>
-   *   <li><b>full</b>：全部消息的正文 + 思考 + 工具返回都计入；</li>
-   *   <li><b>compact</b>：只有「本轮」（最后一条 user 消息之后）完整计入，
-   *       更早轮次移除思考过程、工具调用降级为约 30 token 的摘要，正文保留。</li>
-   * </ul>
+   * 重新估算某个会话的上下文 Token（正文 + 思考 + 工具明细）—— 上下文固定全量注入。
    */
   function refreshContextTokens(key = activeConversationId.value) {
     if (!key) return
@@ -175,7 +155,6 @@ export function useChatUsage(options: UseChatUsageOptions) {
       return
     }
     const list = messagesMap.value[key] ?? []
-    const compact = chatContextMode.value === 'compact'
     /*
       压缩边界（2026-11-17）：与后端「重建上下文」保持同一口径 ——
       被压缩的历史不再进入请求（原文仍在 DB 可翻页查看），不计入上下文。
@@ -183,16 +162,6 @@ export function useChatUsage(options: UseChatUsageOptions) {
     const compactedUpTo = compactedUpToMap.value[key] ?? null
     const compactedSummaryTokens = compactedSummaryTokensMap.value[key] ?? 0
 
-    // compact 模式「本轮」起点：最后一条 user 消息的下标（找不到就全按历史轮次处理）
-    let lastUserIdx = -1
-    if (compact) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i].role === 'user') {
-          lastUserIdx = i
-          break
-        }
-      }
-    }
     let total = 0
     for (let i = 0; i < list.length; i++) {
       // 已折叠进摘要的历史消息：不再逐条计入（其体量由下面的 summaryTokens 统一代表）
@@ -200,8 +169,7 @@ export function useChatUsage(options: UseChatUsageOptions) {
         const msgId = Number(list[i].id)
         if (!Number.isNaN(msgId) && msgId > 0 && msgId <= compactedUpTo) continue
       }
-      const isHistoryRound = compact && i < lastUserIdx
-      total += estimateMessageTokens(list[i], compact, isHistoryRound)
+      total += estimateMessageTokens(list[i])
     }
     // 摘要本身仍然占上下文，且与「当前页是否包含被压缩消息」无关：发生过压缩就无条件累加
     if (compactedUpTo !== null && compactedSummaryTokens > 0) {
@@ -221,7 +189,7 @@ export function useChatUsage(options: UseChatUsageOptions) {
     const convId = Number(key)
     if (!key || !Number.isFinite(convId) || convId <= 0) return
     try {
-      const res = await getConversationContextStats(convId, chatContextMode.value)
+      const res = await getConversationContextStats(convId)
       const page = res.data
       const next = { ...realContextTokensMap.value }
       if (!page || !page.contextTokens || page.contextTokens <= 0) {
@@ -229,9 +197,8 @@ export function useChatUsage(options: UseChatUsageOptions) {
       } else {
         next[key] = {
           tokens: page.contextTokens,
-          source: page.contextTokensSource || 'mode',
-          lastPromptTokens: page.lastPromptTokens ?? 0,
-          mode: page.contextMode || chatContextMode.value
+          source: page.contextTokensSource || 'real',
+          lastPromptTokens: page.lastPromptTokens ?? 0
         }
       }
       realContextTokensMap.value = next
@@ -240,49 +207,6 @@ export function useChatUsage(options: UseChatUsageOptions) {
       // 静默失败：界面沿用上一次的数字，不影响聊天
     }
   }
-
-  /**
-   * 切换上下文模式 → 立刻刷新「上下文 xx」（2026-11-25）。
-   *
-   * <p>三种模式的真实请求体差异巨大。切换后若不重算，用户会看到
-   * 「切到精简模式数字纹丝不动」—— 比不显示更误导。
-   * 走专用的 /context-stats 接口（只算不返消息）：不会重置翻页游标与已加载历史。</p>
-   */
-  watch(chatContextMode, async mode => {
-    const key = activeConversationId.value
-    const convId = Number(key)
-    if (!key || !Number.isFinite(convId) || convId <= 0) return
-    try {
-      const res = await getConversationContextStats(convId, mode)
-      /*
-        ⚠️ 乱序响应保护（2026-11-25）
-        用户快速连续切换模式时会有多个请求同时在飞，先发出的响应可能后到 ——
-        响应回来时若模式或会话已变，直接丢弃。
-      */
-      if (mode !== chatContextMode.value || key !== activeConversationId.value) return
-      const page = res.data
-      if (!page || !page.contextTokens || page.contextTokens <= 0) {
-        // 会话还没有任何消息：清掉旧值，避免显示上一个模式/上一个会话的残留数字
-        const next = { ...realContextTokensMap.value }
-        delete next[key]
-        realContextTokensMap.value = next
-        refreshContextTokens(key)
-        return
-      }
-      realContextTokensMap.value = {
-        ...realContextTokensMap.value,
-        [key]: {
-          tokens: page.contextTokens,
-          source: page.contextTokensSource || 'mode',
-          lastPromptTokens: page.lastPromptTokens ?? 0,
-          mode: page.contextMode || mode
-        }
-      }
-      refreshContextTokens(key)
-    } catch {
-      // 静默失败：界面沿用上一次的数字，不影响聊天本身
-    }
-  })
 
   /* ============================ 真实用量（成本 / 缓存命中 / token） ============================ */
 

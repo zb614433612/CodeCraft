@@ -4,6 +4,8 @@
  * 约定：
  *  1) 颜色 / 圆角 / 间距 / 字号 全部走 CSS 变量，组件里不写死数值；
  *  2) 亮色为默认，暗色通过 html[data-theme="dark"] 覆盖；
+ *     皮肤（旧书页 / 极光 …）通过 html[data-skin="<id>"] 覆盖同一组变量，
+ *     每套皮肤自带明暗基底（data-theme 一起写），清单见 src/utils/themes.ts；
  *  3) 间距阶梯为 4 的倍数（4 / 8 / 12 / 16 / 20 / 24 / 32）；
  *  4) 动效（时长 / 缓动 / 错峰）统一由 assets/motion.css 的 --dur-* / --ease-* 管理；
  *     本文件只保留历史兼容用的 --tr。位移动效只允许出现在卡片 / 浮层 / 折叠体，
@@ -44,7 +46,7 @@
   --accent: #7C5CFC;
   --accent-dk: #6A48F0;
   --accent-lt: rgba(124, 92, 252, .10);   /* 选中底 */
-  --accent-soft: #F3EFFF;                 /* 用户气泡底 */
+  --accent-soft: var(--accent-soft-solid); /* 用户气泡底（跟随不透明基色，皮肤换色自动生效） */
   --accent-ring: rgba(124, 92, 252, .10); /* 聚焦光圈 */
 
   /* ---------- 语义色 ---------- */
@@ -156,6 +158,415 @@ html[data-theme="dark"] {
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, .55);
 }
 
+/* ============================ 皮肤主题（html[data-skin]） ============================
+ * 每套皮肤 = 一段变量覆盖，自带明暗基底（data-theme 由 AppShell / LoginView 一并写入）：
+ *   浅色系皮肤 → data-theme="light"   深色系皮肤 → data-theme="dark"
+ * 因此 app.css 里按 data-theme 写的深色特例、编辑器语法高亮、终端色板会自动跟随，
+ * 皮肤块本身只负责换色。清单、分组与色卡见 src/utils/themes.ts（新增皮肤两处同步）。
+ *
+ * 两条约定：
+ *   1) 必须写在 html[data-theme="dark"] 块之后 —— 两者特异性相同（0,1,1），靠顺序覆盖；
+ *   2) 背景图模式用下面的不透明基色（--*-solid）掺半透明算出 --bg / --card，
+ *      所以每套皮肤都必须覆盖 5 个 --*-solid，否则铺了壁纸底色还是原来那套。
+ */
+
+/* ---------- 浅色系皮肤 ---------- */
+
+/* 旧书页：泛黄纸张 + 赭石棕 */
+html[data-skin="paper"] {
+  --bg-solid: #F4EFE3;
+  --bg-sub-solid: #EDE6D6;
+  --card-solid: #FBF8F0;
+  --card-2-solid: #F2ECDD;
+  --accent-soft-solid: #EEE1C9;
+  --overlay: rgba(61, 45, 25, .34);
+  --border: #DED4BE;
+  --border-strong: #CBBEA2;
+  --text-1: #3A3226;
+  --text-2: #6B5F4A;
+  --text-3: #8F8268;
+  --text-4: #B0A48C;
+  --accent: #A0522D;
+  --accent-dk: #8A4424;
+  --accent-lt: rgba(160, 82, 45, .12);
+  --accent-ring: rgba(160, 82, 45, .18);
+}
+
+/* 秋季：暖金底 + 南瓜橙红 */
+html[data-skin="autumn"] {
+  --bg-solid: #FBF5EC;
+  --bg-sub-solid: #F5EBDD;
+  --card-solid: #FFFBF5;
+  --card-2-solid: #F7EEE0;
+  --accent-soft-solid: #F7E3CC;
+  --overlay: rgba(74, 42, 14, .36);
+  --border: #E8DAC5;
+  --border-strong: #D8C4A6;
+  --text-1: #3B2A1E;
+  --text-2: #6E5A48;
+  --text-3: #8F7A66;
+  --text-4: #B3A08C;
+  --accent: #C2410C;
+  --accent-dk: #A3350A;
+  --accent-lt: rgba(194, 65, 12, .12);
+  --accent-ring: rgba(194, 65, 12, .18);
+}
+
+/* 活力橙 */
+html[data-skin="orange"] {
+  --bg-solid: #FFF8F0;
+  --bg-sub-solid: #FFF1E3;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #FFF6EC;
+  --accent-soft-solid: #FFE7D1;
+  --overlay: rgba(64, 32, 8, .34);
+  --border: #F3DFCB;
+  --border-strong: #E4C4A4;
+  --text-1: #2B1D12;
+  --text-2: #6A5240;
+  --text-3: #927C68;
+  --text-4: #B8A390;
+  --accent: #E85A0C;
+  --accent-dk: #CF4E07;
+  --accent-lt: rgba(232, 90, 12, .12);
+  --accent-ring: rgba(232, 90, 12, .18);
+}
+
+/* 热情红 */
+html[data-skin="red"] {
+  --bg-solid: #FFF5F4;
+  --bg-sub-solid: #FFECEB;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #FFF3F2;
+  --accent-soft-solid: #FFE0DE;
+  --overlay: rgba(60, 16, 16, .34);
+  --border: #F2D6D4;
+  --border-strong: #E3B9B6;
+  --text-1: #2C1918;
+  --text-2: #6B4A48;
+  --text-3: #94716F;
+  --text-4: #BD9F9D;
+  --accent: #D9302F;
+  --accent-dk: #BC2423;
+  --accent-lt: rgba(217, 48, 47, .12);
+  --accent-ring: rgba(217, 48, 47, .18);
+}
+
+/* 晨雾灰：低饱和灰蓝 */
+html[data-skin="mist"] {
+  --bg-solid: #F2F4F7;
+  --bg-sub-solid: #EAEEF3;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #F5F7FA;
+  --accent-soft-solid: #E3ECF4;
+  --overlay: rgba(24, 32, 44, .36);
+  --border: #DCE1E8;
+  --border-strong: #C6CEDA;
+  --text-1: #1F2937;
+  --text-2: #52606F;
+  --text-3: #7A8798;
+  --text-4: #A6B1BF;
+  --accent: #4A6D8C;
+  --accent-dk: #3B5B77;
+  --accent-lt: rgba(74, 109, 140, .12);
+  --accent-ring: rgba(74, 109, 140, .18);
+}
+
+/* 海盐蓝 */
+html[data-skin="ocean"] {
+  --bg-solid: #F3F8FC;
+  --bg-sub-solid: #E8F2FA;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #F1F7FC;
+  --accent-soft-solid: #DDEDFA;
+  --overlay: rgba(10, 38, 64, .36);
+  --border: #D3E3F0;
+  --border-strong: #B3CEE4;
+  --text-1: #142A3C;
+  --text-2: #46637B;
+  --text-3: #6E8CA4;
+  --text-4: #A0B8CB;
+  --accent: #1678C8;
+  --accent-dk: #0F66AE;
+  --accent-lt: rgba(22, 120, 200, .12);
+  --accent-ring: rgba(22, 120, 200, .18);
+}
+
+/* 樱花粉 */
+html[data-skin="sakura"] {
+  --bg-solid: #FFF6F8;
+  --bg-sub-solid: #FFEDF2;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #FFF4F7;
+  --accent-soft-solid: #FFE0EA;
+  --overlay: rgba(64, 20, 34, .32);
+  --border: #F5D8E1;
+  --border-strong: #E9BAC9;
+  --text-1: #33202A;
+  --text-2: #6E4C5B;
+  --text-3: #977486;
+  --text-4: #C0A1B0;
+  --accent: #D9578A;
+  --accent-dk: #C4407A;
+  --accent-lt: rgba(217, 87, 138, .12);
+  --accent-ring: rgba(217, 87, 138, .18);
+}
+
+/* 抹茶拿铁 */
+html[data-skin="matcha"] {
+  --bg-solid: #F7F9F0;
+  --bg-sub-solid: #EFF3E4;
+  --card-solid: #FCFDF7;
+  --card-2-solid: #F3F6EA;
+  --accent-soft-solid: #E4EED2;
+  --overlay: rgba(32, 46, 16, .34);
+  --border: #DDE4C9;
+  --border-strong: #C7D2AB;
+  --text-1: #26301C;
+  --text-2: #505E3F;
+  --text-3: #7A8767;
+  --text-4: #A8B497;
+  --accent: #5E8434;
+  --accent-dk: #4C6F28;
+  --accent-lt: rgba(94, 132, 52, .12);
+  --accent-ring: rgba(94, 132, 52, .18);
+}
+
+/* 奶油杏 */
+html[data-skin="cream"] {
+  --bg-solid: #FFF9F2;
+  --bg-sub-solid: #FDF0E3;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #FFF6EC;
+  --accent-soft-solid: #FCE5D0;
+  --overlay: rgba(62, 38, 18, .32);
+  --border: #F0DFCD;
+  --border-strong: #DFC4A9;
+  --text-1: #33251A;
+  --text-2: #6C5949;
+  --text-3: #93806E;
+  --text-4: #BCA997;
+  --accent: #C87540;
+  --accent-dk: #AE6030;
+  --accent-lt: rgba(200, 117, 64, .12);
+  --accent-ring: rgba(200, 117, 64, .18);
+}
+
+/* 敦煌沙：沙棕 + 赤陶 */
+html[data-skin="sand"] {
+  --bg-solid: #FAF3E6;
+  --bg-sub-solid: #F3E9D6;
+  --card-solid: #FFFBF2;
+  --card-2-solid: #F6ECDB;
+  --accent-soft-solid: #F2E1C6;
+  --overlay: rgba(56, 40, 18, .34);
+  --border: #E2D3B8;
+  --border-strong: #CEBA98;
+  --text-1: #372C1C;
+  --text-2: #69573F;
+  --text-3: #8F7C60;
+  --text-4: #B4A48B;
+  --accent: #B65E33;
+  --accent-dk: #9C4D27;
+  --accent-lt: rgba(182, 94, 51, .12);
+  --accent-ring: rgba(182, 94, 51, .18);
+}
+
+/* ---------- 深色系皮肤（data-theme="dark" 已提供深色阴影与语义浅底，这里只换色） ---------- */
+
+/* 极光：冷调夜幕 + 青绿流光 */
+html[data-skin="aurora"] {
+  --bg-solid: #0B1220;
+  --bg-sub-solid: #0F1828;
+  --card-solid: #111C2E;
+  --card-2-solid: #16243A;
+  --accent-soft-solid: #13303C;
+  --overlay: rgba(0, 0, 0, .60);
+  --border: #1D2E44;
+  --border-strong: #28405C;
+  --text-1: #E3F0F5;
+  --text-2: #9FB6C7;
+  --text-3: #71899C;
+  --text-4: #546B80;
+  --accent: #35E0BE;
+  --accent-dk: #22C3A4;
+  --accent-lt: rgba(53, 224, 190, .14);
+  --accent-ring: rgba(53, 224, 190, .20);
+}
+
+/* 星空：午夜深蓝 + 星蓝 */
+html[data-skin="starry"] {
+  --bg-solid: #090B1A;
+  --bg-sub-solid: #0D1024;
+  --card-solid: #111429;
+  --card-2-solid: #171A33;
+  --accent-soft-solid: #1C1E3D;
+  --overlay: rgba(0, 0, 0, .62);
+  --border: #232649;
+  --border-strong: #303463;
+  --text-1: #E6E7F7;
+  --text-2: #A4A6C8;
+  --text-3: #7A7CA1;
+  --text-4: #5C5E80;
+  --accent: #7C8CFF;
+  --accent-dk: #6878F0;
+  --accent-lt: rgba(124, 140, 255, .16);
+  --accent-ring: rgba(124, 140, 255, .22);
+}
+
+/* 雨夜蓝：深靛蓝 */
+html[data-skin="midnight"] {
+  --bg-solid: #0E1626;
+  --bg-sub-solid: #121C30;
+  --card-solid: #142035;
+  --card-2-solid: #1A2940;
+  --accent-soft-solid: #1B2B47;
+  --overlay: rgba(0, 0, 0, .58);
+  --border: #22334B;
+  --border-strong: #2E4361;
+  --text-1: #E2EAF3;
+  --text-2: #9DB0C4;
+  --text-3: #71849A;
+  --text-4: #54677D;
+  --accent: #4C9AFF;
+  --accent-dk: #3A85E6;
+  --accent-lt: rgba(76, 154, 255, .15);
+  --accent-ring: rgba(76, 154, 255, .20);
+}
+
+/* 森林苔原：暗绿护眼 */
+html[data-skin="forest"] {
+  --bg-solid: #0F1812;
+  --bg-sub-solid: #131E17;
+  --card-solid: #16231B;
+  --card-2-solid: #1C2C22;
+  --accent-soft-solid: #1C3325;
+  --overlay: rgba(0, 0, 0, .60);
+  --border: #223427;
+  --border-strong: #2E4634;
+  --text-1: #E1EEE4;
+  --text-2: #9FB6A5;
+  --text-3: #748C7B;
+  --text-4: #566E5D;
+  --accent: #4CB37E;
+  --accent-dk: #3A9A68;
+  --accent-lt: rgba(76, 179, 126, .15);
+  --accent-ring: rgba(76, 179, 126, .20);
+}
+
+/* 赛博霓虹：黑底 + 品红霓虹 */
+html[data-skin="cyber"] {
+  --bg-solid: #0A0A14;
+  --bg-sub-solid: #0F0F1F;
+  --card-solid: #13132A;
+  --card-2-solid: #1A1A36;
+  --accent-soft-solid: #24143A;
+  --overlay: rgba(0, 0, 0, .66);
+  --border: #24244A;
+  --border-strong: #343466;
+  --text-1: #E9E7FF;
+  --text-2: #A6A2D0;
+  --text-3: #7C78A6;
+  --text-4: #5C5984;
+  --accent: #FF2D95;
+  --accent-dk: #E0157F;
+  --accent-lt: rgba(255, 45, 149, .16);
+  --accent-ring: rgba(255, 45, 149, .24);
+}
+
+/* 复古终端：黑底荧光绿 */
+html[data-skin="terminal"] {
+  --bg-solid: #0A0F0A;
+  --bg-sub-solid: #0E150E;
+  --card-solid: #11190F;
+  --card-2-solid: #172216;
+  --accent-soft-solid: #132B14;
+  --overlay: rgba(0, 0, 0, .66);
+  --border: #1E331E;
+  --border-strong: #2B4A2B;
+  --text-1: #D6F5D0;
+  --text-2: #93BF8E;
+  --text-3: #6B9467;
+  --text-4: #4F7450;
+  --accent: #33FF66;
+  --accent-dk: #1FE24F;
+  --accent-lt: rgba(51, 255, 102, .13);
+  --accent-ring: rgba(51, 255, 102, .20);
+}
+
+/* 墨黑金 */
+html[data-skin="gold"] {
+  --bg-solid: #0D0D0F;
+  --bg-sub-solid: #111113;
+  --card-solid: #17171A;
+  --card-2-solid: #1E1E22;
+  --accent-soft-solid: #2A2318;
+  --overlay: rgba(0, 0, 0, .62);
+  --border: #2A2A2E;
+  --border-strong: #3A3A40;
+  --text-1: #EDE9E0;
+  --text-2: #B3AC9C;
+  --text-3: #877F70;
+  --text-4: #625C50;
+  --accent: #C8A96A;
+  --accent-dk: #B3924F;
+  --accent-lt: rgba(200, 169, 106, .15);
+  --accent-ring: rgba(200, 169, 106, .22);
+}
+
+/* 暮光紫 */
+html[data-skin="twilight"] {
+  --bg-solid: #14101F;
+  --bg-sub-solid: #191428;
+  --card-solid: #1E1830;
+  --card-2-solid: #251E3C;
+  --accent-soft-solid: #2C2247;
+  --overlay: rgba(0, 0, 0, .60);
+  --border: #2E2748;
+  --border-strong: #3E3560;
+  --text-1: #EBE7F8;
+  --text-2: #AEA6C9;
+  --text-3: #8178A0;
+  --text-4: #615878;
+  --accent: #A78BFA;
+  --accent-dk: #9575F5;
+  --accent-lt: rgba(167, 139, 250, .16);
+  --accent-ring: rgba(167, 139, 250, .22);
+}
+
+/* ---------- 特别款 ---------- */
+
+/* 高对比：纯白底 + 黑描边 + 深蓝主色，去掉阴影、语义色加深 */
+html[data-skin="contrast"] {
+  --bg-solid: #FFFFFF;
+  --bg-sub-solid: #F2F2F2;
+  --card-solid: #FFFFFF;
+  --card-2-solid: #F5F5F5;
+  --accent-soft-solid: #DCE6FF;
+  --overlay: rgba(0, 0, 0, .70);
+  --border: #000000;
+  --border-strong: #000000;
+  --text-1: #000000;
+  --text-2: #1F1F1F;
+  --text-3: #3A3A3A;
+  --text-4: #5C5C5C;
+  --accent: #0B3EE8;
+  --accent-dk: #0031C4;
+  --accent-lt: rgba(11, 62, 232, .16);
+  --accent-ring: rgba(11, 62, 232, .30);
+  --ok: #006B3C;
+  --ok-lt: rgba(0, 107, 60, .14);
+  --warn: #8A4B00;
+  --warn-lt: rgba(138, 75, 0, .14);
+  --danger: #B30000;
+  --danger-lt: rgba(179, 0, 0, .14);
+  --info: #0047B3;
+  --info-lt: rgba(0, 71, 179, .14);
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: none;
+}
+
 /* ============================ 界面密度（html[data-density]） ============================
  * 外观设置页的「界面密度」下拉：comfortable（默认）不重复声明，全部沿用 :root 的值；
  * compact 在这里统一收紧间距与顶栏高度。
@@ -175,4 +586,127 @@ html[data-density="compact"] {
   --sp-8: 24px;
   --header-h: 48px;
   --drawer-w: 320px;
+}
+
+/* ============================ 字体主题（html[data-font]） ============================
+ * 外观设置页的「字体」，分两组：系统自带（楷体 / 仿宋 / 宋体 / 隶书 / 幼圆）与
+ * 开源内置（霞鹜文楷 / 小赖字体 / 马善政毛笔楷书 / 刘建毛草 / 志莽行书 / 龙藏体 / 站酷快乐体）。
+ * 清单见 src/utils/fonts.ts。
+ *
+ * 生效方式与主题一致：AppShell / LoginView 把字体 id 写到 <html data-font>，
+ * 这里按属性覆盖两个「正文字体」变量：
+ *   --font        界面正文（侧栏 / 按钮 / 表格 / 弹层 …）
+ *   --font-chat   聊天消息正文（它原来是单独一套栈，换字体时一起跟随，否则消息区没变化）
+ * 等宽（--mono）故意不覆盖：代码区与终端必须保持等宽，手写体放进去没法看。
+ * 选择器优先级：html[data-font=…] 是 (0,1,1)，高于 :root 的 (0,1,0)，无需 !important。
+ *
+ * 开源字体走 @font-face（assets/fonts/*.woff2）：
+ *   · 均为 OFL 等免费可商用协议（霞鹜文楷 / 小赖字体 / 马善政毛笔楷书 / 刘建毛草 /
+ *     志莽行书 / 龙藏体 / 站酷快乐体，均取自官方 GitHub / Google Fonts 仓库）；
+ *   · 已子集化为 GB2312 全字 + ASCII + 常用标点（约 7700 字符）；
+ *   · font-display: swap：没加载完先用回退字体顶着，不阻塞渲染；
+ *   · 浏览器只在元素真的用到该 family 时才下载文件 —— 切回其他字体不浪费流量。
+ */
+
+/* ---------- 开源内置字体（@font-face） ---------- */
+@font-face {
+  font-family: 'LXGW WenKai';
+  src: url('./fonts/wenkai.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Xiaolai';
+  src: url('./fonts/xiaolai.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Ma Shan Zheng';
+  src: url('./fonts/mashanzheng.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Liu Jian Mao Cao';
+  src: url('./fonts/liujianmaocao.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Zhi Mang Xing';
+  src: url('./fonts/zhimangxing.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Long Cang';
+  src: url('./fonts/longcang.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'ZCOOL KuaiLe';
+  src: url('./fonts/zcoolkuaile.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- 系统自带字体（跨平台字体栈，缺字自动回退） ---------- */
+html[data-font="kai"] {
+  --font: "KaiTi", "楷体", "STKaiti", "Kaiti SC", "BiauKai", serif;
+  --font-chat: "KaiTi", "楷体", "STKaiti", "Kaiti SC", "BiauKai", serif;
+}
+html[data-font="fangsong"] {
+  --font: "FangSong", "仿宋", "STFangsong", "FangSong_GB2312", "Songti SC", serif;
+  --font-chat: "FangSong", "仿宋", "STFangsong", "FangSong_GB2312", "Songti SC", serif;
+}
+html[data-font="song"] {
+  --font: "SimSun", "宋体", "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+  --font-chat: "SimSun", "宋体", "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+}
+html[data-font="lishu"] {
+  --font: "LiSu", "隶书", "Libian SC", "Baoli SC", "STLiti", serif;
+  --font-chat: "LiSu", "隶书", "Libian SC", "Baoli SC", "STLiti", serif;
+}
+html[data-font="youyuan"] {
+  --font: "YouYuan", "幼圆", "Yuanti SC", "圆体-简", "STYuanti", sans-serif;
+  --font-chat: "YouYuan", "幼圆", "Yuanti SC", "圆体-简", "STYuanti", sans-serif;
+}
+
+/* ---------- 开源内置字体（栈首名与上面 @font-face 一致，后面带系统回退） ---------- */
+html[data-font="wenkai"] {
+  --font: "LXGW WenKai", "KaiTi", "楷体", "Kaiti SC", "Songti SC", serif;
+  --font-chat: "LXGW WenKai", "KaiTi", "楷体", "Kaiti SC", "Songti SC", serif;
+}
+html[data-font="xiaolai"] {
+  --font: "Xiaolai", "YouYuan", "幼圆", "Yuanti SC", sans-serif;
+  --font-chat: "Xiaolai", "YouYuan", "幼圆", "Yuanti SC", sans-serif;
+}
+html[data-font="mashanzheng"] {
+  --font: "Ma Shan Zheng", "KaiTi", "楷体", "Kaiti SC", serif;
+  --font-chat: "Ma Shan Zheng", "KaiTi", "楷体", "Kaiti SC", serif;
+}
+html[data-font="liujianmaocao"] {
+  --font: "Liu Jian Mao Cao", "KaiTi", "楷体", "Kaiti SC", serif;
+  --font-chat: "Liu Jian Mao Cao", "KaiTi", "楷体", "Kaiti SC", serif;
+}
+html[data-font="zhimangxing"] {
+  --font: "Zhi Mang Xing", "KaiTi", "楷体", "Kaiti SC", serif;
+  --font-chat: "Zhi Mang Xing", "KaiTi", "楷体", "Kaiti SC", serif;
+}
+html[data-font="longcang"] {
+  --font: "Long Cang", "KaiTi", "楷体", "Kaiti SC", serif;
+  --font-chat: "Long Cang", "KaiTi", "楷体", "Kaiti SC", serif;
+}
+html[data-font="zcoolkuaile"] {
+  --font: "ZCOOL KuaiLe", "YouYuan", "幼圆", "Yuanti SC", sans-serif;
+  --font-chat: "ZCOOL KuaiLe", "YouYuan", "幼圆", "Yuanti SC", sans-serif;
 }

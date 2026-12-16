@@ -80,3 +80,22 @@
     DetailPrint "旧版本数据备份完成（新版本首次启动会自动恢复）"
   ${EndIf}
 !macroend
+
+; ============================================================
+; 职责三（v5）：每次安装完成写一个「待新手引导」标记
+;   应用启动时由主进程（electron/main.js 的 onboarding:isPending）读这个文件：
+;     在  → 前端先展示新手引导（views/OnboardingView.vue），引导完 / 跳过后
+;           调 onboarding:complete 由主进程把这个文件删掉；
+;     不在 → 正常进登录页 / 主界面。
+;   所以语义是「每安装一次，装完第一次启动引导一次」：覆盖安装 / 重装会重新写入
+;   标记，升级后也会再引导一遍；引导完成后不再出现。
+;
+;   目录必须与主进程 app.getPath('userData') 一致：%APPDATA%\<package.json 的 name>
+;   = codecraft-desktop（与上面职责二的 $R8 同一个目录）。
+; ============================================================
+!macro customInstall
+  CreateDirectory "$APPDATA\codecraft-desktop"
+  FileOpen $0 "$APPDATA\codecraft-desktop\onboarding-pending" w
+  FileWrite $0 "1"
+  FileClose $0
+!macroend

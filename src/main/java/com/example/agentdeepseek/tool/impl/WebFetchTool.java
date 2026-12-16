@@ -105,8 +105,7 @@ public class WebFetchTool implements Tool {
                 + "【失败时怎么办】通道内部已做降级与重试，**不要用相同 URL 反复调用本工具**（结果不会变）；"
                 + "按返回的诊断换路：需要执行 JS / 点击 / 登录后才有内容 → 改用 browser；目标是 JSON 接口 → 改用 http_request；"
                 + "页面失效或结果不相关 → 回到 web_search 换结果。"
-                + "【限制】内容上限 " + config.getFetchMaxContentLength() + " 字符（约 "
-                + (config.getFetchMaxContentLength() / 1024) + "K 英文文本），超出部分截断。";
+                + "【限制】正文超长时由统一截断处理（保留头部并提示剩余字数，可用 read_tool_result 分页读取后续原文）。";
     }
 
     @Override
@@ -262,18 +261,15 @@ public class WebFetchTool implements Tool {
     }
 
     /**
-     * 统一输出格式：标注抓取方式与内容，超长截断。
+     * 统一输出格式：标注抓取方式与内容。
      *
      * <p>「抓取方式」必须出现在输出里——模型据此判断内容来源的可靠性
      * （官方接口返回 vs 本地抓取，可信度不同）。</p>
+     *
+     * <p>正文超长不再在这里截断：统一由 ToolResultBudget 去尾截断 + 原文存档（read_tool_result 分页）。</p>
      */
     public String formatResult(String url, String source, String content) {
         String text = content == null ? "" : content;
-        int maxLen = config.getFetchMaxContentLength();
-        if (maxLen > 0 && text.length() > maxLen) {
-            text = text.substring(0, maxLen)
-                    + "\n\n...（内容过长，仅显示前 " + maxLen + " 字符）";
-        }
         return "--- 网页内容: " + url + " ---\n"
                 + "[抓取方式] " + source + "\n\n"
                 + text;

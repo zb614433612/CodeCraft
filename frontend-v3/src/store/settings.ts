@@ -1,5 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { normalizeTheme, type ThemeMode } from '../utils/themes'
+import { normalizeFontId } from '../utils/fonts'
+
+export type { ThemeMode } from '../utils/themes'
 
 // 执行模式
 export type ExecutionMode = 'auto' | 'manual'
@@ -26,12 +30,6 @@ export type Model = string
 // thinking_max  -> reasoning_effort=max   最深思，适合疑难根因/协议设计/多方案权衡
 export type ThinkingMode = 'non-thinking' | 'thinking_low' | 'thinking' | 'thinking_max'
 
-// 上下文模式类型（三档，后端 ContextMode 枚举同源）
-// full     全量：历史 reasoning 也回传、工具结果原样保留（最准、最贵）
-// balanced 均衡【默认】：剔除历史 reasoning（双重计费最贵且参考价值低），工具结果原样保留
-// compact  精简：额外摘要化历史工具结果（救急：上下文逼近模型上限时用）
-export type ContextMode = 'full' | 'balanced' | 'compact'
-
 // 各助手的模型配置
 export interface Models {
   code_assistant: Model
@@ -42,8 +40,8 @@ export interface ThinkingModes {
   code_assistant: ThinkingMode
 }
 
-// 主题模式
-export type ThemeMode = 'light' | 'dark' | 'auto'
+// 主题模式：基础三态 + 皮肤。清单与明暗判定在 utils/themes.ts，这里 re-export 让既有引用继续可用；
+// 皮肤只是 tokens.css 里一段变量覆盖，自带明暗基底（详见 utils/themes.ts 顶部说明）
 
 /**
  * 界面密度
@@ -95,6 +93,9 @@ export const useSettingsStore = defineStore('settings', () => {
   // 主题模式（持久化，刷新不丢失）
   const theme = ref<ThemeMode>('auto')
 
+  // 界面字体 id（外观设置「字体」：system / kai / … / zcoolkuaile；清单与分组见 utils/fonts.ts）
+  const fontFamily = ref<string>('system')
+
   // ==================== 外观（背景图 / 透明度）持久化 ====================
 
   // 背景图 URL（'' 表示无背景图），形如 /api/appearance/file/xxx.png
@@ -111,9 +112,6 @@ export const useSettingsStore = defineStore('settings', () => {
 
   // 项目工作目录（持久化，刷新不丢失）
   const projectRoot = ref('')
-
-  // 上下文模式（持久化，刷新不丢失），默认 balanced（与后端 ContextMode.DEFAULT 一致）
-  const contextMode = ref<ContextMode>('balanced')
 
   /**
    * 右侧面板形态（P4 · F02）
@@ -238,23 +236,34 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  // 获取主题模式
+  // 获取主题模式（读时归一化：本地存储可能残留旧版本或不认识的取值，统一兜底到「跟随系统」）
   function getTheme(): ThemeMode {
-    return theme.value
+    return normalizeTheme(theme.value)
   }
 
-  // 设置主题模式
+  // 设置主题模式（写入同样归一化，杜绝脏值落盘）
   function setTheme(mode: ThemeMode) {
-    theme.value = mode
+    theme.value = normalizeTheme(mode)
   }
 
-  // 恢复外观默认（背景图 / 背景不透明度 / 模糊 / 窗口整体透明度 / 界面密度）
+  // 获取界面字体 id（读时归一化，未知值兜底默认字体）
+  function getFontFamily(): string {
+    return normalizeFontId(fontFamily.value)
+  }
+
+  // 设置界面字体 id（写入同样归一化）
+  function setFontFamily(id: string) {
+    fontFamily.value = normalizeFontId(id)
+  }
+
+  // 恢复外观默认（背景图 / 背景不透明度 / 模糊 / 窗口整体透明度 / 界面密度 / 字体）
   function resetAppearance() {
     bgImageUrl.value = ''
     bgOpacity.value = 0.5
     bgBlur.value = 0
     windowOpacity.value = 1
     uiDensity.value = 'comfortable'
+    fontFamily.value = 'system'
   }
 
   return {
@@ -262,8 +271,8 @@ export const useSettingsStore = defineStore('settings', () => {
     models,
     thinkingModes,
     theme,
+    fontFamily,
     projectRoot,
-    contextMode,
     workspaceMode,
     layoutMode,
     fimMode,
@@ -284,6 +293,8 @@ export const useSettingsStore = defineStore('settings', () => {
     setThinkingMode,
     getTheme,
     setTheme,
+    getFontFamily,
+    setFontFamily,
     setWorkspaceMode,
     setLayoutMode,
     setFimMode,

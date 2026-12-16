@@ -5,10 +5,14 @@ import type { Attachment } from '../components/ChatComposer.vue'
 
 /** 聊天附件（组合器基础字段 + 上传通道产物） */
 export type ChatAttachment = Attachment & {
-  /** /deepseek/upload 返回的附件 ID（文档走 chat_attachment 工具） */
+  /** /deepseek/upload 返回的附件 ID（历史数据兑底：新上传已统一走 fileAssetId） */
   attachmentId?: string
-  /** /files 上传后的资产 ID（图片走 vision 内容块） */
+  /** /files 上传后的资产 ID（图片走 vision 内容块，文档走 chat_attachment 读取） */
   fileAssetId?: number
+  /** 资产原始字节数（气泡内展示文档大小用；Attachment.size 是已格式化字符串） */
+  fileSize?: number
+  /** 资产 MIME（文档图标/分类用；不带的话新发气泡与历史回显的图标不一致） */
+  fileMime?: string
   uploading?: boolean
 }
 import type { ApprovalPayload } from '../views/ChatView.vue'
@@ -42,7 +46,6 @@ export interface ChatSendDeps {
   chatExecutionMode: Ref<string>
   chatProjectRoot: Ref<string>
   chatProviderOverride: Ref<string>
-  chatContextMode: Ref<string>
   /** 当前 Agent 头像（computed） */
   agentAvatar: Ref<string>
   approvalMap: Ref<Record<string, ApprovalPayload | null>>
@@ -111,8 +114,10 @@ export function useChatSend(deps: ChatSendDeps) {
 
       必须在 attachments.value = [] **之前**取快照，否则附件区清空后就没处可取了。
       · 图片：uploadChatImage 已写入 fileAssetId，previewUrl 是本地 objectURL，可直接展示；
-      · 文档：走旧临时通道时只有 attachmentId、没有 file_asset id → id 记 0，
-        仍展示文件名（点击时提示「旧版临时通道，已无法下载」）。
+      · 文档：uploadChatAttachment 走文件资产通道，同样有 fileAssetId，
+        带 fileSize / fileMime 后与历史回显（loadMessageFileRefs）的呈现完全一致；
+      · 旧数据兼容：早期走 /deepseek/upload 的附件只有 attachmentId、没有 file_asset id，
+        id 记 0，仍展示文件名（点击时提示「旧版临时通道，已无法下载」）。
     */
     const sentFileAssets: MessageFileAsset[] = deps.attachments.value
       .map<MessageFileAsset | null>(a => {
@@ -121,7 +126,8 @@ export function useChatSend(deps: ChatSendDeps) {
             id: a.fileAssetId,
             filename: a.name,
             displayName: a.name,
-            mimeType: a.isImage ? 'image/*' : undefined,
+            mimeType: a.fileMime || (a.isImage ? 'image/*' : undefined),
+            size: a.fileSize,
             kind: a.isImage ? 'image' : 'doc',
             previewUrl: a.previewUrl
           }
@@ -194,8 +200,6 @@ export function useChatSend(deps: ChatSendDeps) {
               反而盖掉后端按 providerId 的选型。
             */
             providerCode: deps.chatProviderOverride.value || undefined,
-            // 上下文模式始终显式下发：默认 full 与后端兜底一致，传了不改变行为，但能让设置页的改动立刻生效
-            contextMode: deps.chatContextMode.value,
             turnId,
             fileAssetIds: fileAssetIds.length ? fileAssetIds : undefined,
             attachmentIds: attachmentIds.length ? attachmentIds : undefined

@@ -108,4 +108,23 @@ class DeepSeekServiceImplBehaviorTest {
         assertTrue(desktop.startsWith("[系统] 桌面截图已由工具自动注入（screen_capture）"), desktop);
         assertFalse(desktop.contains("坐标协议"), "无坐标上下文时不应带坐标协议段: " + desktop);
     }
+
+    // ==================== 评委调用失败原因（转人工确认的提示文案） ====================
+
+    @DisplayName("describeJudgeFailure：超时→中文超时说明；普通异常→原消息；无消息→异常类名；null→未知错误")
+    @Test
+    void describeJudgeFailure() {
+        Class<?>[] t = {Throwable.class};
+
+        String timeout = (String) call("describeJudgeFailure", t, new java.util.concurrent.TimeoutException());
+        assertTrue(timeout.contains("超时"), "超时应翻成中文超时说明，实际: " + timeout);
+
+        String plain = (String) call("describeJudgeFailure", t, new RuntimeException("HTTP 401: invalid api key"));
+        assertEquals("HTTP 401: invalid api key", plain);
+
+        String noMsg = (String) call("describeJudgeFailure", t, new RuntimeException());
+        assertEquals("RuntimeException", noMsg);
+
+        assertEquals("未知错误", call("describeJudgeFailure", t, (Object) null));
+    }
 }

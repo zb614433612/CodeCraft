@@ -63,52 +63,6 @@ class PrefixBreakArchiveTest {
     }
 
     @Test
-    void contextModeSwitchSkipsBreakDetection() throws Exception {
-        List<Map<String, Object>> first = List.of(
-                msg("system", "sys"), msg("user", "老提问"), msg("assistant", "老回答"));
-        fingerprint.checkMessages(1L, "t1", 0, first, "balanced");
-
-        // 切到精简档：历史 reasoning 被置空、工具结果摘要化，消息形态整体不同
-        List<Map<String, Object>> second = List.of(
-                msg("system", "sys"), msg("user", "老提问（精简版）"), msg("assistant", "老回答"));
-        fingerprint.checkMessages(1L, "t2", 1, second, "compact");
-
-        assertTrue(archiveFiles().isEmpty(), "上下文模式切换属合法变更，不应落盘");
-    }
-
-    @Test
-    void afterModeSwitchBaselineIsRebuilt() throws Exception {
-        fingerprint.checkMessages(1L, "t1", 0, List.of(msg("system", "sys"), msg("user", "q1")), "balanced");
-        // 切档：清基线、本轮不判定
-        fingerprint.checkMessages(1L, "t2", 1, List.of(msg("system", "sys"), msg("user", "q1")), "compact");
-        // 仍在精简档，正常追加 → 基线已重建，不应落盘
-        List<Map<String, Object>> grown = new ArrayList<>();
-        grown.add(msg("system", "sys"));
-        grown.add(msg("user", "q1"));
-        grown.add(msg("assistant", "a1"));
-        fingerprint.checkMessages(1L, "t3", 2, grown, "compact");
-
-        assertTrue(archiveFiles().isEmpty(), "切档后基线重建，后续正常增长不应落盘");
-    }
-
-    @Test
-    void modeSwitchThenRealRewriteStillArchives() throws Exception {
-        /*
-          切档后有两轮盲区（与压缩一致）：切档轮清基线 → 下一轮重建基线（prev 为空，按首轮处理）
-          → 再下一轮才恢复比对。这里验证「盲区过后，真实改写仍必须落盘」。
-         */
-        fingerprint.checkMessages(1L, "t1", 0, List.of(msg("system", "sys"), msg("user", "q1")), "balanced");
-        // t2：切档轮，清基线、不判定
-        fingerprint.checkMessages(1L, "t2", 1, List.of(msg("system", "sys"), msg("user", "q1")), "compact");
-        // t3：基线重建轮（无 prev，按首轮处理，不判定）
-        fingerprint.checkMessages(1L, "t3", 2, List.of(msg("system", "sys"), msg("user", "q1")), "compact");
-        // t4：恢复观测，此处改写必须落盘
-        fingerprint.checkMessages(1L, "t4", 3, List.of(msg("system", "sys"), msg("user", "被改写的内容")), "compact");
-
-        assertEquals(1, archiveFiles().size(), "切档盲区过后，真实改写仍必须落盘");
-    }
-
-    @Test
     void normalGrowthDoesNotArchive() throws Exception {
         List<Map<String, Object>> first = List.of(
                 msg("system", "sys"), msg("user", "hello"));

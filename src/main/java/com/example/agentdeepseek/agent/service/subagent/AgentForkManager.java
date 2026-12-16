@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.agent.service.subagent;
 
-import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.agent.mapper.SubAgentLogMapper;
 import com.example.agentdeepseek.agent.model.dto.SubAgentResult;
 import com.example.agentdeepseek.ops.service.ConfigService;
@@ -44,7 +43,6 @@ import java.util.concurrent.*;
 @Component
 public class AgentForkManager {
 
-    private final DeepSeekConfig deepSeekConfig;
     private final ObjectMapper objectMapper;
     private final ToolExecutor toolExecutor;
     private final ToolRegistry toolRegistry;
@@ -213,7 +211,6 @@ public class AgentForkManager {
     }
 
     public AgentForkManager(
-            DeepSeekConfig deepSeekConfig,
             ObjectMapper objectMapper,
             @Lazy ToolExecutor toolExecutor,
             ToolRegistry toolRegistry,
@@ -232,7 +229,6 @@ public class AgentForkManager {
                                  SubAgentFileChangeExtractor fileChangeExtractor,
                                  SubAgentToolRunner toolRunner,
                                  SubAgentApprovalWaiter approvalWaiter) {
-        this.deepSeekConfig = deepSeekConfig;
         this.objectMapper = objectMapper;
         this.toolExecutor = toolExecutor;
         this.toolRegistry = toolRegistry;
@@ -862,12 +858,12 @@ public class AgentForkManager {
 
             // 构建assistant消息并加入历史
             // 【强制回传】assistant 消息一律携带 reasoning_content 字段（缺失即 400，见 ReasoningPassback）：
-            //   full 回真实值，balanced/compact 置空串占位（≈3~5 token）。
+            //   上下文固定全量，一律回传真实思考内容。
             //   子 Agent 的完整消息（含 reasoning）仍会写入 fullMessagesJson 供溯源，这里只控制下发给模型的部分。
             Map<String, Object> assistantMsg = new HashMap<>();
             assistantMsg.put("role", "assistant");
             assistantMsg.put("content", assistantContent);
-            ReasoningPassback.putHistory(assistantMsg, reasoningContent, deepSeekConfig.resolveContextMode());
+            ReasoningPassback.putHistory(assistantMsg, reasoningContent);
             messages.add(assistantMsg);
 
             // 检查是否有tool_calls（使用前面解析出的 toolCalls 变量）

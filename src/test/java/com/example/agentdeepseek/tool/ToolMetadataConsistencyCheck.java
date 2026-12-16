@@ -704,7 +704,7 @@ public class ToolMetadataConsistencyCheck {
         try {
             ObjectMapper mapper = new ObjectMapper();
             ToolExecutor executor = new ToolExecutor(
-                    null, mapper, null, null, null, null, null, null, null, null, null);
+                    null, mapper, null, null, null, null, null, null, null, null, null, null);
 
             // excel_edit：只剩 file_path → read（安全）
             expectInfer(out, executor, mapper, "inferExcelEditAction",

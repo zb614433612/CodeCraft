@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.config;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
 import io.netty.channel.ChannelOption;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -64,69 +63,6 @@ public class DeepSeekConfig {
      * 单轮成本（约 0.03~0.04 元）远高于省下的 reasoning 费用，反而更贵。</p>
      */
     private String thinkingMode = "thinking";
-
-    /**
-     * 上下文模式（主对话历史注入策略）：full / balanced / compact
-     * <p>
-     * <b>三档差异</b>：
-     * <ul>
-     *   <li>{@code full}     —— 历史 reasoning 也回传、工具结果原样保留（最准、最贵）</li>
-     *   <li>{@code balanced} —— <b>默认</b>：剔除历史 reasoning、工具结果原样保留。
-     *       reasoning 双重计费约 9 元/百万且对后续决策价值低；工具结果是决策证据必须留</li>
-     *   <li>{@code compact}  —— 额外摘要化历史工具结果（救急：上下文逼近模型上限时用，
-     *       会改写历史导致一次前缀缓存失效）</li>
-     * </ul>
-     * </p>
-     * <p>取值优先级：请求参数 {@code ChatRequest.contextMode} &gt;
-     * sys_config 表 {@code context_mode} 键 &gt; 本配置 &gt; {@link ContextMode#DEFAULT}。</p>
-     */
-    private String contextMode;
-
-    /**
-     * 【已废弃】是否回传历史 reasoning —— 由 {@link #contextMode} 统一取代
-     * <p>
-     * 保留仅为平滑升级：仅当 {@code context-mode} 未显式配置、且本字段被显式设为 {@code false} 时，
-     * 才等价于请求 {@code full} 模式。新配置请直接使用 {@code deepseek.context-mode}。
-     * </p>
-     *
-     * @deprecated 请改用 {@link #contextMode} / {@link #resolveContextMode()}
-     */
-    @Deprecated
-    private Boolean stripHistoryReasoning;
-
-    /**
-     * 解析生效的上下文模式（含旧开关兼容）
-     * <p>
-     * 兼容规则：只有当 {@code context-mode} 未显式配置（为空 / 无法识别）且旧的
-     * {@code strip-history-reasoning} 被显式设为 {@code false} 时，才回到 {@code full}；
-     * 其余情况一律以 {@code context-mode} 为准。
-     * </p>
-     */
-    public ContextMode resolveContextMode() {
-        ContextMode parsed = ContextMode.tryParse(contextMode);
-        if (parsed != null) {
-            return parsed;
-        }
-        if (Boolean.FALSE.equals(stripHistoryReasoning)) {
-            return ContextMode.FULL;
-        }
-        return ContextMode.DEFAULT;
-    }
-
-    /**
-     * 便捷判定：当前模式下是否「不携带真实的历史 {@code reasoning_content}」。
-     * <p>等价于 {@code resolveContextMode().shouldStripHistoryReasoning()}；
-     * 各调用点统一走此方法，避免各处自行字符串比较导致三档语义漂移。</p>
-     * <p>
-     * ⚠️ 语义提醒：为 {@code true} 表示只把字段值置为空串，<b>字段本身仍必须下发</b>
-     * —— DeepSeek thinking + tools 场景下字段缺失会直接 400。
-     * 需要写历史消息时请改用 {@code util.ReasoningPassback#putHistory}，
-     * 不要在本方法为 true 时省略字段。
-     * </p>
-     */
-    public boolean isStripHistoryReasoning() {
-        return resolveContextMode().shouldStripHistoryReasoning();
-    }
 
     /**
      * 提示词文件与工具组映射

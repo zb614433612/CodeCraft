@@ -161,6 +161,7 @@ import type { SyntaxNode } from '@lezer/common'
 import { requestCompletion } from '../api/code'
 import { useSettingsStore } from '../store/settings'
 import { toast } from '../utils/toast'
+import { resolveBase } from '../utils/themes'
 import { formatCode } from '../utils/format'
 /* Markdown 三态视图 / 分隔条拖拽 / 双向滚动联动（自带监听与持久化边界） */
 import { useMarkdownView } from '../composables/useMarkdownView'
@@ -619,15 +620,13 @@ const lightHighlight = HighlightStyle.define([
 ])
 
 /**
- * 实际是否深色：与 AppShell 同一套公式（light / dark 直接决定，auto 跟随系统）。
+ * 实际是否深色：与 AppShell 共用同一套解析（utils/themes 的 resolveBase，皮肤取自带基底）。
  * 不读 `<html data-theme>`：首屏渲染时该属性可能还没写入，编辑器会先按浅色高亮闪一下。
  */
 const mediaQuery =
   typeof window === 'undefined' ? null : window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(mediaQuery ? mediaQuery.matches : false)
-const isDark = computed(
-  () => settings.theme === 'dark' || (settings.theme === 'auto' && systemDark.value)
-)
+const isDark = computed(() => resolveBase(settings.theme, systemDark.value) === 'dark')
 
 /** 高亮样式放进 Compartment：主题切换只重配这一项，不重建编辑器（不丢 undo 历史与光标） */
 const highlightSlot = new Compartment()

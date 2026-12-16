@@ -20,6 +20,9 @@ import java.util.*;
 @Component
 public class DeepSeekAnalyzer {
 
+    /** 默认重试次数（首次之外）：评委 / 子Agent 评委 / 其它分析共用 */
+    private static final int DEFAULT_MAX_RETRIES = 2;
+
     private final DeepSeekConfig deepSeekConfig;
     private final ObjectMapper objectMapper;
     private final LLMClientManager llmClientManager;
@@ -88,13 +91,24 @@ public class DeepSeekAnalyzer {
 
     /** 指定 providerCode 的分析（不含 thinking） */
     public String analyzeWithoutThinking(String systemPrompt, String userMessage, int timeoutSeconds, String providerCode) {
+        return analyzeWithoutThinking(systemPrompt, userMessage, timeoutSeconds, providerCode, DEFAULT_MAX_RETRIES);
+    }
+
+    /**
+     * 指定 providerCode 与重试次数的分析（不含 thinking）。
+     *
+     * <p>评委（评审）用它把重试预算压到 1 次：评审是轻量判定，调不通就该尽快转人工确认，
+     * 而不是把用户晾在「一直转圈」里等三轮超时（180s × 3 + 退避 ≈ 9 分钟）。</p>
+     */
+    public String analyzeWithoutThinking(String systemPrompt, String userMessage, int timeoutSeconds,
+                                         String providerCode, int maxRetries) {
         Map<String, Object> systemMsg = new HashMap<>();
         systemMsg.put("role", "system");
         systemMsg.put("content", systemPrompt);
         Map<String, Object> userMsg = new HashMap<>();
         userMsg.put("role", "user");
         userMsg.put("content", userMessage);
-        return analyzeInternal(List.of(systemMsg, userMsg), timeoutSeconds, false, providerCode);
+        return analyzeInternal(List.of(systemMsg, userMsg), timeoutSeconds, false, providerCode, maxRetries);
     }
 
     /**
@@ -123,6 +137,14 @@ public class DeepSeekAnalyzer {
      */
     private String analyzeInternal(List<Map<String, Object>> messages, int timeoutSeconds,
                                     boolean enableThinking, String providerCode) {
+        return analyzeInternal(messages, timeoutSeconds, enableThinking, providerCode, DEFAULT_MAX_RETRIES);
+    }
+
+    /**
+     * 执行非流式 API 调用（带重试次数+可选 ProviderCode）。
+     */
+    private String analyzeInternal(List<Map<String, Object>> messages, int timeoutSeconds,
+                                    boolean enableThinking, String providerCode, int maxRetries) {
         /*
           ★ 2026-11-17（费用泄露修复 · 评审通道）：providerCode 为空时不再回退默认 Provider。
 
@@ -132,8 +154,12 @@ public class DeepSeekAnalyzer {
           与 huoshan（id=34）sortOrder 同为 0，于是评委请求被发往 api.deepseek.com，
           扣的是官网余额（用户全程用火山方舟）。
 
-          评审属于「可跳过的增强」，这里返回 null 让上层走「询问用户是否继续」的降级路径
-          （DeepSeekServiceImpl 对 result==null 已有该处理），绝不猜一个账户去花钱。
+          评审属于「可跳过的增强」，这里返回 null 让上层走「询问用户是否继续」的降级路径。
+
+          ⚠️ 调用方必须显式接住 null：Reactor 的 Mono.fromCallable 返回 null 会变成**空流**
+          （flatMapMany 根本不会被调用）—— 不接住就是「静默失败」。
+          DeepSeekServiceImpl.evaluateWithJudge 用 defaultIfEmpty("") 把空流接住并转人工确认；
+          AgentForkManager 直接判空走本地降级。绝不猜一个账户去花钱。
         */
         if (providerCode == null || providerCode.isEmpty()) {
             log.warn("评审跳过：未提供 providerCode。为避免误用默认 Provider（可能扣到另一个账户的余额），本次不执行评委判定");
@@ -155,14 +181,14 @@ public class DeepSeekAnalyzer {
         Map<String, Object> request = client.buildRequestBody(
                 messages, model, 0.3, thinkingMode, false, null);
 
-        int maxRetries = 2;
+        int retries = Math.max(0, maxRetries);
         Exception lastException = null;
 
-        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        for (int attempt = 0; attempt <= retries; attempt++) {
             if (attempt > 0) {
                 long waitMs = attempt * 2000L;
                 log.info("LLM 分析调用重试 (第 {}/{} 次)，Provider=[{}]，等待 {}ms",
-                        attempt, maxRetries, client.getProviderCode(), waitMs);
+                        attempt, retries, client.getProviderCode(), waitMs);
                 try {
                     Thread.sleep(waitMs);
                 } catch (InterruptedException ie) {
@@ -242,7 +268,7 @@ public class DeepSeekAnalyzer {
         } else {
             finalError = "未知错误";
         }
-        return "错误：分析调用失败（已重试 " + maxRetries + " 次） - " + finalError;
+        return "错误：分析调用失败（已重试 " + retries + " 次） - " + finalError;
     }
 
     // ==================== 辅助方法 ====================

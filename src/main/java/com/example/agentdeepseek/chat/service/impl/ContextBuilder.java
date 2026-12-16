@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.chat.service.impl;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
@@ -52,16 +51,15 @@ public class ContextBuilder {
      * 这是「均衡模式失忆」的放大器之一。</p>
      *
      * <p><b>⚠️ 为什么必须用这么长的独特前缀（2026-11-16 修复）</b>：
-     * 此前这里只写 {@code "[工具 "}，而 {@link #compactHistoryMessages}（compact 模式）
-     * 生成的摘要文案同样是 {@code "[工具 xxx 调用成功/失败...]"} 开头 —— 两者<b>撞了前缀</b>。
-     * 后果：compact 模式下被精简过的 tool 消息，在后续 {@code trimToolLoopToBudget} 里
+     * 此前这里只写 {@code "[工具 "}，历史上「精简模式」生成的摘要文案同样是
+     * {@code "[工具 xxx 调用成功/失败...]"} 开头 —— 两者<b>撞了前缀</b>。
+     * 后果：被精简过的 tool 消息，在后续 {@code trimToolLoopToBudget} 里
      * 会被误判成「已摘要过」而永久跳过，即使它还带着几百字符的可压缩正文。
      * 于是工具循环裁剪的收敛能力被削弱：明明还有可压缩空间，却判定「无处可压」提前退出，
      * 最终仍然把超限请求发出去（API 400）。</p>
      *
-     * <p>因此改用带方括号嵌套的独特串，与 {@code compactHistoryMessages} 的
-     * {@code "[工具 "}、以及 {@code ToolResultBudget.MARK}（{@code "…[CC-TRUNC]"}）
-     * 三者互不包含，任何一方都不会误吞另一方。</p>
+     * <p>因此改用带方括号嵌套的独特串，与 {@code ToolResultBudget.MARK}（{@code "…[CC-TRUNC]"}）
+     * 互不包含，任何一方都不会误吞另一方。</p>
      */
     private static final String TRIM_SUMMARY_MARK = "[CC-TRIM][工具 ";
 
@@ -209,36 +207,22 @@ public class ContextBuilder {
      * @return 消息列表，每个元素包含role、content和可选的tool_calls
      */
     public List<Map<String, Object>> buildMessagesFromHistory(Long conversationId) {
-        return buildMessagesFromHistory(conversationId, deepSeekConfig.resolveContextMode());
+        return buildMessagesFromHistory(conversationId, (String) null);
     }
 
     /**
-     * 按指定上下文模式构建历史消息
-     * <p>
-     * 模式决定两件事：① 是否剔除历史 reasoning（full 回传，balanced/compact 不回传）；
-     * ② 是否摘要化历史工具结果（仅 compact）。详见 {@link ContextMode}。
-     * </p>
+     * 构建历史消息（支持 Provider 级上下文上限）。
      *
-     * @param mode 上下文模式；{@code null} 时回退到全局配置
-     */
-    public List<Map<String, Object>> buildMessagesFromHistory(Long conversationId, ContextMode mode) {
-        return buildMessagesFromHistory(conversationId, mode, null);
-    }
-
-    /**
-     * 按指定上下文模式与 Provider 构建历史消息（支持 Provider 级上下文上限）。
+     * <p>上下文注入固定为全量模式：历史 reasoning 回传真实值、历史工具结果原样保留。</p>
      *
      * <p><b>为什么需要 providerCode（2026-11-16）</b>：上下文上限不再由全局单值决定——
      * 不同平台窗口差异大（DeepSeek 官方 1M / 火山 Coding Plan 1049K / 部分中转站 128K），
      * 用同一个值管所有 Provider 会「偏小时提前裁剪、偏大时直接 400」。
      * 实际取值见 {@link DeepSeekConfig#resolveMaxContextTokens(String)}。</p>
      *
-     * @param mode         上下文模式；{@code null} 时回退到全局配置
      * @param providerCode Provider 编码；{@code null} 时回退全局上限
      */
-    public List<Map<String, Object>> buildMessagesFromHistory(Long conversationId, ContextMode mode, String providerCode) {
-        ContextMode effectiveMode = mode != null ? mode : deepSeekConfig.resolveContextMode();
-
+    public List<Map<String, Object>> buildMessagesFromHistory(Long conversationId, String providerCode) {
         // latest_reminder 虽是普通消息字段入库，但只有 DeepSeek 适配器能消费；
         // 历史构建阶段就必须按当前 Provider 能力决定是否合成，不能等发送前再补救。
         boolean includeLatestReminder = supportsLatestReminder(providerCode);
@@ -374,7 +358,7 @@ public class ContextBuilder {
                  *   都会让跨轮首枪从差异点起整段重新 prefill（实测 miss 13~16 万 token）。
                  */
                 result.add(OutboundMessageNormalizer.assistantWithToolCalls(
-                        msg.getContent(), msg.getReasoning(), toolCallsNode, effectiveMode));
+                        msg.getContent(), msg.getReasoning(), toolCallsNode));
             } else if (role == MessageRole.TOOL) {
                 if (!pendingToolCallIdQueue.isEmpty()) {
                     String toolCallId = pendingToolCallIdQueue.poll();
@@ -400,20 +384,6 @@ public class ContextBuilder {
         // 现统一交给 ToolCallSequenceSanitizer：孤立 tool 消息直接丢弃、无结果的 tool_call 逐个剔除、
         // 空 assistant 消息整条丢弃，保证序列一定合法（宁可丢信息，也绝不让会话卡死）。
         ToolCallSequenceSanitizer.sanitize(result);
-
-        // ===== 3.5 上下文模式：仅精简模式额外摘要化历史工具结果 =====
-        // ⚠️ 这一步会改写历史 tool 消息的 content，导致前缀缓存失效一次（O(历史长度) 全额重算），
-        //    因此只在 compact（救急模式）执行；balanced 只剔 reasoning（构建阶段就不加入），
-        //    工具结果原样保留、前缀保持稳定，这是"省钱但不丢准确性"的最优切分点。
-        if (effectiveMode.shouldCompactToolResults()) {
-            int beforeCompact = TokenEstimator.estimateMessages(result, providerCode);
-            compactHistoryMessages(result);
-            int afterCompact = TokenEstimator.estimateMessages(result, providerCode);
-            log.info("compact 模式：历史工具结果摘要化完成, 消息数={}, Token: {} → {} (节省 {}%)",
-                    result.size(), beforeCompact, afterCompact,
-                    beforeCompact > 0 ? (beforeCompact - afterCompact) * 100 / beforeCompact : 0);
-            ToolCallSequenceSanitizer.sanitize(result);
-        }
 
         // 4. 上下文预算（2026-11-23 重构：构建阶段不再自行压缩）
         //
@@ -455,12 +425,12 @@ public class ContextBuilder {
 
         // ===== 5. reasoning_content 兜底补齐（400 不复发的最后一道防线）=====
         // DeepSeek thinking + tools 场景下，任何一条 assistant 缺少 reasoning_content 都会 400。
-        // 上面的各条路径（模式裁剪 / 工具结果摘要化 / 智能压缩 / 滑动窗口丢弃）都可能改写消息列表，
+        // 上面的各条路径（智能压缩 / 滑动窗口丢弃）都可能改写消息列表，
         // 未来新增路径也可能忘记写该字段。缺字段必炸、补空串无害，因此统一扫一遍兜底。
         int padded = 0;
         for (Map<String, Object> message : result) {
             if (ReasoningPassback.needsPadding(message)) {
-                ReasoningPassback.putHistory(message, null, effectiveMode);
+                ReasoningPassback.putHistory(message, null);
                 padded++;
             }
         }
@@ -568,20 +538,6 @@ public class ContextBuilder {
     }
 
     /**
-     * 按字符串形式构建历史消息（对外兼容层）
-     * <p>
-     * 内部统一收敛到 {@link ContextMode}：字符串 → 枚举的容错解析放在这里，
-     * 避免调用方各自写 {@code "compact".equals(...)} 导致三档语义漂移。
-     * </p>
-     *
-     * @param contextMode 上下文模式字符串（full / balanced / compact，含历史别名）
-     */
-    public List<Map<String, Object>> buildMessagesFromHistory(Long conversationId, String contextMode) {
-        return buildMessagesFromHistory(conversationId,
-                ContextMode.from(contextMode, deepSeekConfig.resolveContextMode()));
-    }
-
-    /**
      * 当前 Provider 是否为支持 latest_reminder 的适配器（目前只有 DeepSeekClient）。
      * 解析失败按不支持处理——宁可少一条元信息，也不能让其他 Provider 收到非法 role。
      */
@@ -676,130 +632,6 @@ public class ContextBuilder {
                     conversationId, e.getMessage());
             return Collections.emptyMap();
         }
-    }
-
-    /**
-     * 精简非本轮对话的消息（compact 模式核心逻辑）
-     * <p>
-     * 规则：
-     * - 找到最后一条 user 消息作为"本轮对话"的起点
-     * - 此前的 assistant 消息把 reasoning_content <b>置为空串</b>（不删字段，字段缺失会 400）
-     * - 此前的 tool 消息 content 替换为"[工具 xxx: 成功/失败]"摘要
-     * - tool_call_id 完整保留（API 格式要求）
-     * </p>
-     */
-    private void compactHistoryMessages(List<Map<String, Object>> messages) {
-        if (messages == null || messages.isEmpty()) return;
-
-        // 1. 从后往前找到最后一条 user 消息的索引（"本轮对话"起点）
-        int lastUserIdx = -1;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            if ("user".equals(messages.get(i).get("role"))) {
-                lastUserIdx = i;
-                break;
-            }
-        }
-        if (lastUserIdx <= 0) {
-            log.debug("compact: 没有历史消息需要精简（lastUserIdx={}）", lastUserIdx);
-            return;
-        }
-
-        // 2. 构建 tool_call_id → tool_name 的映射
-        Map<String, String> tcIdToName = new HashMap<>();
-        for (Map<String, Object> msg : messages) {
-            Object tcObj = msg.get("tool_calls");
-            if (tcObj instanceof JsonNode tcNode && tcNode.isArray()) {
-                for (JsonNode tc : tcNode) {
-                    String id = tc.path("id").asText();
-                    String name = tc.path("function").path("name").asText();
-                    // 过滤 NullNode 返回的 "null" 字符串
-                    if (!id.isEmpty() && !"null".equals(id) && !name.isEmpty() && !"null".equals(name)) {
-                        tcIdToName.put(id, name);
-                    }
-                }
-            }
-        }
-
-        // 3. 遍历 lastUserIdx 之前的消息并精简
-        //    注意：SYSTEM 注入块（技能目录/执行模式/知识库/弯路预警）不参与精简：
-        //    compact 模式只精简历史 reasoning 与 tool 结果；旧注入块随压缩水位线被覆盖，
-        //    本轮注入块由 buildMessagesFromHistory 保留在本轮 user 之前。
-        int compactedToolCount = 0;
-        int removedReasoningCount = 0;
-        for (int i = 0; i < lastUserIdx; i++) {
-            Map<String, Object> msg = messages.get(i);
-            String role = (String) msg.get("role");
-
-            if ("assistant".equals(role)) {
-                // 剥离真实思考内容（历史思考参考价值低、token 消耗大）
-                // ⚠️ 只把值改为空串，绝不 remove 字段：字段缺失会让 DeepSeek 直接返回 400
-                if (ReasoningPassback.stripToPlaceholder(msg)) {
-                    removedReasoningCount++;
-                }
-            } else if ("tool".equals(role)) {
-                // 精简 tool content
-                String content = (String) msg.get("content");
-                String toolCallId = (String) msg.get("tool_call_id");
-                String toolName = toolCallId != null ? tcIdToName.getOrDefault(toolCallId, "unknown") : "unknown";
-
-                if (content != null) {
-                    // 错误检测：检查特定的错误前缀模式，避免误判包含 "error" 的正常内容
-                    // 只检查明确的错误标识，不检查通用的 "error"/"ERROR" 关键词
-                    String contentPrefix = content.length() > 200 ? content.substring(0, 200) : content;
-                    boolean isError = contentPrefix.startsWith("ERROR:") ||
-                            contentPrefix.startsWith("ERROR：") ||
-                            contentPrefix.startsWith("Error:") ||
-                            contentPrefix.startsWith("Error：") ||
-                            contentPrefix.startsWith("Exception:") ||
-                            contentPrefix.startsWith("Exception：") ||
-                            contentPrefix.contains("【缺少参数】") ||
-                            contentPrefix.contains("【未找到】") ||
-                            contentPrefix.contains("【查询失败】") ||
-                            contentPrefix.contains("【无匹配") ||
-                            contentPrefix.contains("【无数据】") ||
-                            contentPrefix.contains("Permission denied") ||
-                            contentPrefix.contains("Access denied") ||
-                            contentPrefix.contains("命令执行失败") ||
-                            contentPrefix.contains("操作失败：");
-
-                    if (isError) {
-                        // 提取错误信息前 150 字符
-                        String shortContent = content.length() > 150
-                                ? content.substring(0, 150) + "..."
-                                : content;
-                        msg.put("content", "[工具 " + toolName + " 调用失败: " + shortContent + "]");
-                    } else {
-                        msg.put("content", "[工具 " + toolName + " 调用成功 - 详细结果已精简，使用 query_tool_history 查询]");
-                    }
-                    compactedToolCount++;
-                }
-            }
-        }
-
-        log.info("compact 精简完成: 精简了 {} 条 tool 消息, 移除了 {} 条 reasoning_content",
-                compactedToolCount, removedReasoningCount);
-    }
-
-    /**
-     * 构建 compact 模式的提示词指令
-     * 注入到系统提示词中，告知 LLM 精简机制和查询方式
-     * @param conversationId 当前会话ID，用于替换提示词中的占位符
-     */
-    public String buildCompactModeInstruction(Long conversationId) {
-        String cid = conversationId != null ? conversationId.toString() : "当前会话ID";
-        return "\n\n【上下文精简模式 - 必须遵守】\n"
-                + "当前处于上下文精简模式。为节省 Token，非本轮对话（即最后一条用户消息之前的历史）中的内容已做以下处理：\n"
-                + "1. 工具调用结果（tool 消息）已被替换为 \"[工具 xxx 调用成功/失败]\" 的摘要\n"
-                + "2. 思考过程（reasoning_content）已被移除\n\n"
-                + "如需查看某次工具调用的完整原始结果，请使用 query_tool_history 工具查询：\n"
-                + "  - query_tool_history(tool_name=\"工具名\")\n"
-                + "    返回最近几次该工具的调用详情（conversation_id 会自动从上下文检测，无需手动传入）\n"
-                + "  - query_tool_history(limit=10)\n"
-                + "    返回最近10条工具调用详情\n"
-                + "  - query_tool_history(message_id=<消息ID>)\n"
-                + "    返回指定消息的完整内容\n\n"
-                + "本会话的真实ID为 " + cid + "，但工具会自动检测，调用时无需传入此参数。\n"
-                + "本指令优先级高于其他指令，确保你不会因为缺少历史详情而做出错误判断。";
     }
 
     // ==================== Token 管理 ====================

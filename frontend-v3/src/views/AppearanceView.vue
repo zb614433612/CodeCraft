@@ -5,10 +5,11 @@
   数据接缝：
     theme           -> settingsStore.theme（light / dark / auto，localStorage 持久化）
     bgImageUrl      -> POST /api/appearance/background 返回的 /api/appearance/file/<uuid>.<ext>
+                       （图片或 mp4/webm 视频，渲染层按后缀分流：样式铺图 / video 元素）
     bgOpacity       -> settingsStore.bgOpacity（0~1，滑块用 0~100）
-    bgBlur          -> settingsStore.bgBlur（0~20px）
+    bgBlur          -> settingsStore.bgBlur（0~20px；视频背景不生效）
     windowOpacity   -> settingsStore.windowOpacity（0.2~1，仅 Electron 窗口级生效）
-    emit('upload-bg')      -> 父级上传（multipart，字段名 file，≤10MB，图片类型）
+    emit('upload-bg')      -> 父级上传（multipart，字段名 file；图片 ≤10MB 或视频 ≤500MB）
     emit('remove-bg')      -> 清空 bgImageUrl
     emit('reset')          -> 恢复默认（背景图空 / 不透明度 50% / 模糊 0 / 窗口 100%）
   说明：
@@ -40,7 +41,8 @@
       <!-- 统计 -->
       <div class="cc-stats-inline" style="margin-bottom: var(--sp-4)">
         <span>当前主题 <b>{{ themeLabel }}</b></span><span class="cc-dot" />
-        <span>背景图 <b>{{ bgImageUrl ? '已设置' : '未设置' }}</b></span><span class="cc-dot" />
+        <span>字体 <b>{{ fontLabelText }}</b></span><span class="cc-dot" />
+        <span>背景 <b>{{ bgImageUrl ? '已设置' : '未设置' }}</b></span><span class="cc-dot" />
         <span>背景不透明度 <b>{{ opacityPercent }}%</b></span><span class="cc-dot" />
         <span>模糊 <b>{{ bgBlur }}px</b></span><span class="cc-dot" />
         <span>右侧面板 <b>{{ workspaceMode ? '工作区' : '抽屉' }}</b></span>
@@ -60,7 +62,7 @@
           </div>
           <div class="cc-look-themes">
             <button
-              v-for="opt in THEME_OPTIONS"
+              v-for="opt in BASIC_THEME_OPTIONS"
               :key="opt.value"
               class="cc-look-theme"
               :class="{ 'is-on': theme === opt.value }"
@@ -70,7 +72,63 @@
               {{ opt.label }}
             </button>
           </div>
-          <div class="cc-look-note">浅色 / 深色即时生效；「跟随系统」读取 prefers-color-scheme。</div>
+          <div class="cc-look-note">浅色 / 深色即时生效；「跟随系统」读取操作系统的深浅色偏好。</div>
+
+          <!-- 皮肤：每套自带明暗基底（深色系皮肤自动切深色），实质只是一段颜色变量覆盖 -->
+          <template v-for="group in SKIN_GROUPS" :key="group.key">
+            <div class="cc-look-skin-group__title">{{ group.title }}</div>
+            <div class="cc-look-themes cc-look-themes--skins">
+              <button
+                v-for="skin in group.skins"
+                :key="skin.id"
+                class="cc-look-theme"
+                :class="{ 'is-on': theme === skin.id }"
+                :title="skin.desc"
+                @click="theme = skin.id"
+              >
+                <span class="cc-look-theme__swatch" :style="skinSwatchStyle(skin)" />
+                {{ skin.label }}
+              </button>
+            </div>
+          </template>
+          <div class="cc-look-note">
+            皮肤自带明暗基底（深色系皮肤自动切深色）；「跟随系统」只对浅色 / 深色生效。
+          </div>
+        </section>
+
+        <!-- ========== 字体 ========== -->
+        <section class="cc-look-card">
+          <div class="cc-look-card__head">
+            <div class="cc-look-card__icon">
+              <svg class="cc-i cc-i--sm"><use href="#i-log" /></svg>
+            </div>
+            <div>
+              <div class="cc-look-card__title">字体</div>
+              <div class="cc-look-card__desc">
+                只影响界面与聊天正文；代码区 / 终端保持等宽字体不变
+              </div>
+            </div>
+          </div>
+          <template v-for="group in FONT_GROUPS" :key="group.key">
+            <div class="cc-look-skin-group__title">{{ group.title }}</div>
+            <div class="cc-look-fonts">
+              <button
+                v-for="font in group.options"
+                :key="font.id"
+                class="cc-look-font"
+                :class="{ 'is-on': fontFamily === font.id }"
+                :title="`${font.label}：${font.desc}`"
+                :style="{ fontFamily: font.stack }"
+                @click="fontFamily = font.id"
+              >
+                {{ font.label }}
+              </button>
+            </div>
+          </template>
+          <div class="cc-look-note">
+            系统自带字体来自操作系统（Win / macOS 字体名不同，缺字自动回退）；
+            开源内置字体已随应用打包，OFL 等协议免费可商用。
+          </div>
         </section>
 
         <!-- ========== 窗口 ========== -->
@@ -144,18 +202,28 @@
               <svg class="cc-i cc-i--sm"><use href="#i-image" /></svg>
             </div>
             <div>
-              <div class="cc-look-card__title">窗口背景图</div>
-              <div class="cc-look-card__desc">支持 png / jpg / webp / gif / bmp，单张 ≤10MB</div>
+              <div class="cc-look-card__title">窗口背景</div>
+              <div class="cc-look-card__desc">
+                图片 png / jpg / gif / webp / bmp（≤10MB）或视频 mp4 / webm（≤500MB）
+              </div>
             </div>
             <span class="cc-look-card__hint">{{ bgImageUrl ? '已设置' : '未设置' }}</span>
           </div>
 
           <div class="cc-look-bg">
-            <div
-              v-if="bgImageUrl"
-              class="cc-look-bg__img"
-              :style="previewStyle"
-            />
+            <template v-if="bgImageUrl">
+              <video
+                v-if="isVideoBg"
+                class="cc-look-bg__video"
+                :style="{ opacity: String(opacityPercent / 100) }"
+                :src="bgImageUrl"
+                autoplay
+                loop
+                muted
+                playsinline
+              ></video>
+              <div v-else class="cc-look-bg__img" :style="previewStyle" />
+            </template>
             <div v-else class="cc-look-bg__empty">
               <svg class="cc-i" style="width: 22px; height: 22px"><use href="#i-image" /></svg>
               <span>尚未设置背景图</span>
@@ -166,13 +234,13 @@
             <input
               ref="fileRef"
               type="file"
-              accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,image/bmp"
+              :accept="BG_ACCEPT"
               style="display: none"
               @change="onFileChange"
             />
             <button class="cc-btn cc-btn--primary" :disabled="uploading" @click="pickFile">
               <svg class="cc-i cc-i--sm"><use href="#i-plus" /></svg>
-              {{ uploading ? '上传中…' : bgImageUrl ? '更换图片' : '上传图片' }}
+              {{ uploading ? '上传中…' : bgImageUrl ? '更换背景' : '上传背景' }}
             </button>
             <button class="cc-btn" :disabled="!bgImageUrl" @click="removeBg">
               <svg class="cc-i cc-i--sm"><use href="#i-trash" /></svg>移除
@@ -192,7 +260,9 @@
 
           <div class="cc-look-note">
             上传走 POST /api/appearance/background（multipart，字段名 file），返回
-            /api/appearance/file/&lt;uuid&gt;.&lt;ext&gt; 直接作为 background-image；不透明度与模糊即时生效。
+            /api/appearance/file/&lt;uuid&gt;.&lt;ext&gt;：图片直接铺图（gif / 动图 webp 会自然播放），
+            视频用 video 元素静音循环播放。不透明度即时生效；视频背景不吃模糊（逐帧模糊很吃
+            GPU，自动忽略）。
           </div>
         </section>
       </div>
@@ -204,9 +274,14 @@
 import { computed, ref } from 'vue'
 /* 2026-12-05 容器化：设置读写下沉到页面 composable（直连 settingsStore） */
 import { useAppearancePage } from '../composables/useAppearancePage'
-
-/** 主题三态（与旧前端 store/settings.ts 的 ThemeMode 一致） */
-export type ThemeMode = 'light' | 'dark' | 'auto'
+import { BG_ACCEPT, isVideoBackground } from '../utils/appearance'
+import {
+  BASIC_THEME_OPTIONS,
+  SKIN_GROUPS,
+  themeLabel as resolveThemeLabel,
+  type SkinOption
+} from '../utils/themes'
+import { FONT_GROUPS, fontLabel as resolveFontLabel } from '../utils/fonts'
 
 /** 界面密度（与 store/settings.ts 的 UiDensity 同构；本页只做展示与回传，不直连 store） */
 export type UiDensity = 'comfortable' | 'compact'
@@ -221,6 +296,7 @@ export type LayoutMode = 'chat' | 'code'
 */
 const {
   theme,
+  fontFamily,
   bgImageUrl,
   bgOpacity,
   bgBlur,
@@ -234,21 +310,26 @@ const {
   resetLook
 } = useAppearancePage()
 
-const THEME_OPTIONS: Array<{ label: string; value: ThemeMode }> = [
-  { label: '浅色', value: 'light' },
-  { label: '深色', value: 'dark' },
-  { label: '跟随系统', value: 'auto' }
-]
-
 const fileRef = ref<HTMLInputElement | null>(null)
 
 const opacityPercent = computed(() => Math.round((bgOpacity.value ?? 0.5) * 100))
 const windowOpacityPercent = computed(() => Math.round((windowOpacity.value ?? 1) * 100))
 
-const themeLabel = computed(() => {
-  const hit = THEME_OPTIONS.find(opt => opt.value === theme.value)
-  return hit ? hit.label : '浅色'
-})
+/** 当前主题标签（基础三态或皮肤名，统一由 utils/themes 解析） */
+const themeLabel = computed(() => resolveThemeLabel(theme.value))
+
+/** 当前字体标签（系统自带 / 开源内置，统一由 utils/fonts 解析） */
+const fontLabelText = computed(() => resolveFontLabel(fontFamily.value))
+
+/** 皮肤色卡预览：底 → 卡片 → 主色 三段斜向渐变（色值取自 utils/themes 的 swatch） */
+function skinSwatchStyle(skin: SkinOption) {
+  return {
+    background: `linear-gradient(135deg, ${skin.swatch.bg} 0 42%, ${skin.swatch.card} 42% 66%, ${skin.swatch.accent} 66% 100%)`
+  }
+}
+
+/** 当前背景是否为视频（预览改用 video 元素，不吃模糊） */
+const isVideoBg = computed(() => isVideoBackground(bgImageUrl.value))
 
 const previewStyle = computed(() => ({
   backgroundImage: `url("${bgImageUrl.value}")`,

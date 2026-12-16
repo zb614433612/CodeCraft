@@ -58,9 +58,8 @@ public final class ExcelDocService {
      *
      * @param sheetName 指定工作表名；为空时只列出所有工作表概览
      * @param maxRows   指定工作表最多显示的行数
-     * @param maxChars  输出总字符上限
      */
-    public static String read(Path path, String sheetName, int maxRows, int maxChars) throws IOException {
+    public static String read(Path path, String sheetName, int maxRows) throws IOException {
         StringBuilder sb = new StringBuilder();
         try (InputStream in = Files.newInputStream(path);
              Workbook workbook = new XSSFWorkbook(in)) {
@@ -101,13 +100,13 @@ public final class ExcelDocService {
                 return sb.toString();
             }
 
-            appendSheetContent(sb, sheet, maxRows, maxChars);
+            appendSheetContent(sb, sheet, maxRows);
         }
         return sb.toString();
     }
 
     /** 渲染指定工作表的内容（带列字母表头 + 行号，便于模型直接推出单元格坐标） */
-    private static void appendSheetContent(StringBuilder sb, Sheet sheet, int maxRows, int maxChars) {
+    private static void appendSheetContent(StringBuilder sb, Sheet sheet, int maxRows) {
         int lastRow = sheet.getLastRowNum();
         int colCount = Math.max(1, estimateColumnCount(sheet));
         int limitRows = Math.min(lastRow + 1, Math.max(1, maxRows));
@@ -122,10 +121,6 @@ public final class ExcelDocService {
 
         DataFormatter formatter = new DataFormatter();
         for (int r = 0; r < limitRows; r++) {
-            if (sb.length() > maxChars) {
-                sb.append("…（已达输出上限，仅显示到第 ").append(r).append(" 行）\n");
-                return;
-            }
             Row row = sheet.getRow(r);
             sb.append(r + 1).append("    |");
             for (int c = 0; c < colCount; c++) {

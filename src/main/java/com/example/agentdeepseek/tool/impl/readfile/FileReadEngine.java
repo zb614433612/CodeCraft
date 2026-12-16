@@ -20,7 +20,8 @@ import java.util.stream.Stream;
  * 流式文件读取引擎
  * <p>
  * 基于 {@link Files#lines(Path, Charset)} 实现流式读取，避免大文件 OOM。
- * 支持行范围模式、分页模式、单行截断、输出大小限制。
+ * 支持行范围模式、分页模式、单行截断。
+ * （输出总量不在这里截断：统一由 ToolResultBudget 去尾截断 + 原文存档。）
  */
 @Slf4j
 public final class FileReadEngine {
@@ -40,41 +41,17 @@ public final class FileReadEngine {
     public static final String LINE_TRUNCATION_SUFFIX =
             "... (line truncated to " + MAX_LINE_LENGTH + " chars)";
 
-    /**
-     * 输出大小硬上限（字节）。
-     *
-     * <p><b>这个值的判据是「一次读取能不能让模型把活干完」，不是「截小一点省 token」。</b>
-     * 按实测基准算账：<b>输入缓存命中价只有 0.04 元/百万 token</b>（未命中价通常高数十倍，
-     * 按 2~4 元/百万估算），平均每轮输入约 30 万 token —— 也就是说
-     * <b>「上下文大」本身几乎不花钱：30 万 token 全命中一轮才 0.012 元</b>。
-     * 真正烧钱的是<b>重复调用</b>：多跑一轮约 0.1 元（历史命中 + 新增内容未命中），
-     * 而一次多给 32KB（约 16K token，仅首次未命中）约 0.05 元，之后每轮命中只要 0.0006 元。
-     * 所以「截断省 0.05 元、换来模型多跑一轮 0.1 元」是净亏 2 倍；多跑十几次就是十几倍。</p>
-     *
-     * <p>历史演进（每一步都是被「读不完 → 反复读」逼出来的）：100KB → 14KB（对齐 16K 字符预算）
-     * → 32KB（对齐 40K 字符预算，中等 Java 文件可一次读完）→ 现在 96KB，上下文预算同步到 120K 字符：
-     * 覆盖 95% 以上的单文件。本项目最大的源文件 383KB 仍会走骨架/分段——那是真该截断的量级。</p>
-     *
-     * <p><b>真正的上限约束</b>：单个工具结果不应超过上下文预算的约 20%——30 万 token 的 20%
-     * 约合 6 万 token（≈120K 中文字符）。这是「别把上下文窗口挤爆」的硬约束，
-     * 不是「省钱」——省钱的正道是少几轮调用，而不是少几 KB 内容。</p>
-     *
-     * <p>⚠️ 与 {@code tool.result-budget.tools.file_explorer}（120000 字符）必须同步：
-     * 工具层给得比上下文预算大，会重新出现「读到的 ≠ 进上下文的」二次裁剪；
-     * 工具描述与 prompts/code_agent_prompt.txt 里写明的数值也需一并更新。</p>
-     */
-    public static final long MAX_OUTPUT_BYTES = 96 * 1024;
+    /*
+       2026-12-17：输出大小硬上限（原 MAX_OUTPUT_BYTES = 96KB）已移除。
+       输出超长统一由 ToolResultBudget 处理（去尾保留头部 + 剩余字符数提示 + 原文存档），
+       模型需要后续内容时用 read_tool_result 分页读原文——不再由读取引擎按字节截断。
+    */
 
     /**
      * 未指定范围时默认读取行数。
      *
-     * <p>与 {@link #MAX_OUTPUT_BYTES} 配合：<b>字节上限才是有效闸门</b>，行数上限只作防御
-     * （防止超短行文件把行数撑爆）。96KB 预算下绝大多数代码文件先撞字节闸门，
-     * 因此小文件可以一次读全，不需要模型自己翻页。</p>
-     *
-     * <p>5000 → 20000：短行文件（日志 / CSV / 单行很短的配置）一行只有十几字符，
-     * 5000 行才 60KB —— 字节预算还没用完，行数就先截断了，模型看到「还有剩余」只能再读一次。
-     * 行数上限本意只是防御，不该成为实际闸门。</p>
+     * <p>行数上限只作条数级防御（防超短行文件把行数撑爆）；输出总量不再在这里按字节截断，
+     * 超长统一由 ToolResultBudget 去尾截断 + 原文存档（read_tool_result 分页）。</p>
      */
     public static final int DEFAULT_LIMIT = 20000;
 
@@ -147,8 +124,6 @@ public final class FileReadEngine {
         long totalSeen = 0;          // 所有遍历过的行（跳过+读取）
         boolean hasMore = false;
         boolean lineTruncated = false;
-        boolean outputTruncated = false;
-        long outputBytes = 0;
 
         try (Stream<String> stream = Files.lines(filePath, charset)) {
             Iterator<String> it = stream.iterator();
@@ -175,16 +150,6 @@ public final class FileReadEngine {
                 }
 
                 lines.add(line);
-
-                // --- P2: 输出大小限制 ---
-                outputBytes += estimateBytes(line, charset);
-                if (outputBytes > MAX_OUTPUT_BYTES && lines.size() >= 10) {
-                    // 至少输出 10 行，避免空结果
-                    outputTruncated = true;
-                    // 继续检查是否还有更多行
-                    hasMore = it.hasNext();
-                    break;
-                }
             }
         }
 
@@ -198,7 +163,7 @@ public final class FileReadEngine {
         return new FileReadResult(
                 filePath, charset, lines,
                 actualStart, actualEnd, totalSeen, fileTotalLines,
-                hasMore, lineTruncated, outputTruncated
+                hasMore, lineTruncated
         );
     }
 
@@ -299,13 +264,6 @@ public final class FileReadEngine {
     }
 
     // =========================== 工具方法 ===========================
-
-    /**
-     * 估算字符串的字节数
-     */
-    private static long estimateBytes(String text, Charset charset) {
-        return text.getBytes(charset).length + 1L; // +1 换行符
-    }
 
     /**
      * 截断单行

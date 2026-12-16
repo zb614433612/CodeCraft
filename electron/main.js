@@ -1515,6 +1515,45 @@ ipcMain.handle('theme:setTheme', async (_event, mode) => {
 })
 
 /**
+ * 新手引导「待引导」标记文件的路径。
+ *
+ * 安装器（installer.nsh 的 customInstall）每次安装完成都会写这个文件，
+ * 前端启动时通过 onboarding:isPending 问一次：在 → 先放新手引导；
+ * 引导看完（或跳过）后前端调 onboarding:complete 把这个文件删掉。
+ * 于是「每安装一次 → 装完第一次启动引导一次」，覆盖安装 / 重装也一样。
+ *
+ * 目录必须与 installer.nsh 里的 $APPDATA\codecraft-desktop 一致：
+ * Electron 的 app.getPath('userData') = %APPDATA%\<package.json 的 name>（= codecraft-desktop）。
+ */
+function onboardingMarkerPath () {
+  return path.join(app.getPath('userData'), 'onboarding-pending')
+}
+
+/** IPC：是否待新手引导（只读不删） */
+ipcMain.handle('onboarding:isPending', () => {
+  try {
+    return fs.existsSync(onboardingMarkerPath())
+  } catch (err) {
+    console.warn('[onboarding] 读取引导标记失败：', err && err.message)
+    return false
+  }
+})
+
+/** IPC：引导已完成，删掉「待引导」标记（此后启动不再引导） */
+ipcMain.handle('onboarding:complete', () => {
+  try {
+    fs.unlinkSync(onboardingMarkerPath())
+    return true
+  } catch (err) {
+    // 文件本来就不在（ENOENT）不算错
+    if (err && err.code !== 'ENOENT') {
+      console.warn('[onboarding] 清除引导标记失败：', err.message)
+    }
+    return true
+  }
+})
+
+/**
  * IPC handler：用系统默认浏览器打开外部链接
  * 由渲染进程在「网页标签页」点击「在浏览器中打开」时调用
  * @param {string} url - 合法链接（仅接受 http/https）

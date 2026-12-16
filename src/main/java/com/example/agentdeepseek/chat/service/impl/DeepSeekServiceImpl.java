@@ -3,12 +3,13 @@ package com.example.agentdeepseek.chat.service.impl;
 import com.example.agentdeepseek.chat.service.ToolLoopManager;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
+import com.example.agentdeepseek.chat.support.AgentToolSetResolver;
+import com.example.agentdeepseek.tool.ToolSetMerge;
 import com.example.agentdeepseek.chat.support.ChatPromptFragments;
 import com.example.agentdeepseek.chat.support.ChatRequestFields;
 import com.example.agentdeepseek.chat.support.ChatResultParsing;
 import com.example.agentdeepseek.chat.support.LessonTracker;
 import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
-import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.LLMClient;
@@ -202,6 +203,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     // 常量定义
     private static final String DATA_PREFIX = "data: ";
     private static final String TEMPERATURE_FIELD = "temperature";
+    /** 默认提示词文件名（也用作 application.yml 里的默认工具组键名） */
+    private static final String DEFAULT_PROMPT_FILE_NAME = "code_agent_prompt.txt";
     private static final int MAX_TOOL_CALL_ITERATIONS = 50;
 
     /**
@@ -224,6 +227,25 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     private static final double DEFAULT_TEMPERATURE = 0.3;
     private static final int SESSION_NAME_TRUNCATE_LENGTH = 6;
     private static final int MAX_JUDGE_GRANTED_ITERATIONS = 100; // 评委最多累计允许增加的迭代次数
+
+    /**
+     * 评委（评审）调用单次 HTTP 超时（秒）。
+     *
+     * <p>评审判定走「非思考模式 + 摘要上下文」，正常 10~30 秒内返回；原先写死 180 秒、
+     * 外加 2 次重试，最坏要干等近 9 分钟（期间前端只有心跳、没有内容，用户只看得到一直转圈）。</p>
+     */
+    private static final int JUDGE_CALL_TIMEOUT_SECONDS = 60;
+
+    /** 评委调用重试次数（首次之外）：评审是「可跳过的增强」，失败就直接转人工确认，不做长时间重试 */
+    private static final int JUDGE_CALL_MAX_RETRIES = 1;
+
+    /**
+     * 评委整体等待上限：超过即判失败并转人工确认（结束任务 / 继续并扩容）。
+     *
+     * <p>它是 reactive 链上的硬闸：即使底层阻塞调用卡住不返回（DNS 挂死、连接半开等），
+     * 也必须在限定时间内切断并把决定权交回用户，绝不让 SSE 流无限期挂着等。</p>
+     */
+    private static final Duration JUDGE_TOTAL_TIMEOUT = Duration.ofSeconds(150);
     /** P4：授权等待超时分钟数（超时后跳过该受限操作并向前端发送提示事件，任务继续执行） */
     private static final int AUTH_WAIT_TIMEOUT_MINUTES = 5;
     /**
@@ -619,19 +641,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     promptContent = PromptUtil.getPrompt("code_agent_prompt.txt");
                 }
                 
-                // 2. 工具列表
-                if (agentConfig.getToolNames() != null && !agentConfig.getToolNames().trim().isEmpty()) {
-                    try {
-                        toolNames = objectMapper.readValue(agentConfig.getToolNames(), List.class);
-                    } catch (Exception e) {
-                        log.warn("解析 Agent 工具列表失败, 使用全部工具: {}", e.getMessage());
-                        toolNames = deepSeekConfig.getToolGroups()
-                                .getOrDefault("code_agent_prompt.txt", Collections.emptyList());
-                    }
-                } else {
-                    toolNames = deepSeekConfig.getToolGroups()
-                            .getOrDefault("code_agent_prompt.txt", Collections.emptyList());
-                }
+                // 2. 工具列表（解析规则统一收在本类外部的 AgentToolSetResolver：
+                //    工具循环每一轮刷新工具集时也走同一份，两处不会漂移）
+                toolNames = AgentToolSetResolver.resolve(agentConfig.getToolNames(),
+                        deepSeekConfig.getToolGroups().getOrDefault(DEFAULT_PROMPT_FILE_NAME, Collections.emptyList()),
+                        objectMapper);
                 
                 // 3. Agent 类型
                 agentType = "agent_" + agentConfig.getId();
@@ -815,20 +829,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             }
         }
 
-        // 确定上下文模式：请求参数 > sys_config(context_mode) > 全局配置 > 默认（balanced）
-        // 统一收敛到 ContextMode 枚举，避免各处字符串比较导致三档语义漂移
-        ContextMode contextMode = ContextMode.tryParse(request.getContextMode());
-        if (contextMode == null) {
-            contextMode = ContextMode.tryParse(configService.getValue("context_mode"));
-        }
-        if (contextMode == null) {
-            contextMode = deepSeekConfig.resolveContextMode();
-        }
-
         /*
           ★ 2026-11-17（问题 1 / 2 同源修复）：构建历史消息必须带上本次真实 Provider。
 
-          双参重载就是 buildMessagesFromHistory(id, mode, null)，providerCode=null 会导致：
+          providerCode=null 会导致：
             ① 上下文上限回退到全局 300000（而不是 huoshan 的覆盖值）→ 用户体感「300K 就压缩」；
             ② 压缩时 providerCode 为空 → 旧实现回退默认 Provider
                → Provider 列表里 deepseek 的 sortOrder 与 huoshan 相同且 id 更小，
@@ -867,9 +871,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             }
         }
 
-        // 构建历史消息（包括本次用户消息），按上下文模式决定 reasoning 剔除 / 工具结果摘要
+        // 构建历史消息（包括本次用户消息），上下文固定全量注入
         List<Map<String, Object>> historyMessages = contextBuilder.buildMessagesFromHistory(
-                conversationId, contextMode, entryProviderCode);
+                conversationId, entryProviderCode);
 
         // 检查是否为首次会话（只认真实系统提示词；注入块也是 SYSTEM，不能算）
         boolean hasSystemMessage = contextBuilder.hasRealSystemMessage(conversationId);
@@ -912,28 +916,16 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           ⚠️ 注意（2026-11-24）：本方法（handleChat 构建阶段）产出的 historyMessages
           <b>不会直接发给 LLM</b> —— 它只用于 token 估算；真正发请求的是
           executeSemiStreamingToolCycle，那边会从 DB 重新构建 messages 并自行注入。
-          因此下面「执行模式 / compact / 技能目录 / 项目知识库 / 语言指令」这几段注入
+          因此下面「执行模式 / 技能目录 / 项目知识库 / 语言指令」这几段注入
           属于<b>估算口径的模拟</b>，不是实际发送内容（此前误以为它们已发送，
           导致模型长期收不到模式说明与知识库索引）。
 
           实际注入以 executeSemiStreamingToolCycle 内的「静态提示块」段为准：
-            执行模式 → compact → 技能目录 → 知识库（全部拼第一条 system，顺序固定）
+            技能目录 → 知识库（全部拼第一条 system，顺序固定）
             语言指令 system add(0) 到头部；语言指令注入全部 user；附件提示到最后一条 user。
           两处若不一致，只会让 token 估算略有偏差，不影响最终发送。
          */
         // 执行模式已随本轮注入块落库，重建时直接从数据库读取，不再重复拼接。
-
-        // 注入 compact 模式指令到系统提示词
-        if (contextMode.shouldCompactToolResults()) {
-            String compactInstruction = contextBuilder.buildCompactModeInstruction(conversationId);
-            for (Map<String, Object> msg : historyMessages) {
-                if ("system".equals(msg.get("role"))) {
-                    String existing = (String) msg.get("content");
-                    msg.put("content", existing + compactInstruction);
-                    break;
-                }
-            }
-        }
 
         // 技能目录已随本轮注入块落库，重建时直接从数据库读取，不再重复构建。
         // filteredToolNames 复用阶段 C 已合并技能工具后的结果。
@@ -1083,10 +1075,20 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         //   字符口径（messages+tools 字符数 × 0.425）不依赖比率，实测与真实 prompt_tokens 完全吻合，
         //   作为下界兜住这类失真 —— 宁可多压一次，也绝不能让请求撞窗口。
         String guardProviderCode = llmClient.getProviderCode();
-        int preRequestEstimatedTokens = Math.max(
-                TokenEstimator.applyRatio(
-                        TokenEstimator.estimateTotalRaw(historyMessages, toolsList), guardProviderCode),
-                TokenEstimator.estimateTotalByChars(historyMessages, toolsList));
+        /*
+          ★ 2026-12-16 口径统一：守卫 / 校准 / 展示只用「raw(CL100K，含 tools) × 校准比率」这一个公式。
+
+          旧实现在这里取 max(…, estimateTotalByChars) 当「下界」：字符×0.425 的系数只从
+          「火山方舟 + 中文」5 个样本量出来，同一份代码跑阿里百炼（英文/代码为主的内容）实测
+          真实系数只有 0.237，0.425 会把真实 308K 的上下文估成 412~553K：
+            · 守卫提前触发压缩；
+            · 它又以「观测真值」的身份被送进校准 → 观测比率恒 > 1 → 比率被推到上限 3.0；
+            · 异步预压缩据此算出 355,726 × 3.0 = 1,009,507 → 判「已超窗口」→ 误压缩。
+          字符口径已从守卫里拿掉；校准改由「真实 usage 样本 + 按 provider 学习的字符系数」保证
+          （见 TokenEstimator#observeCharFactor）。
+         */
+        int preRequestEstimatedTokens = TokenEstimator.applyRatio(
+                TokenEstimator.estimateTotalRaw(historyMessages, toolsList), guardProviderCode);
         boolean contextGuardNeeded = isContextGuardNeeded(
                 storageConversationId, preRequestEstimatedTokens, guardProviderCode);
 
@@ -1111,7 +1113,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         apiRequest.put("_guardNeeded", contextGuardNeeded);
         // tools 的 raw 估算缓存：异步预压缩也要按「messages + tools」口径判断，
         // 存下来避免它再对十几万字符的工具 schema 重复分词。
-        apiRequest.put("_toolsRawTokens", TokenEstimator.estimateToolsRaw(toolsList));
+        int preparedToolsRaw = TokenEstimator.estimateToolsRaw(toolsList);
+        apiRequest.put("_toolsRawTokens", preparedToolsRaw);
+        // 会话画像（tools raw）：展示端算「当前上下文」要与请求侧同口径（2026-12-16）
+        TokenEstimator.rememberRequestProfile(storageConversationId, preparedToolsRaw);
 
         // ===== 存储 LLMClient 引用（后续流式/阻塞调用时使用）=====
         apiRequest.put("_llmClient", llmClient);
@@ -1145,8 +1150,6 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         if (!visionBlocks.isEmpty()) {
             apiRequest.put("_imageBlocks", visionBlocks);
         }
-        // 保存上下文模式到 API 请求中（内部使用，供工具循环复用）
-        apiRequest.put("_contextMode", contextMode.getValue());
 
         // ★ 修复（P0 工具授权）：将「最终允许的工具集」存入隐藏字段，供工具执行前的授权白名单校验使用
         //   （修复后技能工具必须 ⊆ 授权列表，因此该集合等效于 Agent 授权列表 tool_names）
@@ -1218,11 +1221,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                     String providerCode) {
         int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
         int rawTokens = TokenEstimator.estimateTotalRaw(messages, toolsList);
-        // 双口径取 max（2026-11-25）：校准比率失真时（实测低估 10.6 倍）由字符口径兜底，
-        // 否则守卫会把 122.9 万真实 token 看成 11.6 万，永远不触发压缩。
-        int estimatedTokens = Math.max(
-                TokenEstimator.applyRatio(rawTokens, providerCode),
-                TokenEstimator.estimateTotalByChars(messages, toolsList));
+        // 单一公式（2026-12-16）：raw × 校准比率。字符口径（×0.425）已拿掉——它对英文/代码类
+        // 内容高估 ~1.8 倍，既会提前触发压缩，又会以「观测真值」把校准比率推向失真上限。
+        int estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
 
         boolean enabled = deepSeekConfig.getCompaction().isEnabled();
         double compactThreshold = deepSeekConfig.getCompaction().getCompactThreshold();
@@ -1244,9 +1245,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // compact 返回的是「不含 tools」的 messages 估算，这里按含 tools 口径重算，
             // 保证 _estimatedPromptTokens 与真正发送的请求体同源（否则校准会引入系统性偏差）。
             rawTokens = TokenEstimator.estimateTotalRaw(messages, toolsList);
-            estimatedTokens = Math.max(
-                    TokenEstimator.applyRatio(rawTokens, providerCode),
-                    TokenEstimator.estimateTotalByChars(messages, toolsList));
+            estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
             log.info("请求前守卫压缩完成：压缩服务返回 {} tokens（不含 tools），重估含 tools={} tokens（raw={}）",
                     afterCompact, estimatedTokens, rawTokens);
         } else {
@@ -1287,7 +1286,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             int estimated = enforceContextGuard(
                     context.storageConversationId(), messages, toolsList, providerCode);
             apiRequest.put("_estimatedPromptTokens", estimated);
-            apiRequest.put("_toolsRawTokens", TokenEstimator.estimateToolsRaw(toolsList));
+            int guardToolsRaw = TokenEstimator.estimateToolsRaw(toolsList);
+            apiRequest.put("_toolsRawTokens", guardToolsRaw);
+            TokenEstimator.rememberRequestProfile(context.storageConversationId(), guardToolsRaw);
 
             // 压缩会切断 assistant(tool_calls) 与 tool 消息的配对，发送前统一净化（幂等）
             ToolCallSequenceSanitizer.sanitize(messages);
@@ -1514,7 +1515,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // ★ 纯聊天路径同样要监控前缀：必须等压缩完成后才取消息，否则读到的是压缩前的旧内容
             Flux<String> guardPreludeWithCheck = guardPrelude.doOnComplete(() ->
                     contextFingerprint.checkMessages(conversationId, (String) apiRequest.get("_turnId"), 0,
-                            preparedBody.get("messages"), (String) apiRequest.get("_contextMode")));
+                            preparedBody.get("messages")));
             return Flux.concat(sessionEvent, guardPreludeWithCheck, chatRequestSpec
                     .bodyValue(preparedBody)
                     .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
@@ -1566,10 +1567,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                           （正常完成 / 取消 / 异常）都由 doFinally 分类处理。
                          */
                         // 异步预压缩：提前压缩最早的历史，降低下次请求延迟
-                        // （带上 tools raw + 本次生效的 contextMode，保证估算与真实请求同口径）
+                        // （带上 tools raw，保证估算与真实请求同口径）
                         compactionService.asyncPrecompress(conversationId, providerCode,
-                                ChatRequestFields.readToolsRawTokens(apiRequest),
-                                ContextMode.from((String) apiRequest.get("_contextMode"), ContextMode.DEFAULT));
+                                ChatRequestFields.readToolsRawTokens(apiRequest));
                     })
                     .onErrorResume(error -> {
                         chatErrorOccurred.set(true);
@@ -1988,10 +1988,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                 } catch (Exception ignored) {}
                             }
                             // 后台异步预压缩：提前压缩最早的历史，降低下次请求延迟
-                            // （带上 tools raw + 本次生效的 contextMode，保证估算与真实请求同口径）
+                            // （带上 tools raw，保证估算与真实请求同口径）
                             compactionService.asyncPrecompress(conversationId, providerCode,
-                                    ChatRequestFields.readToolsRawTokens(apiRequest),
-                                    ContextMode.from((String) apiRequest.get("_contextMode"), ContextMode.DEFAULT));
+                                    ChatRequestFields.readToolsRawTokens(apiRequest));
                             // 2026-09-21 双写修复：条件注销（仅当总线仍为本任务的 sink），防迟到清理误拆新任务通道
                             agentEventBus.unregisterIfSame(conversationId, sink);
                             taskSubscriptions.remove(conversationId);
@@ -2196,11 +2195,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
         // 构建初始消息列表
         List<Map<String, Object>> messages = new ArrayList<>();
-        String contextMode = (String) initialApiRequest.getOrDefault("_contextMode", ContextMode.DEFAULT.getValue());
         /*
           ★ 2026-11-17（问题 1 / 2 同源修复）：必须显式传 providerCode。
 
-          双参重载内部就是 buildMessagesFromHistory(id, mode, null)，providerCode=null 会引发两件事：
+          providerCode=null 会引发两件事：
             ① 上下文上限回退到全局 300000（而不是 huoshan 的 provider 覆盖值）
                → 用户侧体感是「上下文才 300K 就被压缩了」；
             ② 压缩时 callCompactionLlm(..., null) 走旧的默认 Provider 兜底
@@ -2209,10 +2207,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           这里能直接拿到 initialApiRequest，取其 _llmClient 的 providerCode 即可。
         */
         String loopProviderCodeForHistory = ChatRequestFields.resolveProviderCode(initialApiRequest);
-        // contextMode 此处是配置字符串（取自 _contextMode），需转成 ContextMode 才能走带 providerCode 的重载
-        ContextMode loopContextMode = ContextMode.from(contextMode, deepSeekConfig.resolveContextMode());
         List<Map<String, Object>> historyMessages = contextBuilder.buildMessagesFromHistory(
-                conversationId, loopContextMode, loopProviderCodeForHistory);
+                conversationId, loopProviderCodeForHistory);
         // 双保险：工具循环同样按当前适配器能力清洗 latest_reminder
         LLMClient loopClientForHistory = (LLMClient) initialApiRequest.get("_llmClient");
         if (loopClientForHistory != null) {
@@ -2226,25 +2222,19 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
         // 附件提示已随用户消息落库，重建时直接从数据库读取，不再重复拼接。
 
-        // ===== 注入「静态提示块」到第一条 system（顺序固定：compact → 技能目录）=====
+        // ===== 注入「静态提示块」到第一条 system（顺序固定：技能目录）=====
         //
         // ★ 2026-11-24 修复：这些提示此前只拼在 handleChat 主链路的 historyMessages 上，
-        //   而真正发请求的是本方法从 DB 重建的 messages —— 导致「执行模式 / compact 说明 /
+        //   而真正发请求的是本方法从 DB 重建的 messages —— 导致「执行模式 /
         //   项目知识库摘要」从未发送给 LLM。
         //
         // ★ 静态与动态分两类处理（前缀缓存铁律）：
-        //   · 静态块（compact 说明、技能目录、弯路预警、语言指令）→ 拼第一条 system / add(0)，
+        //   · 静态块（技能目录、弯路预警、语言指令）→ 拼第一条 system / add(0)，
         //     位置绝对固定，跨轮与轮内都稳定。
         //   · 动态块（执行模式、项目知识库摘要）→ 曾用「每次请求前重排到列表绝对末尾」的做法
         //     （placeDynamicBlocksAtTail），现已改为<b>按轮落库、以数据库 id 顺序固定位置</b>。
         //     好处是跨轮重建后位置天然稳定、不再依赖每轮重排；代价是历史里会按轮累积注入块，
         //     由压缩水位线统一覆盖（移除说明见本文件 DYNAMIC_BLOCK_MARK 旁的注释）。
-
-        // ① compact 模式说明（文本含 conversationId，会话内恒定）
-        if (loopContextMode.shouldCompactToolResults()) {
-            ChatPromptFragments.appendToFirstSystem(messages,
-                    contextBuilder.buildCompactModeInstruction(conversationId), "compact 模式指令");
-        }
 
         // 技能目录、目录知识库已随本轮注入块落库，重建时直接从数据库读取，不再重复拼接。
 
@@ -2394,6 +2384,132 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      */
     private String buildSubAgentSummaryInput(List<SubAgentResult> subResults) {
         return toolLoopManager.buildSubAgentSummaryInput(subResults);
+    }
+
+    /**
+     * 工具循环每一轮：按最新智能体配置重算工具集（权威白名单与工具定义同步刷新）。
+     *
+     * <p><b>为何需要</b>：模型现在能自己改智能体工具清单（agent_config_manager）。
+     * 工具清单原本只在准备请求时算一次，本轮后续迭代只是拿固定副本——模型改完自己也看不到，
+     * 必须等用户再发一条消息才生效。本方法把这一步提前到「本轮下一步」。</p>
+     *
+     * <h3>如何不破坏前缀缓存</h3>
+     * <p>① 无变化直接返回（集合相同 -> 一字不改，包括顺序）；<br>
+     *    ② 有变化时按 {@link ToolSetMerge#stableMerge} 合并：旧工具顺序保留、新工具追加末尾，
+     *       前缀里「system + 旧工具」这一段仍然完全一致，只有「新工具 + 后面的消息」这一段重填；<br>
+     *    ③ 通知指纹监控这是一次已知合法变更（不报「缓存告警/请排查热改」的假警报）。</p>
+     *
+     * <p>本方法任何失败都只记日志、不抛异常——工具集刷新是增强，不是主链路的必需条件。</p>
+     *
+     * @param conversationId    会话 ID（日志与指纹监控用）
+     * @param initialApiRequest 工具循环共享的请求体（就地改它的 {@code tools} 与 {@code _allowedToolNames}）
+     */
+    @SuppressWarnings("unchecked")
+    private void refreshToolSetForIteration(Long conversationId, Map<String, Object> initialApiRequest) {
+        try {
+            Long configId = initialApiRequest.get("_agentConfigId") instanceof Number n ? n.longValue() : null;
+            if (configId == null) {
+                // 未绑定智能体的默认会话：工具清单固定来自 application.yml，不存在「被模型改」的可能
+                return;
+            }
+            List<String> previous = extractAllowedToolNames(initialApiRequest);
+            List<String> latest = resolveToolNamesFromAgentConfig(configId, initialApiRequest);
+
+            List<String> merged = ToolSetMerge.stableMerge(previous, latest);
+            if (ToolSetMerge.sameSet(previous, merged) && sameOrder(previous, merged)) {
+                return;
+            }
+
+            // ① 重建工具定义（按 Provider 转换格式）
+            JsonNode toolDefinitions = toolExecutor.buildToolDefinitions(merged);
+            List<Map<String, Object>> toolsList = null;
+            if (toolDefinitions != null && toolDefinitions.size() > 0) {
+                toolsList = objectMapper.convertValue(toolDefinitions,
+                        objectMapper.getTypeFactory().constructCollectionType(List.class, Map.class));
+            }
+            LLMClient client = (LLMClient) initialApiRequest.get("_llmClient");
+            String providerCode = client == null ? null : client.getProviderCode();
+            if (toolsList == null || toolsList.isEmpty()) {
+                initialApiRequest.remove("tools");
+                initialApiRequest.remove("tool_choice");
+            } else if (client != null) {
+                initialApiRequest.put("tools", client.prepareTools(toolsList));
+                initialApiRequest.put("tool_choice", "auto");
+            } else {
+                initialApiRequest.put("tools", toolsList);
+                initialApiRequest.put("tool_choice", "auto");
+            }
+
+            // ② 授权白名单同步（否则工具定义下发了，执行时仍会被白名单拦下）
+            initialApiRequest.put("_allowedToolNames", new ArrayList<>(merged));
+            // ③ tools 的 raw token 估算缓存跟着换，否则异步预压缩仍按旧口径
+            int refreshedToolsRaw = TokenEstimator.estimateToolsRaw(toolsList);
+            initialApiRequest.put("_toolsRawTokens", refreshedToolsRaw);
+            TokenEstimator.rememberRequestProfile(conversationId, refreshedToolsRaw);
+            // ④ 告知指纹监控：本次 tools 段变化是合法重算，不报警
+            contextFingerprint.markToolsChangeExpected(conversationId, "工具集重算：智能体配置已变更");
+
+            log.info("工具集已刷新: conversationId={}, agentConfigId={}, {} → {} 个工具, provider={}",
+                    conversationId, configId, previous == null ? 0 : previous.size(), merged.size(), providerCode);
+        } catch (Exception e) {
+            // 刷新失败：保留旧工具集继续本轮（工具集刷新不能成为主链路新故障点）
+            log.warn("工具集刷新失败（已忽略，保留旧工具集）: conversationId={}, err={}", conversationId, e.getMessage());
+        }
+    }
+
+    /** 取当前请求生效的工具白名单（副本，避免外部改到字段本体） */
+    @SuppressWarnings("unchecked")
+    private List<String> extractAllowedToolNames(Map<String, Object> apiRequest) {
+        Object raw = apiRequest.get("_allowedToolNames");
+        if (raw instanceof List<?> list) {
+            List<String> names = new ArrayList<>();
+            for (Object item : list) {
+                if (item != null) {
+                    names.add(String.valueOf(item));
+                }
+            }
+            return names;
+        }
+        return new ArrayList<>();
+    }
+
+    /** 按最新智能体配置解析工具清单（配置为空/解析失败回退默认工具组） */
+    private List<String> resolveToolNamesFromAgentConfig(Long configId, Map<String, Object> apiRequest) {
+        List<String> defaultGroup = deepSeekConfig.getToolGroups()
+                .getOrDefault(DEFAULT_PROMPT_FILE_NAME, Collections.emptyList());
+        AgentConfig latest = agentConfigService.getById(configId);
+        if (latest == null) {
+            // 配置被删了：保留现有清单（不能因为一次读失败把工具全清了）
+            return extractAllowedToolNames(apiRequest);
+        }
+        List<String> resolved = AgentToolSetResolver.resolve(latest.getToolNames(), defaultGroup, objectMapper);
+        // 与准备阶段同一套归一化（旧名 git_query → git 等）：
+        // 否则配置里残留的旧名会被当成「新工具」追加到末尾，却永远查不到定义
+        resolved = ChatResultParsing.normalizeToolNames(resolved);
+        // 去重保序（历史脏数据可能存重复名）
+        List<String> deduped = new ArrayList<>();
+        for (String name : resolved) {
+            if (name != null && !name.isEmpty() && !deduped.contains(name)) {
+                deduped.add(name);
+            }
+        }
+        return deduped;
+    }
+
+    /** 两份清单是否逐位相同（同元素同顺序） */
+    private boolean sameOrder(List<String> a, List<String> b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (!java.util.Objects.equals(a.get(i), b.get(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -2589,6 +2705,24 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
             log.debug("半流式工具调用循环迭代 {}，消息数量: {}", iteration + 1, messages.size());
 
+            /*
+              ★ 工具集刷新（2026-12-15）：每轮迭代都重新算一次工具清单。
+
+              背景：模型现在能自己改智能体工具清单（agent_config_manager，例如把刚注册的 MCP 工具
+              勾进来）。但工具清单原本只在「准备请求」时算一次，本轮后续迭代只是拿固定副本，
+              于是模型改完自己也看不到→ 必须等用户再发一条消息才生效。
+
+              做法：读智能体配置 → 与上轮清单按「旧序保留 + 新工具追加末尾」稳定合并（ToolSetMerge）。
+              没有任何变化时直接返回（不动任何字段，保证缓存前缀不变）。
+
+              放在上下文守卫之前：守卫按「含 tools」口径估 token，刷新后再算才准。
+
+              iteration == 0 不刷：这一轮的工具集刚在准备阶段算过，模型还没机会改配置。
+             */
+            if (iteration > 0) {
+                refreshToolSetForIteration(conversationId, initialApiRequest);
+            }
+
             // ★ 工具循环上下文预算守卫（2026-11-17 改造：只压缩，绝不裁剪）
             //
             //   阈值取「该 Provider 实际生效上限」的 85%，预留输出空间与估算偏差。
@@ -2617,11 +2751,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             */
             Object loopToolsDef = initialApiRequest.get("tools");
             int loopRawTokens = TokenEstimator.estimateTotalRaw(messages, loopToolsDef);
-            // 双口径取 max（2026-11-25）：工具循环守卫同样不能只信校准比率 —— 比率失真时
-            // 每次迭代都会判「没超」，压缩永不触发，而请求体其实早已顶到窗口上限。
-            int loopEstimatedTokens = Math.max(
-                    TokenEstimator.applyRatio(loopRawTokens, loopProviderCode),
-                    TokenEstimator.estimateTotalByChars(messages, loopToolsDef));
+            // 单一公式（2026-12-16）：raw × 校准比率（字符口径已移除，原因见 prepareConversationContext 守卫注释）
+            int loopEstimatedTokens = TokenEstimator.applyRatio(loopRawTokens, loopProviderCode);
             if (loopEstimatedTokens > toolLoopGuardLimit) {
                 /*
                   ★ 防抖 + 线程保护（2026-11-17，Bug A/B 双修）。
@@ -2651,9 +2782,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                           请求体同源 —— 否则校准会引入系统性偏差。
                          */
                         loopRawTokens = TokenEstimator.estimateTotalRaw(messages, loopToolsDef);
-                        loopEstimatedTokens = Math.max(
-                                TokenEstimator.applyRatio(loopRawTokens, loopProviderCode),
-                                TokenEstimator.estimateTotalByChars(messages, loopToolsDef));
+                        loopEstimatedTokens = TokenEstimator.applyRatio(loopRawTokens, loopProviderCode);
                         log.info("工具循环内压缩完成：压缩服务返回 {} tokens（不含 tools），重估含 tools={} tokens（raw={}）",
                                 afterLoopCompact, loopEstimatedTokens, loopRawTokens);
                     }
@@ -3324,25 +3453,66 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // 2. 加载评委提示词
         String judgePrompt = PromptUtil.getPrompt("judge_prompt.txt");
         if (judgePrompt == null || judgePrompt.isEmpty()) {
-            log.warn("评委提示词加载失败，使用默认拒绝策略");
-            return Flux.just(createReasoningSSEEvent("评委提示词加载失败，任务自动终止。"));
+            // 提示词缺失属于部署问题，同样不能静默终止：交给用户选择结束 / 继续并扩容
+            log.warn("评委提示词加载失败（judge_prompt.txt 缺失或为空），转人工确认");
+            return askUserForIterationDecision(conversationId, storageConversationId, initialApiRequest,
+                    messages, iteration, maxIterations,
+                    "评委评估无法执行（评委提示词加载失败）", "judge_prompt.txt 缺失或为空", null);
         }
 
         // 3. 调用评委 API（跟随主Agent的Provider选择）
         LLMClient judgeClient = (LLMClient) initialApiRequest.get("_llmClient");
         String judgeProviderCode = judgeClient != null ? judgeClient.getProviderCode() : null;
-        return Mono.fromCallable(() -> deepSeekAnalyzer.analyzeWithoutThinking(judgePrompt, judgeContext, 180, judgeProviderCode))
+
+        /*
+          ★ 2026-12-16 修复：评委调用失败（超时 / 不通 / 空响应 / 解析失败）一律「转人工确认」。
+
+          旧实现有三个坑：
+            ① Mono.fromCallable 的返回值若是 null，Mono 会变成**空流** —— flatMapMany 整个被跳过，
+               一个事件都不发、也不弹确认框（DeepSeekAnalyzer 在 providerCode 为空或 Provider
+               解析不到时正是返回 null）→ 静默失败；
+            ② 单次超时写死 180 秒 + 2 次重试 + 退避 ≈ 最坏干等 9 分钟，全程无事件，
+               前端只能靠心跳保活，用户看到的是「一直转圈卡住」；
+            ③ 异常分支还带一套「按最近有无成功工具调用自动 +5」的本地降级，绕过了用户。
+
+          现在统一收口：任何失败都走「达到上限」同一套人工确认
+          （askUserForIterationDecision：结束任务 / 继续并扩容 N 次），
+          并在调用前先发一条「评委评估中」事件，让用户知道在等什么。
+        */
+        Mono<String> judgeCall = Mono.fromCallable(() -> deepSeekAnalyzer.analyzeWithoutThinking(
+                        judgePrompt, judgeContext, JUDGE_CALL_TIMEOUT_SECONDS, judgeProviderCode, JUDGE_CALL_MAX_RETRIES))
                 .subscribeOn(Schedulers.boundedElastic())
-                .flatMapMany(response -> {
+                // 硬闸：底层调用若卡住不返回（DNS 挂死 / 连接半开等），也必须按时切断并转人工
+                .timeout(JUDGE_TOTAL_TIMEOUT)
+                // ⚠️ fromCallable 返回 null 时 Mono 变成空流（flatMapMany 不会被调用）→ 静默失败。
+                //    补一个空串接住它，让下面的 result == null 分支把它当成失败并转人工。
+                .defaultIfEmpty("")
+                .onErrorResume(e -> {
+                    log.error("评委评估调用失败（超时或不可达），转人工确认: conversationId={}, iteration={}/{}",
+                            conversationId, iteration, maxIterations, e);
+                    return Mono.just("错误：" + describeJudgeFailure(e));
+                });
+
+        return Flux.just(createReasoningSSEEvent("🤖 评委评估中…（判定任务进展，最长等待 "
+                        + JUDGE_TOTAL_TIMEOUT.toSeconds() + " 秒）"))
+                .concatWith(judgeCall.flatMapMany(response -> {
                     // 4. 解析 JSON 响应
                     ToolLoopManager.JudgeResult result = parseJudgeResult(response);
                     if (result == null) {
-                        log.warn("评委响应解析失败，转为询问用户是否继续: {}", response);
-                        // 透传失败原因（如 HTTP 401、重试失败等），避免"评估失败无原因"
-                        String failReason = (response != null && response.startsWith("错误："))
-                                ? response.substring("错误：".length())
-                                : "评委响应格式不正确（未返回有效 JSON）";
-                        // ★ 需求变更（2026-10-17）：无法判定时不再自动终止，交由用户决定「结束」或「继续并扩容」
+                        log.warn("评委评估失败（调用失败 / 响应无法解析），转人工确认: {}", response);
+                        // 透传失败原因（如 HTTP 401、超时、重试失败等），避免"评估失败无原因"
+                        String failReason;
+                        if (response == null || response.isBlank()) {
+                            // 空响应：DeepSeekAnalyzer 在 provider 为空 / 解析不到 Provider 时返回 null，
+                            // 或 onErrorResume 前就无任何输出（此处已由 defaultIfEmpty 接住）
+                            failReason = "评委未返回任何内容（未取得可用的 Provider，或调用被中断）";
+                        } else if (response.startsWith("错误：")) {
+                            failReason = response.substring("错误：".length());
+                        } else {
+                            failReason = "评委响应格式不正确（未返回有效 JSON）";
+                        }
+                        // ★ 需求（2026-10-17 / 2026-12-16）：无法判定时不再自动终止、也不再静默，
+                        //   交由用户决定「结束」或「继续并扩容」
                         return askUserForIterationDecision(conversationId, storageConversationId, initialApiRequest,
                                 messages, iteration, maxIterations,
                                 "评委评估失败（无法判定任务进展）", failReason, null);
@@ -3380,43 +3550,25 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                 messages, iteration, maxIterations,
                                 "评委评估未通过", result.reason, result.summary);
                     }
-                })
-                .onErrorResume(e -> {
-                    log.error("评委评估调用失败，启用降级判定", e);
-                    // 降级判定：评委 API 不可用（网络/DNS/HTTP 等异常）时不直接终止任务，
-                    // 参考子 Agent 评委逻辑：检查最近是否有实质进展（成功的工具调用）
-                    boolean hasProgress = ChatResultParsing.judgeFallbackHasProgress(messages);
-                    if (hasProgress) {
-                        // 先看当前累计扩容是否已达上限：达到则交给用户决定（不再自动终止）
-                        int totalNow = judgeGrantedIterations.getOrDefault(conversationId, 0);
-                        if (totalNow >= MAX_JUDGE_GRANTED_ITERATIONS) {
-                            log.warn("评委降级扩展累计 {} 次，已达上限，转为询问用户", totalNow);
-                            return askUserForIterationDecision(conversationId, storageConversationId, initialApiRequest,
-                                    messages, iteration, maxIterations,
-                                    "评委调用失败，且累计扩容已达上限", e.getMessage(), null);
-                        }
-                        // 检测到进展 → 宽松策略：少量扩展迭代继续执行，避免网络抖动误杀任务
-                        int additional = 5;
-                        int newMaxIterations = maxIterations + additional;
-                        int newTotalGranted = judgeGrantedIterations.merge(conversationId, additional, Integer::sum);
-                        log.warn("评委降级判定：检测到实质进展，继续执行 +{}，累计扩展 {}", additional, newTotalGranted);
-                        String extendEvent = createReasoningSSEEvent(
-                                "**🤖 评委评估：调用失败，已降级为本地判定（检测到任务进展，继续执行）**\n\n" +
-                                        "**失败原因：** " + e.getMessage() + "\n\n" +
-                                        "**判定依据：** 最近有成功的工具调用，判定任务有进展\n\n" +
-                                        "**增加 " + additional + " 次迭代**（已累计扩展 " + newTotalGranted + "/" + MAX_JUDGE_GRANTED_ITERATIONS + " 次）");
-                        return Flux.just(extendEvent)
-                                .concatWith(handleToolCallIteration(
-                                        conversationId, storageConversationId, initialApiRequest,
-                                        messages, iteration, newMaxIterations));
-                    } else {
-                        // ★ 需求变更（2026-10-17）：无法判定进展时也不直接终止，交由用户决定
-                        log.warn("评委降级判定：最近无成功工具调用，转为询问用户是否继续");
-                        return askUserForIterationDecision(conversationId, storageConversationId, initialApiRequest,
-                                messages, iteration, maxIterations,
-                                "评委调用失败，且本地判定无进展", e.getMessage(), null);
-                    }
-                });
+                }));
+    }
+
+    /**
+     * 把评委调用的异常翻译成给用户看的一句话失败原因。
+     *
+     * <p>reactor 的 timeout 抛的是 {@code TimeoutException}，其 message 往往只有时间信息，
+     * 直接丢给用户可读性差；这里统一成「超时 / 具体消息 / 异常类名」三种形态。
+     * 纯函数、无状态，便于单测（{@code DeepSeekServiceImplBehaviorTest}）。</p>
+     */
+    private static String describeJudgeFailure(Throwable e) {
+        if (e == null) {
+            return "未知错误";
+        }
+        if (e instanceof java.util.concurrent.TimeoutException) {
+            return "评委调用超时（超过 " + JUDGE_TOTAL_TIMEOUT.toSeconds() + " 秒未返回）";
+        }
+        String msg = e.getMessage();
+        return (msg == null || msg.isBlank()) ? e.getClass().getSimpleName() : msg;
     }
 
     /**
@@ -3897,14 +4049,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // 一旦变化，后面的历史再稳定也全部未命中（未命中单价约为命中的 120 倍）。
         contextFingerprint.check(conversationId, iteration,
                 extractSystemPromptForFingerprint(messages),
-                ChatRequestFields.extractToolsJsonForFingerprint(requestBody),
-                (String) apiRequest.get("_contextMode"));
+                ChatRequestFields.extractToolsJsonForFingerprint(requestBody));
 
         // ===== 逐消息前缀指纹（只读观测）=====
         // 上一档只看 system / tools：头部没变、历史里某条被重建改写时完全看不见。
         // 这一档逐条比指纹，直接点名「第一条不一致的 index / role / 长度差」，并落盘两轮完整上下文。
-        contextFingerprint.checkMessages(conversationId, turnPart, iteration, messages,
-                (String) apiRequest.get("_contextMode"));
+        contextFingerprint.checkMessages(conversationId, turnPart, iteration, messages);
         phaseNanos[2] = System.nanoTime();
 
         // 使用当前 Provider 的 WebClient（从 _llmClient 提取）
@@ -4025,8 +4175,25 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     */
                     return !trimmed.contains("[DONE]");
                 })
-                .takeWhile(chunk -> shouldContinue.get())  // 检测到工具调用后停止处理后续事件
+                /*
+                  不再用 takeWhile(shouldContinue) 提前取消上游（2026-12-16）。
+
+                  旧写法在「工具调用参数收齐」那一刻就取消上游订阅，而 usage 帧在流末尾
+                  （[DONE] 之前）—— 实测一个 60 轮工具循环的回合，只有最后那个无 tool_calls 的
+                  请求拿到了 usage，前 59 次全部丢失：
+                    · 成本账/按轮用量只记了 1/60（用户看到的「本轮 310K tokens」其实是最后一个请求的）；
+                    · 校准的「真实观测」断了源头，只能用「请求体字符×0.425」冒充真实值去校准
+                      → 比率被推到上限 3.0 → 守卫 / 异步预压缩把 308K 真实上下文算成 1,009,507
+                      → 明明 60% 阈值（600K）却误触发压缩。
+                  现在改为：上游照常读完（让 usage 帧落到 doOnNext 的 usageRef），而后续帧不再被
+                  「处理」——在 flatMap 开头用 shouldContinue 挡掉，语义与旧 takeWhile 一致。
+                 */
                 .flatMap(chunk -> {
+                    if (!shouldContinue.get()) {
+                        // 工具调用已收齐：后续帧（finish_reason / usage / 收尾）只用于用量观测，
+                        // 不转发、不再处理内容（doOnNext 里的 usage 解析已在更上游执行）。
+                        return Flux.empty();
+                    }
                     String trimmed = chunk.trim();
                     String data = trimmed.startsWith("data: ") ? trimmed.substring(6).trim() : trimmed;
 
@@ -4543,13 +4710,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 tcMsg.put("content", collectedContentStr);
             }
             tcMsg.put("tool_calls", completeToolCalls);
-            // 【缓存一致性】本轮 assistant 的 reasoning_content 必须与「下一轮重建历史」
-            //   取同一个值（见 ReasoningPassback 的长注释）：
-            //   full → 真实思考链；balanced/compact → 空串占位。
-            //   历史若用全局默认值而非请求生效值，会产生「历史空串 / 本轮真实值」的第三种形态，
-            //   使下一次请求的 prompt 不再是本次请求的前缀 → 跨轮全量重新 prefill。
-            ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
-                    ReasoningPassback.modeOf(apiRequest));
+            // 【缓存一致性】本轮 assistant 的 reasoning_content 与「下一轮重建历史」取同一个值
+            //   （上下文固定全量，一律真实思考内容，见 ReasoningPassback 长注释）
+            ReasoningPassback.putCurrentTurn(tcMsg, reasoning);
             appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
             // 为每个工具调用添加 tool 结果消息（内容均为用户自定义指示）
@@ -4646,8 +4809,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         }
         tcMsg.put("tool_calls", completeToolCalls);
         // 【缓存一致性】与下一轮历史重建取同一值（见 ReasoningPassback 长注释）
-        ReasoningPassback.putCurrentTurn(tcMsg, reasoning,
-                ReasoningPassback.modeOf(apiRequest));
+        ReasoningPassback.putCurrentTurn(tcMsg, reasoning);
         appendExisting(messages, tcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
         // 构建工具结果消息并保存（M5：统一封装，含截图等工具的 user 消息注入）
@@ -4791,11 +4953,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 toolCallMessage.put("content", collectedContentStr);
             }
             toolCallMessage.put("tool_calls", completeToolCalls);
-            // 【缓存一致性】reasoning_content 取值必须与下一轮历史重建完全一致：
-            //   本轮真实值 / 下轮空串 会让下一次请求断掉前缀关系 → 跨轮全量 prefill
-            //   （长上下文时表现为首 token 等十几到几十秒）。详见 ReasoningPassback。
-            ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
-                    ReasoningPassback.modeOf(apiRequest));
+            // 【缓存一致性】reasoning_content 取值必须与下一轮历史重建完全一致（见 ReasoningPassback）
+            ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning);
             appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
             // 创建工具结果事件流
@@ -4991,8 +5150,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // 本轮的空回复与 reasoning 一并入上下文，模型下轮才能接着写
             Map<String, Object> emptyAssistant = new HashMap<>();
             emptyAssistant.put("role", "assistant");
-            ReasoningPassback.putHistory(emptyAssistant, reasoning,
-                    ReasoningPassback.modeOf(apiRequest));
+            ReasoningPassback.putHistory(emptyAssistant, reasoning);
             /*
              * 统一入口：add + 落库原子完成。
              * 空回合 assistant 是下一轮工具循环历史的一部分；只进内存不落库，
@@ -5030,8 +5188,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         if (content != null && !content.isEmpty()) {
             partialAssistant.put("content", content);
         }
-        ReasoningPassback.putHistory(partialAssistant, reasoning,
-                ReasoningPassback.modeOf(apiRequest));
+        ReasoningPassback.putHistory(partialAssistant, reasoning);
         /*
          * 统一入口：add + 落库原子完成。
          * 截断续写的半截 assistant 会作为下一轮历史的一部分参与重建；
@@ -5139,10 +5296,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         }
         // 【缓存一致性】assistant 消息一律携带 reasoning_content 字段（缺失即 400）。
         //   本条是「无工具调用的最终回复」，它会在下一次请求时由
-        //   ContextBuilder 从 DB 重建，因此这里必须用「请求生效的 mode」而不是
-        //   全局配置默认值 —— 否则同一消息会出现第三种取值形态，跨轮前缀再次断裂。
-        ReasoningPassback.putHistory(assistantMessage, reasoning,
-                ReasoningPassback.modeOf(apiRequest));
+        //   ContextBuilder 从 DB 重建，两边取值规则必须一致（均为真实思考内容）。
+        ReasoningPassback.putHistory(assistantMessage, reasoning);
         // 统一入口：add + 落库原子完成（落库与内存使用同一份 content/reasoning）
         String finalContent = content;
         String finalReasoning = reasoning;
@@ -5320,6 +5475,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         if (expectedPromptTokens > 0 && snapshot.getPromptTokens() > 0) {
             try {
                 TokenEstimator.calibrate(provider, expectedPromptTokens, snapshot.getPromptTokens());
+                /*
+                  顺手学「字符→token 系数」（2026-12-16）：有真实 usage 时把本 provider 的真实系数
+                  记下来，供 usage 帧丢失时的兜底观测使用 —— 兜底值以后再也不会拿写死的 0.425
+                  去冒充真实值、把校准比率毒化到上限。
+                */
+                TokenEstimator.observeCharFactor(provider, requestChars, snapshot.getPromptTokens());
             } catch (Exception e) {
                 log.trace("token 估算校准失败（忽略）: {}", e.getMessage());
             }
@@ -5358,16 +5519,16 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * {@code takeWhile} 在工具调用收齐时提前取消上游，usage 帧（流末尾）收不到，
      * 真实观测源整体断供，校准永远停在默认比率 1.0。</p>
      *
-     * <p>换算规则见 {@link TokenEstimator#estimateFromRequestChars(int)}（系数 0.425，
-     * 实测 5 样本波动 ±0.5%）。观测噪声由滑动平均（α=0.3）吸收，
-     * 异常值由 {@link TokenEstimator#calibrate} 的 [0.10, 2.00] 区间丢弃。</p>
+     * <p>换算规则见 {@link TokenEstimator#estimateFromRequestChars(int, String)}：系数按 provider
+     * 从真实 usage 学习（没学过时用 0.425 兜底）。观测噪声由滑动平均（α=0.3）吸收。</p>
      *
      * @param provider              Provider 编码（用于分平台隔离比率）
      * @param expectedPromptTokens  本次发送前的校准后估算值（对应实际发出的 messages）
      * @param requestChars          本次请求体字符数（含 tools 定义）
      */
     private void calibrateFromRequestChars(String provider, int expectedPromptTokens, int requestChars) {
-        int observedTokens = TokenEstimator.estimateFromRequestChars(requestChars);
+        // 2026-12-16：按该 provider 实测学到的字符系数换算（未学过才用 0.425 兜底）
+        int observedTokens = TokenEstimator.estimateFromRequestChars(requestChars, provider);
         /*
           ★ 诊断日志（2026-11-17）：无条件打印三个关键值。
           线上曾出现「兜底通道看似接了、却一条 [Token校准] 都没有」的情况，
@@ -5537,8 +5698,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             }
                             toolCallMessage.put("tool_calls", completeToolCalls);
                             // 【缓存一致性】取值与下一轮历史重建保持一致（见 ReasoningPassback 长注释）
-                            ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning,
-                                    ReasoningPassback.modeOf(apiRequest));
+                            ReasoningPassback.putCurrentTurn(toolCallMessage, reasoning);
                             appendExisting(messages, toolCallMessage); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
                             // 将包含回答的工具结果添加到消息列表并保存（M5：统一封装，含截图等工具的 user 消息注入）
@@ -5569,7 +5729,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                           Long storageConversationId,
                                           Map<String, Object> apiRequest) {
         // 1. 工具结果消息（role=tool）+ 存库（保持原有行为）
-        List<ObjectNode> toolMessages = toolExecutor.buildToolMessages(results);
+        //    带上会话ID：统一截断时把被截断结果的原文存档（供 read_tool_result 分页读取）
+        List<ObjectNode> toolMessages = toolExecutor.buildToolMessages(results, storageConversationId);
         Set<String> answeredIds = new HashSet<>();
         /*
           结构化状态按 tool_call_id 回查后随消息落库（2026-12-07）。
@@ -5771,7 +5932,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         }
         rejectTcMsg.put("tool_calls", completeToolCalls);
         // 【缓存一致性】拒绝后续跑仍属工具循环，取值规则与历史重建一致（见 ReasoningPassback）
-        ReasoningPassback.putCurrentTurn(rejectTcMsg, reasoning, ReasoningPassback.modeOf(apiRequest));
+        ReasoningPassback.putCurrentTurn(rejectTcMsg, reasoning);
         appendExisting(messages, rejectTcMsg); // exempt: assistant(tool_calls) already persisted by saveAssistantReasoning
 
         // 为每个工具调用添加 tool 结果消息（内容均为拒绝提示）

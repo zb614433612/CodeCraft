@@ -494,6 +494,104 @@ public class TokenEstimator {
      */
     public static final double CHARS_TO_TOKEN_RATIO = 0.425;
 
+    /*
+      ═══════════════════════════════════════════════════════════════════════════
+      按 provider 学习的「字符→token 系数」（2026-12-16 统一口径修复）
+
+      【为什么不能全校写死 0.425】
+      0.425 是从「火山方舟 + 中文对话」5 个样本量出来的。同一份代码跑在阿里百炼上
+      （同一模型名、英文/代码为主的内容），实测 1,302,948 字符 → 真实 308,405 tokens，
+      系数只有 0.237，0.425 直接高估 1.8 倍。后果有三层：
+        · 显示「上下文」按 0.425 算 → 412.5K，真实只有 308K；
+        · 兜底校准的「观测真值」也按 0.425 造 → 永远比估算大 → 比率被推到上限 3.0；
+        · 守卫 / 异步预压缩拿 355,726 raw × 3.0 = 1,009,507 判「已超 100%」→ 误触发压缩。
+
+      现在这个系数只从**真实 usage** 学（{@link #observeCharFactor}），每个 provider 各记一份；
+      没学到之前仍用 {@link #CHARS_TO_TOKEN_RATIO} 兜底。
+      ═══════════════════════════════════════════════════════════════════════════
+     */
+    private static final java.util.Map<String, Double> CHAR_FACTOR =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 字符系数的合理区间（实测 0.237 / 0.425 均在内；超出说明样本异常，丢弃） */
+    private static final double MIN_CHAR_FACTOR = 0.05;
+    private static final double MAX_CHAR_FACTOR = 1.00;
+
+    /**
+     * 用一次**真实** usage 学习该 provider 的字符→token 系数。
+     *
+     * @param providerCode       Provider 编码
+     * @param requestChars       本轮请求体字符数（与 {@code apiRequest._requestChars} 同口径：整体序列化长度，含 tools）
+     * @param actualPromptTokens 服务端返回的真实 {@code usage.prompt_tokens}
+     */
+    public static synchronized void observeCharFactor(String providerCode, int requestChars, int actualPromptTokens) {
+        if (requestChars <= 0 || actualPromptTokens <= 0) {
+            return;
+        }
+        double observed = (double) actualPromptTokens / (double) requestChars;
+        if (observed < MIN_CHAR_FACTOR || observed > MAX_CHAR_FACTOR) {
+            return;
+        }
+        String key = normalizeProviderKey(providerCode);
+        double old = CHAR_FACTOR.getOrDefault(key, CHARS_TO_TOKEN_RATIO);
+        double next = old * (1 - CALIBRATION_ALPHA) + observed * CALIBRATION_ALPHA;
+        next = Math.max(MIN_CHAR_FACTOR, Math.min(MAX_CHAR_FACTOR, next));
+        CHAR_FACTOR.put(key, next);
+        log.info("[Token校准-字符系数] provider={} 系数 {} → {}（requestChars={}, 真实={}, 观测={}）",
+                providerLabel(providerCode), String.format("%.3f", old), String.format("%.3f", next),
+                requestChars, actualPromptTokens, String.format("%.3f", observed));
+    }
+
+    /** 该 provider 当前生效的字符→token 系数（未学过时回落到 {@link #CHARS_TO_TOKEN_RATIO}） */
+    public static double charFactorOf(String providerCode) {
+        String key = normalizeProviderKey(providerCode);
+        Double exact = CHAR_FACTOR.get(key);
+        if (exact != null) {
+            return exact;
+        }
+        return CHAR_FACTOR.getOrDefault(GLOBAL_RATIO_KEY, CHARS_TO_TOKEN_RATIO);
+    }
+
+    /*
+      ═══════════════════════════════════════════════════════════════════════════
+      会话 → 最近一次真实请求的画像（tools raw tokens）
+
+      为什么必有（2026-12-16）：后端要回答「这个会话现在的上下文有多大」，就需要一个只有
+      请求侧（chat 域）才知道的信息：tools 定义的 raw token。
+      在缺少它的归并方（conversation 域的展示计算），只能拿固定 6 万 token 地板凑——
+      那正是「显示 412K / 压缩 1,009,507 / 真实 308K」三个数打架的源头之一。
+      ═══════════════════════════════════════════════════════════════════════════
+     */
+    private static final java.util.Map<Long, Integer> LAST_TOOLS_RAW =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 画像缓存上限：超过后整表清空（只是展示用的提示信息，丢失后回落到保守口径） */
+    private static final int PROFILE_CACHE_MAX = 5000;
+
+    /**
+     * 记住会话最近一次请求的画像（由 chat 域在发请求 / 刷新工具集时写入）。
+     *
+     * @param conversationId 会话 ID（可为 null，传 null 忽略）
+     * @param toolsRawTokens tools 定义的 raw token 估算
+     */
+    public static void rememberRequestProfile(Long conversationId, int toolsRawTokens) {
+        if (conversationId == null) {
+            return;
+        }
+        if (LAST_TOOLS_RAW.size() >= PROFILE_CACHE_MAX) {
+            LAST_TOOLS_RAW.clear();
+        }
+        if (toolsRawTokens > 0) {
+            LAST_TOOLS_RAW.put(conversationId, toolsRawTokens);
+        }
+    }
+
+    /** 会话最近一次请求的 tools raw token 估算；未知返回 0 */
+    public static int toolsRawOf(Long conversationId) {
+        Integer v = conversationId == null ? null : LAST_TOOLS_RAW.get(conversationId);
+        return v == null ? 0 : v;
+    }
+
     /**
      * 由请求体字符数反推真实 prompt_tokens（usage 帧丢失时的兜底观测值）。
      *
@@ -504,10 +602,20 @@ public class TokenEstimator {
      * @return 估算的真实 prompt_tokens；{@code requestChars<=0} 时返回 0，表示本条观测不可用
      */
     public static int estimateFromRequestChars(int requestChars) {
+        return estimateFromRequestChars(requestChars, null);
+    }
+
+    /**
+     * 同上，但按该 provider 实际学到的字符系数换算（{@link #charFactorOf}）。
+     *
+     * <p>未学过时仍用 {@link #CHARS_TO_TOKEN_RATIO}（0.425）。**不要**再拿 0.425 当所有
+     * provider 的“真值”——它只对中文密集内容成立（见 {@link #observeCharFactor} 的说明）。</p>
+     */
+    public static int estimateFromRequestChars(int requestChars, String providerCode) {
         if (requestChars <= 0) {
             return 0;
         }
-        long value = Math.round(requestChars * CHARS_TO_TOKEN_RATIO);
+        long value = Math.round(requestChars * charFactorOf(providerCode));
         return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, value));
     }
 
@@ -619,6 +727,8 @@ public class TokenEstimator {
     /** 清空全部校准状态（仅自检程序使用，生产链路不要调用） */
     public static synchronized void resetCalibration() {
         CALIBRATION.clear();
+        CHAR_FACTOR.clear();
+        LAST_TOOLS_RAW.clear();
     }
 
     private static String normalizeProviderKey(String providerCode) {

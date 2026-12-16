@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.reactive.function.client.WebClient;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -45,12 +44,14 @@ import java.util.Map;
  *       {@code thinking_budget}（1–262144）/ {@code reasoning_effort}。混合思考模型（含 deepseek-v4-pro /
  *       deepseek-v4.1-flash）用 {@code enable_thinking=false} 关闭思考；仅思考模型（如 glm-5.3）
  *       传 false 会失败。{@code qwen4-max} 不能同时设置 {@code reasoning_effort} 与 {@code thinking_budget}。</li>
- *   <li><b>reasoning_content 回传</b>：官方「多轮对话」明确——默认<b>不要</b>把 assistant 的
- *       {@code reasoning_content} 放回 messages（可能导致请求报错）；例外是 {@code preserve_thinking}
- *       默认开启的模型（qwen4-max / qwen3.8-max / qwen3.8-flash / qwen3.7-max / qwen3.7-plus /
- *       qwen3.6-plus / qwen3.7-flash / qwen3.6-flash / kimi-k2.6 / kimi-k2.7-code …），
- *       要求<b>完整</b>回传历史 reasoning_content。本适配器：非上述模型在请求出口移除该字段
- *       （不补空串——百炼没有 DeepSeek 官方那种「字段缺失即 400」的强校验）。</li>
+ *   <li><b>reasoning_content 回传</b>：百炼把历史 {@code reasoning_content} 当作<b>多轮上下文的一部分</b>，
+ *       由 {@code preserve_thinking} 控制模型「是否读取」（官方「深度思考 → 传递思考过程」原文：
+ *       「多轮对话中，preserve_thinking 控制模型是否读取历史 assistant 消息中的 reasoning_content。
+ *       设为 true 后，这些思考内容会拼接到下一轮输入。客户端需在请求的 messages 中提供历史
+ *       assistant 消息及其 reasoning_content。各型号的默认值以 Chat Completions 参数说明为准。」）。
+ *       因此本适配器<b>一律原样回传</b>（不删、不改写），缺失时由基类补空串占位
+ *       （见 {@link #requiresReasoningPadding()}）。<b>不要</b>再按「默认不许回传、否则 400」删字段
+ *       —— 那是 5.0.0 的错误理解（查无官方原文），曾导致模型每轮看不到自己的思考链。</li>
  *   <li><b>非流式请求</b>：官方错误码明确「非流式输出调用了思考模式模型」的解法是：把
  *       {@code enable_thinking} 设为 false（或改用流式）；而深度思考模型（deepseek-v4.1-flash /
  *       deepseek-v4-pro / qwen3.6+ 等）默认开启思考。本适配器对<b>所有非流式请求</b>强制
@@ -96,23 +97,6 @@ public class BailianClient extends AbstractLLMClient {
 
     /** thinking_max 且未配置 budget 时使用的思考上限 */
     private static final int DEFAULT_MAX_THINKING_BUDGET = 8192;
-
-    /**
-     * {@code preserve_thinking} 默认开启、要求完整回传历史 {@code reasoning_content} 的模型前缀
-     * （官方「深度思考 / OpenAI 兼容 Chat」文档：qwen4-max / qwen3.8-max / qwen3.8-flash 默认 true）。
-     */
-    private static final List<String> PRESERVE_THINKING_PREFIXES = List.of(
-            "qwen4-max",
-            "qwen3.8-max",
-            "qwen3.8-flash",
-            "qwen3.7-max",
-            "qwen3.7-plus",
-            "qwen3.6-plus",
-            "qwen3.7-flash",
-            "qwen3.6-flash",
-            "kimi-k2.6",
-            "kimi-k2.7-code"
-    );
 
     private final String chatEndpoint;
 
@@ -279,107 +263,37 @@ public class BailianClient extends AbstractLLMClient {
         // ===== 3. 图片块 detail 字段百炼未声明，剔除避免严格校验 =====
         stripImageDetail(messages);
 
-        // ===== 4. reasoning_content 回传策略 =====
-        //  官方「多轮对话」：默认不要包含 reasoning_content（可能导致请求报错）；
-        //  preserve_thinking 默认开启的模型例外，需完整回传 → 这类模型保持原样。
-        List<Map<String, Object>> cleaned = stripReasoningPassback(messages, model);
-        if (cleaned != messages) {
-            request.put("messages", cleaned);
-        }
-
-        // ===== 5. 清理其他 Provider 的残留参数（百炼用 max_tokens） =====
+        // ===== 4. 清理其他 Provider 的残留参数（百炼用 max_tokens） =====
         request.remove("max_completion_tokens");
+
+        // ★ 这里【不要】改动 assistant 消息的 reasoning_content：
+        //   百炼把历史思考链当作多轮上下文的一部分（preserve_thinking 只决定模型读不读，默认值看型号），
+        //   删掉它模型就看不到自己上一轮的推理。缺失时的兜底由 requiresReasoningPadding() 负责。
     }
 
     /**
-     * 判断该模型是否要求完整回传历史 {@code reasoning_content}（preserve_thinking 默认开启）。
-     * 包级可见：便于单元测试覆盖。
-     */
-    static boolean requiresReasoningPassback(String model) {
-        if (model == null || model.isBlank()) {
-            return false;
-        }
-        String m = model.trim().toLowerCase(Locale.ROOT);
-        for (String prefix : PRESERVE_THINKING_PREFIXES) {
-            if (m.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 移除 assistant 消息中的 {@code reasoning_content} 字段（copy-on-write，不修改调用方消息）。
+     * 请求出口处理 assistant 的 {@code reasoning_content}：<b>已有值原样保留（不删、不改写）</b>，
+     * <b>缺失时补空串占位</b> —— 与 {@code DeepSeekClient} 同一套兜底（基类
+     * {@code padReasoningContent}：copy-on-write、只补空串；与 v4.8.7 千问适配器行为一致）。
      *
-     * <p>对 {@link #requiresReasoningPassback(String)} 返回 true 的模型原样返回；
-     * 没有该字段时也原样返回（不产生无意义拷贝）。</p>
-     */
-    @SuppressWarnings("unchecked")
-    static List<Map<String, Object>> stripReasoningPassback(List<Map<String, Object>> messages, String model) {
-        if (messages == null || messages.isEmpty() || requiresReasoningPassback(model)) {
-            return messages;
-        }
-        boolean any = false;
-        for (Map<String, Object> message : messages) {
-            if (message != null && "assistant".equals(message.get("role"))
-                    && message.containsKey("reasoning_content")) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) {
-            return messages;
-        }
-        List<Map<String, Object>> copy = new ArrayList<>(messages.size());
-        for (Map<String, Object> message : messages) {
-            if (message != null && "assistant".equals(message.get("role"))
-                    && message.containsKey("reasoning_content")) {
-                Map<String, Object> item = new HashMap<>(message);
-                item.remove("reasoning_content");
-                copy.add(item);
-            } else {
-                copy.add(message);
-            }
-        }
-        return copy;
-    }
-
-    /**
-     * 请求发送前的最后一道处理：与 DeepSeekClient 恰好相反 —— 移除 assistant 的
-     * {@code reasoning_content}（preserve_thinking 模型除外），而不是补空串。
+     * <p><b>依据（阿里云百炼《深度思考 → 传递思考过程》，页面更新 2026-12-15）原文</b>：
+     * 「多轮对话中，{@code preserve_thinking} 控制模型是否读取历史 assistant 消息中的
+     * {@code reasoning_content}。设为 true 后，这些思考内容会拼接到下一轮输入。客户端需在请求的
+     * messages 中提供历史 assistant 消息及其 {@code reasoning_content}。各型号的默认值以 Chat
+     * Completions 参数说明为准。」「对于支持此参数的 Qwen3.8 Max、Qwen3.7、Qwen3.6 和 Kimi 型号，
+     * 若历史消息中不包含 reasoning_content，开启此参数不会报错。」
+     * 即：思考链是<b>多轮上下文的一部分</b>，是否被读取由开关与型号默认值决定（GLM 侧同义开关
+     * {@code clear_thinking} 更写明「默认 false = 保留历史 reasoning_content 并随上下文提供给模型」）。
+     * 百炼托管的 deepseek 系（deepseek-v4.1-flash / deepseek-v4-pro）参数表里没有该开关，
+     * 按 DeepSeek 原厂协议走 —— 思考链就是模型的工作记忆。</p>
      *
-     * <p>为什么必须覆写：主对话链路与工具循环续跑直接 {@code webClient.bodyValue(requestBody)}
-     * 发送（不经过 {@link #buildRequestBody}），但两处都会调用 {@code ensureReasoningContent}。
-     * 工具循环里新建的 assistant 消息（ReasoningPassback.putCurrentTurn）会带 reasoning_content，
-     * 若不在这个钩子里同步移除，百炼会按「默认不应回传 reasoning_content」的规则报 400。</p>
+     * <p><b>⚠️ 不要再把该字段删掉</b>：5.0.0 曾按「默认不许回传、否则 400」的错误理解，在请求出口
+     * 剥离所有非白名单模型的 reasoning_content —— 那句结论查无官方原文（只是旧注释的转述）。
+     * deepseek-v4.1-flash 的 assistant 正文极短（平均约 18 字符），查过什么、排除了什么全写在
+     * 思考链里；剥离后模型每轮看不到自己的推理，只能反复重读同一批文件（见模块记录 llm-bailian）。</p>
      */
     @Override
-    @SuppressWarnings("unchecked")
-    public Map<String, Object> ensureReasoningContent(Map<String, Object> requestBody) {
-        if (requestBody == null) {
-            return null;
-        }
-        Object rawMessages = requestBody.get("messages");
-        if (!(rawMessages instanceof List<?> list)) {
-            return requestBody;
-        }
-        Object model = requestBody.get("model");
-        List<Map<String, Object>> stripped = stripReasoningPassback(
-                (List<Map<String, Object>>) list, model == null ? null : String.valueOf(model));
-        if (stripped == list) {
-            return requestBody;
-        }
-        Map<String, Object> copy = new HashMap<>(requestBody);
-        copy.put("messages", stripped);
-        return copy;
+    protected boolean requiresReasoningPadding() {
+        return true;
     }
-
-    /*
-      ⚠️ 这里刻意【不覆写】requiresReasoningPadding()（保持基类默认 false）。
-
-      百炼官方「多轮对话」明确：默认不要把 assistant 的 reasoning_content 放回 messages，
-      可能导致请求报错 —— 与 DeepSeek 官方「字段缺失即 400」的强校验完全相反。
-      因此本适配器在请求出口主动【移除】该字段（见 customizeRequest 第 4 步），
-      而不是像 DeepSeekClient 那样补空串占位。
-     */
 }

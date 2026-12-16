@@ -31,8 +31,8 @@
   </div>
 
   <!--
-    登录页：独立全屏，不套 AppShell。
-    登录页没有侧栏 / 会话列表 / 状态栏，套进去会漏出「当前用户」「退出」这类还不存在的东西。
+    独立全屏页（登录页 / 新手引导页）：不套 AppShell。
+    登录页没有侧栏 / 会话列表 / 状态栏；引导页同理（还没进主界面，套进去会漏出「当前用户」「退出」这类东西）。
   -->
   <router-view v-if="isLoginPage" />
 
@@ -116,7 +116,6 @@
     :model="chatModel"
     :thinking-mode="chatThinkingMode"
     :execution-mode="chatExecutionMode"
-    :context-mode="chatContextMode"
     @apply="onChatModelApply"
   />
   <input
@@ -210,8 +209,6 @@ const TerminalTabs = defineAsyncComponent(() => import('./components/TerminalTab
 import ChangeReview from './components/ChangeReview.vue'
 import { executeRollback, getSessionChanges, listSnapshots, previewRollback } from './api/snapshot'
 import type { SessionChanges } from './api/snapshot'
-/* 上下文模式的镜像持久化（sys_config.context_mode，后端作为请求未带该参数时的兜底默认值） */
-import { setConfig } from './api/config'
 import type { AgentItem } from './components/AgentCard.vue'
 import type { ScheduleTaskItem } from './components/ScheduleTaskRow.vue'
 import type { FileItem } from './components/FileRow.vue'
@@ -249,7 +246,6 @@ import {
   taskStream,
   checkActiveTask,
   cancelTask,
-  uploadAttachment,
   optimizePrompt,
   supplementRequest,
   getCompactionStatus
@@ -378,12 +374,12 @@ const activeKey = computed({
 })
 
 /**
- * 当前是否停在登录页。
+ * 当前是否停在独立全屏页（登录页 / 新手引导页）。
  *
- * <p>登录页要脱离 AppShell（无侧栏 / 会话列表 / 状态栏 / 用户菜单），
- * 模板据此在两套布局之间切换。用判等而非前缀匹配：/login 是唯一入口，没有子路由。</p>
+ * <p>这两页要脱离 AppShell（无侧栏 / 会话列表 / 状态栏 / 用户菜单），
+ * 模板据此在两套布局之间切换。用判等而非前缀匹配：两页都是唯一入口，没有子路由。</p>
  */
-const isLoginPage = computed(() => route.path === '/login')
+const isLoginPage = computed(() => route.path === '/login' || route.path === '/welcome')
 
 /**
  * 是否运行在 Electron 桌面壳里（`preload.js` 注入的 `window.electronAPI`）。
@@ -1761,16 +1757,6 @@ const chatUploadProviderCode = computed(
   () => chatProviderOverride.value || currentAgent.value?.providerCode || ''
 )
 
-/**
- * 上下文模式（全量 / 精简）。
- *
- * <p>唯一真相源是 `settingsStore.contextMode`（pinia persist → localStorage），
- * 同时镜像一份到后端 `sys_config.context_mode`：后端 `DeepSeekServiceImpl` 的选择顺序是
- * 「请求参数 > sys_config > 默认 full」，请求里已显式带上，sys_config 只是
- * 给「绕过前端直连接口」的场景兜底（对齐旧版 `saveContextModeToServer`）。</p>
- */
-const chatContextMode = computed(() => settings.contextMode || 'balanced')
-
 /*
   真实用量 + 余额（2026-12-05 从本文件拆出到 composables/useChatUsage.ts）。
   拆出原因：App.vue 长期 8000+ 行、20+ 页面状态集中，这一块与聊天主流程耦合最低，
@@ -1797,7 +1783,6 @@ const {
 } = useChatUsage({
   activeConversationId,
   chatProviderCode,
-  chatContextMode,
   messagesMap,
   keyToSessionId,
   compactedUpToMap,
@@ -1834,8 +1819,6 @@ const conversation = computed<ConversationDetail>(() => {
     title: item?.title || '新会话',
     model: chatModel.value || '',
     executionMode: chatExecutionMode.value === 'manual' ? '手动确认' : '自动执行',
-    // 上下文模式：ChatComposer 底部据此给「⚡ 精简」徽章（compact 时上下文口径也随之变化）
-    contextMode: chatContextMode.value,
     // 压缩详情面板：Provider 决定窗口上限（不同 Provider 窗口不同，不传会算错百分比）；
     // contextTokensRaw 是数值口径，面板用它算「已用 % / 距自动压缩还差多少」
     providerCode: chatProviderCode.value || undefined,
@@ -1925,10 +1908,7 @@ async function loadConversationMessages(conversationId: string, before?: number 
   chatLoading.value = true
   chatLoadError.value = ''
   try {
-    // 上下文模式随请求带上（2026-11-25）：后端要按该模式计算 contextTokens。
-    // 三种模式的真实请求体差异巨大（full 回传思考链 / balanced 置空 / compact 摘要化历史工具结果），
-    // 不带的话后端只能按默认模式算，切到精简模式后界面数字不会跟着变。
-    const res = await getConversationMessagesPage(convId, before ?? null, CHAT_PAGE_ROUNDS, chatContextMode.value)
+    const res = await getConversationMessagesPage(convId, before ?? null, CHAT_PAGE_ROUNDS)
     const page = res.data
     if (!page) return
     // Agent 身份按「会话所属 Agent」反查：否则刷新/切回会话后消息头会从「圆圆」退化成「编码助手」
@@ -1966,10 +1946,9 @@ async function loadConversationMessages(conversationId: string, before?: number 
     if (page.contextTokens && page.contextTokens > 0) {
       nextRealCtx[key] = {
         tokens: page.contextTokens,
-        // mode = 后端按「本次请求带的模式」现算（新口径）；real/estimate 为旧后端兼容值
-        source: page.contextTokensSource || 'mode',
-        lastPromptTokens: page.lastPromptTokens ?? 0,
-        mode: page.contextMode || chatContextMode.value
+        // real = 最近一次请求的真实 prompt_tokens；estimate = 压缩后的即时估算
+        source: page.contextTokensSource || 'real',
+        lastPromptTokens: page.lastPromptTokens ?? 0
       }
     } else {
       delete nextRealCtx[key]
@@ -2737,7 +2716,6 @@ const { onSend, onStop, abortAll } = useChatSend({
   chatExecutionMode,
   chatProjectRoot,
   chatProviderOverride,
-  chatContextMode,
   agentAvatar,
   approvalMap,
   loadAgents,
@@ -3014,7 +2992,18 @@ function releaseAllLocalPreviews(): void {
   localPreviewUrls.clear()
 }
 
-/** 附件上传：文档走 /deepseek/upload（LLM 通过 chat_attachment 工具读取） */
+/**
+ * 附件上传：文档走文件资产通道 /api/files（fileAssetId），与图片同一条通道。
+ *
+ * <p><b>为什么不能走 /deepseek/upload</b>：那是临时附件通道 —— 只落临时目录 +
+ * 内存缓存（30 分钟过期），<b>既不写 file_asset 也不建 file_reference</b>。
+ * 后果是消息落库后气泡里再也看不到这个附件（历史回显按 file_reference.messageId 挂载，
+ * 查不到就什么都不显示），也没有资产 id 可供下载（前端只能提示「旧版临时通道，已无法下载」）。</p>
+ *
+ * <p>改走文件资产通道后：文档落本地存储（storage_type=local），发送时后端按
+ * fileAssetIds 建立 file_reference 并注入 file_asset_id 提示（chat_attachment
+ * action=read_by_file_asset 读取），历史重建时能按 messageId 回显、点击可下载。</p>
+ */
 async function uploadChatAttachment(file: File) {
   const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const isImage = file.type.startsWith('image/')
@@ -3022,18 +3011,21 @@ async function uploadChatAttachment(file: File) {
     id: tempId,
     name: file.name,
     size: formatAttachmentSize(file.size),
-    icon: isImage ? '🖼️' : '📎',
+    icon: isImage ? '🖼️' : docTypeIcon(docTypeOf(file.name, file.type)),
     // 图片走「文件选择框」而不是粘贴时也会进这个分支：立即用本地 objectURL 出缩略图
     isImage,
     previewUrl: isImage ? createLocalPreview(file) : undefined,
     uploading: true
   })
   try {
-    const result = await uploadAttachment(file)
-    if (!result?.success) throw new Error(result?.error || '上传失败')
+    // 不传 providerCode：文档仅本地存储，与用户选择的 Provider 无关（后端会忽略）
+    const res = await uploadFileAsset(file, { source: 'upload' })
+    if (res.code !== 200 || !res.data) throw new Error(res.message || '上传失败')
     const target = attachments.value.find(a => a.id === tempId)
     if (target) {
-      target.attachmentId = result.attachmentId
+      target.fileAssetId = res.data.id
+      target.fileSize = res.data.size
+      target.fileMime = res.data.mimeType
       target.uploading = false
     }
   } catch (err) {
@@ -3070,6 +3062,8 @@ async function uploadChatImage(file: File) {
     const target = attachments.value.find(a => a.id === tempId)
     if (target) {
       target.fileAssetId = res.data.id
+      target.fileSize = res.data.size
+      target.fileMime = res.data.mimeType
       target.uploading = false
     }
   } catch (err) {
@@ -3099,11 +3093,11 @@ async function fillAttachmentPreview(att: ChatAttachment) {
 }
 
 /**
- * 文件选择框回调：按类型分流。
+ * 文件选择框回调。
  *
- * 图片走文件资产通道（`/api/files` → fileAssetId），发送时注入 vision 内容块；
- * 文档走 `/deepseek/upload`（attachmentId），LLM 用 chat_attachment 工具读取。
- * 原实现把所有文件都塞进 /deepseek/upload，图片就拿不到视觉能力了。
+ * 图片与文档现已统一走文件资产通道（`/api/files` → fileAssetId）：
+ * 图片注入 vision 内容块，文档落本地存储并由 chat_attachment(read_by_file_asset) 读取。
+ * 两者都写 file_asset + 发送时建 file_reference，所以历史重建后气泡里能回显、点得动。
  */
 async function onChatFileChange(ev: Event) {
   const input = ev.target as HTMLInputElement
@@ -3119,9 +3113,9 @@ async function onChatFileChange(ev: Event) {
  * 粘贴（onPaste）、拖拽（onChatDropFiles）。规则只写一处，避免三条通道各判一次、
  * 将来改分流策略时漏改其中一条。</p>
  *
- * <p>分流依据：图片必须走文件资产通道（`/api/files` → fileAssetId，发送时注入 vision
- * 内容块），文档走 `/deepseek/upload`（attachmentId，LLM 用 chat_attachment 工具读取）。
- * 早期把所有文件都塞进 /deepseek/upload，图片就拿不到视觉能力了。</p>
+ * <p>分流依据：图片走 uploadChatImage（带 providerCode，可能上云端 Files API），
+ * 文档走 uploadChatAttachment（不传 providerCode，仅本地存储）。两条最终都走
+ * `/api/files`，区别只在参数与展示形态。</p>
  */
 async function addChatFiles(files: File[]): Promise<void> {
   for (const file of files) {
@@ -3287,36 +3281,15 @@ function onSelectModel() {
 /**
  * 应用「模型与运行模式」弹层的结果。
  *
- * <p>五组设置分两类落地：</p>
- * <ul>
- *   <li><b>Agent 级</b>（Provider / 模型 / 思考模式 / 执行模式）→ 写回当前 Agent 运行时，
- *       与旧版 `onProviderSwitch` + `saveRuntime()` 语义一致，切 Agent 或刷新后仍生效；</li>
- *   <li><b>全局级</b>（上下文模式）→ 写 settingsStore（persist）+ 镜像一份到后端
- *       `sys_config.context_mode`，与旧版 `saveContextModeToServer` 一致，不绑到某个 Agent。</li>
- * </ul>
+ * <p>四组设置均属 Agent 级，写回当前 Agent 运行时，
+ * 与旧版 `onProviderSwitch` + `saveRuntime()` 语义一致，切 Agent 或刷新后仍生效。</p>
  */
 async function onChatModelApply(payload: {
   providerCode: string
   model: string
   thinkingMode: string
   executionMode: string
-  contextMode: string
 }) {
-  // ---------- 上下文模式：纯前端设置，先落库不依赖网络 ----------
-  // 三档直通（full / balanced / compact），非法值一律回落到 balanced（与后端 ContextMode.DEFAULT 一致）
-  const rawContext = String(payload.contextMode || '')
-  const nextContext: 'full' | 'balanced' | 'compact' =
-    rawContext === 'full' || rawContext === 'compact' || rawContext === 'balanced' ? rawContext : 'balanced'
-  const contextChanged = nextContext !== chatContextMode.value
-  settings.contextMode = nextContext
-  if (contextChanged) {
-    // 口径变了（思考/工具是否计入），已算好的估算值全部作废，立刻重算当前会话
-    refreshContextTokens()
-    // 镜像到服务端：失败静默（settingsStore 已生效，请求参数也已显式带上，不影响实际行为）
-    void setConfig('context_mode', nextContext).catch(() => {})
-  }
-
-  // ---------- 其余四项：先切本地状态，再持久化到当前 Agent ----------
   chatModel.value = payload.model
   chatThinkingMode.value = payload.thinkingMode
   chatExecutionMode.value = payload.executionMode
@@ -3356,9 +3329,7 @@ async function onChatModelApply(payload: {
           { providerCode: payload.providerCode || '', providerId: nextProvider?.id }
         : {})
     })
-    toast.success(
-      contextChanged ? '模型与运行模式已更新，上下文改为' + (nextContext === 'compact' ? '精简' : '全量') : '模型与运行模式已更新'
-    )
+    toast.success('模型与运行模式已更新')
     // 写回成功：Agent 已是新值，清掉本地覆盖，后续完全跟随 Agent（避免两套真相互相漂移）
     chatProviderOverride.value = ''
     await loadAgents()

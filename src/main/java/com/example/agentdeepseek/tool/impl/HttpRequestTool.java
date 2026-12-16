@@ -92,8 +92,8 @@ public class HttpRequestTool implements Tool {
         return "【适用场景】调用 REST API 获取 JSON 数据、测试 API 接口、发送 POST/PUT 请求提交数据。适合获取结构化数据而非人类可读网页。"
                 + "【与 web_fetch 的区别】web_fetch 抓取网页 HTML 并提取纯文本（适合阅读文章），http_request 发送原始 HTTP 请求并返回响应体（适合调用 API 获取 JSON/XML 数据）。"
                 + "【限制】连接超时 " + (config.getHttpRequestConnectTimeout() / 1000) + " 秒 / 读取超时 "
-                + (config.getHttpRequestReadTimeout() / 1000) + " 秒，响应体上限 "
-                + config.getHttpRequestMaxResponseBytes() + " 字符，支持方法：" + String.join("/", config.getHttpRequestAllowedMethods()) + "。";
+                + (config.getHttpRequestReadTimeout() / 1000) + " 秒，支持方法："
+                + String.join("/", config.getHttpRequestAllowedMethods()) + "。";
     }
 
     @Override
@@ -199,12 +199,9 @@ public class HttpRequestTool implements Tool {
 
         ResponseEntity<String> response = template().exchange(uri, HttpMethod.valueOf(method), entity, String.class);
 
+        // 响应体超长统一由 ToolResultBudget 处理（去尾截断 + 原文存档 + read_tool_result 分页），
+        // 这里不再按 51200 字节自行截断
         String responseBody = response.getBody();
-        int maxBytes = config.getHttpRequestMaxResponseBytes();
-        if (responseBody != null && responseBody.length() > maxBytes) {
-            responseBody = responseBody.substring(0, maxBytes)
-                    + "\n\n...（响应体已截断，上限 " + (maxBytes / 1024) + "KB）";
-        }
 
         return responseBody != null ? responseBody : "（无响应体）";
     }

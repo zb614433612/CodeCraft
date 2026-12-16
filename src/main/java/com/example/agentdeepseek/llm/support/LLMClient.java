@@ -315,6 +315,23 @@ public interface LLMClient {
     }
 
     /**
+     * 把工具定义转换成该 Provider 的协议形态（工具循环中途刷新工具集时用）。
+     *
+     * <p><b>为什么需要</b>：请求体里的 {@code tools} 在首次构建时已经由
+     * {@link #buildRequestBody} 做过协议转换（如 Anthropic 的 {@code input_schema}）。
+     * 工具循环中途换了工具集后，若直接往请求体里写 OpenAI 原始形态，
+     * Anthropic 会因工具格式不合法直接 400。因此刷新处必须调本方法再写入。</p>
+     *
+     * <p>默认实现原样返回（绝大多数 Provider 走 OpenAI 兼容协议，无需转换）。</p>
+     *
+     * @param tools OpenAI 形态的工具定义（可为 null）
+     * @return 该 Provider 形态的工具定义
+     */
+    default List<Map<String, Object>> prepareTools(List<Map<String, Object>> tools) {
+        return tools;
+    }
+
+    /**
      * 流式响应中 {@code usage}（token 用量）的承载协议。
      *
      * <p><b>为什么需要这个声明</b>：成本估算的前提是拿到真实用量，而不同协议的用量字段

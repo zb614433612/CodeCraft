@@ -250,14 +250,18 @@ Detection logic (in ToolLoopManager):
 Trigger: iteration >= maxIterations (default 50)
 Flow:
   1. Build judge context (buildJudgeContext) → preceding round summary + current round details
-  2. Send to sub-agent judge (independent small model call)
+  2. Send to sub-agent judge (independent small model call; non-thinking, 60s per attempt, 1 retry, 150s hard cap overall)
+     - A "judge evaluating…" event is emitted first so the user knows what they are waiting for
   3. Parse judge result:
      - extend + additionalIterations → increase iteration count
      - reject → ask the user (v2.0.3: no longer terminates directly)
   4. Cumulative limit: judge max grants 100 additional iterations (MAX_JUDGE_GRANTED_ITERATIONS)
      - Reaching the cap also asks the user (v2.0.3: no longer terminates directly)
   5. User decision (v2.0.3: askUserForIterationDecision):
-     - Triggers: judge reject / unparsable judge response / judge call failure with no local progress / reaching the cumulative extension cap
+     - Triggers: judge reject / judge call failure (timeout · unreachable · empty response · unparsable · missing prompt) / reaching the cumulative extension cap
+     - ⚠️ 2026-12-16: every judge failure now goes to manual confirmation — the silent "auto +5 when local progress exists" fallback was removed,
+       the silent failure (Mono.fromCallable returning null → empty stream → not a single event emitted) was fixed,
+       and the "180s × 3 retries ≈ 9 minutes of silence" budget was cut to roughly 2 minutes max
      - Flow: `ask_user` event (`askType=iteration_confirm`) → frontend "task iteration confirmation" panel → the answer wakes the waiting Flux
      - Options: end task / continue with +10, +20 or +50 iterations
      - Timeout: 5 minutes is treated as "end task", and the pending question is cleared to avoid dangling state

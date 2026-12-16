@@ -8,6 +8,8 @@ import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
+import com.example.agentdeepseek.tool.desktop.DesktopWindow;
+import com.example.agentdeepseek.tool.desktop.DesktopWindowRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DetectedElement;
 import com.example.agentdeepseek.tool.desktop.ElementDetectionResult;
@@ -111,6 +113,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
     private final DesktopElementDetector elementDetector;
     /** 会话级元素清单登记（供 desktop_control 语义动作按 #N 编号取元素线索；可空=不登记） */
     private final DesktopElementRegistry elementRegistry;
+    /** 会话级窗口清单（windows 动作写入；capture(window=N) 按编号取窗口） */
+    private final DesktopWindowRegistry windowRegistry;
     /** 看图识字兜底（UIA 认不出控件时用系统 OCR 识别文字锚点；可空=不启用兜底） */
     private final OcrTextDetector ocrDetector;
 
@@ -121,6 +125,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                              DesktopVerifyRegistry verifyRegistry,
                              DesktopElementDetector elementDetector,
                              DesktopElementRegistry elementRegistry,
+                             DesktopWindowRegistry windowRegistry,
                              OcrTextDetector ocrDetector) {
         this.config = config;
         this.fileAssetService = fileAssetService;
@@ -129,6 +134,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         this.verifyRegistry = verifyRegistry;
         this.elementDetector = elementDetector;
         this.elementRegistry = elementRegistry;
+        this.windowRegistry = windowRegistry;
         this.ocrDetector = ocrDetector;
     }
 
@@ -144,7 +150,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 + "\n【参数说明】无参=截取全虚拟屏；screen=显示器序号（0 开始，多屏时选择指定屏幕）；"
                 + "region={x,y,width,height}=局部放大截图（小区域会自动放大，便于看清细节），坐标基于最近一次截图的归一化坐标空间（0~1000；先无参截图一次再用）；"
                 + "mark={x,y}=在截图上绘制准星标记（点击/拖拽前的坐标校验标准手段，与 region 可组合）；"
-                + "marks=[{x,y},…]=一次绘制 2~5 个候选准星（按序标 A/B/C/D/E、五色轮转，各附右下角画中画放大窗）供对比选最佳点位，与 mark 二选一。"
+                + "marks=[{x,y},…]=一次绘制 2~5 个候选准星（按序标 A/B/C/D/E、五色轮转，各附右下角画中画放大窗）供对比选最佳点位，与 mark 二选一；"
+                + "window=N=只截指定窗口（编号取 desktop(action=windows) 清单；坐标基准变成窗口矩形，与 region/screen 互斥）。"
                 + "\n【坐标约定】截图会自动标准化尺寸并叠加 10×10 网格与四边三级刻度（每 25/50/100，0~1000）："
                 + "把目标位置对应的刻度值直接用于 desktop_control 与 region 即可，系统自动换算回屏幕坐标，"
                 + "无需折算像素（图片再缩放/压缩也不影响）。每次截图（含 region/mark）都会更新坐标基准；跨大范围操作前建议先无参截图重置基准。"
@@ -266,6 +273,14 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 + "与 region 参数互斥。");
         properties.set("screen", screen);
 
+        // window 参数（窗口级截图，batch6）
+        ObjectNode window = objectMapper.createObjectNode();
+        window.put("type", "integer");
+        window.put("description", "【可选】窗口编号（1-based，取最近一次 desktop(action=windows) 清单的 #N）：只截这个窗口，"
+                + "坐标基准换成窗口矩形（0~1000 = 窗口内坐标）。与 region / screen 互斥。"
+                + "窗口已被拖动/改尺寸时系统会拒绝执行并提示重新截图。");
+        properties.set("window", window);
+
         parameters.set("properties", properties);
         return parameters;
     }
@@ -299,9 +314,12 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
 
         // 5. 解析截图区域
         Rectangle target;
+        DesktopWindow targetWindow = null;
         JsonNode region = arguments.path("region");
         try {
-            target = resolveTarget(arguments, region, conversationId);
+            CaptureTarget resolved = resolveTarget(arguments, region, conversationId);
+            target = resolved == null ? null : resolved.area();
+            targetWindow = resolved == null ? null : resolved.window();
         } catch (IllegalArgumentException e) {
             return e.getMessage();
         }
@@ -491,10 +509,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
 
         // 10. 记录会话级坐标映射（供 desktop_control / region 归一化换算）+ 登记 user 消息注入
         if (conversationId != null) {
-            captureContextRegistry.put(conversationId, new CaptureContext(
-                    target.x, target.y, target.width, target.height,
-                    standardWidth, standardHeight,
-                    asset.getFileId(), System.currentTimeMillis()));
+            captureContextRegistry.put(conversationId, buildCaptureContext(
+                    target, standardWidth, standardHeight, asset.getFileId(), targetWindow));
         }
         ToolContext.addInjectUserFileAssetId(asset.getId());
 
@@ -504,7 +520,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 standardWidth, standardHeight, scaledDown, scaledUp,
                 markNorms.isEmpty() ? "-" : (multiMarkMode ? markNorms.size() + "个候选" : "单点"),
                 elements.size(), asset.getId(), asset.getFileId());
-        return buildSuccessText(asset, target, markNote, regionRange, detection, elements, ocrNote);
+        return buildSuccessText(asset, target, markNote, regionRange, detection, elements, ocrNote, targetWindow);
     }
 
     // ==================== 预检图渲染（M6 预检闸门复用） ====================
@@ -606,7 +622,9 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         captureContextRegistry.put(conversationId, new CaptureContext(
                 target.x, target.y, target.width, target.height,
                 standardWidth, standardHeight,
-                asset.getFileId(), System.currentTimeMillis()));
+                asset.getFileId(), System.currentTimeMillis(),
+                ctx.windowHwnd(), ctx.windowTitle(),
+                ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight()));
         ToolContext.addInjectUserFileAssetId(asset.getId());
         log.info("预检校验图已生成: conversationId={}, marks={}, fileAssetId={}",
                 conversationId, normMarks.size(), asset.getId());
@@ -624,9 +642,9 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
      *   <li>缺省：全虚拟屏合并区域（所有显示器并集）。</li>
      * </ol>
      *
-     * @return 目标区域；解析出的错误提示通过 {@link IllegalArgumentException} 抛出（消息可直接返回给模型）
+     * @return 目标区域（含窗口级基准信息）；解析出的错误提示通过 {@link IllegalArgumentException} 抛出（消息可直接返回给模型）
      */
-    private Rectangle resolveTarget(JsonNode arguments, JsonNode region, Long conversationId) {
+    private CaptureTarget resolveTarget(JsonNode arguments, JsonNode region, Long conversationId) {
         GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
         GraphicsDevice[] devices = ge.getScreenDevices();
         if (devices.length == 0) {
@@ -635,10 +653,20 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
 
         boolean hasRegion = region != null && region.isObject();
         boolean hasScreen = arguments.hasNonNull("screen");
+        boolean hasWindow = arguments.hasNonNull("window");
 
         if (hasRegion && hasScreen) {
             throw new IllegalArgumentException("【错误类型】【参数冲突】region 与 screen 不能同时使用："
                     + "region 用于在最近截图基础上局部放大，screen 用于直接截取指定显示器，请二选一。");
+        }
+        if (hasWindow && (hasRegion || hasScreen)) {
+            throw new IllegalArgumentException("【错误类型】【参数冲突】window 不能与 region / screen 同时使用："
+                    + "window=N 表示直接截取整个窗口（坐标以窗口为基准），请单独使用。");
+        }
+
+        // 场景零：窗口级截图（batch6）—— 坐标基准换成窗口矩形
+        if (hasWindow) {
+            return resolveWindowTarget(arguments, conversationId);
         }
 
         // 场景一：region 局部放大（基于最近截图的归一化坐标，v2 协议）
@@ -673,7 +701,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                         + "（请求区域 x=" + rx + ", y=" + ry + ", width=" + rw + ", height=" + rh
                         + " 归一化值）。请检查坐标（0~1000）或先重新全屏截图。");
             }
-            return clipped;
+            return new CaptureTarget(clipped, null);
         }
 
         // 场景二：指定显示器
@@ -684,7 +712,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                         + " 无效：当前检测到 " + devices.length + " 个显示器（序号 0-" + (devices.length - 1)
                         + "），请使用有效序号。");
             }
-            return devices[screenIndex].getDefaultConfiguration().getBounds();
+            return new CaptureTarget(devices[screenIndex].getDefaultConfiguration().getBounds(), null);
         }
 
         // 场景三：全虚拟屏合并区域
@@ -693,7 +721,75 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             Rectangle bounds = device.getDefaultConfiguration().getBounds();
             union = (union == null) ? bounds : union.union(bounds);
         }
-        return union;
+        return new CaptureTarget(union, null);
+    }
+
+    /**
+     * 解析窗口级截图目标（batch6：{@code window=N}）。
+     *
+     * <p>窗口编号取自最近一次 {@code desktop(action=windows)} 的清单（1-based）。
+     * 三个前置校验都在截屏之前完成，避免“截了才发现不行”：</p>
+     * <ol>
+     *   <li>无窗口清单 → 引导先调 windows；</li>
+     *   <li>编号越界 → 列出当前清单有效范围；</li>
+     *   <li>窗口已最小化 → 停在屏幕外（−32000,−32000），直接截会被黑图坑，先引导 focus_window。</li>
+     * </ol>
+     */
+    private CaptureTarget resolveWindowTarget(JsonNode arguments, Long conversationId) {
+        int number = arguments.path("window").asInt(0);
+        if (number <= 0) {
+            throw new IllegalArgumentException("【错误类型】【参数错误】window 需为正整数（窗口编号，"
+                    + "取自最近一次 desktop(action=windows) 清单的 #N）。");
+        }
+        if (conversationId == null) {
+            throw new IllegalArgumentException("【错误类型】【上下文缺失】无法获取当前会话ID。");
+        }
+        DesktopWindowRegistry.WindowSnapshot snapshot = windowRegistry == null
+                ? null : windowRegistry.get(conversationId);
+        if (snapshot == null || snapshot.windows().isEmpty()) {
+            throw new IllegalArgumentException("【错误类型】【缺少窗口清单】使用 window=N 前请先调用 "
+                    + "desktop(action=windows) 取窗口清单（编号 #1..#N 用它给的）。");
+        }
+        DesktopWindow window = windowRegistry.byNumber(conversationId, number);
+        if (window == null) {
+            throw new IllegalArgumentException("【错误类型】【窗口不存在】window=" + number + " 无效：当前清单共 "
+                    + snapshot.windows().size() + " 个窗口（编号 1-" + snapshot.windows().size()
+                    + "）。请先用 desktop(action=windows) 刷新清单。");
+        }
+        if (!window.usable()) {
+            throw new IllegalArgumentException("【错误类型】【窗口不可截】窗口 #" + number + "「"
+                    + window.title() + "」已最小化（停在屏幕外，直接截出来是黑图）。"
+                    + "请先调用 desktop(action=focus_window, window=" + number + ") 把它还原，再截图。");
+        }
+        // 窗口矩形需要 clamp 到虚拟屏（显示器拔插/窗口部分移出屏幕时的防御）
+        Rectangle bounds = new Rectangle(window.x(), window.y(), window.width(), window.height());
+        Rectangle virtualScreen = null;
+        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            Rectangle db = device.getDefaultConfiguration().getBounds();
+            virtualScreen = (virtualScreen == null) ? db : virtualScreen.union(db);
+        }
+        if (virtualScreen != null) {
+            bounds = bounds.intersection(virtualScreen);
+        }
+        if (bounds.isEmpty()) {
+            throw new IllegalArgumentException("【错误类型】【窗口不可截】窗口 #" + number + "「"
+                    + window.title() + "」的矩形不在任何显示器范围内（可能已被最小化到屏幕外）。"
+                    + "请先 focus_window 把窗口还原到屏幕内再截图。");
+        }
+        // 注意：不要在这里把 window 换成 clamp 后的 bounds。基准校验（DesktopWindowBaseline）拿
+        // 「刚枚举到的完整窗口矩形」与 ctx.windowX/Y/W/H 对比，两边必须是同一空间（都是未裁剪的
+        // 窗口矩形）才能比；若这里存裁剪后的，窗口只要有一部分在屏外就会永远被判成「已变化」。
+        // 坐标基准（physical*）用 bounds（模型看到的图就是它），校验用未裁剪窗口——互不干扰。
+        return new CaptureTarget(bounds, window);
+    }
+
+    /**
+     * 截图目标：物理矩形 + （可选）窗口级基准信息。
+     *
+     * @param area   要截的物理矩形
+     * @param window 窗口截图时命中的窗口（全屏/区域/显示器截图时为 null）
+     */
+    private record CaptureTarget(Rectangle area, DesktopWindow window) {
     }
 
     /**
@@ -721,6 +817,28 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
     /** 归一化值 clamp 到 [0, 1000]（★ {@link #computeRegionNormRange} 辅助） */
     private static int clampNorm(int value) {
         return Math.max(0, Math.min(1000, value));
+    }
+
+    /**
+     * 构造坐标基准上下文（batch6：带上窗口级基准信息）。
+     *
+     * <p>窗口级截图时记下当时的窗口身份（hwnd + 矩形），后续执行动作前用它校验
+     * 「窗口是否还在原位」——窗口一动，旧坐标就指到别处去了。</p>
+     *
+     * @param target        本次截图物理区域（窗口截图时就是窗口矩形）
+     * @param window        窗口截图命中的窗口（非窗口截图传 null）
+     * @param fileId        截图关联的远端 file_id
+     */
+    static CaptureContext buildCaptureContext(Rectangle target, int standardWidth, int standardHeight,
+                                             String fileId, DesktopWindow window) {
+        if (window == null) {
+            return new CaptureContext(target.x, target.y, target.width, target.height,
+                    standardWidth, standardHeight, fileId, System.currentTimeMillis());
+        }
+        return new CaptureContext(target.x, target.y, target.width, target.height,
+                standardWidth, standardHeight, fileId, System.currentTimeMillis(),
+                window.hwnd(), window.title(),
+                window.x(), window.y(), window.width(), window.height());
     }
 
     /**
@@ -999,6 +1117,22 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
 
     /** ★ 元素清单名称最大显示长度（超出截断加省略号；防超长/异常名称撑爆返回文本） */
     private static final int MAX_ELEMENT_NAME_LEN = 30;
+
+    /**
+     * 元素清单树形缩进上限（层）。
+     *
+     * <p>控件树胉深 10~20 层是常事（Window > Pane > Pane > ... > Button），全缩进会把行头挤到
+     * 屏幕右边、白白吃掉 token。截到 4 层（约 8 空格）仍然看得出归属层级。</p>
+     */
+    private static final int MAX_INDENT_DEPTH = 4;
+
+    /**
+     * 元素当前文本值的展示上限（字符）。
+     *
+     * <p>实测有个记事本窗口把整个待办清单当控件值报了上来（几千字）。不截断的话一份元素清单
+     * 就能把一轮上下文吃光。</p>
+     */
+    private static final int MAX_ELEMENT_VALUE_LEN = 80;
 
     /**
      * 在标准化截图上叠加 10×10 主网格 + 四边三级刻度 + 归一化数字（0~1000 坐标空间）。
@@ -1454,7 +1588,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
      */
     private String buildSuccessText(FileAssetVO asset, Rectangle target, String markNote, int[] regionRange,
                                     ElementDetectionResult detection, List<DetectedElement> elements,
-                                    String ocrNote) {
+                                    String ocrNote, DesktopWindow targetWindow) {
         StringBuilder sb = new StringBuilder();
         sb.append("桌面截图已成功上传并注入上下文（下一轮即可直接看到本图）。\n");
         sb.append("· 文件：file_asset_id=").append(asset.getId())
@@ -1464,6 +1598,17 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         sb.append("\n· 坐标协议：本图叠加了 10×10 网格与四边三级刻度（每 25/50/100，0~1000；0=最左/最上、1000=最右/最下）；"
                 + "desktop_control 与 region 直接使用归一化坐标（读目标位置对应的刻度值），只传 0~1000 的数值"
                 + "、不要传像素值；系统自动换算为屏幕物理坐标，无需自行折算（图片被进一步缩放/压缩也不影响）。");
+        // ★ 窗口级截图（batch6）：明说坐标基准已换成窗口，以及窗口变了会怎样
+        if (targetWindow != null) {
+            sb.append("\n· 【窗口级坐标空间】本图是窗口「").append(targetWindow.title())
+                    .append("」的截图（hwnd=").append(targetWindow.hwnd())
+                    .append("，窗口矩形 ").append(targetWindow.x()).append(",").append(targetWindow.y())
+                    .append(" ").append(targetWindow.width()).append("×").append(targetWindow.height()).append("）：")
+                    .append("刻度 0~1000 是窗口内坐标（0=窗口左/上边，1000=窗口右/下边）。")
+                    .append("窗口被拖动或改尺寸后旧坐标会失效——系统会在执行动作前重验，变了会拒绝并让你重新截图。")
+                    .append("另外：此后的键鼠动作默认就投递给这个窗口（后台投递，不挪鼠标不抢前台）；")
+                    .append("不需要再传 targetWindow——要改投其他窗口时传那个窗口的清单编号 #N。");
+        }
         // ★ region 局部放大图：补充"坐标空间"说明（本图刻度=本区域相对坐标，与基准全图刻度不同）
         if (regionRange != null) {
             sb.append("\n· 【坐标空间】本图为局部放大：网格刻度 0~1000 为本区域相对坐标；")
@@ -1567,8 +1712,17 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             return "";
         }
         StringBuilder flags = new StringBuilder();
+        if (element.focused()) {
+            flags.append("当前焦点");
+        }
+        if (Boolean.TRUE.equals(element.selected())) {
+            flags.append(flags.isEmpty() ? "已选中" : "/已选中");
+        }
+        if (DetectedElement.EXPANDED.equalsIgnoreCase(element.expanded())) {
+            flags.append(flags.isEmpty() ? "已展开" : "/已展开");
+        }
         if (element.supportsClickSemantics()) {
-            flags.append("可免坐标触发");
+            flags.append(flags.isEmpty() ? "可免坐标触发" : "/可免坐标触发");
         }
         if (element.supports(DetectedElement.CAP_VALUE)) {
             flags.append(flags.isEmpty() ? "可免坐标写入" : "/可免坐标写入");
@@ -1582,10 +1736,22 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
     /**
      * 构建【元素清单】段文本（SoM 编号 → 机器计算坐标；纯函数，供验证）。
      *
-     * <p>格式：{@code #N「名称」(类型) → (x, y)}；x/y 为元素中心点在本图归一化坐标空间的 round 值
-     * （与 {@link CaptureContext#normToScreenX(int)} 反变换对齐，clamp 到 0~1000）。
-     * 编号与图上"#N"徽标一一对应——模型按编号选点，消除目测刻度误差；
-     * 行尾能力标注（如 {@code [可免坐标触发]}）表示该控件可用 click_element / set_value 直接操作。</p>
+     * <p>格式（batch5 改为树形）：</p>
+     * <pre>
+     *   #1「主窗口」(Window) → (500, 500) [当前焦点]
+     *     #2「文件名」(Edit) → (420, 300) = "report.docx" [可免坐标写入]
+     *       #3「保存」(Button) → (600, 700) [可免坐标触发]
+     * </pre>
+     *
+     * <p><b>为什么改成树形缩进</b>：同一界面里“保存”“关闭”“确定”往往各有好几个（主窗口、对话框、
+     * 弹出菜单各一份）。扁平清单里它们看起来完全一样，模型只能按坐标猜；缩进后能看出归属，
+     * 而且能识别出“这个按钮在我刚打开的那个对话框里”。缩进按控件树深度（{@code depth}）算，
+     * 但限幅（{@link #MAX_INDENT_DEPTH} 层）——深嵌套的树全缩进会把行头顶到屏幕右边。
+     * 两个元素间深度突然变深时，说明中间那些层级被过滤掉了（例如无名容器），此时靠深度差
+     * 依然能看出归属关系，不需要补空行。</p>
+     *
+     * <p><b>值也要打出来</b>：{@code = "..."} 表示控件当前内容。模型填输入框前不用再看图猜
+     * “里面是不是已经有字”，直接看这一行就行。</p>
      *
      * @param elements 元素列表（空/未检测时返回空字符串——不输出本段）
      * @param target   本次截图物理区域（归一化换算基准）
@@ -1603,16 +1769,50 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             index++;
             int nx = clampNorm((int) Math.round((element.centerX() - target.x) * 1000.0 / target.width));
             int ny = clampNorm((int) Math.round((element.centerY() - target.y) * 1000.0 / target.height));
-            sb.append("\n  #").append(index).append("「").append(formatElementName(element.name())).append("」(")
+            int indent = Math.min(Math.max(0, element.depth()), MAX_INDENT_DEPTH);
+            sb.append("\n  ");
+            for (int i = 0; i < indent; i++) {
+                sb.append("  ");
+            }
+            sb.append("#").append(index).append("「").append(formatElementName(element.name())).append("」(")
                     .append(element.type() == null || element.type().isBlank() ? "Unknown" : element.type())
                     .append(") → (").append(nx).append(", ").append(ny).append(")")
+                    .append(valueSuffix(element))
                     .append(capabilitySuffix(element));
         }
         sb.append("\n  用法：带「可免坐标触发」的优先用 desktop_control 的 click_element(element=\"编号\")，"
                 + "带「可免坐标写入」的用 set_value(element=\"编号\", value=\"文本\")——"
                 + "它们让控件自己响应，不移动鼠标、不怕窗口被遮挡；"
                 + "其余目标用 mouse_click 点上面给出的坐标，未在清单中的目标仍用网格刻度读数。");
+        sb.append("\n  标注：缩进 = 控件层级（越深越内层，同名按钮看缩进分辨属于哪个窗口/对话框）；"
+                + "= \"...\" = 控件当前文本（填表前先看这里，框里已有内容就先清空或确认该不该覆盖）；"
+                + "[当前焦点] = 键盘输入会进这个控件（type / key 动作就作用于它）；"
+                + "[已选中] / [已展开] = 列表项、复选框、菜单的当前状态。");
         return sb.toString();
+    }
+
+    /**
+     * 元素当前文本值后缀：{@code  = "已有内容"}。
+     *
+     * <p><b>为什么必须输出值</b>：模型往输入框里填东西前，得先知道里面是不是已经有字——否则
+     * 只能靠看图猜（“清空重填”还是“直接追加”）。没有这个字段时，模型经常把内容追加到旧值后面，
+     * 或者以为框是空的而跳过输入。</p>
+     *
+     * <p>空白/无值不输出（保持清单干净）；过长截断（防一份清单吃掉整轮上下文）。
+     * 换行与制表符折成空格（防破排版）。</p>
+     */
+    static String valueSuffix(DetectedElement element) {
+        if (element == null || !element.hasValue()) {
+            return "";
+        }
+        String value = element.value().replaceAll("[\\r\\n\\t]+", " ").trim();
+        if (value.isEmpty()) {
+            return "";
+        }
+        if (value.length() > MAX_ELEMENT_VALUE_LEN) {
+            value = value.substring(0, MAX_ELEMENT_VALUE_LEN) + "…";
+        }
+        return " = \"" + value.replace("\"", "'") + "\"";
     }
 
     /** 元素名称规范化（★ 新增：空白折叠 + 截断；空名显示 "-"；防超长/多行名称破坏清单排版） */

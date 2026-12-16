@@ -430,16 +430,15 @@ public class WebFetchCoreLogicTest {
         });
 
         // ==================== 9. 输出格式化 ====================
-        test("格式化: 超长内容截断并标注抓取方式", () -> {
+        test("格式化: 超长内容不在本地截断（统一由 ToolResultBudget 处理）并标注抓取方式", () -> {
             NetworkToolConfig config = new NetworkToolConfig();
-            config.setFetchMaxContentLength(10);
             ProxyResolver resolver = new ProxyResolver(config);
             WebFetchTool tool = new WebFetchTool(MAPPER, new ConnectivityChecker(config, resolver),
                     config, resolver, null, null, null);
             String output = tool.formatResult("https://example.com", "本地抓取（直连）", "0123456789ABCDEFGHIJ");
             return output.contains("[抓取方式] 本地抓取（直连）")
-                    && output.contains("仅显示前 10 字符")
-                    && !output.contains("ABCDEFGHIJ");
+                    && output.contains("ABCDEFGHIJ")
+                    && !output.contains("仅显示前");
         });
         test("格式化: 短内容完整保留", () -> {
             NetworkToolConfig config = new NetworkToolConfig();

@@ -5,7 +5,8 @@
     1) 渲染全局图标库（AppIcons）与两栏骨架（侧栏 + 主区）；
     2) 管理「侧栏折叠」状态；
     3) 把 settingsStore 的外观设置真正落到界面上：
-         theme         -> <html data-theme="light|dark">（auto 跟随 prefers-color-scheme）
+         theme         -> <html data-theme="light|dark"> + <html data-skin="...">
+ *                           基础态 auto 跟随 prefers-color-scheme；皮肤自带明暗基底（见 utils/themes.ts）
          bgImageUrl    -> .cc-app-bg 固定背景层（background-image）
          bgOpacity     -> 背景层 opacity
          bgBlur        -> 背景层 filter: blur()
@@ -25,7 +26,20 @@
     这里是对「直接打开子页面 / 早期脚本失效」的兜底）。
   -->
   <!-- 窗口背景层：fixed 铺满、pointer-events: none，位于内容之下 -->
-  <div v-if="settings.bgImageUrl" class="cc-app-bg" :style="bgStyle" />
+  <!-- 图片走样式铺图（gif / 动图 webp 自动播放）；视频用 video 元素（静音 + 自动循环 + 内联播放） -->
+  <div v-if="settings.bgImageUrl" class="cc-app-bg" :style="bgStyle">
+    <video
+      v-if="isVideoBg"
+      ref="bgVideoRef"
+      class="cc-app-bg__video"
+      :src="settings.bgImageUrl"
+      autoplay
+      loop
+      muted
+      playsinline
+      preload="auto"
+    ></video>
+  </div>
   <div
     class="cc-shell"
     :class="{ 'is-collapsed': collapsed, 'has-bg': !!settings.bgImageUrl, 'is-code-layout': isCodeLayout }"
@@ -69,13 +83,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import AppIcons from '../components/AppIcons.vue'
 import AppSidebar from '../components/AppSidebar.vue'
 import { APP_NAV_KEY } from '../components/ide/nav-injection'
 import type { AgentPickerItem } from '../components/ChatAgentPicker.vue'
 import type { AgentActivitySummary } from '../utils/agent-activity'
 import { useSettingsStore } from '../store/settings'
+import { isVideoBackground } from '../utils/appearance'
+import { resolveBase, resolveSkin } from '../utils/themes'
+import { normalizeFontId } from '../utils/fonts'
 import type { ConversationGroup } from '../menu.config'
 
 const props = withDefaults(
@@ -251,20 +268,21 @@ watch(isCodeLayout, syncChromeFlags)
 /* 界面密度 / 窗口透明度：改完立刻生效（都落在外观设置页的滑块 / 下拉里） */
 watch(() => settings.uiDensity, syncDensity)
 watch(() => settings.windowOpacity, syncWindowOpacity)
+/* 界面字体：改完立刻生效（字体声明在 tokens.css 按 html[data-font] 覆盖字体变量） */
+watch(() => settings.fontFamily, syncFont)
 
 // setup 阶段先同步一次：否则首帧顶部左段宽度与透明度会用默认值，出现一次可见跳变
 syncChromeFlags()
 syncDensity()
 syncWindowOpacity()
+syncFont()
 
 /** 系统外观是否为深色：theme === 'auto' 时用它决定实际明暗 */
 const systemDark = ref(false)
 let media: MediaQueryList | null = null
 
-/** 实际是否深色：light / dark 直接决定，auto 跟随系统 */
-const isDark = computed(
-  () => settings.theme === 'dark' || (settings.theme === 'auto' && systemDark.value)
-)
+/** 实际是否深色：明暗基底统一由 utils/themes 解析（基础态 light/dark/auto，皮肤取自带基底） */
+const isDark = computed(() => resolveBase(settings.theme, systemDark.value) === 'dark')
 
 /**
  * 把主题写到 `<html data-theme>`（颜色 token 在 tokens.css 里按该属性切换）。
@@ -274,11 +292,17 @@ const isDark = computed(
  * 右上角最小化/关闭按钮还是深灰色的浅色配色」，看起来像主题只生效了一半。</p>
  */
 function syncTheme() {
-  const dark = isDark.value
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
+  const root = document.documentElement
+  const base = resolveBase(settings.theme, systemDark.value)
+  const skin = resolveSkin(settings.theme)
+  root.setAttribute('data-theme', base)
+  // 皮肤与明暗基底配套写入；切回基础主题时移除，避免残留上一套皮肤的变量覆盖
+  if (skin) root.setAttribute('data-skin', skin)
+  else root.removeAttribute('data-skin')
+  // Electron 原生窗口按钮只认 light / dark，传解析后的基底即可（皮肤不传）
   const api = (window as unknown as { electronAPI?: { setTheme?: (mode: string) => void } })
     .electronAPI
-  api?.setTheme?.(dark ? 'dark' : 'light')
+  api?.setTheme?.(base)
 }
 
 /**
@@ -289,15 +313,51 @@ function toggleTheme() {
   settings.setTheme(isDark.value ? 'light' : 'dark')
 }
 
-/** 背景层内联样式：图片 + 不透明度 + 模糊 */
+/** 背景 URL 是否为视频（渲染层据此选 video 元素还是样式铺图） */
+const isVideoBg = computed(() => isVideoBackground(settings.bgImageUrl))
+const bgVideoRef = ref<HTMLVideoElement | null>(null)
+
+/**
+ * 背景层内联样式：图片 + 不透明度 + 模糊。
+ * 视频背景不吃模糊 —— 高斯模糊要按帧重算，播一段视频就够把 GPU 拉满，只保留不透明度。
+ */
 const bgStyle = computed(() => ({
-  backgroundImage: `url("${settings.bgImageUrl}")`,
+  backgroundImage: isVideoBg.value ? 'none' : `url("${settings.bgImageUrl}")`,
   opacity: String(settings.bgOpacity),
-  filter: settings.bgBlur ? `blur(${settings.bgBlur}px)` : 'none'
+  filter: !isVideoBg.value && settings.bgBlur ? `blur(${settings.bgBlur}px)` : 'none'
 }))
 
-/** 主题变化（含 auto 下系统切换）立即生效 */
-watch(isDark, syncTheme)
+/**
+ * 视频背景的播放控制：
+ *   · 窗口不可见时暂停（最小化后继续解码只是白耗电），回到前台自动续播；
+ *   · play() 前再设一次 muted —— 个别环境标签属性晚于首帧生效，会使自动播放被拦。
+ */
+function syncBgVideoPlayback() {
+  const video = bgVideoRef.value
+  if (!video || !isVideoBg.value) return
+  if (document.hidden) {
+    video.pause()
+    return
+  }
+  video.muted = true
+  void video.play().catch(() => {
+    // 自动播放被拦：保留首帧画面，不打断界面
+  })
+}
+
+/** 切换背景后主动播一次（动态换 src 时仅靠 autoplay 属性不一定生效） */
+watch([isVideoBg, () => settings.bgImageUrl], () => nextTick(syncBgVideoPlayback))
+
+/** 主题变化（含 auto 下系统切换、皮肤切换）立即生效；同基底皮肤间切换时 isDark 不变，所以还要盯 theme 本身 */
+watch([isDark, () => settings.theme], syncTheme)
+
+/**
+ * 把界面字体写到 `<html data-font>`（字体声明在 tokens.css 里按该属性覆盖 --font / --font-chat）。
+ * 「默认」也写 'system'：CSS 没为 system 写覆盖块，写上去等于沿用 :root 的默认字体栈。
+ */
+function syncFont() {
+  document.documentElement.setAttribute('data-font', normalizeFontId(settings.fontFamily))
+}
 
 function onSystemThemeChange(event: MediaQueryListEvent) {
   systemDark.value = event.matches
@@ -314,11 +374,14 @@ onMounted(() => {
   systemDark.value = media.matches
   media.addEventListener('change', onSystemThemeChange)
   syncTheme()
+  // 视频背景：切到后台暂停、回前台续播
+  document.addEventListener('visibilitychange', syncBgVideoPlayback)
 })
 
 onBeforeUnmount(() => {
   media?.removeEventListener('change', onSystemThemeChange)
   media = null
+  document.removeEventListener('visibilitychange', syncBgVideoPlayback)
   // 退出登录后 AppShell 会被卸载、换成 LoginView（没有侧栏，也没有背景图层）：
   // 这几个类名若留在 <html> 上，登录页顶部会误用「折叠宽度 / 半透明档位 / 单列标题栏」。
   if (typeof document !== 'undefined') {

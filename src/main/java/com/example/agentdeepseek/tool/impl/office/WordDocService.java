@@ -51,10 +51,12 @@ public final class WordDocService {
     /**
      * 读取文档结构。
      *
-     * @param maxChars 输出总字符上限，超出后截断并提示
+     * <p>输出超长统一由 ToolResultBudget 处理（去尾截断 + 原文存档 + read_tool_result 分页），
+     * 这里不再按字符数自行截断。</p>
+     *
      * @return 带编号的结构化文本
      */
-    public static String read(Path path, int maxChars) throws IOException {
+    public static String read(Path path) throws IOException {
         StringBuilder sb = new StringBuilder();
         try (InputStream in = Files.newInputStream(path);
              XWPFDocument doc = new XWPFDocument(in)) {
@@ -69,11 +71,6 @@ public final class WordDocService {
 
             sb.append("【正文段落】（编号 P&lt;n&gt; 即编辑时的 paragraph_id）\n");
             for (int i = 0; i < paragraphs.size(); i++) {
-                if (sb.length() > maxChars) {
-                    sb.append("…（已达输出上限 ").append(maxChars)
-                            .append(" 字符，其余段落未显示；如需查看/编辑请调大 max_chars）\n");
-                    break;
-                }
                 XWPFParagraph p = paragraphs.get(i);
                 sb.append("[P").append(i + 1).append("]");
                 String style = shortStyleName(p.getStyle());
@@ -84,11 +81,6 @@ public final class WordDocService {
             }
 
             for (int t = 0; t < tables.size(); t++) {
-                if (sb.length() > maxChars) {
-                    sb.append("…（已达输出上限 ").append(maxChars)
-                            .append(" 字符，其余表格未显示；如需查看请调大 max_chars）\n");
-                    break;
-                }
                 XWPFTable table = tables.get(t);
                 List<XWPFTableRow> rows = table.getRows();
                 int colCount = rows.isEmpty() ? 0 : maxColumns(rows);

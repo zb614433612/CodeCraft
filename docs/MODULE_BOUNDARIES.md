@@ -40,7 +40,7 @@
 | **agent** | ✓* | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | — | ✓ |
 | **llm** | — | — | — | — | — | — | — | — | — | — | — | ✓* | — | ✓ |
 | **cost** | — | ✓ | — | ✓* | — | — | — | — | — | — | — | — | — | ✓ |
-| **tool** | — | — | ✓ | — | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| **tool** | — | ✓ | ✓ | — | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
 | **workspace** | — | ✓* | — | ✓* | — | ✓* | — | ✓ | — | ✓ | ✓* | ✓ | — | ✓ |
 | **git** | — | — | — | — | — | — | ✓ | — | — | — | — | ✓ | — | ✓ |
 | **asset** | — | — | — | ✓* | — | — | ✓ | — | — | — | — | ✓ | — | ✓ |
@@ -76,6 +76,7 @@
 | `ops → chat` | 定时任务到点触发对话引擎执行（`DeepSeekService` 门面） |
 | `ops → tool` | MCP 接入向 `ToolRegistry` / `ToolPermissionRegistry` 注册/注销工具（tool 域对外契约） |
 | `p2p → chat` | P2P 收到远端 Agent 调用时走 chat 对话门面（`DeepSeekService.streamChat` + `PendingQuestionStore` 审批门面） |
+| `tool → conversation` | 2026-12-17 新增（矩阵里为 `✓`）：统一截断的原文存档（`ToolResultRawService` 门面）与历史工具调用查询（`ConversationService` 门面）；conversation 不依赖 tool，无双向依赖 |
 
 ### 2.2 域内结构特例（评审记录）
 

@@ -35,6 +35,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { execCommand } from '../api/project'
 import { useSettingsStore } from '../store/settings'
+import { resolveBase } from '../utils/themes'
 
 /** 会话归属：三处终端界面各自一组，互不串台（原因见文件头） */
 export type TerminalScope = 'drawer' | 'ide' | 'workspace'
@@ -154,12 +155,13 @@ function settings() {
   return settingsCache
 }
 
-/** 当前解析后的终端主题（auto 交给系统偏好），组件侧 watch 它来实时换色 */
-export const terminalTheme = computed<'light' | 'dark'>(() => {
-  const mode = settings().getTheme()
-  if (mode === 'auto') return prefersDark.value ? 'dark' : 'light'
-  return mode
-})
+/**
+ * 当前解析后的终端明暗基底（auto 交给系统偏好；皮肤取自带基底），组件侧 watch 它来实时换色。
+ * xterm 只有亮 / 暗两套色板，所以这里只解析明暗、不区分皮肤（解析统一走 utils/themes）。
+ */
+export const terminalTheme = computed<'light' | 'dark'>(() =>
+  resolveBase(settings().getTheme(), prefersDark.value)
+)
 
 /* ============================ PTY 桥接 ============================ */
 

@@ -27,6 +27,7 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 import { PRIMARY_NAV, MORE_GROUPS } from '../menu.config'
 import { clearSession, ensureIdentity, peekIdentity } from '../utils/session'
 import { hasToken, isTokenRevoked, setUnauthorizedHandler } from '../utils/http-client'
+import { isOnboardingPending } from '../utils/onboarding'
 import { toast } from '../utils/toast'
 
 /** 已实现的页面组件登记表 */
@@ -72,6 +73,14 @@ const HOME_PATH = '/chat'
 /** 登录页路径 */
 const LOGIN_PATH = '/login'
 
+/**
+ * 新手引导页路径。
+ *
+ * <p>它不在 menu.config 里（不是可导航的业务页面），也不是 AppShell 里的子页 ——
+ * 它是「安装完成后第一次启动」的落地页，和登录页一样独立全屏。</p>
+ */
+const ONBOARDING_PATH = '/welcome'
+
 /** 占位组件：未实现页面统一展示 */
 const Placeholder = {
   name: 'PlaceholderView',
@@ -99,6 +108,8 @@ function buildRoutes(): RouteRecordRaw[] {
   })
 
   return [
+    // 新手引导：安装完成后第一次启动展示（见 utils/onboarding.ts 与守卫第 0 步）
+    { path: ONBOARDING_PATH, component: () => import('../views/OnboardingView.vue'), meta: { title: '新手引导' } },
     // 登录页不写进 menu.config：它是守卫的落地页，不是可导航的业务页面
     { path: LOGIN_PATH, component: () => import('../views/LoginView.vue'), meta: { title: '登录' } },
     { path: '/', redirect: HOME_PATH },
@@ -123,6 +134,13 @@ const router = createRouter({
  * 反过来会让「未登录访问 admin 页」先打一次 /user/current 拿到 401。</p>
  */
 router.beforeEach(async (to) => {
+  // 0) 新手引导：待引导时任何页面都先落到引导页；引导完成后不再进得去
+  //    （判定在 main.ts 启动时已经 await 过一次，这里同步读缓存，不会闪一下登录页）
+  if (to.path === ONBOARDING_PATH) {
+    return isOnboardingPending() ? true : { path: hasToken() ? HOME_PATH : LOGIN_PATH }
+  }
+  if (isOnboardingPending()) return { path: ONBOARDING_PATH }
+
   // 1) 登录页：已登录就不该再看到它
   if (to.path === LOGIN_PATH) {
     return hasToken() ? { path: HOME_PATH } : true

@@ -9,30 +9,32 @@ import java.awt.Rectangle;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.TimeUnit;
+import java.util.Map;
 
 /**
  * Windows UIAutomation 元素检测器（SoM 截图编号 + 语义能力的数据源）。
  *
  * <p>实现方式（零新依赖）：内嵌 PowerShell 脚本 {@value #SCRIPT_RESOURCE}（首次调用时释放到临时文件并缓存）
- * → {@link ProcessBuilder} 执行（不经 shell）：
+ * → 交给 {@link UiaScriptRunner} 的<b>常驻 PowerShell 进程</b>执行（不再每次现起进程）：
  * {@code powershell -NoProfile -ExecutionPolicy Bypass -File <script> -Region "x,y,w,h" -OutFile <temp.json>}
- * → waitFor 超时 {@value #TIMEOUT_MS} 毫秒（超时强杀降级）→ Jackson 解析 JSON 文件（stdout 编码不可靠，POC 结论）。</p>
+ * → 超时 {@value #TIMEOUT_MS} 毫秒（超时会杀掉 worker，下次重建）→ Jackson 解析 JSON 文件（stdout 编码不可靠，POC 结论）。</p>
  *
- * <p>脚本输出格式（batch4）：</p>
+ * <p>脚本输出格式（batch5）：</p>
  * <pre>
  * {"total":469,"matched":139,"capped":true,
- *  "elements":[{"name","type","x","y","w","h","enabled","aid","caps"}, ...]}
+ *  "elements":[{"name","type","x","y","w","h","enabled","aid","caps",
+ *               "val","focused","sel","exp","depth"}, ...]}
  * </pre>
- * <p>兼容旧格式（纯数组）：解析时自动识别，避免历史脚本/单测样例失效。</p>
+ * <p>兼容旧格式（纯数组）：解析时自动识别，避免历史脚本/单测样例失效。batch5 新增的
+ * val/focused/sel/exp/depth 缺失时取默认值（空串/false/null/0），旧脚本输出照样能解析。</p>
  *
  * <p><b>失败不再静默</b>（batch4 改造）：降级时返回带 {@link ElementDetectionResult.Status} 的结果，
  * 让 screen_capture 能明确告知模型"当前界面认不出来，坐标只能估读"，而不是悄悄退回瞎猜坐标。</p>
  *
- * <p>性能：脚本侧改用 UIA CacheRequest 批量取属性（一次跨进程往返），元素上限由 40 提到 80；
- * 实测 469 个元素的桌面枚举+过滤+能力探测总耗时从 ≈2s 降到 ≈1.1s（脚本内耗）。</p>
+ * <p>性能：脚本侧用 UIA CacheRequest 批量取属性（一次跨进程往返），元素上限 80；
+ * 常驻进程后实测从「每次 ≈2.1s（含 1.3s 进程启动+程序集加载）」降到「首次 1.7s、之后 ≈0.85s」。</p>
  */
 @Slf4j
 @Component
@@ -41,7 +43,7 @@ public class UiaElementDetector implements DesktopElementDetector {
     /** 内嵌脚本资源路径 */
     private static final String SCRIPT_RESOURCE = "/tool/desktop/uia-dump.ps1";
 
-    /** 脚本执行超时（毫秒；实测 ≈1.1s，5s 为余量上限） */
+    /** 脚本执行超时（毫秒；实测 ≈0.8s（常驻进程）/≈2.1s（冷启动），5s 为余量上限） */
     private static final long TIMEOUT_MS = 5000;
 
     /** 单次检测元素上限（与脚本侧一致；超出截断） */
@@ -49,13 +51,17 @@ public class UiaElementDetector implements DesktopElementDetector {
 
     private final ObjectMapper objectMapper;
 
-    public UiaElementDetector(ObjectMapper objectMapper) {
+    /** 常驻 PowerShell 执行器（UIA 脚本不再每次现起进程；与语义操作器共用同一实例） */
+    private final UiaScriptRunner scriptRunner;
+
+    public UiaElementDetector(ObjectMapper objectMapper, UiaScriptRunner scriptRunner) {
         this.objectMapper = objectMapper;
+        this.scriptRunner = scriptRunner;
     }
 
     @Override
     public ElementDetectionResult detect(Rectangle physicalRegion) {
-        if (!isWindows()) {
+        if (!DesktopPlatforms.isWindows()) {
             return ElementDetectionResult.unsupported("当前系统不是 Windows（UIA 元素检测仅在 Windows 生效）");
         }
         if (physicalRegion == null || physicalRegion.width <= 0 || physicalRegion.height <= 0) {
@@ -63,35 +69,16 @@ public class UiaElementDetector implements DesktopElementDetector {
         }
         Path outFile = null;
         try {
-            Path script = EmbeddedScript.ensureExtracted(SCRIPT_RESOURCE, "codecraft-uia-");
             outFile = Files.createTempFile("codecraft-uia-out-", ".json");
-            List<String> command = List.of(
-                    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-File", script.toString(),
-                    "-Region", physicalRegion.x + "," + physicalRegion.y
-                            + "," + physicalRegion.width + "," + physicalRegion.height,
-                    "-OutFile", outFile.toString());
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-            Process process = pb.start();
-            boolean finished;
-            try {
-                finished = process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                process.destroyForcibly();
-                log.debug("UIA 元素检测被中断");
-                return ElementDetectionResult.failed("检测被中断");
-            }
-            if (!finished) {
-                process.destroyForcibly();
-                log.debug("UIA 元素检测超时（{}ms；已终止）", TIMEOUT_MS);
-                return ElementDetectionResult.failed("检测脚本超时（" + TIMEOUT_MS + "ms）");
-            }
-            if (process.exitValue() != 0) {
-                log.debug("UIA 元素检测脚本退出码={}", process.exitValue());
-                return ElementDetectionResult.failed("检测脚本退出码=" + process.exitValue());
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("Region", physicalRegion.x + "," + physicalRegion.y
+                    + "," + physicalRegion.width + "," + physicalRegion.height);
+            params.put("OutFile", outFile.toString());
+            UiaScriptRunner.Result result = scriptRunner.execute(
+                    "dump", SCRIPT_RESOURCE, "codecraft-uia-", params, TIMEOUT_MS);
+            if (!result.ok()) {
+                log.debug("UIA 元素检测脚本执行失败: {}", result.error());
+                return ElementDetectionResult.failed(result.error());
             }
             if (!Files.isRegularFile(outFile) || Files.size(outFile) == 0) {
                 return ElementDetectionResult.failed("检测脚本未产出结果文件");
@@ -174,11 +161,34 @@ public class UiaElementDetector implements DesktopElementDetector {
                 height,
                 node.path("enabled").asBoolean(true),
                 node.path("aid").asText(""),
-                node.path("caps").asText(""));
+                node.path("caps").asText(""),
+                node.path("val").asText(""),
+                node.path("focused").asBoolean(false),
+                optionalBoolean(node, "sel"),
+                textOrNull(node, "exp"),
+                node.path("depth").asInt(0));
     }
 
-    /** 当前系统是否为 Windows（非 Windows 直接空结果——检测仅在 Windows 生效） */
-    private static boolean isWindows() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    /**
+     * 可选布尔字段：缺失 / null 返回 null（表示“控件无此状态”），否则取布尔值。
+     *
+     * <p>不能直接 asBoolean(false)：那会把“无选中能力”和“未选中”混为一谈。</p>
+     */
+    private static Boolean optionalBoolean(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        return value.asBoolean(false);
+    }
+
+    /** 可选文本字段：缺失 / null / 空白返回 null，否则返回文本 */
+    private static String textOrNull(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        String text = value.asText("").trim();
+        return text.isEmpty() ? null : text;
     }
 }

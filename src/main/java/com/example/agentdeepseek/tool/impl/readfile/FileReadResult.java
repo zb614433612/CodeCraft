@@ -46,9 +46,6 @@ public class FileReadResult {
     /** 是否有行因超长被截断 */
     private final boolean lineTruncated;
 
-    /** 输出是否因大小上限被截断 */
-    private final boolean outputTruncated;
-
     /** 文件是否为目录 */
     private final boolean isDirectory;
 
@@ -58,14 +55,14 @@ public class FileReadResult {
     /** 兼容旧调用：不统计真实总行数 */
     public FileReadResult(Path filePath, Charset charset, List<String> lines,
                           int startLine, int endLine, long totalLines,
-                          boolean hasMore, boolean lineTruncated, boolean outputTruncated) {
+                          boolean hasMore, boolean lineTruncated) {
         this(filePath, charset, lines, startLine, endLine, totalLines, -1L,
-                hasMore, lineTruncated, outputTruncated);
+                hasMore, lineTruncated);
     }
 
     public FileReadResult(Path filePath, Charset charset, List<String> lines,
                           int startLine, int endLine, long totalLines, long fileTotalLines,
-                          boolean hasMore, boolean lineTruncated, boolean outputTruncated) {
+                          boolean hasMore, boolean lineTruncated) {
         this.filePath = filePath;
         this.charset = charset;
         this.lines = lines;
@@ -75,7 +72,6 @@ public class FileReadResult {
         this.fileTotalLines = fileTotalLines;
         this.hasMore = hasMore;
         this.lineTruncated = lineTruncated;
-        this.outputTruncated = outputTruncated;
         this.isDirectory = false;
         this.directoryEntries = null;
     }
@@ -90,7 +86,6 @@ public class FileReadResult {
         this.fileTotalLines = directoryEntries.size();
         this.hasMore = false;
         this.lineTruncated = false;
-        this.outputTruncated = false;
         this.isDirectory = true;
         this.directoryEntries = directoryEntries;
     }

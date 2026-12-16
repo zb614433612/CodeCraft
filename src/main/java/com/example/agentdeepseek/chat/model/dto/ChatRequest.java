@@ -65,9 +65,6 @@ public class ChatRequest {
     @Schema(description = "LLM Provider 编码（可选），如 deepseek/openai/anthropic/ollama。前端动态切换时传入，优先级高于 agentConfig.providerId", example = "deepseek")
     private String providerCode;
 
-    @Schema(description = "上下文模式（可选）：full（全量注入）/ compact（精简历史工具调用和思考过程），为空则使用服务端默认配置", example = "compact")
-    private String contextMode;
-
     @Schema(description = "附件ID列表（旧临时通道，Legacy：临时暂存30分钟过期），LLM可通过 chat_attachment 工具读取", example = "[\"a1b2c3\", \"d4e5f6\"]")
     private List<String> attachmentIds;
 

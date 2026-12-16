@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.util;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -40,12 +39,10 @@ public final class OutboundMessageNormalizer {
      * @param content   本轮模型返回的正文（可为 null / 空）
      * @param reasoning 本轮模型返回的思考内容（可为 null；字段一定存在）
      * @param toolCalls 工具调用 JSON 树（会做规范化，消除当轮累积态与 DB 反序列化态的格式差异）
-     * @param mode      本次请求实际生效的上下文模式（务必传请求生效值）
      */
     public static Map<String, Object> assistantWithToolCalls(String content,
                                                              String reasoning,
-                                                             JsonNode toolCalls,
-                                                             ContextMode mode) {
+                                                             JsonNode toolCalls) {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("role", "assistant");
         if (content != null && !content.isEmpty()) {
@@ -54,8 +51,8 @@ public final class OutboundMessageNormalizer {
         if (toolCalls != null && !toolCalls.isNull() && !toolCalls.isMissingNode()) {
             message.put("tool_calls", canonicalToolCalls(toolCalls));
         }
-        // 统一走 ReasoningPassback：字段一定存在，值由 mode 决定
-        ReasoningPassback.putHistory(message, reasoning, mode);
+        // 统一走 ReasoningPassback：字段一定存在，值取真实思考内容（上下文固定全量）
+        ReasoningPassback.putHistory(message, reasoning);
         return message;
     }
 

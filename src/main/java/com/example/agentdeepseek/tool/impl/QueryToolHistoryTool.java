@@ -21,8 +21,7 @@ import java.util.stream.Collectors;
 /**
  * 查询历史工具调用详情工具
  * <p>
- * 在 compact 上下文模式下，非本轮对话的工具调用结果被精简为成功/失败摘要。
- * 此工具允许 LLM 按需获取指定工具调用的完整详细结果。
+ * 允许 LLM 按需获取指定工具调用的完整详细结果（如历史工具结果被裁剪/摘要后需要回溯原文）。
  * </p>
  */
 @Slf4j
@@ -47,7 +46,7 @@ public class QueryToolHistoryTool implements Tool {
     @Override
     public String getDescription() {
         return "查询当前会话中历史工具调用的详细信息。\n"
-                + "【适用场景】在 compact 上下文模式下，非本轮对话的工具调用结果已被精简。"
+                + "【适用场景】需要回溯历史工具调用的完整原始结果（如该结果已被上下文裁剪/摘要）。"
                 + "如需查看某次工具调用的完整原始结果，使用此工具按需获取。\n"
                 + "【使用方式】conversation_id 可选（工具会自动从上下文检测真实会话ID），"
                 + "可选 tool_name 过滤特定工具、message_id 查询指定消息、limit 控制返回条数。";

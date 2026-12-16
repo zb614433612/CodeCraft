@@ -113,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watchEffect } from 'vue'
+import { onMounted, reactive, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcons from '../components/AppIcons.vue'
 import { performLogin } from '../utils/http-client'
@@ -121,6 +121,8 @@ import { ensureIdentity } from '../utils/session'
 import { useUserStore } from '../store/user'
 import { useSettingsStore } from '../store/settings'
 import { toast } from '../utils/toast'
+import { resolveBase, resolveSkin } from '../utils/themes'
+import { normalizeFontId } from '../utils/fonts'
 
 const route = useRoute()
 const router = useRouter()
@@ -142,17 +144,20 @@ const showPassword = ref(false)
 const focusField = ref('')
 
 /**
- * 主题同步：登录页在 AppShell 之外，没人替它设置 data-theme。
- * 不补这一步，上次选了深色的用户会在登录页先看到一片白。
+ * 主题同步：登录页在 AppShell 之外，没人替它设置主题属性。
+ * 不补这一步，上次选了深色 / 皮肤的用户会在登录页先看到一片白或闪回默认配色。
+ * 明暗基底与皮肤属性的解析统一走 utils/themes（与 AppShell 同一套）。
  */
 const prefersDark =
   typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
-const isDark = computed(
-  () => settings.theme === 'dark' || (settings.theme === 'auto' && prefersDark)
-)
 watchEffect(() => {
   if (typeof document === 'undefined') return
-  document.documentElement.setAttribute('data-theme', isDark.value ? 'dark' : 'light')
+  const root = document.documentElement
+  root.setAttribute('data-theme', resolveBase(settings.theme, prefersDark))
+  const skin = resolveSkin(settings.theme)
+  if (skin) root.setAttribute('data-skin', skin)
+  else root.removeAttribute('data-skin')
+  root.setAttribute('data-font', normalizeFontId(settings.fontFamily))
 })
 
 onMounted(() => {

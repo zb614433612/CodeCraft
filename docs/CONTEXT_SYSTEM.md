@@ -252,12 +252,11 @@ messagePersister.saveSystemInjection(conversationId, type, content, turnId);
 4. 逐条转换为 API 格式：
       · SYSTEM / USER → role + content
       · 带 message_type 的消息 → 额外写入内部字段 _messageType
-      · ASSISTANT → tool_calls、reasoning_content（按上下文模式决定真实值/空串）
+      · ASSISTANT → tool_calls、reasoning_content（固定回传真实思考内容）
       · TOOL → 从 reasoning 列剥离展示包装，还原当轮发送的原始 content
 5. ToolCallSequenceSanitizer 净化（保证 assistant.tool_calls 与 tool 严格配对）
-6. compact 模式额外摘要化历史工具结果
-7. reasoning_content 兜底补齐
-8. hoistSystemMessages：只把真实系统提示词提到列表最前
+6. reasoning_content 兜底补齐
+7. hoistSystemMessages：只把真实系统提示词提到列表最前
 ```
 
 关键点：
@@ -342,19 +341,11 @@ i >= cut 的注入块（本轮保护带）→ 保留
 
 ---
 
-## 七、上下文模式（ContextMode）与注入块
+## 七、上下文注入策略（固定全量）
 
-三档模式只影响**历史 reasoning** 与**历史工具结果**，不影响注入块：
+上下文注入固定为**全量**：历史 assistant 的 `reasoning_content` 回传真实值（字段必须存在，缺失会 400），历史工具结果原样保留；不使用注入块以外的摘要化处理。
 
-| 模式 | 历史 reasoning | 历史工具结果 | 注入块 |
-|---|---|---|---|
-| `full` | 回传真实值 | 原样保留 | 保留 |
-| `balanced`（默认） | 空串占位（字段必须存在） | 原样保留 | 保留 |
-| `compact` | 空串占位 | 摘要化 | 保留（`compactHistoryMessages` 只处理 `lastUserIdx` 之前的 assistant/tool） |
-
-解析优先级：请求参数 `contextMode` > `sys_config(context_mode)` > `application.yml deepseek.context-mode` > `balanced`。
-
-> 为什么 balanced 要「空串占位」而不是删字段：DeepSeek thinking 模式（尤其带 tools）对每条 assistant 强校验 `reasoning_content`，缺失直接 400；空串约 3~5 token，而回传整段思考链按未命中输入再计费，单价差三个数量级。
+> 为什么「字段必须存在」：DeepSeek thinking 模式（尤其带 tools）对每条 assistant 强校验 `reasoning_content`，缺失直接 400；值为空时至少写空串占位。
 
 ---
 
@@ -444,7 +435,6 @@ i >= cut 的注入块（本轮保护带）→ 保留
 | 注入块判定 | `service/impl/CompactionService.java` | `isInjectedContextBlock`（1298-1305 行） |
 | 真实系统提示词统计 | `mapper/ConversationMessageMapper.java` | `countRealSystemMessages`（58-61 行） |
 | 水位线增量查询 | `mapper/ConversationMessageMapper.java` | `selectForContext`（113-120 行） |
-| 上下文模式 | `common/enums/ContextMode.java` | 全文 |
 | 前端跳过注入块 | `frontend-v3/src/api/conversation.ts` | 242-267 行 |
 
 ---

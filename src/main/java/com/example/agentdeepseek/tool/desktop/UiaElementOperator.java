@@ -8,16 +8,13 @@ import org.springframework.stereotype.Component;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Windows UIAutomation 语义操作执行器（免坐标触发控件）。
  *
  * <p>实现方式（零新依赖）：内嵌脚本 {@value #SCRIPT_RESOURCE}（首次调用释放到临时文件并缓存）→
- * {@link ProcessBuilder} 执行（不经 shell）：</p>
+ * 交给 {@link UiaScriptRunner} 的<b>常驻 PowerShell 进程</b>执行：</p>
  * <pre>
  * powershell -NoProfile -ExecutionPolicy Bypass -File &lt;script&gt; -ParamFile &lt;params.json&gt;
  * </pre>
@@ -39,18 +36,23 @@ public class UiaElementOperator implements DesktopElementOperator {
     /** 内嵌脚本资源路径 */
     private static final String SCRIPT_RESOURCE = "/tool/desktop/uia-act.ps1";
 
-    /** 脚本执行超时（毫秒；实测约 1.0~1.3s，8s 为余量上限——操作类调用宁可多等，避免误判失败后重复触发） */
+    /** 脚本执行超时（毫秒；实测约 0.3s（常驻进程底。0.1s 脚本内耗），8s 为余量上限——
+     *  操作类调用宁可多等，避免误判失败后重复触发） */
     private static final long TIMEOUT_MS = 8000;
 
     private final ObjectMapper objectMapper;
 
-    public UiaElementOperator(ObjectMapper objectMapper) {
+    /** 常驻 PowerShell 执行器（与检测器各自一个？——共用同一个，避免交叉并发） */
+    private final UiaScriptRunner scriptRunner;
+
+    public UiaElementOperator(ObjectMapper objectMapper, UiaScriptRunner scriptRunner) {
         this.objectMapper = objectMapper;
+        this.scriptRunner = scriptRunner;
     }
 
     @Override
     public ElementOperationResult perform(String action, DetectedElement element, String value) {
-        if (!isWindows()) {
+        if (!DesktopPlatforms.isWindows()) {
             return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR,
                     "当前系统不是 Windows（语义操作仅在 Windows 生效）");
         }
@@ -63,7 +65,6 @@ public class UiaElementOperator implements DesktopElementOperator {
         Path paramFile = null;
         Path outFile = null;
         try {
-            Path script = EmbeddedScript.ensureExtracted(SCRIPT_RESOURCE, "codecraft-uia-act-");
             paramFile = Files.createTempFile("codecraft-uia-act-param-", ".json");
             outFile = Files.createTempFile("codecraft-uia-act-out-", ".json");
 
@@ -78,32 +79,12 @@ public class UiaElementOperator implements DesktopElementOperator {
             params.put("outFile", outFile.toString());
             objectMapper.writeValue(paramFile.toFile(), params);
 
-            List<String> command = List.of(
-                    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-File", script.toString(),
-                    "-ParamFile", paramFile.toString());
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-            Process process = pb.start();
-            boolean finished;
-            try {
-                finished = process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                process.destroyForcibly();
-                return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR, "操作被中断");
-            }
-            if (!finished) {
-                process.destroyForcibly();
-                log.debug("UIA 语义操作超时（{}ms）", TIMEOUT_MS);
-                return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR,
-                        "操作脚本超时（" + TIMEOUT_MS + "ms）");
-            }
-            if (process.exitValue() != 0) {
-                log.debug("UIA 语义操作脚本退出码={}", process.exitValue());
-                return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR,
-                        "操作脚本退出码=" + process.exitValue());
+            UiaScriptRunner.Result runResult = scriptRunner.execute(
+                    "act", SCRIPT_RESOURCE, "codecraft-uia-act-",
+                    Map.of("ParamFile", paramFile.toString()), TIMEOUT_MS);
+            if (!runResult.ok()) {
+                log.debug("UIA 语义操作脚本执行失败: {}", runResult.error());
+                return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR, runResult.error());
             }
             if (!Files.isRegularFile(outFile) || Files.size(outFile) == 0) {
                 return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR,
@@ -120,7 +101,8 @@ public class UiaElementOperator implements DesktopElementOperator {
                     root.path("h").asInt(0),
                     true,
                     root.path("aid").asText(""),
-                    root.path("caps").asText(""));
+                    root.path("caps").asText(""),
+                    "", false, null, null, 0);
             boolean ok = root.path("ok").asBoolean(false);
             if (ok) {
                 String used = root.path("used").asText("");
@@ -154,10 +136,5 @@ public class UiaElementOperator implements DesktopElementOperator {
         } catch (Exception ignored) {
             // 临时文件清理失败不影响主链
         }
-    }
-
-    /** 当前系统是否为 Windows */
-    private static boolean isWindows() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 }

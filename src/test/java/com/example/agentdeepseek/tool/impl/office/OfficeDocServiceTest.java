@@ -65,7 +65,7 @@ public class OfficeDocServiceTest {
             final Path doc = createWord();
             created = doc;
 
-            final String text = WordDocService.read(doc, 20000);
+            final String text = WordDocService.read(doc);
 
             test("Word 读取：包含段落编号 P1/P2/P3", () ->
                     text.contains("[P1]") && text.contains("[P2]") && text.contains("[P3]"));
@@ -107,7 +107,7 @@ public class OfficeDocServiceTest {
 
             test("Word 替换：跨 Run 命中并替换成功", () -> count == 1);
 
-            final String after = WordDocService.read(doc, 20000);
+            final String after = WordDocService.read(doc);
             test("Word 替换：替换后的文本可读回", () -> after.contains("已被替换的段落"));
             test("Word 替换：原文本已不存在", () -> !after.contains("第三段内容"));
 
@@ -139,7 +139,7 @@ public class OfficeDocServiceTest {
 
             WordDocService.setParagraph(doc, 3, "P3 被整体替换");
 
-            final String after = WordDocService.read(doc, 20000);
+            final String after = WordDocService.read(doc);
             test("Word 改段落：P3 内容已更新", () -> after.contains("[P3] P3 被整体替换"));
             test("Word 改段落：P1、P2 未受影响", () ->
                     after.contains("[P1]") && after.contains("[P2]"));
@@ -172,7 +172,7 @@ public class OfficeDocServiceTest {
 
             WordDocService.setTableCell(doc, 1, 2, 2, "新值");
 
-            final String after = WordDocService.read(doc, 20000);
+            final String after = WordDocService.read(doc);
             test("Word 改单元格：T1 第2行第2列已更新", () -> after.contains("新值"));
             // 改的正是 B2 单元格，改完后它变成「新值」，因此这里校验的是同一表格的其余三个单元格仍完好
             test("Word 改单元格：同表其他单元格未受影响", () ->
@@ -206,31 +206,31 @@ public class OfficeDocServiceTest {
             created = book;
 
             // 读取：工作表列表
-            final String overview = ExcelDocService.read(book, "", 100, 20000);
+            final String overview = ExcelDocService.read(book, "", 100);
             test("Excel 读取：列出工作表名与行列数", () ->
                     overview.contains("测试表") && overview.contains("行"));
 
             // 读取：指定工作表内容
-            final String content = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String content = ExcelDocService.read(book, "测试表", 100);
             test("Excel 读取：表头含列字母 A/B", () ->
                     content.contains("A") && content.contains("B"));
             test("Excel 读取：已有单元格值可见", () -> content.contains("标题A"));
 
             // 写值
             ExcelDocService.setCell(book, "测试表", "B2", "12345");
-            final String afterCell = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterCell = ExcelDocService.read(book, "测试表", 100);
             test("Excel 写值：B2 写入后能读回", () -> afterCell.contains("12345"));
 
             // 写公式：读回应显示公式原文并以 = 开头
             ExcelDocService.setFormula(book, "测试表", "C2", "=B2*2");
-            final String afterFormula = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterFormula = ExcelDocService.read(book, "测试表", 100);
             test("Excel 写公式：读回显示公式原文（=B2*2）", () ->
                     afterFormula.contains("=B2*2"));
 
             // 批量写区域
             final int written = ExcelDocService.setRange(book, "测试表", "A5",
                     List.of(List.of("1月", "100"), List.of("2月", "200")));
-            final String afterRange = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterRange = ExcelDocService.read(book, "测试表", 100);
             test("Excel 批量写：写入 4 个单元格", () -> written == 4);
             test("Excel 批量写：区域内容可读回", () ->
                     afterRange.contains("1月") && afterRange.contains("2月"));
@@ -275,16 +275,16 @@ public class OfficeDocServiceTest {
             created = book;
 
             ExcelDocService.setCell(book, "测试表", "A2", "00123");
-            final String afterLeadingZero = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterLeadingZero = ExcelDocService.read(book, "测试表", 100);
             test("Excel 前导零：00123 原样保留（不转成数值 123）", () ->
                     afterLeadingZero.contains("00123"));
 
             ExcelDocService.setCell(book, "测试表", "A3", "12345");
-            final String afterNumeric = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterNumeric = ExcelDocService.read(book, "测试表", 100);
             test("Excel 数字：普通数字仍按数值写入", () -> afterNumeric.contains("12345"));
 
             ExcelDocService.setCell(book, "测试表", "A4", "0.5");
-            final String afterDecimal = ExcelDocService.read(book, "测试表", 100, 20000);
+            final String afterDecimal = ExcelDocService.read(book, "测试表", 100);
             test("Excel 小数：0.5 不被前导零规则误伤", () -> afterDecimal.contains("0.5"));
 
         } catch (Exception e) {
@@ -305,7 +305,7 @@ public class OfficeDocServiceTest {
             final int count = WordDocService.replaceText(doc, "BBB", "CCC");
 
             test("Word 多文本节：第二个文本节可被替换", () -> count >= 1);
-            final String after = WordDocService.read(doc, 20000);
+            final String after = WordDocService.read(doc);
             test("Word 多文本节：替换后内容可读回", () -> after.contains("AAACCC"));
             test("Word 多文本节：原内容已不存在", () -> !after.contains("BBB"));
 

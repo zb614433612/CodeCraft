@@ -41,6 +41,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('startup-progress', listener)
   },
 
+  // ==================== 新手引导（安装完成后引导一次） ====================
+  // 「待引导」标记由安装器每次安装时写入（electron/installer.nsh）
+  onboarding: {
+    /** 当前是否待引导（只读不删） */
+    isPending: () => ipcRenderer.invoke('onboarding:isPending'),
+    /** 引导已看完 / 已跳过：让主进程删掉标记，之后启动不再引导 */
+    complete: () => ipcRenderer.invoke('onboarding:complete')
+  },
+
   // ==================== 自动更新（实现见 electron/update-manager.js） ====================
   // 检测：GitHub Releases（公开仓库，无需 token）
   // 下载：支持国内镜像前缀 + 失败自动回退直连

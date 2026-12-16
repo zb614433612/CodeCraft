@@ -158,8 +158,7 @@
 
       <!-- 状态小字：上下文 / 余额 / 消耗 ¥x · N tokens / 缓存命中率（顺序固定，与经典版对齐） -->
       <div class="cc-composer__foot">
-        <!-- 口径：已加载消息的正文 + 思考过程 + 工具返回，前端字符估算（后端未透传真实 usage）。
-             精简模式下口径会变（历史轮次不计思考、工具只算摘要），故加一枚徽章说明当前口径。 -->
+        <!-- 口径：已加载消息的正文 + 思考过程 + 工具返回，前端字符估算（后端未透传真实 usage）。 -->
         <!-- 「上下文」可点击：点开面板看用量百分比 / 距自动压缩还差多少 / 压缩失败原因。
              自动压缩异常（连续失败或熔断）时文字变红 + 感叹号，提示「这里有异常」。 -->
         <div ref="contextEntry" class="cc-ctx-entry">
@@ -221,16 +220,15 @@
             </template>
           </div>
         </div>
-        <span v-if="compactMode" class="cc-ctx-badge" :title="compactTip">⚡ 精简</span>
         <!-- 余额排在用量之前：它是「还能花多少」，属于前提；用量是「已经花了多少」。 -->
-        <span v-if="(contextTokens || compactMode) && balance" class="cc-dot" />
+        <span v-if="contextTokens && balance" class="cc-dot" />
         <span v-if="balance">余额 <b>{{ balance }}</b></span>
         <!--
           整会话真实用量：与「上下文」是两个口径，必须能分辨 —
           上下文的单位是「当前这一屏要送多少 token」，这里的单位是「这个会话历史累计烧了多少」。
           金额与 token 合成一段（消耗 ¥x · N tokens），缓存命中率单独放最后。
         -->
-        <span v-if="hasUsage && (contextTokens || compactMode || balance)" class="cc-dot" />
+        <span v-if="hasUsage && (contextTokens || balance)" class="cc-dot" />
         <span v-if="hasUsage" class="cc-composer__usage" :title="usageTitle">
           <!-- 金额段按需渲染：模型未配单价时后端拿不到 cost，宁可不显示也不能显示 ¥0 -->
           <template v-if="sessionCost">
@@ -334,8 +332,6 @@ const props = withDefaults(
     /** 压缩详情加载中（面板里显示占位文案） */
     contextDetailLoading?: boolean
     balance?: string
-    /** 上下文模式：full / compact（compact 时底部加「⚡ 精简」徽章并说明口径） */
-    contextMode?: string
     /**
      * 整个会话的真实用量（成本 / 缓存命中率 / token）。
      *
@@ -366,7 +362,6 @@ const props = withDefaults(
     contextDetail: null,
     contextDetailLoading: false,
     balance: '',
-    contextMode: 'full',
     usage: undefined,
     placeholder: '描述你的需求，Enter 发送 / Shift+Enter 换行',
     rows: 2
@@ -535,15 +530,9 @@ watch(
   { immediate: true }
 )
 
-const compactMode = computed(() => props.contextMode === 'compact')
-
 const contextTitle = computed(() =>
-  compactMode.value
-    ? '当前上下文大小（后端口径）：system + 压缩摘要 + 水位线之后的全部消息 + tools 定义，与模型窗口上限同口径；精简模式下历史轮次的思考不参与计算。带 ~ 前缀表示压缩后尚未发新请求的即时估算'
-    : '当前上下文大小（后端口径）：最近一次请求的真实 prompt_tokens（含 tools 定义），与模型窗口上限同口径，压缩完成后会立刻变小。带 ~ 前缀表示压缩后尚未发新请求的即时估算'
+  '当前上下文大小（后端口径）：最近一次请求的真实 prompt_tokens（含 tools 定义），与模型窗口上限同口径，压缩完成后会立刻变小。带 ~ 前缀表示压缩后尚未发新请求的即时估算'
 )
-
-const compactTip = '精简模式：历史轮次的思考过程已移除、工具调用只保留摘要，节省上下文'
 
 /* ============================ 上下文用量面板 ============================ */
 

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  工具结果原文存档（conversation 域）
+
+  约定：
+  1) content 是未截断的完整原文，永远不进上下文；
+  2) 查询键是 (conversation_id, tool_call_id)，selectLatest 按 id 倒序取最新一条
+     （模型生成的 tool_call_id 正常唯一，重复时以最新一次为准）；
+  3) 会话删除时既走外键级联，也在服务层显式删一次（兼容老库无外键的情况）。
+-->
+<mapper namespace="com.example.agentdeepseek.conversation.mapper.ToolResultRawMapper">
+
+    <resultMap id="ToolResultRawResultMap"
+               type="com.example.agentdeepseek.conversation.model.entity.ToolResultRaw">
+        <id property="id" column="id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="toolCallId" column="tool_call_id"/>
+        <result property="toolName" column="tool_name"/>
+        <result property="content" column="content"/>
+        <result property="totalChars" column="total_chars"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.conversation.model.entity.ToolResultRaw">
+        INSERT INTO tool_result_raw
+            (conversation_id, tool_call_id, tool_name, content, total_chars, created_at)
+        VALUES (#{conversationId}, #{toolCallId}, #{toolName}, #{content}, #{totalChars}, #{createdAt})
+    </insert>
+
+    <select id="selectLatest" resultMap="ToolResultRawResultMap">
+        SELECT id, conversation_id, tool_call_id, tool_name, content, total_chars, created_at
+        FROM tool_result_raw
+        WHERE conversation_id = #{conversationId} AND tool_call_id = #{toolCallId}
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+    <delete id="deleteByConversationId">
+        DELETE FROM tool_result_raw WHERE conversation_id = #{conversationId}
+    </delete>
+
+</mapper>

@@ -123,11 +123,7 @@ const adminCount = computed(() =>
 )
 
 // ==================== 本机偏好 ====================
-/*
- * 上下文模式已从本页移除：它是「每轮对话怎么拼上下文」的运行参数，与具体会话强相关，
- * 放在设置页会出现「改了不知道对哪个会话生效」的歧义。现在只在聊天页的模型弹层里选
- * （ChatModelPicker），入口紧挨模型，语义清楚；settingsStore 与 sys_config 的读写逻辑未变。
- */
+/* 上下文模式（全量/均衡/精简）功能已整体移除，上下文固定全量注入，页面与本页均不再有该入口。 */
 
 function describe(key: string): string {
   return DESCRIPTIONS[key] || ''

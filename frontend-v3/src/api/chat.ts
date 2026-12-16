@@ -16,7 +16,6 @@ export interface ChatRequest {
   turnId?: string
   agentConfigId?: number
   providerCode?: string
-  contextMode?: string
   attachmentIds?: string[]
   /** M4：文件资产ID列表（图片；发送时建立引用并注入 file 内容块） */
   fileAssetIds?: number[]
@@ -36,7 +35,6 @@ export interface StreamChatOptions {
   turnId?: string
   agentConfigId?: number
   providerCode?: string
-  contextMode?: string
   attachmentIds?: string[]
   /** M4：文件资产ID列表（图片；发送时建立引用并注入 file 内容块） */
   fileAssetIds?: number[]
@@ -125,9 +123,6 @@ export async function* streamChat(
   }
   if (options?.providerCode) {
     requestBody.providerCode = options.providerCode
-  }
-  if (options?.contextMode) {
-    requestBody.contextMode = options.contextMode
   }
   if (options?.attachmentIds) {
     requestBody.attachmentIds = options.attachmentIds

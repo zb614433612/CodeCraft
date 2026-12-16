@@ -44,7 +44,14 @@ import java.util.stream.Collectors;
 public class CommandTool implements Tool {
 
     // ============ exec 常量 ============
-    private static final int MAX_OUTPUT_SIZE = 1 * 1024 * 1024;
+    /**
+     * exec 输出的内存保护上限（字符）。
+     *
+     * <p>只是防 OOM 的最后一道闸门（读取满后继续读并丢弃，防止子进程写管道阻塞），
+     * <b>不再作为给模型看的结果截断</b>：结果怎么裁统一由 ToolResultBudget 决定
+     * （去尾保留头部 + 原文存档 + read_tool_result 分页）——这里原本的 1MB 截断已移除。</p>
+     */
+    private static final int MAX_OUTPUT_SIZE = 16 * 1024 * 1024;
     private static final int DEFAULT_TIMEOUT = 120;
     private static final int MAX_TIMEOUT = 600;
     private static final int ABSOLUTE_MAX_TIMEOUT = 900;
@@ -760,14 +767,8 @@ public class CommandTool implements Tool {
         if (code != 0) {
             sb.append(formatFailureOutput(lines));
         } else {
-            String body = String.join("\n", lines);
-            if (body.length() > MAX_OUTPUT_SIZE) {
-                sb.append(body, 0, MAX_OUTPUT_SIZE)
-                        .append("\n...（输出超过 1MB 已截断，可用 command(action=logs, service_id=")
-                        .append(info.id).append(", tail=N) 按需查看）");
-            } else {
-                sb.append(body);
-            }
+            // 不再在这里按 1MB 截客户端看到的内容：统一由 ToolResultBudget 去尾截断 + 原文存档
+            sb.append(String.join("\n", lines));
         }
         if (notice != null) {
             sb.append(notice);
@@ -906,7 +907,9 @@ public class CommandTool implements Tool {
                     output.append(buf, 0, take);
                     total += take;
                     if (!truncated && take < n) {
-                        output.append("\n...（输出截断，超出1MB限制；其余内容已读取并丢弃，以免阻塞进程）");
+                        output.append("\n...（输出超出内存保护上限 ")
+                                .append(MAX_OUTPUT_SIZE / 1024 / 1024)
+                                .append("MB，其余内容已读取并丢弃，以免阻塞进程与 OOM）");
                         truncated = true;
                     }
                 }

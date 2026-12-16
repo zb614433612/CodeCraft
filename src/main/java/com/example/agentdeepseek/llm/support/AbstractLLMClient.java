@@ -63,7 +63,7 @@ import java.util.Map;
  *   <tr>
  *     <td>{@link #requiresReasoningPadding()}</td>
  *     <td>{@code false}（不注入 {@code reasoning_content}）</td>
- *     <td>厂商使用 {@code reasoning_content} 字段体系且<b>强校验</b>（DeepSeek 系）</td>
+ *     <td>厂商使用 {@code reasoning_content} 字段体系（DeepSeek 系、百炼、方舟、MiniMax、MiMo）</td>
  *     <td>thinking 模型 400：{@code reasoning_content must be passed back}</td>
  *   </tr>
  *   <tr>
@@ -128,9 +128,9 @@ import java.util.Map;
  *   </tr>
  *   <tr>
  *     <td>{@code BailianClient}</td><td>bailian / qwen / dashscope / tongyi</td><td>openai</td><td>✓</td>
- *     <td>—</td><td>✓</td><td>—</td>
+ *     <td>✓</td><td>✓</td><td>—</td>
  *     <td>阿里百炼（Token Plan / 按量付费）：enable_thinking / enable_search / 剔除 image detail；
- *         非流式不下发百炼扩展参数；默认移除 reasoning_content（preserve 模型除外）</td>
+ *         非流式不下发百炼扩展参数；reasoning_content 原样回传（缺失补空串）</td>
  *   </tr>
  *   <tr>
  *     <td>{@code VolcengineArkClient}</td><td>volcengine / ark / doubao</td><td>openai</td><td>✓</td>

@@ -152,15 +152,13 @@ tool:
   result-budget:
     enabled: true            # 应急回退开关：false = 所有工具结果原样进入上下文
     default-chars: 12000     # 未列出的工具使用此预算；设为 <= 0 表示不限制
-    head-ratio: 0.7          # 截断时头部占比（其余给尾部），夹紧到 0.2~0.9
+    head-ratio: 0.7          # 【已停用】2026-12-17 起改为去尾保留头部，不再给尾部留配额（保留字段兼容旧配置）
     include-guide: true      # 是否附带「如何取回被省略部分」的指引（关掉会明显增加重复调用）
     tools:
       # 信息密度高、模型必须看全 → 给宽
-      # ⚠️ file_explorer 的字符预算必须 ≥ FileReadEngine.MAX_OUTPUT_BYTES（当前 96KB = 98304 字节）：
-      #    工具层先截到 96KB；若这里设得更小 → 二次截断（"读到的 ≠ 进上下文的"，
-      #    模型会以为没读完而反复回读）；设得更大 → 工具层早已截断，本配置不生效。
-      #    注意单位差异：工具层按「字节」，这里是「字符」。纯英文文件 96KB ≈ 98304 字符，
-      #    因此预算必须明显大于 98304，否则英文文件仍会被二次裁剪。
+      # 截断形态（2026-12-17 统一）：去尾保留头部 + 提示剩余字符数 + 原文入库（不进上下文）；
+      #    模型需要后续内容时用 read_tool_result 按 result_id + offset/limit 分页读取，不要重跑原工具。
+      # 各工具内部的「整条结果体积」截断已全部移除（96KB / 1MB / 20000 字符等），这里就是唯一闸门。
       # 📊 成本账（2026-12 实测）：输入缓存命中价 0.04 元/百万 token（未命中价高数十倍，按 2~4 元/百万估），
       #    平均每轮输入约 30 万 token —— 「上下文大」本身几乎不花钱（全命中一轮才 0.012 元）；
       #    真正烧钱的是重复调用（多跑一轮约 0.1 元），而多给 32KB 仅 0.05 元且后续每轮命中近乎免费。
@@ -174,6 +172,7 @@ tool:
       execute_sql: 10000     # 表格数据：应加 WHERE / LIMIT 缩小结果集
       http_request: 10000    # JSON 响应：应用分页参数
       agent_invoke: 12000    # 子 Agent 产出
+      read_tool_result: 30000 # 分页读取原文：页大小上限 20000 字符 + 头部说明，预算必须盖得住（否则读出来又被裁）
       # 项目台账与经验库：输出是「一次看完才有用」的结构化记录，截断没有取回参数可用（只能整读）
       # → 截了模型就只能整份重读，等于白付一轮的钱，所以宁愿一次给全
       task_manager: 30000    # ledger 完整台账（plan + progress + findings 三段拼接）常超 1.2 万字符
@@ -229,7 +228,7 @@ network-tool:
     - baijiahao.baidu.com
   fetch-connect-timeout: 5000                 # 网页抓取连接超时（ms）
   fetch-read-timeout: 15000                   # 网页抓取读取超时（ms）
-  fetch-max-content-length: 100000            # 网页内容最大长度（字符）
+  fetch-max-content-length: 100000            # 【已停用】2026-12-17 起网页正文超长统一由 ToolResultBudget 处理（去尾截断+原文存档），字段保留兼容旧配置
   fetch-user-agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"   # 兜底 UA（出网验证、UA 池为空时使用）
   fetch-user-agents:                          # 抓取 UA 池：按域名稳定选择、失败换 UA 重试；sec-ch-ua 等客户端提示头自动配套
     - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -265,7 +264,7 @@ network-tool:
   fetch-jina-user-agent: "CodeCraft-WebFetch/2.0"   # Jina 请求 UA（⚠️ 实测不能用浏览器 UA，会被 Jina 以 403 拒绝）
   http-request-connect-timeout: 10000         # HTTP 请求连接超时（ms）
   http-request-read-timeout: 30000            # HTTP 请求读取超时（ms）
-  http-request-max-response-bytes: 51200      # HTTP 请求响应体上限（字节）
+  http-request-max-response-bytes: 51200      # 【已停用】2026-12-17 起响应体超长统一由 ToolResultBudget 处理，字段保留兼容旧配置
   http-request-allowed-methods:               # HTTP 请求允许的方法白名单
     - GET
     - POST
@@ -353,21 +352,6 @@ deepseek:
   #   thinking_max → reasoning_effort=max   最深思，适合疑难根因分析/协议设计/多方案权衡
   # ⚠️ 降档提示：high→low 若导致任务多跑一轮，单轮成本(约0.03~0.04元)远高于省下的 reasoning 费用，反而更贵。
   thinking-mode: thinking
-  # 上下文模式（主对话历史注入策略）：full / balanced / compact
-  #   full     全量 —— 历史 reasoning 回传真实值、工具结果原样保留（最准、最贵）
-  #   balanced 均衡【默认】—— 历史 reasoning 置为空串占位、工具结果原样保留
-  #             理由：reasoning 若回传真实值会双重计费约 9 元/百万（生成按输出 6 + 下轮按未命中输入再计 3），
-  #                   且历史思考链对后续决策参考价值低；工具结果是决策证据必须留。
-  #             ⚠️ 「字段必须存在」：DeepSeek thinking 模式（尤其带 tools 时）对每条 assistant 消息
-  #                强校验 reasoning_content，缺失会直接 400。因此这里优化的是「值」而不是「字段」——
-  #                置空串（≈3~5 token）即可通过校验，比回传整段思考链便宜三个数量级。
-  #   compact  精简 —— 额外摘要化历史工具结果（救急：上下文逼近模型上限时用）
-  #             ⚠️ 会改写历史 → 前缀缓存失效一次，不作常规优化手段
-  # 优先级：请求参数 contextMode > sys_config(context_mode) > 本配置 > balanced
-  context-mode: balanced
-  # 【已废弃】旧的 reasoning 回传开关，仅在 context-mode 为空时用于兼容（false 等价于 full）。
-  # 新配置请直接使用上面的 context-mode，不要再改这一项。
-  # strip-history-reasoning: false
   # 上下文最大 token 数 —— 注意这是「实际可稳定跑通的上限」，不是模型窗口上限。
   #
   # 全局统一 1M（2026-11-18 决定）：所有 Provider 一律按 100 万窗口，
@@ -438,6 +422,8 @@ deepseek:
       - "chat_attachment"
       - "schedule_task"
       - "mcp_server_manager"
+      # 智能体配置管理（模型自管理）：把刚注册的 MCP 工具勾进自己的工具清单、改白己的提示词
+      - "agent_config_manager"
       - "lesson"
       - "agent_invoke"
       # 桌面统一工具（原 screen_capture + desktop_control 二合一）
@@ -445,6 +431,11 @@ deepseek:
       #           原来这套说明在两份描述里各写了一遍；合并后只保留一份，并把「先看后动」的流程写进同一描述。
       - "desktop"
       - "browser"
+      # 统一截断的配套分页工具：被截断的工具结果原文存入 tool_result_raw（不进上下文），
+      # 模型只能靠它在 result_id + offset/limit 上续读；截断提示、工具说明与系统提示词都在指引它。
+      # ⚠️ 漏掉这一项，所有截断提示都会变成死路（工具未声明 + 白名单拒绝）。
+      # 追加在末尾（不改动已有工具的相对顺序）—— 只有尾部新增，不影响前缀缓存。
+      - "read_tool_result"
 
 # ==================== 成长体系（Lesson）配置 ====================
 lesson:
@@ -668,7 +659,7 @@ chat-attachment:
   parse:
     pdf-max-pages: 50                           # PDF 最大解析页数
     excel-max-rows: 500                         # Excel 最大行数
-    content-max-length: 30000                   # 单文件最大输出字符数
+    content-max-length: 30000                   # 【已停用】2026-12-17 起附件文本超长统一由 ToolResultBudget 处理，字段保留兼容旧配置
 
 # ==================== MCP Server 对外暴露配置 ====================
 codecraft:

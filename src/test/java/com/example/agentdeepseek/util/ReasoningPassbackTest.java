@@ -1,7 +1,5 @@
 package com.example.agentdeepseek.util;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,7 +13,7 @@ import java.util.Map;
  * <pre>
  * The `reasoning_content` in the thinking mode must be passed back to the API.
  * </pre>
- * <p>本测试锁死修复后的契约：<b>字段必须在，值可以置空</b>。</p>
+ * <p>本测试锁死修复后的契约：<b>字段必须在，值取真实思考内容（上下文固定全量）</b>。</p>
  *
  * <p>运行：{@code mvn exec:java '-Dexec.mainClass=com.example.agentdeepseek.util.ReasoningPassbackTest' '-Dexec.classpathScope=test'}</p>
  */
@@ -28,11 +26,7 @@ public class ReasoningPassbackTest {
         System.out.println("===== ReasoningPassback 回归测试 =====\n");
 
         testCurrentTurnAlwaysCarriesField();
-        testCurrentTurnFollowsMode();
-        testHistoryFullModeKeepsRealValue();
-        testHistoryBalancedModeUsesPlaceholder();
-        testHistoryCompactModeUsesPlaceholder();
-        testStripToPlaceholderKeepsField();
+        testHistoryKeepsRealValue();
         testNeedsPadding();
         testFullMessageListNeverMissesField();
         testNoReasoningAssistantStillGetsField();
@@ -60,93 +54,26 @@ public class ReasoningPassbackTest {
         ReasoningPassback.putCurrentTurn(msg3, "");
         check("当前轮-空串→空串占位", "".equals(msg3.get(ReasoningPassback.FIELD)));
         check("当前轮-不破坏 tool_calls", msg3.containsKey("tool_calls"));
-    }
 
-    /**
-     * 当前轮也必须按 mode 取值 —— 这是前缀缓存一致性的核心契约。
-     *
-     * <p>同一条 assistant 消息会在「生成它的那一轮」与「下一轮从 DB 重建」两个时刻被下发，
-     * 若两次取值不同，下一次请求的 prompt 就不再是上一次请求的前缀 → 跨轮全量重新 prefill。
-     * 因此 balanced / compact 下当前轮就必须是空串，而不是等下一轮才置空。</p>
-     */
-    private static void testCurrentTurnFollowsMode() {
-        Map<String, Object> balanced = assistantWithToolCalls();
-        ReasoningPassback.putCurrentTurn(balanced, "本轮的真实思考", ContextMode.BALANCED);
-        check("当前轮-balanced→空串（与历史一致，保住前缀缓存）",
-                "".equals(balanced.get(ReasoningPassback.FIELD)));
-        check("当前轮-balanced→字段仍存在", balanced.containsKey(ReasoningPassback.FIELD));
-
-        Map<String, Object> compact = assistantWithToolCalls();
-        ReasoningPassback.putCurrentTurn(compact, "本轮的真实思考", ContextMode.COMPACT);
-        check("当前轮-compact→空串", "".equals(compact.get(ReasoningPassback.FIELD)));
-
-        Map<String, Object> full = assistantWithToolCalls();
-        ReasoningPassback.putCurrentTurn(full, "本轮的真实思考", ContextMode.FULL);
-        check("当前轮-full→真实值", "本轮的真实思考".equals(full.get(ReasoningPassback.FIELD)));
-
-        // 同一条消息在「当前轮」与「历史」两条路径下必须得到相同的值
+        // 同一条消息在「当前轮」与「历史」两条路径下必须得到相同的值（前缀缓存一致性）
         Map<String, Object> asCurrent = assistantWithToolCalls();
         Map<String, Object> asHistory = assistantWithToolCalls();
-        ReasoningPassback.putCurrentTurn(asCurrent, "思考X", ContextMode.BALANCED);
-        ReasoningPassback.putHistory(asHistory, "思考X", ContextMode.BALANCED);
+        ReasoningPassback.putCurrentTurn(asCurrent, "思考X");
+        ReasoningPassback.putHistory(asHistory, "思考X");
         check("同一消息-当前轮与历史取值一致（缓存命中前提）",
                 asCurrent.get(ReasoningPassback.FIELD).equals(asHistory.get(ReasoningPassback.FIELD)));
-
-        // modeOf：从请求内部字段解析，缺省回落 DEFAULT（= balanced）
-        Map<String, Object> reqCompact = new java.util.HashMap<>();
-        reqCompact.put("_contextMode", "compact");
-        check("modeOf-compact", ReasoningPassback.modeOf(reqCompact) == ContextMode.COMPACT);
-        check("modeOf-null请求→DEFAULT", ReasoningPassback.modeOf(null) == ContextMode.DEFAULT);
-        check("modeOf-空请求→DEFAULT",
-                ReasoningPassback.modeOf(new java.util.HashMap<>()) == ContextMode.DEFAULT);
     }
 
-    /** full 模式：历史回传真实值 */
-    private static void testHistoryFullModeKeepsRealValue() {
+    /** 历史回传真实值（上下文固定全量） */
+    private static void testHistoryKeepsRealValue() {
         Map<String, Object> msg = assistantWithToolCalls();
-        ReasoningPassback.putHistory(msg, "上一轮的分析", ContextMode.FULL);
-        check("full-历史→真实值", "上一轮的分析".equals(msg.get(ReasoningPassback.FIELD)));
+        ReasoningPassback.putHistory(msg, "上一轮的分析");
+        check("历史→真实值", "上一轮的分析".equals(msg.get(ReasoningPassback.FIELD)));
 
         Map<String, Object> msgNull = assistantWithToolCalls();
-        ReasoningPassback.putHistory(msgNull, null, ContextMode.FULL);
-        check("full-null→空串（字段仍存在）", "".equals(msgNull.get(ReasoningPassback.FIELD)));
-    }
-
-    /** balanced 模式（默认）：历史置空串，但字段必须在 */
-    private static void testHistoryBalancedModeUsesPlaceholder() {
-        Map<String, Object> msg = assistantWithToolCalls();
-        ReasoningPassback.putHistory(msg, "这段思考很长".repeat(1000), ContextMode.BALANCED);
-        check("balanced-历史→空串占位", "".equals(msg.get(ReasoningPassback.FIELD)));
-        check("balanced-字段存在（400 防线）", msg.containsKey(ReasoningPassback.FIELD));
-    }
-
-    /** compact 模式：历史同样置空串 */
-    private static void testHistoryCompactModeUsesPlaceholder() {
-        Map<String, Object> msg = assistantWithToolCalls();
-        ReasoningPassback.putHistory(msg, "这段思考很长", ContextMode.COMPACT);
-        check("compact-历史→空串占位", "".equals(msg.get(ReasoningPassback.FIELD)));
-        check("compact-字段存在（400 防线）", msg.containsKey(ReasoningPassback.FIELD));
-    }
-
-    /** 剥离真实值：只改值不删字段 */
-    private static void testStripToPlaceholderKeepsField() {
-        Map<String, Object> msg = assistantWithToolCalls();
-        msg.put(ReasoningPassback.FIELD, "很长的历史思考链".repeat(500));
-
-        boolean stripped = ReasoningPassback.stripToPlaceholder(msg);
-        check("strip-返回 true（确实剥离了内容）", stripped);
-        check("strip-值被置空", "".equals(msg.get(ReasoningPassback.FIELD)));
-        check("strip-字段仍然存在（关键：不能 remove）", msg.containsKey(ReasoningPassback.FIELD));
-
-        // 已经是空串 → 无需再剥离，但仍不能删字段
-        boolean again = ReasoningPassback.stripToPlaceholder(msg);
-        check("strip-幂等（二次调用返回 false）", !again);
-        check("strip-二次调用后字段仍在", msg.containsKey(ReasoningPassback.FIELD));
-
-        // 没有该字段的消息：不做任何事（由兜底补齐负责）
-        Map<String, Object> noField = assistantWithToolCalls();
-        check("strip-无字段消息返回 false", !ReasoningPassback.stripToPlaceholder(noField));
-        check("strip-无字段消息不被凭空添加", !noField.containsKey(ReasoningPassback.FIELD));
+        ReasoningPassback.putHistory(msgNull, null);
+        check("null→空串（字段仍存在）", "".equals(msgNull.get(ReasoningPassback.FIELD)));
+        check("null→字段存在（400 防线）", msgNull.containsKey(ReasoningPassback.FIELD));
     }
 
     /** 兜底判定：只有 assistant 缺字段才需要补齐 */
@@ -189,7 +116,7 @@ public class ReasoningPassbackTest {
 
         // 第一轮：有思考内容的 tool_call
         Map<String, Object> a1 = assistantWithToolCalls();
-        ReasoningPassback.putHistory(a1, "先列目录", ContextMode.BALANCED);
+        ReasoningPassback.putHistory(a1, "先列目录");
         messages.add(a1);
 
         Map<String, Object> tool = new HashMap<>();
@@ -207,7 +134,7 @@ public class ReasoningPassbackTest {
         int padded = 0;
         for (Map<String, Object> message : messages) {
             if (ReasoningPassback.needsPadding(message)) {
-                ReasoningPassback.putHistory(message, null, ContextMode.BALANCED);
+                ReasoningPassback.putHistory(message, null);
                 padded++;
             }
         }
@@ -220,14 +147,8 @@ public class ReasoningPassbackTest {
                 .count();
         check("兜底-所有 assistant 均含 reasoning_content 字段", missing == 0);
 
-        long nonEmpty = messages.stream()
-                .filter(m -> "assistant".equals(m.get("role")))
-                .filter(m -> {
-                    Object v = m.get(ReasoningPassback.FIELD);
-                    return v instanceof String s && !s.isEmpty();
-                })
-                .count();
-        check("兜底-balanced 下无真实思考内容泄露（全部空串）", nonEmpty == 0);
+        // 有思考内容的那条仍然是真实值（上下文固定全量，不被置空）
+        check("兜底-已有真实思考内容保留", "先列目录".equals(a1.get(ReasoningPassback.FIELD)));
     }
 
     /** 空 reasoning 的 assistant（模型未思考）也必须带字段 */
@@ -237,7 +158,7 @@ public class ReasoningPassbackTest {
         msg.put("content", "");
         msg.put("tool_calls", "[]");
 
-        ReasoningPassback.putHistory(msg, "", ContextMode.BALANCED);
+        ReasoningPassback.putHistory(msg, "");
         check("空思考-assistant → 字段存在", msg.containsKey(ReasoningPassback.FIELD));
         check("空思考-assistant → 值为空串", "".equals(msg.get(ReasoningPassback.FIELD)));
     }

@@ -11,9 +11,15 @@
   消息渲染直接复用 ChatMessage（Markdown / 代码块 / 工具卡片都与聊天页一致）。
 
   ★ 2026-12-08 改版：流式输出不再有独立的「实时输出」窗口。
-    运行中的增量直接追加到消息流的最后一条 assistant 消息上（streaming 标记 + 思考折叠 +
+    运行中的增量直接写进消息流最后一条 assistant 消息（streaming 标记 + 思考折叠 +
     正文 markdown），与主 Agent 的渲染完全同一条链路——旧实现把实时内容放到底部独立区块，
     与上方历史消息割裂，用户反复反馈「和主 Agent 一模一样」才是指这个。
+
+  ★ 2026-12-16 改版（对齐主聊天页）：不再维护「实时气泡 + 历史快照」两份数据。
+    消息流本身就是唯一数据源，流式增量直接追加到当前那条 assistant 上（与
+    useChatStream 操作同一条消息对象）。旧实现把两者当两个对象再写一套「合并还是追加」
+    的判断，而那个判据只看正文——模型先出思考、后出正文，正文还是空的那一刻判定失效，
+    同一轮就被拆成「上面一条历史 + 下面一条只有思考」两块。
 -->
 <template>
   <div class="cc-sadetail">
@@ -51,8 +57,8 @@
       </section>
 
       <!--
-        单一消息流：历史消息 + 运行中的那条（liveMsg）共用同一个 ChatMessage 渲染。
-        运行中的增量（思考/正文）直接写进 liveMsg，视觉上与主 Agent 流式气泡完全一致。
+        单一消息流（唯一数据源）：历史快照与运行中增量写在同一份数据上，
+        流式期间直接长在「当前那条 assistant」里，视觉上与主 Agent 流式气泡完全一致。
       -->
       <section class="cc-sadetail__stream">
         <div v-if="!chatMessages.length" class="cc-sadetail__empty is-inline">
@@ -74,8 +80,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ChatMessage from '../components/ChatMessage.vue'
-import type { ChatMessageModel } from '../components/ChatMessage.vue'
-import { getSubAgentDetail, getSubAgentMessages, subAgentStream, type SubAgentDetail, type SubAgentMessage } from '../api/sub-agent'
+import type { ChatMessageModel, ProcessItem } from '../components/ChatMessage.vue'
+import { getSubAgentDetail, getSubAgentMessages, subAgentStream, type SubAgentDetail } from '../api/sub-agent'
 import { toSubAgentChatMessages } from '../utils/sub-agent-mapper'
 import { renderMarkdownLight } from '../utils/markdown'
 
@@ -84,61 +90,34 @@ const router = useRouter()
 
 const agentId = computed(() => String(route.params.agentId || ''))
 const detail = ref<SubAgentDetail | null>(null)
-const rawMessages = ref<SubAgentMessage[]>([])
 const status = ref('')
 const iteration = ref(0)
 const loading = ref(true)
 const notFound = ref(false)
 
 /**
- * 运行中的那条 assistant 消息（2026-12-08 改版）。
+ * 消息流（唯一数据源，2026-12-16 对齐主聊天页）。
  *
- * <p>流式增量（思考/正文）直接追加到它身上，与历史消息共用 ChatMessage 渲染——
- * 不再有底部独立的「实时输出」区块。流结束后 reload() 换成正式消息，它随之清空。</p>
+ * <p>历史快照与流式增量写在同一份数据上：运行中的增量直接追加到消息流里「最后一条
+ * assistant 消息」身上（与主聊天页 useChatStream 操作的是同一个对象），不另起一条实时
+ * 气泡，也不需要「实时该覆盖还是追加」的判断。旧实现正是那套判断只在正文上做——
+ * 模型先出思考、后出正文，正文还是空的那一刻判断失效，于是同一轮被拆成
+ * 「上面一条历史 + 下面一条只有思考」两块（用户反馈的思考单独显示在下面）。</p>
  */
-const liveMsg = ref<ChatMessageModel | null>(null)
+const chatMessages = ref<ChatMessageModel[]>([])
 
-/** 消息聚合（历史 + 运行中的那条，同一条流） */
-const chatMessages = computed<ChatMessageModel[]>(() => {
-  const list = toSubAgentChatMessages(
-    rawMessages.value,
-    detail.value?.name || agentId.value,
-    detail.value?.instructions || ''
-  )
-  if (!liveMsg.value) return list
+/** 去掉全部空白：快照与实时流拼文本的分隔符口径不同（快照多轮之间插 \n / \n\n） */
+function squash(text?: string): string {
+  return (text || '').replace(/\s+/g, '')
+}
 
-  /*
-    运行中的实时气泡与历史快照是同一条回复的两种视图（2026-12-08 修复重复展示）。
-
-    rawMessages 里本来就有一条「未完成的 assistant」快照，liveMsg 累积的是本次订阅
-    收到的增量（后端 replay 最近 200 条）—— 直接 push 会让同一段内容显示两遍。
-
-    处理：找到最后一条 assistant，
-      · live 已包含它的内容（前缀）→ 用 live 覆盖内容与思考，保留历史里的工具卡片；
-      · 否则（replay 被截断 / 快照更全）→ 作为新气泡追加，宁可多一份也不丢内容。
-   */
-  const live = liveMsg.value
-  let idx = -1
+/** 消息流里最后一条 assistant（正在写的那条） */
+function lastAssistantOf(list: ChatMessageModel[]): ChatMessageModel | null {
   for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === 'assistant') {
-      idx = i
-      break
-    }
+    if (list[i].role === 'assistant') return list[i]
   }
-  const prev = idx >= 0 ? list[idx] : null
-  const prevContent = prev?.content || ''
-  const liveContent = live.content || ''
-  if (prev && (prevContent === '' || liveContent.startsWith(prevContent))) {
-    list[idx] = {
-      ...live,
-      // 工具调用卡片来自历史快照，live 里没有，不能跟着一起丢
-      tools: prev.tools?.length ? prev.tools : live.tools
-    }
-  } else {
-    list.push(live)
-  }
-  return list
-})
+  return null
+}
 
 const isLoadingStatus = computed(() => status.value === 'running' || status.value === 'pending')
 
@@ -196,9 +175,17 @@ async function reload(): Promise<boolean> {
       getSubAgentMessages(agentId.value)
     ])
     detail.value = detailRes.data ?? null
-    rawMessages.value = messagesRes.data?.messages ?? []
     status.value = messagesRes.data?.status || detail.value?.status || ''
     iteration.value = messagesRes.data?.iteration ?? 0
+    /*
+      消息流整体换成服务端版本（与主聊天页「历史消息只认后端一份」同口径）：
+      流结束时这一步也顺手把 streaming 标记收掉了。
+    */
+    chatMessages.value = toSubAgentChatMessages(
+      messagesRes.data?.messages ?? [],
+      detail.value?.name || agentId.value,
+      detail.value?.instructions || ''
+    )
     return true
   } catch {
     return false
@@ -206,9 +193,9 @@ async function reload(): Promise<boolean> {
 }
 
 /*
-  实时订阅（2026-12-08 改版）：运行中的子Agent 边跑边推正文/思考增量。
-  增量先写 pending，再每 150ms 刷进 liveMsg —— 一次 LLM 流每秒几十帧，
-  每帧都改 ref 会触发同样次数的整页渲染。
+  实时订阅（2026-12-16 对齐主聊天页）：运行中的子Agent 边跑边推正文/思考增量。
+  增量先写 pending，再定时刷进「消息流里最后一条 assistant」——与主聊天页
+  useChatStream 操作的是同一条消息对象，不另建实时气泡。
 */
 const liveRunning = ref(false)
 let liveController: AbortController | null = null
@@ -217,37 +204,102 @@ let pendingContent = ''
 let pendingThinking = ''
 /** 最后一次收到增量的时间（流卡死看门狗用） */
 let lastDeltaAt = 0
+/**
+ * 流式基线：订阅开始那一刻那条消息已有的思考/正文。
+ *
+ * <p>不能从空串开始累加：后端 replay 会把已经快照过的内容再发一遍（它按最近 200 条回放），
+ * 无基线地接上去就是「同一段思考显示两遍」。
+ */
+let baseThinking = ''
+let baseContent = ''
+let liveThinking = ''
+let liveContent = ''
 
-/** 确保 liveMsg 存在（首次增量时创建，streaming=true 让 ChatMessage 显示「生成中…」） */
-function ensureLiveMsg(): ChatMessageModel {
-  if (!liveMsg.value) {
-    liveMsg.value = {
-      id: 'sa-live',
-      role: 'assistant',
-      content: '',
-      contentHtml: '',
-      agentName: detail.value?.name || agentId.value,
-      process: [],
-      tools: [],
-      streaming: true
-    }
+/** 正在写的那条 assistant（没有就补一条，streaming=true 让 ChatMessage 显示「生成中…」） */
+function ensureLiveAssistant(): ChatMessageModel {
+  const exists = lastAssistantOf(chatMessages.value)
+  if (exists) {
+    exists.streaming = true
+    return exists
   }
-  return liveMsg.value
+  const created: ChatMessageModel = {
+    id: `sa-a-${chatMessages.value.length}`,
+    role: 'assistant',
+    content: '',
+    contentHtml: '',
+    agentName: detail.value?.name || agentId.value,
+    process: [],
+    tools: [],
+    streaming: true
+  }
+  chatMessages.value.push(created)
+  return chatMessages.value[chatMessages.value.length - 1]
 }
 
-/** 把缓冲的增量刷进 liveMsg：思考合并成一段（与主 Agent 一致），正文走轻量 markdown */
-function flushLiveDeltas() {
+/** 思考条目（没有就补一个） */
+function thinkingItemOf(msg: ChatMessageModel): ProcessItem {
+  if (!msg.process) msg.process = []
+  const found = msg.process.find(p => p.tag === '思考')
+  if (found) return found
+  const item: ProcessItem = { tag: '思考', text: '' }
+  msg.process.unshift(item)
+  return msg.process[0]
+}
+
+/**
+ * 合并基线文本与实时累积文本（思考、正文共用）。
+ *
+ * <p>两者是同一条回复在不同时刻的快照，只有一个原则：取信息更全的那一份。
+ * 文本比较前一定要 squash（快照多轮之间插 `\n` / `\n\n`，实时流是增量硬接）。</p>
+ */
+function mergeText(base?: string, live?: string): string {
+  const a = base || ''
+  const b = live || ''
+  if (!a) return b
+  if (!b) return a
+  const na = squash(a)
+  const nb = squash(b)
+  // 归一化后相同：取基线（它带原始换行）
+  if (na === nb) return a
+  if (nb.startsWith(na)) return b
+  if (na.startsWith(nb)) return a
+  // 无包含关系（replay 被截断等）：取更长的一份，宁多勿丢
+  return nb.length > na.length ? b : a
+}
+
+/**
+ * 把缓冲的增量写进正在写的那条 assistant。
+ *
+ * <p>思考区渲染节拍 300ms（与主聊天页一致）：思考区一旦展开，每次更新都重建一整棵
+ * 子树，150ms 一次足以让页面无响应；正文仍 150ms（用户能感知打字）。</p>
+ */
+const THINK_RENDER_INTERVAL = 300
+let lastThinkRenderAt = 0
+const THINK_RENDER_LIMIT = 30000
+
+function flushLiveDeltas(force = false) {
   if (!pendingContent && !pendingThinking) return
-  const msg = ensureLiveMsg()
+  const msg = ensureLiveAssistant()
   if (pendingContent) {
-    msg.content = (msg.content || '') + pendingContent
+    liveContent += pendingContent
+    msg.content = mergeText(baseContent, liveContent)
     msg.contentHtml = renderMarkdownLight(msg.content)
     pendingContent = ''
   }
   if (pendingThinking) {
-    if (!msg.process?.length) msg.process = [{ tag: '思考', text: '' }]
-    msg.process[0].text += pendingThinking
+    liveThinking += pendingThinking
     pendingThinking = ''
+    const now = Date.now()
+    /* force=true 用于流结束那一刻：不走节流，否则最后一批思考会被节流窗口吞掉
+       （随后 resetLiveState 把 pending 清空，那批字就永远丢了） */
+    if (force || now - lastThinkRenderAt >= THINK_RENDER_INTERVAL) {
+      lastThinkRenderAt = now
+      const item = thinkingItemOf(msg)
+      item.text = mergeText(baseThinking, liveThinking)
+      // 超长思考不流式渲染（折叠态看不到）：清空 html，展开时由 ChatMessage 懒渲染
+      item.html = item.text.length > THINK_RENDER_LIMIT ? '' : renderMarkdownLight(item.text)
+      msg.processLabel = item.text ? `思考 ${item.text.length} 字` : undefined
+    }
   }
   lastDeltaAt = Date.now()
 }
@@ -265,13 +317,27 @@ function onLiveTick() {
   }
 }
 
+/** 重置流式累积（订阅开始与收尾共用） */
+function resetLiveState() {
+  pendingContent = ''
+  pendingThinking = ''
+  liveThinking = ''
+  liveContent = ''
+  lastThinkRenderAt = 0
+}
+
 async function startLiveStream() {
   if (liveRunning.value || !agentId.value) return
   const myId = agentId.value
   liveRunning.value = true
-  liveMsg.value = null
-  pendingContent = ''
-  pendingThinking = ''
+  resetLiveState()
+  /* 基线 = 订阅这一刻消息流里已有的内容（后端 replay 会重发已快照的部分） */
+  const snapshot = lastAssistantOf(chatMessages.value)
+  baseThinking = snapshot?.process?.[0]?.text || ''
+  baseContent = snapshot?.content || ''
+  /* 运行中先打上「生成中」标记：第一帧增量到达前页面也能看出正在跑
+     （与主聊天页发送时就建好 assistant + streaming=true 同口径） */
+  if (snapshot) snapshot.streaming = true
   lastDeltaAt = Date.now()
   liveController = new AbortController()
   try {
@@ -283,22 +349,31 @@ async function startLiveStream() {
     // 取消 / 网络中断都按「流结束」处理，下面统一刷新终态
   } finally {
     liveRunning.value = false
-    // 已切到别的子Agent：收尾动作（清 liveMsg / 重拉）会污染新页面，直接跳过
+    // 已切到别的子Agent：收尾动作（重拉消息）会污染新页面，直接跳过
     if (myId !== agentId.value) return
-    flushLiveDeltas()
+    // force：末批增量必须落盘，不能被思考节流窗口吞掉
+    flushLiveDeltas(true)
+    resetLiveState()
+    baseThinking = ''
+    baseContent = ''
     /*
-      流结束收尾（2026-12-08 修复）：无论重拉成功与否都必须清掉实时气泡。
-      旧实现写成「重拉成功才清」，网络抖一下就失败 → streaming: true 永久留在页面上，
+      流结束收尾（2026-12-08 修复）：无论重拉成功与否都要把「生成中」收掉。
+      旧实现写成「重拉成功才收」，网络抖一下就失败 → streaming: true 永久留在页面上，
       而这时也不会再重订阅，页面就永远显示「生成中…」。
+      重拉失败时手动把 streaming 标记清掉（消息流还是本地那份，至少不再卡「生成中」）。
      */
-    await reload()
-    liveMsg.value = null
-    pendingContent = ''
-    pendingThinking = ''
+    if (!(await reload())) clearStreamingFlag()
     if (liveTimer !== null) {
       window.clearInterval(liveTimer)
       liveTimer = null
     }
+  }
+}
+
+/** 重拉失败时的收尾：把消息流里的 streaming 标记清掉（否则永久「生成中…」） */
+function clearStreamingFlag() {
+  for (const msg of chatMessages.value) {
+    if (msg.streaming) msg.streaming = false
   }
 }
 
@@ -311,9 +386,9 @@ function stopLiveStream() {
     window.clearInterval(liveTimer)
     liveTimer = null
   }
-  liveMsg.value = null
-  pendingContent = ''
-  pendingThinking = ''
+  resetLiveState()
+  baseThinking = ''
+  baseContent = ''
 }
 
 /**
@@ -325,7 +400,7 @@ function stopLiveStream() {
 async function initForAgent() {
   stopLiveStream()
   detail.value = null
-  rawMessages.value = []
+  chatMessages.value = []
   status.value = ''
   iteration.value = 0
   notFound.value = false

@@ -35,9 +35,6 @@ public class WordEditTool implements Tool {
     /** 支持的最大文件体积 */
     private static final long MAX_FILE_SIZE = 50L * 1024 * 1024;
 
-    /** 默认读取输出上限 */
-    private static final int DEFAULT_MAX_CHARS = 20000;
-
     private final ObjectMapper objectMapper;
 
     public WordEditTool(ObjectMapper objectMapper) {
@@ -119,10 +116,6 @@ public class WordEditTool implements Tool {
         text.put("type", "string");
         text.put("description", "【set_paragraph / set_table_cell 必填】新文本内容；传空字符串表示清空该位置。");
 
-        ObjectNode maxChars = props.putObject("max_chars");
-        maxChars.put("type", "integer");
-        maxChars.put("description", "【read 可选】输出字符上限，默认 " + DEFAULT_MAX_CHARS + "。");
-
         ArrayNode required = root.putArray("required");
         required.add("action").add("file_path");
         return root;
@@ -149,13 +142,7 @@ public class WordEditTool implements Tool {
 
         try {
             String result = switch (action) {
-                case "read" -> {
-                    int maxChars = args.path("max_chars").asInt(DEFAULT_MAX_CHARS);
-                    if (maxChars <= 0) {
-                        maxChars = DEFAULT_MAX_CHARS;
-                    }
-                    yield WordDocService.read(path, maxChars);
-                }
+                case "read" -> WordDocService.read(path);
                 case "replace_text" -> doReplace(path, args);
                 case "set_paragraph" -> doSetParagraph(path, args);
                 case "set_table_cell" -> doSetTableCell(path, args);

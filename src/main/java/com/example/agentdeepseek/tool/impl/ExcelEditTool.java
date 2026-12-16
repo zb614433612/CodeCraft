@@ -40,9 +40,6 @@ public class ExcelEditTool implements Tool {
     /** 默认读取行数 */
     private static final int DEFAULT_MAX_ROWS = ExcelDocService.DEFAULT_MAX_ROWS;
 
-    /** 默认输出字符上限 */
-    private static final int DEFAULT_MAX_CHARS = 20000;
-
     private final ObjectMapper objectMapper;
 
     public ExcelEditTool(ObjectMapper objectMapper) {
@@ -126,10 +123,6 @@ public class ExcelEditTool implements Tool {
         maxRows.put("type", "integer");
         maxRows.put("description", "【read 可选】最多显示的行数，默认 " + DEFAULT_MAX_ROWS + "。");
 
-        ObjectNode maxChars = props.putObject("max_chars");
-        maxChars.put("type", "integer");
-        maxChars.put("description", "【read 可选】输出字符上限，默认 " + DEFAULT_MAX_CHARS + "。");
-
         ArrayNode required = root.putArray("required");
         required.add("action").add("file_path");
         return root;
@@ -160,10 +153,8 @@ public class ExcelEditTool implements Tool {
             String result = switch (action) {
                 case "read" -> {
                     int maxRows = args.path("max_rows").asInt(DEFAULT_MAX_ROWS);
-                    int maxChars = args.path("max_chars").asInt(DEFAULT_MAX_CHARS);
                     yield ExcelDocService.read(path, sheetName,
-                            maxRows <= 0 ? DEFAULT_MAX_ROWS : maxRows,
-                            maxChars <= 0 ? DEFAULT_MAX_CHARS : maxChars);
+                            maxRows <= 0 ? DEFAULT_MAX_ROWS : maxRows);
                 }
                 case "set_cell" -> doSetCell(path, sheetName, args);
                 case "set_formula" -> doSetFormula(path, sheetName, args);

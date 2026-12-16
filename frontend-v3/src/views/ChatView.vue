@@ -257,7 +257,6 @@
         :model="conversation.model"
         :attachments="attachments"
         :rows="3"
-        :context-mode="conversation.contextMode"
         :context-tokens-raw="conversation.contextTokensRaw"
         :context-detail="contextDetail"
         :context-detail-loading="contextDetailLoading"
@@ -716,7 +715,6 @@
       :context-tokens-raw="conversation.contextTokensRaw"
       :context-detail="contextDetail"
       :context-detail-loading="contextDetailLoading"
-      :context-mode="conversation.contextMode"
       :balance="conversation.balance"
       :usage="conversation.usage"
       :optimizing="optimizingPrompt"
@@ -870,8 +868,6 @@ export interface ConversationDetail {
   title: string
   model: string
   executionMode?: string
-  /** 上下文模式：full / compact（输入区底部据此显示「⚡ 精简」徽章） */
-  contextMode?: string
   /** 当前 Provider 编码（压缩详情按它解析窗口上限，决定百分比是否准确） */
   providerCode?: string
   /** 当前上下文 token 数值（面板算百分比用；stats.contextTokens 是格式化后的字符串） */

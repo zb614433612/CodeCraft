@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.chat.service.impl;
 
-import com.example.agentdeepseek.common.enums.ContextMode;
 import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.conversation.model.entity.CompactionRecord;
@@ -467,7 +466,7 @@ public class CompactionService {
      * @param providerCode   Provider 编码
      */
     public void asyncPrecompress(Long conversationId, String providerCode) {
-        asyncPrecompress(conversationId, providerCode, 0, ContextMode.DEFAULT);
+        asyncPrecompress(conversationId, providerCode, 0);
     }
 
     /**
@@ -484,28 +483,6 @@ public class CompactionService {
      * @param toolsRawTokens 本次请求 tools 定义的 raw token 估算（无工具传 0）
      */
     public void asyncPrecompress(Long conversationId, String providerCode, int toolsRawTokens) {
-        asyncPrecompress(conversationId, providerCode, toolsRawTokens, ContextMode.DEFAULT);
-    }
-
-    /**
-     * 异步预压缩（带 Provider + tools + 上下文模式）。
-     *
-     * <p><b>为什么还要传 mode（2026-11-23 修复口径漂移）</b>：旧实现固定用全局
-     * {@code isStripHistoryReasoning()} 估算，而实际请求是按「请求参数 &gt; sys_config &gt; 全局」
-     * 解析出的会话级 {@link ContextMode} 构建的 —— 两者不一致时估算会跑偏：</p>
-     * <ul>
-     *   <li>会话是 balanced/compact 但全局是 full → 把整段历史 reasoning 算进去 → <b>严重高估</b>，
-     *       60% 阈值提前触发，压缩频率与改前缀次数一起上升；</li>
-     *   <li>会话是 compact 时工具结果已被摘要化，旧实现仍按原文估算 → 同样高估；</li>
-     *   <li>反向组合（全局 balanced、请求级 full）→ 低估，压缩拖到接近上限才做。</li>
-     * </ul>
-     *
-     * @param conversationId 会话 ID
-     * @param providerCode   Provider 编码
-     * @param toolsRawTokens 本次请求 tools 定义的 raw token 估算（无工具传 0）
-     * @param mode           本次请求实际生效的上下文模式（{@code null} 视为默认 balanced）
-     */
-    public void asyncPrecompress(Long conversationId, String providerCode, int toolsRawTokens, ContextMode mode) {
         DeepSeekConfig.CompactionConfig cfg = deepSeekConfig.getCompaction();
         if (!cfg.isEnabled() || !cfg.isAsyncPrecompress() || conversationId == null) {
             return;
@@ -549,15 +526,14 @@ public class CompactionService {
                     insertSummaryBefore(conversationId, dbMessages, state.summary, state.watermark);
                 }
 
-                List<Map<String, Object>> apiMessages = toApiMessages(dbMessages, mode);
+                List<Map<String, Object>> apiMessages = toApiMessages(dbMessages);
                 // 与真实 prompt_tokens 同口径：messages raw + tools raw，再乘 provider 校准比率。
                 int rawTokens = TokenEstimator.estimateMessagesRaw(apiMessages) + Math.max(0, toolsRawTokens);
-                // 双口径取 max（2026-11-25）：messages 部分用字符口径（不依赖校准比率）兜底，
-                // tools 沿用调用方传入的 raw token（此处没有 tools 原始对象，无法走字符口径）。
-                // 否则校准比率失真时（实测低估 10.6 倍）异步预压缩也会跟着判「没超」，永不触发。
-                int estimatedTokens = Math.max(
-                        TokenEstimator.applyRatio(rawTokens, providerCode),
-                        TokenEstimator.estimateTotalByChars(apiMessages, null) + Math.max(0, toolsRawTokens));
+                // 单一公式（2026-12-16）：raw × 校准比率。字符口径（×0.425）已移除 ——
+                // 它对英文/代码为主的内容高估 ~1.8 倍（阿里百炼 deepseek-v4.1-flash 实测 0.237），
+                // 把真实 308K 的上下文算成 1,009,507 并误触发压缩。校准本身改由
+                // 「真实 usage 样本 + 按 provider 学习的字符系数」保证（TokenEstimator#observeCharFactor）。
+                int estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
                 int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
                 double ratio = (double) estimatedTokens / maxTokens;
 
@@ -1695,8 +1671,8 @@ public class CompactionService {
      * <p><b>压缩输入瘦身（2026-11-26）</b>：只发送「用户消息正文 + 助手正文回复」。
      * 以下内容一律<b>不</b>进入压缩请求：</p>
      * <ul>
-     *   <li>{@code reasoning}（思考过程）—— 真实请求链路本来就按 ContextMode 剥离，
-     *       再塞进压缩 prompt 等于让摘要模型处理一份「已经被丢弃的副本」，纯属放大 token；</li>
+     *   <li>{@code reasoning}（思考过程）—— 摘要不需要思考链，
+     *       再塞进压缩 prompt 等于让摘要模型处理一份「对摘要无用的副本」，纯属放大 token；</li>
      *   <li>{@code tool} 消息（工具结果）—— 体积最大、重复度最高，且不进正文摘要；</li>
      *   <li>{@code system} 消息 —— 身份/工具规范，绝不应被摘要改写。</li>
      * </ul>
@@ -1921,53 +1897,23 @@ public class CompactionService {
 
     // ==================== 消息格式转换 ====================
 
-    /** 旧签名兼容重载：等价于 balanced（strip=true）/ full（strip=false） */
-    static List<Map<String, Object>> toApiMessages(List<ConversationMessage> messages,
-                                                   boolean stripHistoryReasoning) {
-        return toApiMessages(messages,
-                stripHistoryReasoning ? ContextMode.BALANCED : ContextMode.FULL);
-    }
-
     /**
-     * 将 ConversationMessage 列表转为「与真实请求口径一致」的 API 格式消息列表。
+     * 将 ConversationMessage 列表转为「与真实请求口径一致」的 API 格式消息列表（上下文固定全量）。
      *
-     * <p><b>为什么要传 mode（2026-11-23 修复口径漂移）</b>：真实请求的消息由
-     * {@code ContextBuilder#buildMessagesFromHistory} 按会话生效的 {@link ContextMode} 构建：
-     * balanced/compact 会把历史 reasoning 置为空串，compact 还会把「最后一条 user 之前」的
-     * 历史工具结果替换成摘要。估算若不同步这两条规则，就会与真实请求体产生数量级偏差 ——
-     * 高估会让 60% 阈值提前触发（压缩频率、改前缀次数一起上升），低估则压得太晚。</p>
-     *
-     * <p>TOOL 消息的工具结果存在 {@code reasoning} 字段（content 通常为 NULL），
-     * 且<b>不受 reasoning 剔除策略影响</b>（它存的是工具结果，不是思考链）。</p>
+     * <p>口径与 {@code ContextBuilder#buildMessagesFromHistory} 一致：历史 reasoning 完整保留，
+     * 历史工具结果原样保留（不摘要化）。TOOL 消息的工具结果存在 {@code reasoning} 字段
+     * （content 通常为 NULL）。</p>
      *
      * @param messages DB 消息（已排序、已应用水位线与摘要）
-     * @param mode     本次会话实际生效的上下文模式（{@code null} 视为默认 balanced）
      * @return API 格式消息列表，与入参逐条对应
      */
-    static List<Map<String, Object>> toApiMessages(List<ConversationMessage> messages, ContextMode mode) {
-        ContextMode effectiveMode = mode != null ? mode : ContextMode.DEFAULT;
-        boolean stripReasoning = effectiveMode.shouldStripHistoryReasoning();
-        boolean compactToolResults = effectiveMode.shouldCompactToolResults();
-
+    static List<Map<String, Object>> toApiMessages(List<ConversationMessage> messages) {
         List<Map<String, Object>> result = new ArrayList<>();
         if (messages == null) {
             return result;
         }
 
-        // compact 模式只摘要「最后一条 user 之前」的工具结果（与 ContextBuilder 同一边界）：
-        // 本轮对话（最后一条 user 及其后）在真实请求里仍是工具结果原文，不能按摘要估算。
-        int lastUserIdx = -1;
-        if (compactToolResults) {
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                if (messages.get(i).getRole() == MessageRole.USER) {
-                    lastUserIdx = i;
-                    break;
-                }
-            }
-        }
-
-        for (int idx = 0; idx < messages.size(); idx++) {
-            ConversationMessage msg = messages.get(idx);
+        for (ConversationMessage msg : messages) {
             Map<String, Object> map = new HashMap<>();
             MessageRole role = msg.getRole();
 
@@ -1983,13 +1929,7 @@ public class CompactionService {
             if (role == MessageRole.TOOL) {
                 String content = msg.getReasoning() != null ? msg.getReasoning()
                         : (msg.getContent() != null ? msg.getContent() : "");
-                if (compactToolResults && idx < lastUserIdx) {
-                    // 与 ContextBuilder#compactHistoryMessages 的产出同量级（约 40 字符）。
-                    // 估算不需要真的生成摘要文本，只要方向正确（不计原文长度）。
-                    map.put("content", "[工具调用结果已精简]");
-                } else {
-                    map.put("content", content);
-                }
+                map.put("content", content);
             } else {
                 if (msg.getContent() != null) {
                     map.put("content", msg.getContent());
@@ -1998,7 +1938,7 @@ public class CompactionService {
                     if (msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
                         map.put("tool_calls", msg.getToolCalls());
                     }
-                    if (msg.getReasoning() != null && !stripReasoning) {
+                    if (msg.getReasoning() != null) {
                         map.put("reasoning_content", msg.getReasoning());
                     }
                 }

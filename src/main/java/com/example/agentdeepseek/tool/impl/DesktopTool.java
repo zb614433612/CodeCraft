@@ -32,11 +32,15 @@ public class DesktopTool implements Tool {
 
     private final ScreenCaptureTool screenCaptureTool;
     private final DesktopControlTool desktopControlTool;
+    private final DesktopWindowTool desktopWindowTool;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public DesktopTool(ScreenCaptureTool screenCaptureTool, DesktopControlTool desktopControlTool) {
+    public DesktopTool(ScreenCaptureTool screenCaptureTool,
+                      DesktopControlTool desktopControlTool,
+                      DesktopWindowTool desktopWindowTool) {
         this.screenCaptureTool = screenCaptureTool;
         this.desktopControlTool = desktopControlTool;
+        this.desktopWindowTool = desktopWindowTool;
     }
 
     @Override
@@ -46,19 +50,30 @@ public class DesktopTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "【适用场景】桌面（非网页）自动化：截屏观察界面 + 鼠标键盘操作。网页内部操作请用 browser 工具，不要用本工具。\n"
-                + "【坐标体系（capture 与键鼠动作共用）】所有坐标都是 0~1000 归一化值，基于最近一次 capture 截图的坐标空间；\n"
-                + "  截图会自动叠加 10×10 网格与四边刻度（每 25/50/100），并检测可交互元素输出【元素清单】（编号 → 名称/类型/中心点坐标），"
-                + "点击目标时优先用清单坐标。\n"
-                + "【标准流程】capture 截图 → 读网格/元素清单定坐标 → （可选）capture 带 mark={x,y} 校验准星是否落在目标上 → 执行键鼠动作 → 再 capture 验证结果。\n"
-                + "【action 说明】\n"
-                + "  · capture：截屏。可选 region={x,y,width,height} 局部放大、mark={x,y} 单点校验、marks=[{x,y}...] 多点对比、screen=显示器序号。\n"
-                + "  · mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size：键鼠动作，配合 x/y/button/clicks/fromX/fromY/toX/toY/amount/key/modifiers/text 使用。\n"
-                + "  · 也可用 actions 数组一次批量执行（最多 20 个动作，实际上限由配置项控制；按序执行，减少往返）。\n"
-                + "【何时不要用】① 目标在网页里 → 用 browser（DOM 级更稳更省）；② 能用 API/命令完成的 → 用对应工具（command/file_writer 等）；"
-                + "③ 输入密码、支付确认、验证码等敏感操作禁止自动化。\n"
-                + "【注意事项】UAC 提权窗口、锁屏界面不可操控；DirectX 全屏场景可能受限；Wayland 下可能不可用。"
-                + "点击/拖拽前建议先用 mark 校验坐标，未校验坐标会被预检拦截并返回校验图。";
+        return "【适用场景】桌面（非网页）自动化：截屏 + 鼠标键盘。网页内操作请用 browser。\n"
+                + "【坐标】一律 0~1000 归一化（读截图上的 10×10 网格与四边刻度：0=最左/最上，1000=最右/最下），"
+                + "系统自动换算成物理坐标，不要传像素值。基准 = 最近一次 capture 的坐标空间。\n"
+                + "【标准流程】capture → 读网格/元素清单定坐标 → （可选）mark 校验 → 键鼠动作 → 再 capture 验结果。\n"
+                + "【action】\n"
+                + "  capture：截屏。可选 region={x,y,w,h} 局部放大、mark={x,y} / marks=[…] 准星校验、"
+                + "screen=显示器序号、window=N 只截某窗口。\n"
+                + "  windows：列窗口清单（#1..#N，含标题/进程/矩形/是否前台/是否最小化）；"
+                + "focus_window(window=N)：还原并切到前台。\n"
+                + "  mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover：键鼠动作。\n"
+                + "  click_element / set_value / focus_element：免坐标语义动作（让控件自己响应，不移动鼠标）。\n"
+                + "  任选多个动作可用 actions 数组一次批量执行（按序执行、减少往返，单次上限见 schema）。\n"
+                + "【窗口级（对话框/多窗口场景优先）】windows 拿编号 → capture(window=N)。坐标刻度变成窗口内坐标（不再换算出屏）；"
+                + "截图仍是按屏幕矩形抓的，若被其他窗口遮挡会截到遮挡物——先 focus_window 或最小化遮挡窗。"
+                + "窗口被挪动/改尺寸时系统会拒执行并提醒重截（不会点错位置）。\n"
+                + "键鼠动作带 targetWindow=N 优先走后台投递（PostMessage，不挪鼠标不抢前台），失败自动回退系统级；"
+                + "若刚做过 window 截图，不写 targetWindow 也默认投给那个窗口。\n"
+                + "【预检】mouse_click / mouse_drag 未经准星校验时，系统先返回带准星的校验图（本批不执行）——"
+                + "目测准星正中目标后重发即可；capture(mark) 主动校验过的坐标（3 分钟内）直接放行。\n"
+                + "【定位纪律】① 小目标（<50px）先 region 放大到占画面 5% 以上，在放大图空间内校验与点击，绝不跨图心算；"
+                + "② 语义不明的图标先 hover(x,y) 看 tooltip；③ 批量前先单点标定，回执显示“未检测到变化”就停下重校，不盲目重试。\n"
+                + "【何时不要用】① 网页内 → browser；② 能用 API/命令的（command / file_writer / git 等）→ 不用 GUI；"
+                + "③ 严禁输密码/支付确认/验证码。\n"
+                + "【边界】UAC 提权窗口、锁屏不可操控；DirectX 全屏可能受限；Wayland 可能不可用；坐标类动作需先截图建基准。";
     }
 
     @Override
@@ -71,10 +86,11 @@ public class DesktopTool implements Tool {
         // ===== 共用：action =====
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
-        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸。hover/click_element/set_value/focus_element 为免坐标语义动作，参数见对应字段。");
+        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图；windows=列窗口清单；focus_window=窗口切前台(window=编号)；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸；hover=悬停探测；click_element/set_value/focus_element=免坐标语义动作。");
         ArrayNode actionEnum = action.putArray("enum");
         for (String a : new String[]{"capture", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll",
-                "key", "type", "screen_size", "hover", "click_element", "set_value", "focus_element"}) {
+                "key", "type", "screen_size", "hover", "click_element", "set_value", "focus_element",
+                "windows", "focus_window"}) {
             actionEnum.add(a);
         }
         properties.set("action", action);
@@ -117,6 +133,10 @@ public class DesktopTool implements Tool {
 
         properties.set("screen", intNode("【可选，仅 capture】显示器序号（从 0 开始）。多屏时截取指定显示器；缺省截取全虚拟屏。与 region 互斥。"));
 
+        // ===== 窗口级参数（batch6） =====
+        properties.set("window", intNode("【可选，capture / focus_window 用】窗口编号（1-based，取最近一次 action=windows 清单的 #N）。"
+                + "capture 带 window=N 时只截这个窗口（坐标以窗口矩形为基准）；focus_window 用它指定要切到前台的窗口。"));
+
         // ===== 键鼠动作参数 =====
         properties.set("x", intNode("【键鼠动作】X 归一化坐标（0~1000）"));
         properties.set("y", intNode("【键鼠动作】Y 归一化坐标（0~1000）"));
@@ -153,6 +173,11 @@ public class DesktopTool implements Tool {
         properties.set("elementType", strNode("【可选，语义动作】控件类型过滤（如 Button / MenuItem），用于缩小同名元素范围"));
         properties.set("value", strNode("【set_value 必填】要写入的文本（传空字符串表示清空输入框）"));
 
+        // ===== 后台投递目标窗口（batch6） =====
+        properties.set("targetWindow", intNode("【可选，鼠标/滚轮/key 用】目标窗口编号（取 windows 清单的 #N）："
+                + "带上后优先走后台投递（不移动鼠标、不抢前台），投递失败自动回退系统级键鼠；"
+                + "不写时若最近一次截图是窗口级（capture window=N）默认就是那个窗口。找不到该编号会直接报错，不会静默回退。"));
+
         // ===== 批量模式 =====
         ObjectNode actions = objectMapper.createObjectNode();
         actions.put("type", "array");
@@ -178,6 +203,11 @@ public class DesktopTool implements Tool {
         if ("capture".equals(action) || (action.isEmpty() && !hasBatchActions)) {
             log.info("desktop action=capture（委托 screen_capture）");
             return screenCaptureTool.execute(arguments);
+        }
+        // 窗口级动作（windows / focus_window）→ 窗口工具
+        if ("windows".equals(action) || "focus_window".equals(action)) {
+            log.info("desktop action={}（委托 desktop_window）", action);
+            return desktopWindowTool.execute(arguments);
         }
 
         log.info("desktop action={}（委托 desktop_control）", action);

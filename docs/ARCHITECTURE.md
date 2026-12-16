@@ -101,7 +101,7 @@
 
 - **工具调用序列净化（防 400 卡死）**：`ContextBuilder.buildMessages()` 在消息转换完成后、以及上下文压缩/裁剪之后，都会调用 `ToolCallSequenceSanitizer.sanitize()`（幂等）。净化器保证 `assistant.tool_calls` 与 `role=tool` 严格一一配对：丢弃孤立 tool 消息、剔除无结果的 tool_call（全无结果则清空 tool_calls）、丢弃空 assistant 消息、剔除非法/重复 id。同一净化器也接在 `AbstractLLMClient` / `AnthropicClient` / `OllamaClient` 的请求体构造出口。
 - **写入侧占位**：`DeepSeekServiceImpl.appendToolResultMessages()` 为本批次「已声明但没拿到结果」的 tool_call 补一条「【工具未执行】」占位 tool 消息，从源头消除序列缺口。
-- **评委机制（v2.0.3 语义）**：评委否决（reject）/ 响应解析失败 / 评委调用异常且本地判定无进展 / 累计扩容达 `MAX_JUDGE_GRANTED_ITERATIONS=100` 上限时，不再直接终止任务，而是发送 `ask_user`（`askType=iteration_confirm`）由用户选择「结束任务」或「继续执行 +10 / +20 / +50 次」；等待超时 5 分钟按结束处理。
+- **评委机制（v2.0.3 语义）**：评委否决（reject）/ 评委调用失败（超时·不通·空响应·解析失败·提示词缺失）/ 累计扩容达 `MAX_JUDGE_GRANTED_ITERATIONS=100` 上限时，不再直接终止任务（也不静默），而是发送 `ask_user`（`askType=iteration_confirm`）由用户选择「结束任务」或「继续执行 +10 / +20 / +50 次」；等待超时 5 分钟按结束处理。评委调用预算：单次 60s、重试 1 次、整体硬上限 150s（2026-12-16：失败一律转人工，旧实现的「本地自动 +5 降级」与「null 变空流静默跳过」已删除）。
 
 ### 3.2 子 Agent 协作
 
@@ -403,7 +403,7 @@ src/main/resources/
 11. **工具调用序列配对（硬约束）**: `assistant.tool_calls` 与 `role=tool` 必须严格一一配对，缺一即 400 且会永久污染会话。所有 LLM 请求出口必须经过 `ToolCallSequenceSanitizer`（幂等、copy-on-write），任何"只删一侧"的局部修复都是错的。
 12. **聊天消息接口**: 一律走 `GET /conversation/{id}/messages/page`（按轮游标），不要再用全量 `GET /conversation/{id}/messages` 渲染长会话。
 13. **自动更新**: 版本号以 `pom.xml` 为唯一源（`scripts/sync-version.*` 同步到 electron），发布时 GitHub Releases 的资产名需匹配 `CodeCraft-Setup-{version}.exe` / `CodeCraft-{version}.dmg` / `CodeCraft-{version}.AppImage`。
-14. **上下文模式三档（v3.0.9）**: `deepseek.context-mode` = `full` / `balanced`（默认）/ `compact`。`balanced` **在构建阶段就不写 reasoning**（而非事后裁剪），保证前缀天然稳定、每轮零额外失效；`compact` 才摘要工具结果（会触发一次缓存重建）。旧配置 `stripHistoryReasoning` 由 `DeepSeekConfig.resolveContextMode()` 自动映射，无需迁移。改动上下文构建逻辑前先读这条——**任何 system / tools 变化都会让前缀缓存全量失效**，回本周期在 98% 命中率下长达 100~150 轮。
+14. **上下文注入固定全量**: 历史 assistant 的 `reasoning_content` 回传真实值（字段必须存在，缺失即 400），历史工具结果原样保留。改动上下文构建逻辑前先读这条——**任何 system / tools 变化都会让前缀缓存全量失效**，回本周期在 98% 命中率下长达 100~150 轮。
 15. **Token 成本采集口径（v3.0.9 / v3.1.1 扩展）**: SSE 采集点必须放在 `doOnNext`（**不能放在 `takeWhile` 之后**，否则末尾 usage 帧被截断丢弃）；落库用 `doFinally`（正常/异常/取消都能落账）。计价走 `llm.pricing` 配置（含缓存命中价），不在代码里写单价。**usage 有三个协议**，由 `LLMClient#getUsageProtocol()` 声明、`TokenUsageParser#parseFrame` 分派：`openai`（单帧 usage）、`anthropic`（输入侧只在 `message_start`、输出侧在 `message_delta`，**必须跨帧合并**）、`ollama`（NDJSON 的 `done=true` 收尾行）。`stream_options.include_usage` 由 `requiresStreamUsageOption()` **按 Provider 精确开启**（官方 GPT / 千问 / 方舟 / MiniMax / MiMo 需要，DeepSeek 默认就返回，第三方兼容服务刻意不加以免 400）。**未在 `llm.pricing.models` 配单价的模型一律不估算**（`cost_estimate` 落 NULL，汇总带 `pricedRequestCount`，前端显示「—」）—— 绝不回退默认价，错误的成本比没有成本更危险。
 16. **前缀缓存指纹（v3.0.9）**: `ContextFingerprint` 每轮请求前比对 `system + tools` 哈希，变化即 WARN。缓存失效不报错、只涨价，这是唯一能把「静默变贵」变成「日志可见」的抓手——新增/修改工具 schema 时留意这条日志。
 17. **工具定义合并（v3.0.9）**: `git_*`（6 个）→ `git`、`screen_capture` + `desktop_control` → `desktop`。**纯委托**实现（按 action 路由到原子工具实例，参数透传）。旧工具类已改为实现 `InternalTool`（不实现 `Tool`），不再进入 `ToolRegistry`，只作为统一工具的内部执行单元；`normalizeToolNames()` 负责历史配置里的旧名兼容。合并的目的是压缩每轮下发的 schema 与减少模型的选择空间，不是减少注册项。

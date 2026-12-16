@@ -17,6 +17,18 @@ package com.example.agentdeepseek.tool.desktop;
  * <p>兼容保留（v1）：{@link #toScreenX(int)}/{@link #toScreenY(int)} 提供"标准化图像素空间"
  * 换算（与 v2 同构，供历史诊断用）。</p>
  *
+ * <p><b>窗口级基准</b>（batch6）：当本次截图是 {@code window=N} 窗口截图 时，
+ * {@code windowHwnd / windowX / windowY / windowWidth / windowHeight} 记录当时那个窗口的
+ * 身份与矩形。两件事靠它：</p>
+ * <ul>
+ *   <li><b>坐标语义</b>：窗口截图的坐标空间已经以窗口矩形为基准（physicalX/Y/Width/Height
+ *       就是窗口矩形），模型读的是 0~1000 的窗口内坐标，无需另做换算；</li>
+ *   <li><b>基准失效判定</b>：窗口被拖动/改尺寸后，旧截图的坐标映射就指向了别的地方。
+ *       执行动作前重新枚举窗口，由 {@link DesktopWindowBaseline#check(CaptureContext, java.util.List)}
+ *       对比当时的窗口矩形；变了就让模型重新截图，而不是把点打到错误位置。</li>
+ * </ul>
+ * <p>{@code windowHwnd=0} 表示普通（全屏/区域/显示器）截图，不做窗口校验。</p>
+ *
  * @param physicalX        截取区域左上角 X（物理屏幕坐标系；全屏时为 0）
  * @param physicalY        截取区域左上角 Y（物理屏幕坐标系；全屏时为 0）
  * @param physicalWidth    截取区域宽（物理像素）
@@ -25,6 +37,12 @@ package com.example.agentdeepseek.tool.desktop;
  * @param standardHeight   标准化图像高（模型所见像素）
  * @param fileId           截图关联的远端 file_id（展示/排查用，可空）
  * @param capturedAtEpochMs 截图时间戳（毫秒；过期判定用）
+ * @param windowHwnd       窗口级截图对应的窗口句柄（0=非窗口截图）
+ * @param windowTitle      窗口标题（展示用；窗口截图时非空）
+ * @param windowX          窗口截图时的窗口左上角 X（失效校验用）
+ * @param windowY          窗口截图时的窗口左上角 Y（失效校验用）
+ * @param windowWidth      窗口截图时的窗口宽（失效校验用）
+ * @param windowHeight     窗口截图时的窗口高（失效校验用）
  */
 public record CaptureContext(
         int physicalX,
@@ -34,8 +52,41 @@ public record CaptureContext(
         int standardWidth,
         int standardHeight,
         String fileId,
-        long capturedAtEpochMs
+        long capturedAtEpochMs,
+        long windowHwnd,
+        String windowTitle,
+        int windowX,
+        int windowY,
+        int windowWidth,
+        int windowHeight
 ) {
+
+    /** 字段规范化：null → 空串 */
+    public CaptureContext {
+        windowTitle = windowTitle == null ? "" : windowTitle;
+    }
+
+    /**
+     * 兼容构造（全屏/区域/显示器截图）：窗口相关字段全部为 0 / 空串。
+     */
+    public CaptureContext(int physicalX, int physicalY, int physicalWidth, int physicalHeight,
+                          int standardWidth, int standardHeight, String fileId, long capturedAtEpochMs) {
+        this(physicalX, physicalY, physicalWidth, physicalHeight, standardWidth, standardHeight,
+                fileId, capturedAtEpochMs, 0L, "", 0, 0, 0, 0);
+    }
+
+    /** 本次截图是否为窗口级截图（坐标基准绑定到某个窗口） */
+    public boolean isWindowScoped() {
+        return windowHwnd != 0L;
+    }
+
+    /** 当时的窗口矩形（非窗口截图时退化为截图区域本身） */
+    public java.awt.Rectangle windowBounds() {
+        if (isWindowScoped() && windowWidth > 0 && windowHeight > 0) {
+            return new java.awt.Rectangle(windowX, windowY, windowWidth, windowHeight);
+        }
+        return new java.awt.Rectangle(physicalX, physicalY, physicalWidth, physicalHeight);
+    }
 
     /**
      * 标准化图像 X 坐标 → 物理屏幕 X 坐标（M6 desktop_control 反变换）

@@ -109,9 +109,8 @@ public class FileExplorerTool implements Tool {
                 + "  ① symbol=\"a,b,c\" 或 ranges=\"120-260,580-680\" —— 要多个定义 / 多段代码时一次读完"
                 + "【最省轮次，改多处必用】\n"
                 + "  ② symbol=\"方法名\" —— 只看单个定义的完整代码\n"
-                + "  ③ start_line/end_line —— 已知行号时精确取一段（单次输出上限 96KB）\n"
-                + "  ④ 不带范围 —— 小文件一次读完；代码文件超过 96KB 时返回【带签名的结构骨架】"
-                + "（每个方法带参数列表 + 行号），据此一次定位。\n"
+                + "  ③ start_line/end_line —— 已知行号时精确取一段\n"
+                + "  ④ 不带范围 —— 一次读完（大文件超长时由统一截断保留头部，可用 read_tool_result 分页读后续原文）。\n"
                 + "【典型工作流】\n"
                 + "  1) 用 tree 了解项目结构\n"
                 + "  2) 用 glob/grep 找到目标文件\n"
@@ -159,7 +158,7 @@ public class FileExplorerTool implements Tool {
         ObjectNode startLine = props.putObject("start_line");
         startLine.put("type", "integer");
         startLine.put("description", "【read 可选】起始行号（从1开始），与 end_line 配合。"
-                + "单次输出上限 96KB；被截断时返回里会直接给出下一段的 start_line，按它续读即可，不要从头重读。");
+                + "超出范围的读取会按行范围返回；若输出被统一截断，可按提示用 read_tool_result 分页读后续原文。");
 
         ObjectNode endLine = props.putObject("end_line");
         endLine.put("type", "integer");
@@ -300,18 +299,8 @@ public class FileExplorerTool implements Tool {
             boolean hasEndLine = args.has("end_line") && !args.path("end_line").isNull();
             boolean hasPage = args.has("page") && !args.path("page").isNull();
 
-            // ③ 大文件且未指定范围：先返回结构骨架。
-            // 与其返回「前 96KB 代码」（模型往往用不到这一段，还得继续往后翻），
-            // 不如直接给出「有哪些类和方法、各在第几行」，让它一次定位到需要的部分。
-            //
-            // ⚠️ 仅对「能解析出结构」的代码文件启用：日志、JSON、Markdown 等类型
-            // 骨架必然为空，若也走这个分支，模型既拿不到内容也没有导航线索，
-            // 反而比直接读前 96KB 更差（凭空多一轮调用）。
-            if (!hasStartLine && !hasEndLine && !hasPage
-                    && fileSize > FileReadEngine.MAX_OUTPUT_BYTES
-                    && CodeOutline.supports(filePath.getFileName().toString())) {
-                return buildOutlineResponse(filePath, charset, fileSize);
-            }
+            // ③ 大文件且未指定范围：不再自动返回结构骨架（那是另一套体积截断）。
+            //    现在一律按行读全文，超长统一由 ToolResultBudget 去尾截断 + 原文存档（read_tool_result 分页）。
 
             if ((hasStartLine || hasEndLine) && hasPage) {
                 log.warn("同时指定行范围和分页参数，优先使用行范围模式");
@@ -389,26 +378,16 @@ public class FileExplorerTool implements Tool {
         int start = Math.max(0, target.startLine() - 1);
         int end = Math.min(allLines.size() - 1, target.endLine() - 1);
 
-        // 单个定义也可能超预算（超长方法），按字节上限截断
-        List<String> slice = new ArrayList<>();
-        long bytes = 0;
-        boolean truncated = false;
-        for (int i = start; i <= end; i++) {
-            String line = allLines.get(i);
-            bytes += line.getBytes(charset).length + 1L;
-            if (bytes > FileReadEngine.MAX_OUTPUT_BYTES && slice.size() >= 10) {
-                truncated = true;
-                break;
-            }
-            slice.add(line);
-        }
+        // 输出超长统一由 ToolResultBudget 处理（去尾截断 + 原文存档 + read_tool_result 分页），
+        // 这里不再按字节上限截断：一次给全该定义
+        List<String> slice = new ArrayList<>(allLines.subList(start, end + 1));
 
         int actualEndLine = start + slice.size();   // 1-based：最后一行行号
-        boolean hasMore = truncated || actualEndLine < target.endLine();
+        boolean hasMore = actualEndLine < target.endLine();
 
         FileReadResult result = new FileReadResult(filePath, charset, slice,
                 target.startLine(), actualEndLine, allLines.size(), allLines.size(),
-                hasMore, false, truncated);
+                hasMore, false);
 
         StringBuilder sb = new StringBuilder();
         sb.append(FileOutputFormatter.format(result));
@@ -480,28 +459,13 @@ public class FileExplorerTool implements Tool {
         sb.append("本次读取: ").append(hits.size()).append(" 个定义，合并为 ")
                 .append(merged.size()).append(" 段\n");
 
-        long bytes = 0;
-        boolean truncated = false;
         for (int[] r : merged) {
             int s = Math.max(0, r[0] - 1);
             int t = Math.min(allLines.size() - 1, r[1] - 1);
             sb.append("\n== 第 ").append(r[0]).append('-').append(r[1]).append(" 行 ==\n");
             for (int i = s; i <= t; i++) {
-                String line = allLines.get(i);
-                bytes += line.getBytes(charset).length + 1L;
-                if (bytes > FileReadEngine.MAX_OUTPUT_BYTES) {
-                    truncated = true;
-                    break;
-                }
-                sb.append(String.format("%5d │ ", i + 1)).append(line).append('\n');
+                sb.append(String.format("%5d │ ", i + 1)).append(allLines.get(i)).append('\n');
             }
-            if (truncated) {
-                break;
-            }
-        }
-        if (truncated) {
-            sb.append("\n（输出已达 ").append(FileReadEngine.MAX_OUTPUT_BYTES / 1024)
-                    .append(" KB 上限，剩余定义未显示；减少符号数量或改用 ranges 精确取段）\n");
         }
         if (!missed.isEmpty()) {
             sb.append("\n【未找到】").append(String.join("、", missed))
@@ -572,8 +536,6 @@ public class FileExplorerTool implements Tool {
         sb.append("总行数: ").append(total).append(" 行\n");
         sb.append("本次读取: ").append(ranges.size()).append(" 段\n");
 
-        long bytes = 0;
-        boolean truncated = false;
         for (int[] r : ranges) {
             if (r[0] > total) {
                 sb.append("\n== 第 ").append(r[0]).append('-').append(r[1])
@@ -584,21 +546,8 @@ public class FileExplorerTool implements Tool {
             int t = Math.min(total, r[1]);
             sb.append("\n== 第 ").append(s).append('-').append(t).append(" 行 ==\n");
             for (int i = s - 1; i < t; i++) {
-                String line = allLines.get(i);
-                bytes += line.getBytes(charset).length + 1L;
-                if (bytes > FileReadEngine.MAX_OUTPUT_BYTES) {
-                    truncated = true;
-                    break;
-                }
-                sb.append(String.format("%5d │ ", i + 1)).append(line).append('\n');
+                sb.append(String.format("%5d │ ", i + 1)).append(allLines.get(i)).append('\n');
             }
-            if (truncated) {
-                break;
-            }
-        }
-        if (truncated) {
-            sb.append("\n（输出已达 ").append(FileReadEngine.MAX_OUTPUT_BYTES / 1024)
-                    .append(" KB 上限，后续段未显示；减少段数或缩小范围后重试）\n");
         }
         return sb.toString();
     }
@@ -624,23 +573,6 @@ public class FileExplorerTool implements Tool {
             sb.append("  ...（共 ").append(outline.entries().size()).append(" 个结构）\n");
         }
         return sb.toString();
-    }
-
-    /** 大文件骨架响应：只给结构与行号，不给大段代码 */
-    private String buildOutlineResponse(Path filePath, Charset charset, long fileSize) {
-        String fileName = filePath.getFileName().toString();
-        if (fileSize > OUTLINE_MAX_FILE_SIZE) {
-            return "【文件过大】" + fileName + " 超过 " + (OUTLINE_MAX_FILE_SIZE / 1024 / 1024)
-                    + "MB，无法生成结构骨架。\n请改用 action=\"grep\" 定位行号后按行段读取。";
-        }
-        List<String> allLines;
-        try (Stream<String> stream = Files.lines(filePath, charset)) {
-            allLines = stream.collect(Collectors.toList());
-        } catch (IOException e) {
-            return "错误：读取文件失败 - " + e.getMessage();
-        }
-        CodeOutline.Outline outline = CodeOutline.build(allLines, fileName);
-        return FileOutputFormatter.formatOutline(filePath, fileSize, outline, allLines.size());
     }
 
     // ==================== action=glob ====================

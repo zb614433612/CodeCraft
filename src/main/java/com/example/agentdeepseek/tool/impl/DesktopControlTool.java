@@ -6,6 +6,7 @@ import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.ClickFeedbackSupport;
 import com.example.agentdeepseek.tool.desktop.DesktopActionSummary;
+import com.example.agentdeepseek.tool.desktop.DesktopBackgroundInput;
 import com.example.agentdeepseek.tool.desktop.DesktopElementOperator;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopPlatformAdapter;
@@ -13,6 +14,10 @@ import com.example.agentdeepseek.tool.desktop.DetectedElement;
 import com.example.agentdeepseek.tool.desktop.ElementOperationResult;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifySupport;
+import com.example.agentdeepseek.tool.desktop.DesktopWindow;
+import com.example.agentdeepseek.tool.desktop.DesktopWindowBaseline;
+import com.example.agentdeepseek.tool.desktop.DesktopWindowEnumerator;
+import com.example.agentdeepseek.tool.desktop.DesktopWindowRegistry;
 import com.example.agentdeepseek.tool.desktop.VerifyPreviewRenderer;
 import com.example.agentdeepseek.tool.permission.OperationCategory;
 import com.example.agentdeepseek.tool.permission.SideEffectFreePreflight;
@@ -112,8 +117,14 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     private final VerifyPreviewRenderer verifyPreviewRenderer;
     /** 会话级元素清单（screen_capture 写入；语义动作按 #N 编号取元素线索） */
     private final DesktopElementRegistry elementRegistry;
+    /** 会话级窗口清单（windows 动作写入；窗口截屏与后台投递读） */
+    private final DesktopWindowRegistry windowRegistry;
+    /** 窗口枚举器（windows 动作；窗口基准校验用） */
+    private final DesktopWindowEnumerator windowEnumerator;
     /** 免坐标语义操作执行器（UIA Control Pattern；不可用时传 null，语义动作会给出明确提示） */
     private final DesktopElementOperator elementOperator;
+    /** 后台投递（PostMessage 到目标窗口子控件，不挪鼠标、不抢前台） */
+    private final DesktopBackgroundInput backgroundInput;
 
     public DesktopControlTool(DesktopConfig config,
                               CaptureContextRegistry captureContextRegistry,
@@ -123,7 +134,10 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                               DesktopVerifyRegistry verifyRegistry,
                               VerifyPreviewRenderer verifyPreviewRenderer,
                               DesktopElementRegistry elementRegistry,
-                              DesktopElementOperator elementOperator) {
+                              DesktopWindowRegistry windowRegistry,
+                              DesktopWindowEnumerator windowEnumerator,
+                              DesktopElementOperator elementOperator,
+                              DesktopBackgroundInput backgroundInput) {
         this.config = config;
         this.captureContextRegistry = captureContextRegistry;
         this.platformAdapter = platformAdapter;
@@ -132,7 +146,10 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         this.verifyRegistry = verifyRegistry;
         this.verifyPreviewRenderer = verifyPreviewRenderer;
         this.elementRegistry = elementRegistry;
+        this.windowRegistry = windowRegistry;
+        this.windowEnumerator = windowEnumerator;
         this.elementOperator = elementOperator;
+        this.backgroundInput = backgroundInput;
     }
 
     @Override
@@ -225,6 +242,9 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         itemProps.set("elementType", strNode("控件类型过滤（语义动作用，可选；如 Button / MenuItem，"
                 + "用于缩小同名元素范围）"));
         itemProps.set("value", strNode("要写入的文本（set_value 用；传空字符串表示清空输入框）"));
+        itemProps.set("targetWindow", intNode("【可选，鼠标/滚轮/key 用】目标窗口编号（取 windows 清单的 #N）：带上后优先走"
+                + "后台投递（不移动鼠标、不抢前台）；投递失败自动回退系统级键鼠。"
+                + "不写时：若最近一次截图是窗口级（capture window=N），默认就是那个窗口。"));
         items.set("properties", itemProps);
         items.set("required", objectMapper.createArrayNode().add("action"));
         actions.set("items", items);
@@ -258,6 +278,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         properties.set("name", strNode("单动作模式：元素名称（语义动作用；element 未提供时按名称查找）"));
         properties.set("elementType", strNode("单动作模式：控件类型过滤（语义动作用，可选）"));
         properties.set("value", strNode("单动作模式：要写入的文本（set_value 用）"));
+        properties.set("targetWindow", intNode("单动作模式：目标窗口编号（取 windows 清单的 #N）—— 带上则优先后台投递（不挪鼠标）"));
 
         parameters.set("properties", properties);
         return parameters;
@@ -312,6 +333,15 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             return "【错误类型】【缺少坐标基准】使用坐标类动作（鼠标移动/点击/拖拽/滚轮）前，请先调用一次 "
                     + "desktop(action=capture) 截取整屏建立坐标基准（本工具坐标使用 0~1000 归一化值，读最近截图的网格刻度，"
                     + "系统自动换算为屏幕物理坐标）。";
+        }
+
+        // 5.4 窗口级基准校验（batch6）：窗口截图后窗口被拖动/改尺寸/关闭时，旧坐标就指到别处了。
+        // 宁可拒执行并让重截图，也不能拿旧坐标误点。
+        if (needsBase && captureContext != null && captureContext.isWindowScoped()) {
+            String baselineError = checkWindowBaseline(captureContext);
+            if (baselineError != null) {
+                return baselineError;
+            }
         }
 
         // 5.5 预检闸门（先验证后执行）：click/drag 坐标未经准星校验时，先生成校验图（不执行任何动作）
@@ -446,19 +476,26 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 int y = toScreenY(ctx, act, "y");
                 int buttonMask = resolveButtonMask(act.path("button").asText("left"));
                 int clicks = Math.max(1, Math.min(3, act.path("clicks").asInt(1)));
-                robot.mouseMove(x, y);
-                // ★ 点击命中回执：点击前抓基准帧 F0（在 mouseMove 之后抓取——隔离 hover 视觉变化，
-                //   避免"未命中"场景因 hover 变色误报；配置关闭/抓取失败返回 null → 自动跳过回执）
-                BufferedImage feedbackBefore = captureClickBeforeFrame(ctx);
-                for (int i = 0; i < clicks; i++) {
-                    robot.mousePress(buttonMask);
-                    robot.mouseRelease(buttonMask);
-                    if (i < clicks - 1) {
-                        sleepQuietly(CLICK_INTERVAL_MS);
+                // ★ 后台投递（batch6）：有目标窗口时先试 PostMessage（不挪鼠标、不抢前台）
+                DesktopWindow target = resolveTargetWindow(act, ctx);
+                String bgNote = tryBackgroundClick(target, x, y, act.path("button").asText("left"), clicks, ctx);
+                if (bgNote == null) {
+                    robot.mouseMove(x, y);
+                    // ★ 点击命中回执：点击前抓基准帧 F0（在 mouseMove 之后抓取——隔离 hover 视觉变化，
+                    //   避免"未命中"场景因 hover 变色误报；配置关闭/抓取失败返回 null → 自动跳过回执）
+                    BufferedImage feedbackBefore = captureClickBeforeFrame(ctx);
+                    for (int i = 0; i < clicks; i++) {
+                        robot.mousePress(buttonMask);
+                        robot.mouseRelease(buttonMask);
+                        if (i < clicks - 1) {
+                            sleepQuietly(CLICK_INTERVAL_MS);
+                        }
                     }
+                    // ★ 点击后：等待渲染 → 抓对比帧 F1 → 差分 → 回执 note（失败自动降级，不阻断点击）
+                    note = buildClickFeedbackNote(ctx, feedbackBefore);
+                } else {
+                    note = bgNote;
                 }
-                // ★ 点击后：等待渲染 → 抓对比帧 F1 → 差分 → 回执 note（失败自动降级，不阻断点击）
-                note = buildClickFeedbackNote(ctx, feedbackBefore);
             }
             case "mouse_drag" -> {
                 int fromX = toScreenX(ctx, act, "fromX");
@@ -488,9 +525,15 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 if (amount == 0) {
                     throw new ActionFailedException("mouse_scroll 的 amount 不能为 0");
                 }
-                robot.mouseMove(x, y);
-                // 约定：正数向上、负数向下；Robot.mouseWheel 正数向下 → 取反
-                robot.mouseWheel(-amount);
+                DesktopWindow target = resolveTargetWindow(act, ctx);
+                String bgNote = tryBackgroundScroll(target, x, y, amount);
+                if (bgNote == null) {
+                    robot.mouseMove(x, y);
+                    // 约定：正数向上、负数向下；Robot.mouseWheel 正数向下 → 取反
+                    robot.mouseWheel(-amount);
+                } else {
+                    note = bgNote;
+                }
             }
             case "key" -> {
                 String keyName = act.path("key").asText("");
@@ -499,15 +542,24 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 }
                 int keyCode = resolveKeyCode(keyName);
                 int[] modifierCodes = resolveModifiers(act.path("modifiers"));
-                for (int mod : modifierCodes) {
-                    robot.keyPress(mod);
-                }
-                try {
-                    robot.keyPress(keyCode);
-                    robot.keyRelease(keyCode);
-                } finally {
-                    for (int i = modifierCodes.length - 1; i >= 0; i--) {
-                        robot.keyRelease(modifierCodes[i]);
+                // ★ 后台投递（batch6）：有目标窗口时先试 PostMessage 到窗口焦点控件。
+                //   注意键码两套体系：PostMessage 要 Win32 虚拟键码，Robot 要 KeyEvent 常量。
+                DesktopWindow keyTarget = resolveTargetWindow(act, ctx);
+                String keyBgNote = tryBackgroundKey(keyTarget, keyName,
+                        resolveWin32KeyCode(keyName), resolveWin32ModifierCodes(act.path("modifiers")));
+                if (keyBgNote != null) {
+                    note = keyBgNote;
+                } else {
+                    for (int mod : modifierCodes) {
+                        robot.keyPress(mod);
+                    }
+                    try {
+                        robot.keyPress(keyCode);
+                        robot.keyRelease(keyCode);
+                    } finally {
+                        for (int i = modifierCodes.length - 1; i >= 0; i--) {
+                            robot.keyRelease(modifierCodes[i]);
+                        }
                     }
                 }
             }
@@ -562,6 +614,154 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             default -> throw new ActionFailedException("未知动作类型: " + type);
         }
         return note;
+    }
+
+    // ==================== 窗口级基准校验（batch6） ====================
+
+    /**
+     * 校验窗口级坐标基准是否仍有效（窗口没被挪/改尺寸/关掉）。
+     *
+     * <p>重新枚举一次当前窗口（常驻进程，约 0.3s），拿「截图时的窗口矩形」与「现在的矩形」
+     * 对比；变了就返回拒绝文案（指引重新截图），没变返回 null（放行）。</p>
+     *
+     * @param ctx 最近一次截图上下文（窗口级）
+     * @return null=基准有效；非 null=可直接返回给模型的拒绝文案
+     */
+    private String checkWindowBaseline(CaptureContext ctx) {
+        if (windowEnumerator == null) {
+            return null;   // 未装配校验器：不阻断主链（宁可行旧行为，不静默卡死）
+        }
+        try {
+            DesktopWindowEnumerator.WindowList current = windowEnumerator.list();
+            if (!current.ok()) {
+                // 枚举失败（非 Windows / 脚本异常）：不归因于窗口，降级为不校验
+                log.debug("窗口基准校验时窗口枚举失败（跳过校验）: {}", current.error());
+                return null;
+            }
+            DesktopWindowBaseline.CheckResult result =
+                    DesktopWindowBaseline.check(ctx, current.windows());
+            if (result.valid()) {
+                return null;
+            }
+            log.info("窗口级基准失效: hwnd={}, status={}", ctx.windowHwnd(), result.status());
+            return DesktopWindowBaseline.buildInvalidText(ctx, result);
+        } catch (Exception e) {
+            log.debug("窗口基准校验异常（跳过校验）: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    // ==================== 后台投递（batch6） ====================
+
+    /**
+     * 解析本动作的「目标窗口」（后台投递用）。两种来源：
+     * <ol>
+     *   <li>动作级 {@code targetWindow}：窗口编号（1-based，取 windows 清单）；</li>
+     *   <li>窗口级截图基准：本次截的是某个窗口，但动作没写 targetWindow → 默认就是那个窗口。</li>
+     * </ol>
+     * <p>宁可不投也不猜：{@code targetWindow} 给了但找不到对应窗口时直接报错（抛出带指引的异常），
+     * 而不是把数字当 hwnd 造个假窗口——那会静默投递失败、回退系统级键鼠抢掉用户鼠标，
+     * 模型完全看不出自己参数写错了。</p>
+     *
+     * @return 目标窗口；null = 本动作不指定窗口（→ 走系统级键鼠）
+     */
+    private DesktopWindow resolveTargetWindow(JsonNode act, CaptureContext ctx) throws ActionFailedException {
+        JsonNode node = act.path("targetWindow");
+        if (!node.isMissingNode() && !node.isNull()) {
+            int number = node.asInt(0);
+            if (number <= 0) {
+                throw new ActionFailedException("targetWindow 需为正整数窗口编号（取自最近一次 desktop(action=windows) "
+                        + "清单的 #N），收到：" + node.asText() + "。");
+            }
+            Long conversationId = ToolContext.getConversationId();
+            DesktopWindow window = windowRegistry == null
+                    ? null : windowRegistry.byNumber(conversationId, number);
+            if (window == null) {
+                throw new ActionFailedException("targetWindow=" + number + " 找不到对应窗口："
+                        + "最近一次 desktop(action=windows) 清单里没有这个编号（可能已过期，或编号超出范围）。"
+                        + "请先重新调用 desktop(action=windows) 取最新清单；或去掉 targetWindow 动作（走系统级键鼠）。");
+            }
+            return window;
+        }
+        // 窗口级截图基准：默认投递给该窗口
+        if (ctx != null && ctx.isWindowScoped()) {
+            return new DesktopWindow(ctx.windowHwnd(), ctx.windowTitle(), "", 0, "",
+                    ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight(), false, false);
+        }
+        return null;
+    }
+
+    /**
+     * 尝试后台点击（PostMessage）。
+     *
+     * <p><b>基准帧必须在投递之前抓</b>：早先的写法是投递完再抓「前」帧，于是前后两帧
+     * 都是去点击后的画面，差分恒为 0——每次后台点击都误报「未检测到明显变化」，
+     * 模型会以为没点中而重复点击。现在复用系统级那条路径的 {@link #captureClickBeforeFrame}
+     * 与 {@link #buildClickFeedbackNote}（同一套基准/对比/文案，不另写一份）。</p>
+     *
+     * @return 成功=回执文案（含“不挪鼠标”说明）；null=未走后台（调用方回退系统级键鼠）
+     */
+    private String tryBackgroundClick(DesktopWindow target, int screenX, int screenY,
+                                      String button, int clicks, CaptureContext ctx) {
+        if (target == null || backgroundInput == null) {
+            return null;
+        }
+        // 先抓基准帧（失败/配置关闭 → null，回执自动跳过，不阻断投递）
+        BufferedImage before = captureClickBeforeFrame(ctx);
+        DesktopBackgroundInput.Result result = backgroundInput.click(target, screenX, screenY, button, clicks);
+        if (!result.ok()) {
+            log.debug("后台点击未命中（回退系统级键鼠）: reason={}", result.reason());
+            return null;
+        }
+        log.info("后台点击投递成功: hwnd={}, target={}", target.hwnd(), result.target());
+        String base = "已后台投递点击到「" + windowTitleOf(target, ctx) + "」（不移动鼠标、不抢前台）";
+        // 回执：等渲染 → 抓对比帧 → 差分（与系统级点击同一套逻辑）
+        String feedback = buildClickFeedbackNote(ctx, before);
+        return feedback == null ? base : base + "；" + feedback;
+    }
+
+    /** 尝试后台滚轮；成功返回回执，null=回退系统级 */
+    private String tryBackgroundScroll(DesktopWindow target, int screenX, int screenY, int amount) {
+        if (target == null || backgroundInput == null) {
+            return null;
+        }
+        DesktopBackgroundInput.Result result = backgroundInput.scroll(target, screenX, screenY, amount);
+        if (!result.ok()) {
+            log.debug("后台滚轮未命中（回退系统级键鼠）: reason={}", result.reason());
+            return null;
+        }
+        return "已后台投递滚轮 " + amount + " 格到「" + windowTitleOf(target, null) + "」（不移动鼠标）";
+    }
+
+    /** 尝试后台按键；成功返回回执，null=回退系统级。
+     *
+     * <p>直接用已经算好的键码（系统级路径也要用它们）：键名→键码的映照表只存一份，
+     * 避免脚本里那份副本算错（它曾把数字键算成 VK 5）。</p> */
+    private String tryBackgroundKey(DesktopWindow target, String keyName, int keyCode, int[] modifierCodes) {
+        if (target == null || backgroundInput == null || keyCode <= 0) {
+            return null;
+        }
+        DesktopBackgroundInput.Result result = backgroundInput.key(target, keyCode, modifierCodes);
+        if (!result.ok()) {
+            log.debug("后台按键未命中（回退系统级键鼠）: reason={}", result.reason());
+            return null;
+        }
+        return "已后台投递按键 " + keyName + " 到「" + windowTitleOf(target, null)
+                + "」（不抢前台；若快捷键依赖系统键态可能无效，可改用不带 targetWindow 重试）";
+    }
+
+    /** 窗口标题（空时回退到 hwnd 展示） */
+    private static String windowTitleOf(DesktopWindow target, CaptureContext ctx) {
+        if (target == null) {
+            return "目标窗口";
+        }
+        if (!target.title().isBlank()) {
+            return target.title().length() > 30 ? target.title().substring(0, 30) + "…" : target.title();
+        }
+        if (ctx != null && !ctx.windowTitle().isBlank()) {
+            return ctx.windowTitle();
+        }
+        return "hwnd=" + target.hwnd();
     }
 
     // ==================== 免坐标语义动作（batch4） ====================
@@ -877,6 +1077,114 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         }
         throw new ActionFailedException("无法识别的按键: " + key
                 + "（支持字母/数字/特殊键名，如需输入文本请改用 type 动作）");
+    }
+
+    // ==================== Win32 虚拟键码（后台投递专用） ====================
+
+    /**
+     * 把键名翻译成 <b>Win32 虚拟键码</b>（供后台投递 PostMessage 使用）。
+     *
+     * <p><b>为什么不能直接用 {@link #resolveKeyCode} 的返回值</b>：{@code KeyEvent} 常量
+     * 并不等于 Win32 虚拟键码——实测回车 Java=10 / Win32=13，Delete Java=127 / Win32=46，
+     * 小键盘与功能键也不一致。两个是不同体系，不能互用，必须各自查表。</p>
+     *
+     * <p>键名支持与 {@link #resolveKeyCode} 一致（字母、数字、特殊键名、f1~f12）；
+     * 不认识的返回 0（调用方据此回退系统级键鼠）。</p>
+     */
+    static int resolveWin32KeyCode(String key) {
+        if (key == null) {
+            return 0;
+        }
+        String k = key.trim().toLowerCase(Locale.ROOT);
+        if (k.isEmpty()) {
+            return 0;
+        }
+        switch (k) {
+            case "enter": case "return": return 0x0D;
+            case "esc": case "escape": return 0x1B;
+            case "tab": return 0x09;
+            case "space": case "spacebar": return 0x20;
+            case "backspace": return 0x08;
+            case "delete": case "del": return 0x2E;
+            case "insert": case "ins": return 0x2D;
+            case "home": return 0x24;
+            case "end": return 0x23;
+            case "pageup": case "pgup": return 0x21;
+            case "pagedown": case "pgdn": case "pgdown": return 0x22;
+            case "up": case "arrowup": return 0x26;
+            case "down": case "arrowdown": return 0x28;
+            case "left": case "arrowleft": return 0x25;
+            case "right": case "arrowright": return 0x27;
+            case "capslock": return 0x14;
+            case "printscreen": case "prtsc": return 0x2C;
+            case "ctrl": case "control": return 0x11;
+            case "alt": case "option": return 0x12;
+            case "shift": return 0x10;
+            case "win": case "meta": case "cmd": case "command": case "super": return 0x5B;
+            default: break;
+        }
+        // f1~f12 -> 0x70~0x7B
+        if (k.length() >= 2 && k.charAt(0) == 'f') {
+            try {
+                int n = Integer.parseInt(k.substring(1));
+                if (n >= 1 && n <= 12) {
+                    return 0x70 + (n - 1);
+                }
+            } catch (NumberFormatException ignored) {
+                // 不是功能键，继续走单字符分支
+            }
+        }
+        if (k.length() == 1) {
+            char c = k.charAt(0);
+            if (c >= 'a' && c <= 'z') {
+                return 0x41 + (c - 'a');
+            }
+            if (c >= '0' && c <= '9') {
+                return 0x30 + (c - '0');
+            }
+            // 符号键（US 布局 OEM 键）
+            return switch (c) {
+                case ' ' -> 0x20;
+                case '-' -> 0xBD;
+                case '=' -> 0xBB;
+                case '[' -> 0xDB;
+                case ']' -> 0xDD;
+                case ';' -> 0xBA;
+                case '\'' -> 0xDE;
+                case ',' -> 0xBC;
+                case '.' -> 0xBE;
+                case '/' -> 0xBF;
+                case '\\' -> 0xDC;
+                case '`' -> 0xC0;
+                default -> 0;
+            };
+        }
+        return 0;
+    }
+
+    /**
+     * 把修饰键名列表翻译成 <b>Win32 虚拟键码</b>（供后台投递使用）；无法识别的跳过。
+     */
+    private static int[] resolveWin32ModifierCodes(JsonNode modifiersNode) {
+        if (modifiersNode == null || !modifiersNode.isArray() || modifiersNode.isEmpty()) {
+            return new int[0];
+        }
+        int[] tmp = new int[modifiersNode.size()];
+        int n = 0;
+        for (JsonNode m : modifiersNode) {
+            String name = m.asText("").trim().toLowerCase(Locale.ROOT);
+            int code = switch (name) {
+                case "ctrl", "control" -> 0x11;
+                case "alt", "option" -> 0x12;
+                case "shift" -> 0x10;
+                case "meta", "win", "cmd", "command", "super" -> 0x5B;
+                default -> 0;
+            };
+            if (code > 0) {
+                tmp[n++] = code;
+            }
+        }
+        return java.util.Arrays.copyOf(tmp, n);
     }
 
     /** 常见符号键（US 布局；含 Shift 符号时仅返回主键码，调用方不自动加 Shift——符号输入建议用 type） */

@@ -17,7 +17,7 @@ import java.util.Map;
  * <ol>
  *   <li>端点解析：百炼 {@code /compatible-mode/v1}（按量付费 / Token Plan / Coding Plan）与 Responses 端点；</li>
  *   <li>百炼扩展参数：{@code enable_thinking} / {@code thinking_budget}（流式按档位下发；非流式强制 {@code enable_thinking=false}）、{@code enable_search}（仅按量付费 + 流式）；</li>
- *   <li>多轮 reasoning_content 回传策略（默认移除；preserve_thinking 模型保留）；</li>
+ *   <li>多轮 reasoning_content 回传策略（原样保留已有值、缺失时补空串占位）；</li>
  *   <li>OpenAI 公共契约：官方才下发 max_tokens / reasoning_effort，第三方兼容服务不下发；</li>
  *   <li>Anthropic 公共契约：{@code image_url → image/source} 协议转换、thinking 仅开启时下发、max_tokens &gt; budget；</li>
  *   <li>阿里云 RPC 签名与 percentEncode；百炼视觉能力判定；Responses 内置搜索/抓取响应解析。</li>
@@ -200,50 +200,77 @@ public class BailianAdapterTest {
     }
 
     /**
-     * 百炼官方「多轮对话」：默认不要回传 reasoning_content（可能导致 400）；
-     * preserve_thinking 默认开启的模型（qwen4-max 等）例外，需完整回传。
+     * 百炼多轮 reasoning_content 策略（官方《深度思考 → 传递思考过程》原文）：
+     * 思考链属于会话上下文的一部分（{@code preserve_thinking} 控制模型读不读，默认值按型号），
+     * 故历史 assistant 的 reasoning_content <b>原样回传</b>，缺失时补空串占位。
+     * ⚠️ 5.0.0 曾按「默认不许回传、否则 400」把它整段删掉 —— 那是查无原文的错误理解。
      */
     private static void bailianReasoningPassback() {
-        check("百炼 reasoning：deepseek-v4.1-flash 不 preserve", "false",
-                String.valueOf(BailianClient.requiresReasoningPassback("deepseek-v4.1-flash")));
-        check("百炼 reasoning：qwen4-max preserve", "true",
-                String.valueOf(BailianClient.requiresReasoningPassback("qwen4-max")));
-        check("百炼 reasoning：qwen3.8-flash preserve", "true",
-                String.valueOf(BailianClient.requiresReasoningPassback("qwen3.8-flash-0902")));
-
         BailianClient client = new BailianClient(null, MAPPER, "bailian", null, false, null);
 
-        List<Map<String, Object>> messages = messagesWithReasoning();
+        // 1) 百炼托管的 deepseek 系：已有思考链必须原样保留（不得删除、不得改写成空串）
         Map<String, Object> body = client.buildRequestBody(
-                messages, "deepseek-v4.1-flash", 0.3, "thinking", true, null);
+                messagesWithReasoning(), "deepseek-v4.1-flash", 0.3, "thinking", true, null);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> sent = (List<Map<String, Object>>) body.get("messages");
-        check("百炼 reasoning：普通模型移除 assistant.reasoning_content", "false",
-                String.valueOf(sent.get(1).containsKey("reasoning_content")));
-        check("百炼 reasoning：copy-on-write 不修改调用方消息", "true",
-                String.valueOf(messages.get(1).containsKey("reasoning_content")));
+        check("百炼 reasoning：deepseek 系保留已有 reasoning_content", "思考中",
+                String.valueOf(sent.get(1).get("reasoning_content")));
 
-        Map<String, Object> preserveBody = client.buildRequestBody(
+        // 2) qwen4-max（preserve_thinking 型号）同样保留
+        Map<String, Object> qwenBody = client.buildRequestBody(
                 messagesWithReasoning(), "qwen4-max", 0.3, "thinking", true, null);
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> preserveSent = (List<Map<String, Object>>) preserveBody.get("messages");
-        check("百炼 reasoning：preserve 模型保留 reasoning_content", "思考中",
-                String.valueOf(preserveSent.get(1).get("reasoning_content")));
+        List<Map<String, Object>> qwenSent = (List<Map<String, Object>>) qwenBody.get("messages");
+        check("百炼 reasoning：qwen4-max 保留 reasoning_content", "思考中",
+                String.valueOf(qwenSent.get(1).get("reasoning_content")));
 
-        // ensureReasoningContent 钩子：主链路 / 工具循环直发路径也得移除（不经过 buildRequestBody）
+        // 3) 字段缺失时补空串占位（与 DeepSeek 同一套兜底），且不修改调用方消息
+        List<Map<String, Object>> bare = messagesWithoutReasoning();
+        Map<String, Object> paddedBody = client.buildRequestBody(
+                bare, "deepseek-v4.1-flash", 0.3, "thinking", true, null);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> padded = (List<Map<String, Object>>) paddedBody.get("messages");
+        check("百炼 reasoning：缺失时补空串占位", "",
+                String.valueOf(padded.get(1).get("reasoning_content")));
+        check("百炼 reasoning：copy-on-write 不修改调用方消息", "false",
+                String.valueOf(bare.get(1).containsKey("reasoning_content")));
+
+        // 4) 直发路径的兜底钩子（ensureReasoningContent）：已有值不改写，直接返回入参
         Map<String, Object> rawBody = new HashMap<>();
         rawBody.put("model", "deepseek-v4.1-flash");
         rawBody.put("messages", messagesWithReasoning());
-        Map<String, Object> cleaned = client.ensureReasoningContent(rawBody);
+        Map<String, Object> ensured = client.ensureReasoningContent(rawBody);
+        check("百炼 reasoning：钩子不改写已有 reasoning（返回入参本身）", "true",
+                String.valueOf(ensured == rawBody));
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> cleanedMessages = (List<Map<String, Object>>) cleaned.get("messages");
-        check("百炼 reasoning：ensureReasoningContent 钩子移除 assistant 字段", "false",
-                String.valueOf(cleanedMessages.get(1).containsKey("reasoning_content")));
-        Map<String, Object> preserveRaw = new HashMap<>();
-        preserveRaw.put("model", "qwen4-max");
-        preserveRaw.put("messages", messagesWithReasoning());
-        check("百炼 reasoning：ensureReasoningContent 钩子对 preserve 模型不改写", "true",
-                String.valueOf(client.ensureReasoningContent(preserveRaw) == preserveRaw));
+        List<Map<String, Object>> ensuredMessages = (List<Map<String, Object>>) ensured.get("messages");
+        check("百炼 reasoning：钩子保留思考链原文", "思考中",
+                String.valueOf(ensuredMessages.get(1).get("reasoning_content")));
+
+        // 5) 直发路径遇到缺字段消息：补空串（不再删字段，只补缺）
+        Map<String, Object> bareRaw = new HashMap<>();
+        bareRaw.put("model", "deepseek-v4.1-flash");
+        bareRaw.put("messages", messagesWithoutReasoning());
+        Map<String, Object> bareEnsured = client.ensureReasoningContent(bareRaw);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> bareEnsuredMessages =
+                (List<Map<String, Object>>) bareEnsured.get("messages");
+        check("百炼 reasoning：钩子对缺字段消息补空串", "",
+                String.valueOf(bareEnsuredMessages.get(1).get("reasoning_content")));
+    }
+
+    /** user → assistant 两消息，assistant 不带 reasoning_content */
+    private static List<Map<String, Object>> messagesWithoutReasoning() {
+        List<Map<String, Object>> messages = new ArrayList<>();
+        Map<String, Object> user = new LinkedHashMap<>();
+        user.put("role", "user");
+        user.put("content", "你好");
+        messages.add(user);
+        Map<String, Object> assistant = new LinkedHashMap<>();
+        assistant.put("role", "assistant");
+        assistant.put("content", "你好呀");
+        messages.add(assistant);
+        return messages;
     }
 
     /** Responses API 内置搜索 / 抓取的响应解析（与百炼官方输出结构对齐） */

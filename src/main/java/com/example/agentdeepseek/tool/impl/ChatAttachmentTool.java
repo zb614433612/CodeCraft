@@ -72,9 +72,8 @@ public class ChatAttachmentTool implements Tool {
                 + "read_by_file_asset=读取文件管理中的文件资产（推荐；用系统提示中给出的 file_asset_id）。"
                 + "【参数说明】action 必填；read_by_path 需传 file_path；"
                 + "read_by_attachment 需传 attachment_id；read_by_file_asset 需传 file_asset_id。"
-                + "【限制】PDF 最多解析 " + config.getParse().getPdfMaxPages() + " 页，"
-                + "单文件最大输出 " + config.getParse().getContentMaxLength() + " 字符，"
-                + "超出部分截断。";
+                + "【限制】PDF 最多解析 " + config.getParse().getPdfMaxPages() + " 页；"
+                + "文本超长时由统一截断处理（可用 read_tool_result 分页读取后续原文）。";
     }
 
     @Override
@@ -243,14 +242,8 @@ public class ChatAttachmentTool implements Tool {
                 result.append("]\n\n");
             }
 
-            // 内容截断
+            // 内容超长统一由 ToolResultBudget 处理（去尾截断 + 原文存档 + read_tool_result 分页）
             String content = doc.getTextContent();
-            int maxLen = config.getParse().getContentMaxLength();
-            if (content.length() > maxLen) {
-                content = content.substring(0, maxLen)
-                        + "\n\n... (内容已截断，共 " + doc.getTextContent().length()
-                        + " 字符，仅显示前 " + maxLen + " 字符)";
-            }
             result.append(content);
 
             return result.toString();

@@ -2,6 +2,9 @@
  * 应用引导（v3 · 登录页版）
  * ----------------------------------------------------------------------------
  * 关键约定：
+ *  · <b>先判新手引导，再起路由</b>：安装完成后第一次启动要先展示新手引导
+ *    （见 utils/onboarding.ts）。路由守卫是同步读缓存的，所以必须在这里先 await 一次判定，
+ *    并且要在 `app.use(router)`（首次导航在这一步开始）之前完成 —— 否则首帧会闪一下登录页。
  *  · <b>显式登录</b>：后端 {@code TokenAuthenticationFilter} 要求所有 /api 请求带 token，
  *    未登录时路由守卫会把人挡到 {@code /login}，由 {@code views/LoginView.vue} 采集账号密码，
  *    调 {@code http-client.performLogin()} 换取 token（随机码 + 二次 MD5，后端零改动）。
@@ -23,6 +26,7 @@ import App from './App.vue'
 import router from './router'
 import { hasToken } from './utils/http-client'
 import { ensureIdentity, refreshProfile } from './utils/session'
+import { bootstrapOnboarding } from './utils/onboarding'
 
 import '../assets/tokens.css'
 import '../assets/app.css'
@@ -36,7 +40,6 @@ const pinia = createPinia()
 pinia.use(piniaPluginPersistedstate)
 
 app.use(pinia)
-app.use(router)
 
 /**
  * 已登录预热：与路由解析并行，等首屏渲染完成前大概率已拿到身份。
@@ -44,7 +47,8 @@ app.use(router)
  * <p>未登录时什么都不做 —— 路由守卫会直接把人挡到登录页，
  * 此时任何请求都只会得到 401 并把用户吓一跳。</p>
  */
-if (hasToken()) {
+function warmUpIdentity() {
+  if (!hasToken()) return
   void ensureIdentity()
     .then(info => {
       if (!info) return
@@ -64,8 +68,18 @@ if (hasToken()) {
 }
 
 /**
- * 等首个路由解析完成再挂载。
- * hash 模式的初始导航是异步的：若直接 mount，`route.path` 首帧是 '/'，
- * App.vue 会先渲染一次「该页面待实现（/）」占位，再跳到 /chat（或 /login），肉眼可见一次闪烁。
+ * 启动顺序（三步不能换）：
+ *   1) 判定是否待新手引导（桌面端问主进程「安装标记在不在」，浏览器看 localStorage）；
+ *   2) 注册 router —— 首次导航在这一步开始，守卫据此决定去 /welcome、/login 还是目标页；
+ *   3) 等首个路由解析完成再挂载 —— hash 模式的初始导航是异步的，若直接 mount，
+ *      `route.path` 首帧是 '/'，会先渲染一次「该页面待实现（/）」占位再跳走，肉眼可见一次闪烁。
  */
-void router.isReady().then(() => app.mount('#app'))
+async function start() {
+  await bootstrapOnboarding()
+  app.use(router)
+  warmUpIdentity()
+  await router.isReady()
+  app.mount('#app')
+}
+
+void start()

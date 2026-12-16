@@ -1,74 +1,34 @@
 package com.example.agentdeepseek.util;
 
 import com.example.agentdeepseek.config.ToolResultBudgetConfig;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 工具结果体积预算（{@link ToolResultBudget}）单元测试（main 方法式，无需 JUnit 容器）
+ * 工具结果统一截断器（{@link ToolResultBudget}）单元测试。
  *
- * <h3>为什么这些断言值得锁死</h3>
- * <p>
- * 这套规则是「前缀缓存能否持续命中」的地基：只要截断结果在两次调用间出现任何差异，
- * 该条消息之后的所有历史都会变成 cache miss（DeepSeek 命中/未命中输入单价相差约 50 倍）。
- * 因此本测试的重点不是「截得对不对」，而是<b>幂等性</b>与<b>预算不被突破</b>。
- * </p>
- *
- * <p>运行方式：</p>
- * <pre>
- * mvn test-compile -DskipTests
- * mvn exec:java "-Dexec.mainClass=com.example.agentdeepseek.util.ToolResultBudgetTest" "-Dexec.classpathScope=test"
- * </pre>
+ * <h3>锁死哪些约定</h3>
+ * <ul>
+ *   <li><b>去尾保留头部</b>：只留开头、不保尾（2026-12-17 统一改造）；</li>
+ *   <li><b>提示剩余字符数 + 分页引用号</b>：截断标记里写明原文/已显示/剩余字符数，
+ *       并给出 read_tool_result 的分页参数；</li>
+ *   <li><b>幂等</b>与<b>不突破预算</b>：同一份原文多次裁剪结果必须完全一致，
+ *       否则历史重建时前缀缓存每轮失效。</li>
+ * </ul>
  */
-public class ToolResultBudgetTest {
-
-    private static int passed = 0;
-    private static int failed = 0;
-
-    public static void main(String[] args) {
-        System.out.println("=== ToolResultBudgetTest 开始 ===");
-
-        // A 组：基础截断行为
-        testNoTruncateWhenUnderBudget();
-        testTruncateWhenOverBudget();
-        testResultNeverExceedsBudget();
-        testHeadAndTailPreserved();
-        testNullAndEmpty();
-
-        // B 组：幂等（最关键）
-        testIdempotentOnSecondPass();
-        testSkipWhenMarkerPresent();
-        testIsTruncatedHelper();
-
-        // C 组：按工具分级预算
-        testPerToolBudget();
-        testUnknownToolUsesDefault();
-        testNonPositiveBudgetMeansUnlimited();
-        testBudgetLookupCaseInsensitive();
-
-        // D 组：续读指引
-        testGuideForFileExplorer();
-        testGuideForCommand();
-        testGuideForSql();
-        testGuideDisabled();
-
-        // E 组：配置边界
-        testDisabledSwitch();
-        testHeadRatioClamped();
-        testTinyBudget();
-
-        System.out.println("=== 结束：通过 " + passed + "，失败 " + failed + " ===");
-        if (failed > 0) {
-            System.exit(1);
-        }
-    }
-
-    // ==================== 构造辅助 ====================
+class ToolResultBudgetTest {
 
     /** 默认配置（与 application.yml 的正式值保持一致） */
     private static ToolResultBudgetConfig cfg() {
         ToolResultBudgetConfig c = new ToolResultBudgetConfig();
         c.setEnabled(true);
         c.setDefaultChars(12000);
-        c.setHeadRatio(0.7);
         c.setIncludeGuide(true);
         c.getTools().put("file_explorer", 16000);
         c.getTools().put("command", 10000);
@@ -91,178 +51,173 @@ public class ToolResultBudgetTest {
         return sb.toString();
     }
 
-    // ==================== A 组 ====================
-
-    private static void testNoTruncateWhenUnderBudget() {
+    @Test
+    @DisplayName("未超预算原样返回；null / 空串安全返回")
+    void noTruncateWhenUnderBudget() {
         String content = "short content";
-        String out = ToolResultBudget.apply(cfg(), "file_explorer", content);
-        assertEq("A1 未超预算原样返回", content, out);
+        assertEquals(content, ToolResultBudget.apply(cfg(), "file_explorer", content));
+        assertNull(ToolResultBudget.apply(cfg(), "command", null));
+        assertEquals("", ToolResultBudget.apply(cfg(), "command", ""));
     }
 
-    private static void testTruncateWhenOverBudget() {
+    @Test
+    @DisplayName("超预算：去尾保留头部（不保留尾部），并带截断标记")
+    void truncatesTailKeepsHead() {
         String content = longText(50000);
-        String out = ToolResultBudget.apply(cfg(), "command", content);
-        assertTrue("A2 超预算被截断", out.length() < content.length());
-        assertTrue("A2 含截断标记", out.contains(ToolResultBudget.MARK));
+        String out = ToolResultBudget.apply(cfg(), "command", content, "call_abc123");
+
+        assertTrue(out.length() < content.length(), "超预算应被截断");
+        assertTrue(out.contains(ToolResultBudget.MARK), "应含截断标记");
+        assertTrue(out.startsWith("HEAD_START"), "应保留头部");
+        assertFalse(out.endsWith("TAIL_END"), "去尾截断不应保留尾部");
     }
 
-    private static void testResultNeverExceedsBudget() {
+    @Test
+    @DisplayName("截断提示必须写明：已显示/剩余字符数 + 分页引用号 read_tool_result")
+    void markerCarriesRemainingCountAndResultId() {
+        String content = longText(60000);
+        String out = ToolResultBudget.apply(cfg(), "command", content, "call_abc123");
+
+        assertTrue(out.contains("原文共 60000 字符"), "应写明原文字符数: " + out.substring(Math.max(0, out.length() - 400)));
+        assertTrue(out.contains("已显示前"), "应写明已显示字符数");
+        assertTrue(out.contains("后面还有"), "应写明剩余字符数");
+        assertTrue(out.contains("未显示"), "应写明剩余量");
+        assertTrue(out.contains("read_tool_result"), "应给出分页读取工具");
+        assertTrue(out.contains("call_abc123"), "应带分页引用号 result_id");
+        assertTrue(out.contains("result_id="), "应写明 result_id 参数名");
+        assertTrue(out.contains("offset="), "应给出 offset 起点");
+    }
+
+    @Test
+    @DisplayName("截断结果绝不突破预算")
+    void resultNeverExceedsBudget() {
         ToolResultBudgetConfig c = cfg();
         for (String tool : new String[]{"file_explorer", "command", "web_fetch", "execute_sql", "unknown_tool"}) {
             int budget = c.resolveBudget(tool);
-            String out = ToolResultBudget.apply(c, tool, longText(80000));
-            assertTrue("A3 " + tool + " 结果长度 " + out.length() + " 未突破预算 " + budget,
-                    out.length() <= budget);
+            String out = ToolResultBudget.apply(c, tool, longText(80000), "call_x");
+            assertNotNull(out);
+            assertTrue(out.length() <= budget,
+                    tool + " 结果长度 " + out.length() + " 未突破预算 " + budget);
         }
     }
 
-    private static void testHeadAndTailPreserved() {
-        String content = longText(60000);
-        String out = ToolResultBudget.apply(cfg(), "command", content);
-        assertTrue("A4 保留头部", out.startsWith("HEAD_START"));
-        assertTrue("A4 保留尾部", out.endsWith("TAIL_END"));
-    }
-
-    private static void testNullAndEmpty() {
-        assertEq("A5 null 返回 null", null, ToolResultBudget.apply(cfg(), "command", null));
-        assertEq("A5 空串返回空串", "", ToolResultBudget.apply(cfg(), "command", ""));
-    }
-
-    // ==================== B 组（幂等） ====================
-
-    private static void testIdempotentOnSecondPass() {
+    @Test
+    @DisplayName("幂等：同一原文多次裁剪结果完全一致；已带标记的内容原样返回")
+    void idempotentOnSecondPass() {
         String content = longText(50000);
-        String once = ToolResultBudget.apply(cfg(), "command", content);
-        String twice = ToolResultBudget.apply(cfg(), "command", once);
-        String thrice = ToolResultBudget.apply(cfg(), "command", twice);
-        assertEq("B1 二次截断结果不变", once, twice);
-        assertEq("B1 三次截断结果不变", once, thrice);
-    }
+        String once = ToolResultBudget.apply(cfg(), "command", content, "call_abc");
+        String twice = ToolResultBudget.apply(cfg(), "command", once, "call_abc");
+        String thrice = ToolResultBudget.apply(cfg(), "command", twice, "call_abc");
+        assertEquals(once, twice, "二次截断结果必须不变");
+        assertEquals(once, thrice, "三次截断结果必须不变");
 
-    private static void testSkipWhenMarkerPresent() {
         String fake = "abc" + ToolResultBudget.MARK + "def";
-        String out = ToolResultBudget.apply(cfg(), "command", fake);
-        assertEq("B2 已带标记的内容原样返回", fake, out);
+        assertEquals(fake, ToolResultBudget.apply(cfg(), "command", fake, "call_abc"));
     }
 
-    private static void testIsTruncatedHelper() {
+    @Test
+    @DisplayName("isTruncated 判据只认 MARK")
+    void isTruncatedHelper() {
         String content = longText(50000);
-        String out = ToolResultBudget.apply(cfg(), "command", content);
-        assertTrue("B3 截断后 isTruncated=true", ToolResultBudget.isTruncated(out));
-        assertTrue("B3 原文 isTruncated=false", !ToolResultBudget.isTruncated(content));
-        assertTrue("B3 null isTruncated=false", !ToolResultBudget.isTruncated(null));
+        String out = ToolResultBudget.apply(cfg(), "command", content, "call_abc");
+        assertTrue(ToolResultBudget.isTruncated(out));
+        assertFalse(ToolResultBudget.isTruncated(content));
+        assertFalse(ToolResultBudget.isTruncated(null));
     }
 
-    // ==================== C 组 ====================
-
-    private static void testPerToolBudget() {
+    @Test
+    @DisplayName("按工具分级预算：预算更宽的工具截得更晚；未知工具用默认值；大小写不敏感")
+    void perToolBudget() {
         String content = longText(30000);
-        String fileOut = ToolResultBudget.apply(cfg(), "file_explorer", content);
-        String cmdOut = ToolResultBudget.apply(cfg(), "command", content);
-        // 同样 30000 字符原文：file_explorer 预算 16000 > command 预算 10000
-        assertTrue("C1 file_explorer 输出更长（预算更宽）", fileOut.length() > cmdOut.length());
-        assertTrue("C1 file_explorer 不超过 16000", fileOut.length() <= 16000);
-        assertTrue("C1 command 不超过 10000", cmdOut.length() <= 10000);
+        String fileOut = ToolResultBudget.apply(cfg(), "file_explorer", content, "call_x");
+        String cmdOut = ToolResultBudget.apply(cfg(), "command", content, "call_x");
+        assertTrue(fileOut.length() > cmdOut.length(), "file_explorer 预算更宽，输出应更长");
+        assertTrue(fileOut.length() <= 16000);
+        assertTrue(cmdOut.length() <= 10000);
+
+        String unknown = ToolResultBudget.apply(cfg(), "some_new_tool", content, "call_x");
+        assertTrue(unknown.length() <= 12000, "未配置工具用默认预算 12000");
+
+        String upper = ToolResultBudget.apply(cfg(), "FILE_EXPLORER", content, "call_x");
+        assertTrue(upper.length() <= 16000 && upper.length() > 10000, "工具名大小写不敏感命中预算");
     }
 
-    private static void testUnknownToolUsesDefault() {
-        String out = ToolResultBudget.apply(cfg(), "some_new_tool", longText(30000));
-        assertTrue("C2 未配置工具用默认预算 12000", out.length() <= 12000);
-    }
-
-    private static void testNonPositiveBudgetMeansUnlimited() {
+    @Test
+    @DisplayName("预算 <= 0 表示该工具不限制")
+    void nonPositiveBudgetMeansUnlimited() {
         ToolResultBudgetConfig c = cfg();
         c.getTools().put("keep_all", 0);
         String content = longText(50000);
-        assertEq("C3 预算=0 表示不限制", content, ToolResultBudget.apply(c, "keep_all", content));
+        assertEquals(content, ToolResultBudget.apply(c, "keep_all", content, "call_x"));
 
         c.getTools().put("keep_all_neg", -1);
-        assertEq("C3 预算<0 表示不限制", content, ToolResultBudget.apply(c, "keep_all_neg", content));
+        assertEquals(content, ToolResultBudget.apply(c, "keep_all_neg", content, "call_x"));
     }
 
-    private static void testBudgetLookupCaseInsensitive() {
-        String out = ToolResultBudget.apply(cfg(), "FILE_EXPLORER", longText(30000));
-        assertTrue("C4 工具名大小写不敏感命中 16000 预算", out.length() <= 16000 && out.length() > 10000);
+    @Test
+    @DisplayName("缺引用号时仍带剩余量提示，但指引降级为「未关联原文存档」")
+    void guideWithoutResultId() {
+        String out = ToolResultBudget.apply(cfg(), "command", longText(30000), null);
+        assertTrue(out.contains("后面还有"), "仍要提示剩余字符数");
+        assertFalse(out.contains("result_id="), "无引用号时不应编造 result_id");
+        assertTrue(out.contains("未关联原文存档"), "应说明无法分页读取的原因");
     }
 
-    // ==================== D 组 ====================
-
-    private static void testGuideForFileExplorer() {
-        String out = ToolResultBudget.apply(cfg(), "file_explorer", longText(30000));
-        assertTrue("D1 file_explorer 指引含分段读取参数",
-                out.contains("start_line") && out.contains("end_line"));
-    }
-
-    private static void testGuideForCommand() {
-        String out = ToolResultBudget.apply(cfg(), "command", longText(30000));
-        assertTrue("D2 command 指引含 logs 回看", out.contains("action=\"logs\""));
-    }
-
-    private static void testGuideForSql() {
-        String out = ToolResultBudget.apply(cfg(), "execute_sql", longText(30000));
-        assertTrue("D3 execute_sql 指引含 LIMIT 建议",
-                out.contains("LIMIT") || out.contains("WHERE"));
-    }
-
-    private static void testGuideDisabled() {
+    @Test
+    @DisplayName("include-guide=false 时不带续读指引，但截断标记与剩余量仍在")
+    void guideDisabled() {
         ToolResultBudgetConfig c = cfg();
         c.setIncludeGuide(false);
-        String out = ToolResultBudget.apply(c, "command", longText(30000));
-        assertTrue("D4 关闭指引后不含续读文案", !out.contains("续读指引"));
+        String out = ToolResultBudget.apply(c, "command", longText(30000), "call_x");
+        assertFalse(out.contains("续读指引"), "关闭指引后不含续读文案");
+        assertTrue(out.contains("后面还有"), "关闭指引后仍提示剩余字符数");
+        assertTrue(out.contains(ToolResultBudget.MARK));
     }
 
-    // ==================== E 组 ====================
-
-    private static void testDisabledSwitch() {
+    @Test
+    @DisplayName("总开关关闭时原样返回")
+    void disabledSwitch() {
         ToolResultBudgetConfig c = cfg();
         c.setEnabled(false);
         String content = longText(50000);
-        assertEq("E1 总开关关闭原样返回", content, ToolResultBudget.apply(c, "command", content));
+        assertEquals(content, ToolResultBudget.apply(c, "command", content, "call_x"));
     }
 
-    private static void testHeadRatioClamped() {
-        ToolResultBudgetConfig c = cfg();
-        c.setHeadRatio(0.01);
-        assertTrue("E2 headRatio 下限夹紧到 0.2", Math.abs(c.resolvedHeadRatio() - 0.2) < 1e-9);
-        c.setHeadRatio(5.0);
-        assertTrue("E2 headRatio 上限夹紧到 0.9", Math.abs(c.resolvedHeadRatio() - 0.9) < 1e-9);
-    }
-
-    private static void testTinyBudget() {
+    @Test
+    @DisplayName("极小预算：不抛异常、非空、仍带 MARK 且不超预算")
+    void tinyBudget() {
         ToolResultBudgetConfig c = cfg();
         c.getTools().put("tiny", 300);
-        String out = ToolResultBudget.apply(c, "tiny", longText(5000));
-        assertTrue("E3 极小预算不抛异常且结果非空", out != null && !out.isEmpty());
-        assertTrue("E3 极小预算仍带标记（保证幂等）", out.contains(ToolResultBudget.MARK));
+        String out = ToolResultBudget.apply(c, "tiny", longText(5000), "call_x");
+        assertNotNull(out);
+        assertFalse(out.isEmpty());
+        assertTrue(out.contains(ToolResultBudget.MARK), "极小预算仍带标记（保证幂等）");
+        assertTrue(out.length() <= 300, "极小预算也不得突破预算");
     }
 
-    // ==================== 断言 ====================
-
-    private static void assertEq(String name, Object expected, Object actual) {
-        boolean ok = (expected == null && actual == null)
-                || (expected != null && expected.equals(actual));
-        if (ok) {
-            passed++;
-            System.out.println("  ✅ " + name);
-        } else {
-            failed++;
-            String e = String.valueOf(expected);
-            String a = String.valueOf(actual);
-            System.out.println("  ❌ " + name + "\n     期望: " + abbreviate(e) + "\n     实际: " + abbreviate(a));
+    @Test
+    @DisplayName("提示里的「已显示前 M 字符」必须与实际保留长度一致（按 offset 续读不错位）")
+    void markerShownCountMatchesActualHead() {
+        ToolResultBudgetConfig c = cfg();
+        for (int budget : new int[]{301, 1000, 10000, 12001}) {
+            c.getTools().put("t", budget);
+            String out = ToolResultBudget.apply(c, "t", longText(50000), "call_abc");
+            int markAt = out.indexOf("\n" + ToolResultBudget.MARK);
+            assertTrue(markAt > 0, "预算 " + budget + " 应包含标记");
+            assertTrue(out.contains("已显示前 " + markAt + " 字符"),
+                    "预算 " + budget + " 的标记应写已显示前 " + markAt + " 字符，实际标记: "
+                            + out.substring(markAt));
+            assertTrue(out.length() <= budget, "预算 " + budget + " 不得被突破（实际 " + out.length() + "）");
         }
     }
 
-    private static void assertTrue(String name, boolean cond) {
-        if (cond) {
-            passed++;
-            System.out.println("  ✅ " + name);
-        } else {
-            failed++;
-            System.out.println("  ❌ " + name);
-        }
-    }
-
-    private static String abbreviate(String s) {
-        return s.length() > 120 ? s.substring(0, 120) + "…(" + s.length() + ")" : s;
+    @Test
+    @DisplayName("headRatio 字段已停用但保留兼容（夹紧逻辑仍在）")
+    void headRatioClampedForCompat() {
+        ToolResultBudgetConfig c = cfg();
+        c.setHeadRatio(0.01);
+        assertTrue(Math.abs(c.resolvedHeadRatio() - 0.2) < 1e-9);
+        c.setHeadRatio(5.0);
+        assertTrue(Math.abs(c.resolvedHeadRatio() - 0.9) < 1e-9);
     }
 }

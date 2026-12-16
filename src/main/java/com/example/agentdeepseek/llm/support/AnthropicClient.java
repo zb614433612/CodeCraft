@@ -264,24 +264,41 @@ public class AnthropicClient extends AbstractLLMClient {
 
         // ===== 5. 工具格式转换：OpenAI → Anthropic =====
         if (tools != null && !tools.isEmpty()) {
-            List<Map<String, Object>> anthropicTools = new ArrayList<>();
-            for (Map<String, Object> openaiTool : tools) {
-                Object fnObj = openaiTool.get("function");
-                if (fnObj instanceof Map<?, ?> fnMap) {
-                    Map<String, Object> anthropicTool = new LinkedHashMap<>();
-                    anthropicTool.put("name", fnMap.get("name"));
-                    Object description = fnMap.get("description");
-                    anthropicTool.put("description", description == null ? "" : description);
-                    Object parameters = fnMap.get("parameters");
-                    anthropicTool.put("input_schema", parameters != null ? parameters
-                            : Map.of("type", "object", "properties", Map.of()));
-                    anthropicTools.add(anthropicTool);
-                }
-            }
-            request.put("tools", anthropicTools);
+            request.put("tools", prepareTools(tools));
             // tool_choice 在部分兼容层不被支持，交由服务端默认（auto）
             request.remove("tool_choice");
         }
+    }
+
+    /**
+     * 把 OpenAI 风格的工具定义转成 Anthropic 的 {@code {name, description, input_schema}} 形态。
+     *
+     * <p><b>为何单独提成公开方法</b>：工具循环中途刷新工具集时，请求体里的 {@code tools}
+     * 已经不再经过 {@code buildRequestBody}（那里已经跑完一轮），只替换那一字段就需要
+     * 同一份转换。两处各写一份必然漂移，所以统一调这里——{@code customizeRequest} 也改成了调它。</p>
+     *
+     * <p>不是 Anthropic 协议的 Provider 不需要这个方法（基类默认原样返回）。</p>
+     */
+    @Override
+    public List<Map<String, Object>> prepareTools(List<Map<String, Object>> tools) {
+        if (tools == null || tools.isEmpty()) {
+            return tools;
+        }
+        List<Map<String, Object>> anthropicTools = new ArrayList<>();
+        for (Map<String, Object> openaiTool : tools) {
+            Object fnObj = openaiTool.get("function");
+            if (fnObj instanceof Map<?, ?> fnMap) {
+                Map<String, Object> anthropicTool = new LinkedHashMap<>();
+                anthropicTool.put("name", fnMap.get("name"));
+                Object description = fnMap.get("description");
+                anthropicTool.put("description", description == null ? "" : description);
+                Object parameters = fnMap.get("parameters");
+                anthropicTool.put("input_schema", parameters != null ? parameters
+                        : Map.of("type", "object", "properties", Map.of()));
+                anthropicTools.add(anthropicTool);
+            }
+        }
+        return anthropicTools;
     }
 
     /**

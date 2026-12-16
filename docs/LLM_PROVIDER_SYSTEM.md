@@ -416,7 +416,7 @@ AK=AKLTtest  SK=secretKey  region=cn-beijing  X-Date=20240101T120000Z  body={}
 |------|----------|-------------|
 | 对话 / 工具调用 | ✅ 支持 | `BailianClient`，OpenAI 兼容端点 `{baseUrl}/compatible-mode/v1/chat/completions`（端点自适应：裸域名自动补 `/compatible-mode/v1`，`/v1` 端点直接拼 `/chat/completions`，已写全则原样使用） |
 | 思考模式 | ✅ 支持 | 百炼扩展参数（流式）：`enable_thinking`（`non-thinking→false`、`thinking*→true`）+ `thinking_budget`（thinking_max 默认 8192，可用 `extraConfig.thinkingBudget` 覆盖）。**非流式请求（压缩/摘要/子任务）强制 `enable_thinking=false`** 并剥掉 budget 等 —— 官方错误码：非流式调思考模型 400（`parameter.enable_thinking must be set to false for non-streaming calls`）；混合思考模型默认开思考，不关会思考几万 token 撑爆 45s 压缩超时 |
-| reasoning_content 回传 | ⚠️ 按模型 | 官方「多轮对话」：默认**不要**回传 assistant 的 `reasoning_content`（可能 400）→ 默认移除；`preserve_thinking` 默认开启的 qwen 模型（qwen4-max / qwen3.8-max / qwen3.8-flash / qwen3.7-max / qwen3.7-plus / qwen3.6-plus / qwen3.7-flash / qwen3.6-flash / kimi-k2.6 / kimi-k2.7-code）保留原样 |
+| reasoning_content 回传 | ✅ 支持 | 官方《深度思考 → 传递思考过程》原文：`preserve_thinking` 控制模型**是否读取**历史 assistant 消息的 `reasoning_content`（默认值按型号），思考链属于多轮上下文的一部分 → 一律**原样回传**（不删、不改写），字段缺失时补空串占位（`requiresReasoningPadding()=true`）。⚠️ 5.0.0 曾按「默认不许回传、否则 400」的错误理解剥离思考链，导致 deepseek-v4.1-flash 反复重读同一批文件，已修正 |
 | 图片识别 | ✅ 支持 | Qwen-VL / Omni / Plus 系列 + 百炼托管的视觉模型 `deepseek-v4.1-flash`（1017/1214 同族）；`qwen-max` / `deepseek-v4-pro` / `deepseek-v4-flash` 等纯文本模型前置拦截并给出提示 |
 | 官方联网搜索 / 网页抓取 | ✅ 支持 | **Responses API 模型内置工具**（`{baseUrl}/responses`，`tools: [{"type":"web_search"}]` / `web_extractor`）：`BailianToolsApiClient` 接入 `web_search` / `web_fetch` 工具。Token Plan 与按量付费均可用（Token Plan 按 Credits 抵扣；Chat Completions 不触发内置工具） |
 | 对话级联网搜索（按量付费） | ✅ 可选 | `extraConfig` 配 `{"enableSearch": true}` → 流式请求下发 `enable_search: true` + `search_options`（Token Plan 端点不下发） |
@@ -826,7 +826,7 @@ llm:
 | # | 能力 | 覆写 / 配置 | 漏掉的症状 |
 |---|------|-------------|-----------|
 | B1 | 流式 usage（成本） | `getUsageProtocol()` + `requiresStreamUsageOption()` + `application.yml → llm.pricing.models.<模型>` | 成本看板金额全空、聊天页显示「—」 |
-| B2 | reasoning_content 回传 | `requiresReasoningPadding()`（DeepSeek 系必开） | thinking 模型第二轮起 400：`reasoning_content must be passed back` |
+| B2 | reasoning_content 回传 | `requiresReasoningPadding()`（DeepSeek 系 / 百炼必开） | thinking 模型第二轮起 400：`reasoning_content must be passed back` |
 | B3 | 必需请求头 | `getRequestHeaders()`（如 Anthropic 的 `anthropic-version`） | 端点写对了但 400/401 |
 | B4 | 端点路径 | `getChatEndpoint()`（默认 `/v1/chat/completions`） | 404 |
 | B5 | 图片识别 | `ProviderRegistry` 档案的 `vision` 声明（yml 的 `vision-rules` 是**可选覆盖层**）+ 适配器内块协议转换（`image_url → image/source`、剔除不认的 `detail`） | 发图 400 / 图片被静默丢弃 |
