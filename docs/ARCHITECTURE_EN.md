@@ -1,455 +1,190 @@
 > 🌐 中文版：[🇨🇳 ARCHITECTURE](./ARCHITECTURE.md)
+
 # CodeCraft Architecture Panorama
 
-> Version: v5.0.0 | Updated: 2026-12-16 | Audience: Developers / AI Collaborators
-> This document aims to help new developers (including AI Agents) build a complete cognitive map of the project within 5 minutes.
+> Version: v5.1.0 ｜ Updated: 2026-12-16
+> This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
+> Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
 ---
 
-## 1. One-Sentence Definition
+## 1. In one sentence
 
-**CodeCraft** is an AI Agent-based desktop intelligent programming assistant. Users communicate programming tasks to AI through a chat interface, and AI automatically invokes **29 tools** (file read/write, command execution, Git operations, web search, desktop automation, etc.) to complete tasks, supporting sub-agent parallel collaboration and dynamic switching between multiple LLM platforms (DeepSeek / OpenAI / Anthropic / Ollama / MiMo / MiniMax, etc.).
+CodeCraft is a desktop AI coding agent: an Electron shell hosts a local Spring Boot backend (`127.0.0.1:8084`) and a Vue 3 frontend served at `/v3/`. The backend routes conversations through pluggable LLM providers and drives 26 built-in tools to read and write files, run commands, manage Git, search the web, and operate browsers and the desktop.
 
----
-
-## 2. System Topology
+## 2. Process topology
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                       Electron Desktop Shell                             │
-│ ┌─────────────────────────────────────────────────────────────────────┐ │
-│ │             Vue 3 Frontend (frontend-v3/)                            │ │
-│ │ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌───────────────┐           │ │
-│ │ │ChatView  │ │AgentPanel│ │FileTree  │ │GitSidebar     │           │ │
-│ │ │(SSE      │ │(SubAgent)│ │(Editor)  │ │(Diff/Commit)  │           │ │
-│ │ │ Stream)  │ │          │ │          │ │               │           │ │
-│ │ └────┬─────┘ └────┬─────┘ └────┬─────┘ └───────┬───────┘           │ │
-│ │      └────────────┴────────────┴─────────────────┘                  │ │
-│ │                       │ REST API + SSE                               │ │
-│ └───────────────────────┼─────────────────────────────────────────────┘ │
-│                         │                                               │
-│ ┌───────────────────────┼─────────────────────────────────────────────┐ │
-│ │          Spring Boot 3.4 Backend (src/main/java/)                   │ │
-│ │                       │                                             │ │
-│ │ ┌─────────────────────┴──────────────────────┐                      │ │
-│ │ │        Controller Layer (25 Controllers)    │                      │ │
-│ │ │ DeepSeekController / GitController /       │                      │ │
-│ │ │ P2pController / SnapshotController / ...   │                      │ │
-│ │ └─────────────────────┬──────────────────────┘                      │ │
-│ │                       │                                             │ │
-│ │ ┌─────────────────────┴──────────────────────┐                      │ │
-│ │ │         Service Core Layer                  │                      │ │
-│ │ │                                            │                      │ │
-│ │ │  DeepSeekServiceImpl (187KB, Core Engine)  │                      │ │
-│ │ │   ├─ ToolLoopManager (Tool Loop / Loop Detection)                 │ │
-│ │ │   ├─ AgentForkManager (Sub-Agent Mgmt)     │                      │ │
-│ │ │   ├─ CompactionService (Context Compaction)│                      │ │
-│ │ │   ├─ ContextBuilder (Message Assembly / Token Estimation)         │ │
-│ │ │   ├─ AgentEventBus (SSE Event Push)        │                      │ │
-│ │ │   └─ MessagePersister (Message Persistence)│                      │ │
-│ │ └─────────────────────┬──────────────────────┘                      │ │
-│ └───────────────────────┼─────────────────────────────────────────────┘ │
-└─────────────────────────┼──────────────────────────────────────────────┘
-                          │
-                    DeepSeek API
+┌────────────────────── Electron main process (electron/main.js) ────────────────┐
+│ single-instance lock · splash · spawn/watch java backend · BrowserWindow(8084) │
+│ pty-manager.js (terminal) · browser-bridge.js (CDP) · update-manager.js (update)│
+└──────────────┬───────────────────────────────────────────────┬────────────────┘
+               │ child process: java -jar codecraft.jar        │ CDP bridge
+┌──────────────▼───────────────────────────────────────────────▼────────────────┐
+│                    Backend Spring Boot 3.4 (127.0.0.1:8084)                   │
+│  static /v3/** → classpath:/v3-static/ (Vue build) · / → 302 /v3/             │
+│  API /api/** (TokenAuthenticationFilter) · /mcp (optional) · /swagger-ui.html │
+│  engine: chat domain (tool loop / context assembly / compaction)              │
+│          + 13 business domains + platform packages                            │
+│  storage: H2 file DB ./data/codecraft · Caffeine cache · schema.sql on startup│
+└──────────────┬─────────────────────────────────────────────┬──────────────────┘
+               │ WebClient (HTTP / SSE)                      │ Netty TLS (TCP 9527)
+        ┌──────▼───────────────────┐               ┌─────────▼────────────────┐
+        │ LLM providers (10+ kinds)│               │ peer CodeCraft (P2P)      │
+        └──────────────────────────┘               └──────────────────────────┘
 ```
 
----
+Two more external channels:
 
-## 3. Core Data Flow
+- **MCP client**: `ops/mcp/client` connects external MCP servers and wraps their tools as `Tool` beans in the registry;
+- **MCP server**: `ops/mcp/server` exposes CodeCraft tools on `/mcp` to other clients (off by default).
 
-### 3.1 Complete Chain of a User Conversation
+## 3. Code organisation
 
-```
-User Input Message
-    ↓
-┌─ DeepSeekController.chat() ─────────────────────────────────────────────┐
-│  Get/Create Conversation                                                │
-│  Call DeepSeekService.sendMessage()                                     │
-│  Return SSE (Server-Sent Events) stream to frontend                     │
-└────────────────────────────┬────────────────────────────────────────────┘
-                             ↓
-┌─ DeepSeekServiceImpl.sendMessage() ─────────────────────────────────────┐
-│  ContextBuilder.buildMessages() → Assemble full message context         │
-│    ├─ System prompt                                                     │
-│    ├─ Compacted history summary (CompactionService)                    │
-│    ├─ Last N complete conversation rounds                              │
-│    ├─ Current user message + attachments/file content                  │
-│    └─ Skill catalog injection (SkillCatalogBuilder)                           │
-│                                                                         │
-│  Send HTTP request to DeepSeek API (WebFlux + SSE streaming)           │
-│                                                                         │
-│  AI returns → If tool_calls present → ToolLoopManager takes over       │
-│    ┌──────────────────────────────────────────────────────────────┐    │
-│    │ Tool Loop (max 50 iterations)                                 │    │
-│    │ ┌─ ToolExecutor.execute()                                    │    │
-│    │ │  ├─ ToolExecutionPipeline (3-layer permission check)      │    │
-│    │ │  ├─ Execute tool logic                                     │    │
-│    │ │  └─ PostEditPipeline (format + diagnose)                   │    │
-│    │ ├─ Append tool results to message history                     │    │
-│    │ ├─ Call DeepSeek API again (with tool results)               │    │
-│    │ └─ Repeat until AI no longer requests tool calls              │    │
-│    │                                                               │    │
-│    │ Safety Mechanisms:                                            │    │
-│    │ ├─ Infinite Loop Detection: 3 consecutive identical tool+params → flagged for Judge     │    │
-│    │ │   calls → flagged by Judge                                         │    │
-│    │ ├─ Judge Mechanism: exceeds max iterations → Judge evaluates │    │
-│    │ │   whether to continue                                       │    │
-│    │ └─ User Cancel Detection: check interruption each round       │    │
-│    └──────────────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+### 3.1 Layers and domains
 
-#### 3.1.1 Key Additions (v2.0.3)
+- Platform: `common` (enums / exception / response) · `config` · `util` · `filter`
+- 13 business domains: `chat` `conversation` `agent` `llm` `cost` `tool` `workspace` `git` `asset` `datasource` `knowledge` `ops` `p2p`
+- Bootstrap class: `AgentDeepseekApplication`
+- Per-domain skeleton: `controller/` → `service/` (interfaces are the facade) + `service/impl/` → `mapper/` (SQL externalised in `resources/mapper/<domain>/*.xml`); `model/{entity,dto,vo}`; `support/` (domain-internal helpers)
+- Cross-domain calls must go through the target domain's `service/` interfaces; guard rules and the matrix live in code (`ModuleDependencyMatrix`, under `src/test/java/.../architecture/`)
 
-- **Tool-call sequence sanitization (anti-400)**: `ContextBuilder.buildMessages()` calls `ToolCallSequenceSanitizer.sanitize()` (idempotent) right after message conversion and again after context compaction/trimming. The sanitizer guarantees strict one-to-one pairing between `assistant.tool_calls` and `role=tool` messages: it drops orphan tool messages, removes tool_calls without results (clears `tool_calls` when none has a result), drops empty assistant messages, and removes illegal/duplicate ids. The same sanitizer is wired into the request-body exits of `AbstractLLMClient` / `AnthropicClient` / `OllamaClient`.
-- **Write-side placeholders**: `DeepSeekServiceImpl.appendToolResultMessages()` appends a "[tool not executed]" placeholder tool message for every tool_call declared in the batch that produced no result, eliminating sequence gaps at the source.
-- **Judge semantics (v2.0.3)**: on judge rejection / judge call failure (timeout · unreachable · empty response · unparsable · missing prompt) / reaching the cumulative `MAX_JUDGE_GRANTED_ITERATIONS=100` cap, the task is neither terminated directly nor silently dropped. Instead an `ask_user` event (`askType=iteration_confirm`) lets the user choose "end task" or "continue +10 / +20 / +50 iterations"; a 5-minute wait timeout ends the task. Judge call budget: 60s per attempt, 1 retry, 150s hard cap overall (2026-12-16: every failure goes to manual confirmation; the old "auto +5 on local progress" fallback and the silent "null → empty stream" skip were removed).
+### 3.2 The 13 domains
 
-### 3.2 Sub-Agent Collaboration
+| Domain | Responsibility | Key classes / entry points |
+|---|---|---|
+| chat | Conversation engine: SSE streaming, tool loop, context assembly, compaction | `DeepSeekController` (`/api/deepseek/**`), `DeepSeekServiceImpl`, `ContextBuilder`, `CompactionService`, `ToolLoopManager` |
+| conversation | Conversation & message persistence (paging, turns, raw tool result archive) | `ConversationController`, `ConversationServiceImpl`, `ToolResultRawServiceImpl` |
+| agent | Agent configs, sub-agents (fork), cross-agent delegation | `AgentConfigController`, `SubAgentController`, `AgentInvokeController`, `AgentForkManager` |
+| llm | Provider profiles & adapters, model lists, balances, pricing & usage parsing | `LLMProviderController`, `ProviderRegistry`, `LLMClientManager`, `llm/support/*Client` |
+| cost | Cost & usage dashboard | `TokenUsageController`, `TokenUsageServiceImpl` |
+| tool | Tool system: registry, execution pipeline, permissions, post-edit, desktop/browser automation | `ToolRegistry`, `ToolExecutor`, `ToolInitializer`, `tool/impl/*`, `tool/desktop`, `tool/browser`, `tool/permission` |
+| workspace | Project workspace: files, search, code index, FIM, formatting, build, snapshots | `ProjectController`, `ProjectFsController`, `SnapshotController`, `CodeFormatService`, `FimService`, `SnapshotServiceImpl` |
+| git | Unified Git capabilities (branch / history / remote / stash / tag / workspace / auth) | `GitController`, `Git*ServiceImpl`, `GitCommandExecutor` |
+| asset | File assets: local upload, cloud file APIs, vision capabilities | `FileAssetController`, `FileAssetServiceImpl`, `FileVisionService` |
+| datasource | External DB connections and `execute_sql` | `DbConnectionController`, `DbConnectionManager`, `SqlExecutor` |
+| knowledge | Growth system (lesson / skill) + project context (instruction doc injection / task ledger) | `LessonController`, `SkillController`, `AgentsDocService`, `TaskLedgerService` |
+| ops | Users / roles / menus, system config, logs, scheduled tasks, MCP management, appearance, avatars | `UserController`, `SystemController`, `ScheduleTaskController`, `McpServerController`, `ops/mcp/*` |
+| p2p | Peer-to-peer: connection pool, message router, auth, signalling, file transfer | `P2pController`, `P2pConnectionManager`, `MessageRouter`, `P2pChatService` |
+
+### 3.3 Module boundary guard (R1~R6)
+
+- R1 controllers must not import mappers; R2 no cross-domain import of another domain's mapper / service.impl / support / controller; R3 mappers must not import services; R4 no SQL annotations in mappers; R5 impl classes must live in `impl`; R6 cross-domain dependencies must be registered in the code matrix `ModuleDependencyMatrix` (the platform row depends on no domain).
+- `ModuleBoundaryAllowlist` only shrinks; `module.boundary.strict` defaults to `true` (`mvn test` fails on unexempted violations); report at `target/module-boundary-report.txt`.
+
+## 4. Key flows
+
+### 4.1 One conversation turn (SSE)
 
 ```
-Main Agent (running in user session)
-    ↓
-    fork_agent("sub-1", "Write UserService", [read_file,write_file,...])
-    ┌─ AgentForkManager.forkAgent() ──────────────────────────────────────┐
-    │  INSERT into sub_agent_log table (status=running)                   │
-    │  Create new ToolLoopManager instance                                │
-    │  Background thread starts independent conversation loop             │
-    │  Return agent_id: "sub-1"                                           │
-    └─────────────────────────────────────────────────────────────────────┘
-    ↓
-    (Main Agent continues other work, Sub-Agent runs in background)
-    ↓
-    collect_agent("sub-1", timeout=300)
-    ┌─ AgentForkManager.collectAgent() ───────────────────────────────────┐
-    │  Block and wait for sub-agent to complete (max 300s)               │
-    │  Collect structured results: status, file changes, build result,   │
-    │  decisions                                                          │
-    │  Update sub_agent_log record                                        │
-    │  Return summary to main agent                                       │
-    └─────────────────────────────────────────────────────────────────────┘
-    ↓
-    (optional) inspect_agent("sub-1", "full_log")
-        Get sub-agent's complete thinking process, tool call history
+UI ── POST /api/deepseek/chat/stream ──▶ TokenAuthenticationFilter
+   → DeepSeekController
+   → DeepSeekServiceImpl.streamChat()
+       ├─ ContextBuilder: system prompt (resources/prompts)
+       │                  + project instructions (AGENTS.md / CLAUDE.md; over budget → outline only)
+       │                  + task ledger (.codecraft/tasks)
+       │                  + history (compacted first when needed)
+       │                  + tool definitions (deepseek.tool-groups; task_progress field injected)
+       ├─ LLMClientManager picks an adapter → WebClient → provider (streaming)
+       ├─ chunks → persisted (MessagePersister) → SSE to the UI
+       ├─ tool_calls → ToolExecutor.execute
+       │      → ToolExecutionPipeline (permission → params → path check → snapshot → run → post-edit)
+       │      → ToolResultBudget truncation (raw text saved to tool_result_raw)
+       │      → feed result back → continue the tool loop (ToolLoopManager + repeat detection)
+       └─ token usage → cost domain (cache hit / miss / peak pricing)
+   ← over thresholds → CompactionService (async pre-compaction / sync fallback; 0.7 / 0.85 / 0.95)
 ```
 
-### 3.3 Lazy-Loaded Chat History Pagination (v2.0.3)
-
-Long conversations are no longer fetched in full:
+### 4.2 Tool execution pipeline
 
 ```
-Frontend CodeAssistantView
-  ├─ Open conversation → GET /conversation/{id}/messages/page?rounds=5   (latest 5 rounds)
-  ├─ scrollTop ≤ 80 → same endpoint + beforeId=nextBeforeId&rounds=5     (5 older rounds)
-  ├─ Response: messages (id ascending) / hasMore / nextBeforeId
-  └─ Rendering: DynamicScroller (:key=conversationId forces rebuild)
-       ├─ Globally unique message ids (role-timestamp-autoIncrement)
-       ├─ v-track-msg-size + ResizeObserver → throttled forceUpdate self-heal
-       └─ Bidirectional scroll compensation after prepending history
+ToolExecutor
+  ├─ Permission: @ToolPermission(category / affectsData / isPathSensitive / highRisk / modifiesFiles)
+  │      manual: affectsData or out-of-project path → prompt; auto: highRisk still prompts
+  ├─ Pre-checks: required params / action whitelist (metadata tables in ToolExecutor)
+  ├─ Path safety: PathSecurityChecker (inside / outside project, protected dirs)
+  ├─ Snapshot: modifiesFiles=true → SnapshotService (rollback-able; quota 500MB → 300MB)
+  ├─ Execute: Tool.execute(arguments)
+  ├─ Post-edit: PostEditPipeline (formatting + diagnostics, e.g. file_writer)
+  ├─ Result: ToolResultBudget (per-tool budget; keep head, drop tail + read_tool_result)
+  └─ Audit: ToolAuditLogger
 ```
 
-Backend paginates "by round": `role=USER` (excluding `desktop_inject`) marks round boundaries — `selectNthUserMessageIdFromTail` locates the N-th user message id from the tail, then the range is fetched by id. Boundaries therefore always fall on user questions and AI message grouping (`processMessageGroups`) never spans pages. The cursor is `beforeId` rather than offset, so newly written messages cannot shift pages.
+### 4.3 Multi-agent
 
----
+- `agent` (fork): parallel sub-tasks in isolated child sessions; events flow through `SubAgentStreamHub`; results are aggregated with file-change extraction;
+- `agent_invoke`: delegates to another saved agent config (own prompt and tool set) and can resume its session;
+- helpers: `SubAgentCompletionJudge` (completion check), `hasRepeatedCalls` (repeat detection).
 
-## 4. Technology Choices & Key Design Decisions
+### 4.4 P2P remote invocation
 
-| Decision | Choice | Why |
-|----------|--------|-----|
-| **Database** | H2 (Embedded) | Desktop app needs zero-config deployment, no MySQL required |
-| **Cache** | Caffeine | Replaces Redis, zero-dependency out of the box |
-| **AI Communication** | WebFlux + SSE | Supports streaming output, users see AI typing in real-time |
-| **Multi-LLM Support** | LLMClient Abstraction | Unified interface for DeepSeek/OpenAI/Anthropic/Ollama/MiMo/MiniMax, runtime dynamic switching |
-| **P2P Network** | Netty + JSON | High-performance async IO, JSON debugging friendly |
-| **P2P Signaling** | QR Code + ZXing | No manual address entry, scan to pair devices |
-| **P2P Security** | TLS + BouncyCastle | Self-signed certificates + AES encryption, end-to-end secure channel |
-| **Token Estimation** | jtokkit (tiktoken) | Accurate consumption estimation for compaction decisions |
-| **Code Highlighting** | highlight.js (custom editor) | No external IDE dependency, browse and edit code within desktop |
-| **Desktop Packaging** | Electron + Bundled JRE | Cross-platform, double-click to use, zero environment setup |
+- `P2pServer` (Netty, default port 9527) ↔ `P2pClient`, managed by `P2pConnectionManager` / `ConnectionPool`;
+- security chain: `P2pTlsManager` (self-signed certs) → connection authentication (`P2pConnectionAuthService`, challenge-signature + pending-confirmation queue) → AES message encryption;
+- signalling: QR code or connection string `p2p://<address>:9527?peerId=…&fp=…` (`ConnectionStringUtil`);
+- inbound remote call → `AgentInvokeHandler` → chat domain facade (requires local authorization).
 
----
+### 4.5 MCP
 
-## 5. Package Structure Quick Reference
+- Client: `ops/mcp/client` (`McpClientManager` / `McpToolAdapter`) connects external servers and registers their tools in `ToolRegistry`;
+- Server: `ops/mcp/server` (`CodeCraftMcpServer`, endpoint `/mcp`) exposes whitelisted tools, optionally guarded by `X-API-Key`.
 
-```
-src/main/java/com/example/agentdeepseek/
-├── AgentDeepseekApplication.java   # Launcher (@MapperScan scans <domain>/mapper)
-│
-├── chat/                # Conversation engine (orchestrator): controller / service(+impl) / support / model
-├── conversation/        # Conversations & messages: controller / service(+impl) / mapper / model
-├── agent/               # Agents & delegation: controller / service(+impl, subagent) / mapper / model
-├── llm/                 # Model access: controller / service(+impl) / support / profile / mapper / model
-├── cost/                # Cost & token usage: controller / service(+impl) / mapper / model
-├── knowledge/           # Knowledge & growth (skills / lessons / project context): controller / service(+impl) / support / mapper / model
-├── tool/                # Tool system (extension SPI lives at domain root: Tool / ToolRegistry / ToolExecutor / PermissionContext …)
-│   ├── impl/            # AI tool implementations (XxxTool)
-│   ├── browser/ desktop/ permission/ postedit/ task/ support/
-│   ├── service/         # Facade interfaces (e.g. ToolDetailService)
-│   └── controller/      # Tool registry query API
-├── workspace/           # Project workspace: controller / service(+impl) / support / model
-├── git/                 # Git capabilities: controller / service(+impl) / support
-├── asset/               # File assets: controller / service(+impl) / support / mapper / model
-├── datasource/          # External data sources: controller / service(+impl) / support / mapper / model
-├── ops/                 # Ops & integration (users / roles / menus / config / logs / scheduler / MCP): controller / service(+impl) / support / mcp / mapper / model
-├── p2p/                 # Peer-to-peer: controller / service / agent / auth / connection / message / protocol / security / signaling / mapper / model
-│
-├── common/              # Platform: unified response / enums / exceptions
-├── config/              # Platform: generic Spring config (OpenAPI / SPA / proxy / network tools; no business-domain deps)
-├── util/                # Platform: stateless utilities (command / diff / encoding / token estimation / context …)
-└── filter/              # Platform: TokenAuthenticationFilter + TokenAuthenticator port (implemented by ops)
+## 5. Data and persistence
 
-src/main/resources/
-├── application.yml / logback-spring.xml / schema.sql   # schema.sql is the single source of DB structure (CREATE + legacy migrations)
-├── mapper/<domain>/XxxMapper.xml                       # MyBatis SQL (same name as interface, namespace = FQN)
-├── prompts/                                            # System prompts
-├── tool/browser/snapshot.js, tool/desktop/*.ps1        # Runtime assets mirroring Java package paths
-├── llm/support/pricing/cn-holidays.json                # Built-in holiday table for peak/off-peak pricing
-└── v3-static/                                          # Frontend build output (gitignored)
-```
+- Engine: H2 file DB `jdbc:h2:file:./data/codecraft` (MySQL compatibility mode); `schema.sql` runs on every startup (`mode: always`) and holds all DDL;
+- Access: MyBatis with all SQL externalised to `src/main/resources/mapper/<domain>/`; no SQL annotations on mapper interfaces;
+- Cache: Caffeine (token cache, config caches, …);
+- Main tables (by domain): conversations (`conversation`, `conversation_message`, `compaction_record`, `tool_result_raw`), agents (`agent_config`, `sub_agent_log`, `agent_invoke_log`), models (`provider_config`, `llm_token_usage`), growth (`lesson`, `lesson_rule`, `skill`), ops (`sys_config`, `sys_user`, `sys_role`, `sys_menu`, `schedule_task`, `mcp_server_config`), assets (`file_asset`, `file_reference`), P2P (`p2p_*`), datasources (`db_connection`), etc.;
+- Runtime dirs: `data/` (DB, certs), `logs/`, `snapshots/`, `runtime/` — relative to the java process cwd (project root in dev, `<userData>/runtime` when packaged).
 
----
+## 6. Frontend (frontend-v3)
 
-## 6. Database ER Summary
+- Stack: Vue 3.5 + TypeScript + Vite 8 + Pinia 3 + vue-router (hash routing) + CodeMirror 6 + xterm;
+- Layout: `api/` (one file per domain, all through `utils/http-client.ts`), `components/` (PascalCase), `composables/` (`useXxx` stateful logic), `views/`, `store/`, `utils/`, `router/`, `layouts/AppShell.vue`;
+- Streaming: `utils/sse-client.ts`;
+- Styles: `frontend-v3/assets/` (`tokens.css`, …) is the source of truth, imported by `main.ts`;
+- Build output → `src/main/resources/v3-static/`, served at `/v3/` by `SpaConfig` (`base` must stay `'./'`).
 
-```
-┌──────────────────┐      ┌──────────────────────┐
-│  sys_user        │      │  agent_config        │
-│ ───────────────  │      │ ──────────────────   │
-│ id (PK)          │      │ id (PK)              │
-│ username (UQ)    │      │ name, description    │
-│ password (MD5)   │      │ avatar, system_prompt│
-│ role, status     │      │ tool_names, model    │
-└──────┬───────────┘      │ thinking_mode        │
-       │                  │ temperature          │
-       │                  │ execution_mode       │
-       │                  │ work_dir, is_builtin │
-       │                  └──────────┬───────────┘
-       │                             │
-┌──────┴──────────┐      ┌──────────┴───────────┐
-│ conversation   │      │     skill            │
-│────────────────│      │ ──────────────────   │
-│ id (PK)        │      │ id (PK)              │
-│ user_id (FK) ──┘      │ user_id (FK) ────────┘
-│ agent_config_id │─────│ agent_config_id
-│ name, work_dir  │      │ name, description
-└────────┬─────────┘      │ trigger_words
-         │                │ confidence (Bayesian)
-         │                └──────────────────────┘
-         │
-┌────────┴──────────────────────┐   ┌──────────────────────┐
-│ conversation_message          │   │ conversation_compaction│
-│ ─────────────────────        │   │ ───────────────────── │
-│ id (PK)                       │   │ id (PK)              │
-│ conversation_id (FK) ─────────┼───│ conversation_id (FK)  │
-│ role (system/user/            │   │ summary               │
-│   assistant/tool)             │   │ start/end_message_id  │
-│ content, reasoning            │   │ token_savings         │
-│ tool_calls (JSON)             │   │ superseded            │
-└───────────────────────────────┘   └──────────────────────┘
+## 7. Desktop shell (electron/)
 
-┌──────────────────┐      ┌──────────────────────┐
-│  sub_agent_log   │      │   agent_task         │
-│ ───────────────  │      │ ──────────────────   │
-│ id (PK)          │      │ id (PK)              │
-│ agent_id         │      │ conversation_id (FK)  │
-│ parent_conv_id   │      │ status (running/     │
-│ status            │      │   cancelled/...)     │
-│ instructions     │      │ iteration, event_cnt │
-│ full_messages    │      │ pending_question      │
-│ file_changes     │      └──────────────────────┘
-│ compile_result   │
-└──────────────────┘
+- `main.js`: single-instance lock → splash → `findJava()` (bundled JRE > `JAVA_HOME` > PATH) → `java -version` preflight → `spawn java -jar` → poll 8084 (up to 300 s, extended while output flows) → create window loading `http://127.0.0.1:8084`;
+- Backend port from `getBackendPort()` (`SERVER_PORT` > `application.yml` `server.port` > 8084);
+- `pty-manager.js`: PTY backend for the xterm terminal (node-pty);
+- `browser-bridge.js`: exposes `webContents.debugger` (CDP) to the backend and writes the port/token to `runtime/browser-bridge.json`;
+- `update-manager.js` + `update-utils.js`: GitHub Releases update check, download, backup and install;
+- Packaging: electron-builder (NSIS / DMG / AppImage / deb); `build.npmRebuild=false` must be preserved.
 
-┌─────────────────────────────── P2P Related ───────────────────────┐
-│ p2p_chat_message          p2p_agent_authorization                  │
-│ ─────────────────         ──────────────────────                   │
-│ peer_id, content          peer_id, agent_config_id                 │
-│ direction (sent/recv)     direction (sent/received)                │
-│ message_type              status (active/cancelled)                 │
-│                                                                     │
-│ p2p_agent_conversation    p2p_known_peer                            │
-│ ────────────────────      ──────────────                            │
-│ peer_id + agent_id        peer_id, name, address                    │
-│ + conversation_id         last_seen                                 │
-└─────────────────────────────────────────────────────────────────────┘
+## 8. Cross-cutting mechanisms
 
-┌──────────────────┐      ┌──────────────────────┐
-│  sys_role        │      │    sys_menu          │
-│ ───────────────  │      │ ──────────────────   │
-│ id, name, code   │      │ id, name, path       │
-│ description      │      │ icon, menu_type      │
-└──────┬───────────┘      │ parent_id, sort      │
-       │                  └──────────┬───────────┘
-       │       sys_role_menu         │
-       └──────────┬──────────────────┘
-                  │ (role_id, menu_id) UNIQUE
-                  │
-┌──────────────────┐      ┌──────────────────────┐
-│ sys_config       │      │ schedule_task        │
-│────────────────  │      │───────────────────   │
-│ config_key (UQ)  │      │ name, instruction    │
-│ config_value     │      │ cron_expression      │
-└──────────────────┘      │ execute_time         │
-                          │ status (ENABLED/...) │
-                          │ max_execute_count    │
-                          └──────────────────────┘
-                          │
-                          │ ┌──────────────────────────────────┐
-                          │ │ lesson (Growth System)            │
-                          │ │ ──────────────────────────────    │
-                          │ │ id (PK)                            │
-                          │ │ project_key (isolation)
-│                           │ │ type (FAILURE/DETOUR)               │
-│                           │ │ goal (detour task goal)             │
-│                           │ │ env_params (env-aware retrieval)    │           │
-                          │ │ tool_name + error_category         │
-                          │ │ error_code + error_signature (UQ) │
-                          │ │ symptom/root_cause/solution        │
-                          │ │ status (0draft/1active/2hidden)    │
-                          │ │ source (auto/llm/manual/review)           │
-                          │ │ hit/success/fail_count
+| Mechanism | Location | Notes |
+|---|---|---|
+| Auth | `filter/TokenAuthenticationFilter` | `/api/**` needs a login token outside the whitelist (Caffeine, 7200 s) |
+| Uniform responses / errors | `common/response`, `GlobalExceptionHandler` | `ApiResponse` / `PageResult` |
+| Context compaction | chat / `CompactionService` | thresholds 0.7 / 0.85 / 0.95, protect last 2 turns, async pre-compaction |
+| Prefix-cache stability | `ContextFingerprint`, tool ordering | tool list only appended at the end; truncation happens once before persistence |
+| Tool result budget | `util/ToolResultBudget` | per-tool budgets in `application.yml`; truncation hints point to `read_tool_result` |
+| Prompts | `resources/prompts/` + tool-group mapping | `code_agent_prompt.txt`, `judge_prompt.txt`, `prompt_optimize.txt` |
+| Cost | cost domain + `llm/support/pricing` | peak/off-peak pricing, holiday table, hit/miss counted separately |
+| Growth | `knowledge/service/lesson` | error-code normalisation, ranked retrieval, detour channel, feedback loop |
+| Configuration | `application.yml` + DB (`sys_config`, …) | API keys never in config files |
 
-┌──────────────────┐      ┌──────────────────────┐
-│  llm_provider    │      │  mcp_server          │
-│ ──────────────── │      │ ───────────────────  │
-│ id (PK)          │      │ id (PK)              │
-│ code (UQ), name  │      │ name (UQ)            │
-│ base_url, api_key│      │ type (http/stdio)    │
-│ default_model    │      │ command/url          │
-│ request_template │      │ headers, tool_prefix │
-│ enabled          │      │ permission_level     │
-└──────────────────┘      │ enabled/auto_register │
-                          └──────────────────────┘
+## 9. Quality guards and tests
 
-┌──────────────────────────┐
-│ db_connection (Phase 20) │
-│ ──────────────────────── │
-│ id (PK)                  │
-│ name / db_type           │
-│ host / port / db_name    │
-│ username / password_enc  │
-│ extra_params / enabled   │
-│ user_id                  │
-└──────────────────────────┘
+| Guard | Purpose |
+|---|---|
+| `architecture/ModuleBoundaryTest` | layering / cross-domain facades / external SQL / dependency matrix (R1~R6, strict by default) |
+| `SelfCheckSuiteTest` | discovers all `main()` self-checks and runs them in subprocesses (180 s each) |
+| `SchemaIndexTest` | presence of critical indexes |
+| `ResourceAssetContractTest` | embedded script / resource contracts |
+| `tool/DefaultToolGroupTest` | the default tool group must include key tools |
+| per-domain `*MapperXmlTest` | XML mapping vs. interface consistency |
 
-┌──────────────────────────┐   ┌──────────────────────────┐
-│ file_asset (vision)      │   │ file_reference           │
-│ ──────────────────────── │   │ ───────────────────────  │
-│ id (PK)                  │   │ id (PK)                  │
-│ file_id (remote ID)      │   │ file_asset_id (FK)       │
-│ provider_code / user_id  │   │ conversation_id          │
-│ filename / display_name  │   │ message_id (backfilled)  │
-│ mime_type / size         │   │ created_at               │
-│ local_path / storage_type│   └──────────────────────────┘
-│ source / status / orphan │
-│ expires_at / created_at  │
-└──────────────────────────┘
+## 10. Documentation map
 
-┌────────────────────────┐   ┌──────────────────────────┐
-│ lesson_norm_cache      │   │ lesson_rule              │
-│ ────────────────────── │   │ ───────────────────────  │
-│ id (PK)                │   │ id (PK)                  │
-│ cache_key (UQ, md5)    │   │ pattern (error text)     │
-│ category / error_code  │   │ category / error_code    │
-│ expires_at             │   │ status (candidate/active)│
-└────────────────────────┘   │ match_hit_count (usage)  │
-                             └──────────────────────────┘             │
-                          │ └────────────────────────────────────┘
-```
-
----
-
-## 7. Module Responsibility Quick Reference
-
-| Module | One-Liner | Key Class | Est. Lines |
-|--------|----------|-----------|------------|
-| **AI Core Engine** | Conversation mgmt, API calls, tool loop | DeepSeekServiceImpl | ~4600 |
-| **Tool Loop** | Dead loop detection, judge, SSE events | ToolLoopManager | ~560 |
-| **Sub-Agent Mgmt** | fork/collect/inspect lifecycle | AgentForkManager | ~1600 |
-| **Shell Discovery** | Smart shell detection (Win/Mac/Linux) | ShellDiscoveryService | ~260 |
-| **Context Compaction** | LLM summary compression + async pre-compact | CompactionService | ~640 |
-| **Message Assembly** | Token estimation + skill catalog injection + language directives | ContextBuilder | ~900 |
-| **Snapshot System** | File backup, LCS diff, quota management | SnapshotService | ~800 |
-| **P2P Collaboration** | Peer network, agent remote invocation, signaling | P2pAgentService | ~5000 |
-| **Tool System** | 29 tools registration/execution/permission/post-edit | tool/ package | ~10000 |
-| **Browser Automation** | DOM-level page ops via Electron CDP bridge (snapshot/click/fill/press/scroll/screenshot/console/multi-tab) | BrowserTool + BrowserBridgeClient | ~2600 |
-| **Project Knowledge Base** | Module map / symbol scan / rule sink / context injection | ProjectMapService + ProjectContextProvider | ~2400 |
-| **File Assets** | Upload/local storage/Files API adapter/vision understanding | FileAssetService + FilesApiClientManager | ~900 |
-| **Desktop Automation** | Screenshot (grid/scale ticks)/mouse & keyboard/coordinate preflight | ScreenCaptureTool + DesktopControlTool | ~1500 |
-| **Growth System** | Retrieval/capture/review/normalization/detour | LessonService + LessonNormalizerService + LessonDetourService | ~4100 |
-| **User Permissions** | RBAC, Token auth, menu control | UserServiceImpl + Filter | ~500 |
-| **Scheduled Tasks** | Cron/one-time scheduling, execution tracking | ScheduleTaskScheduler | ~350 |
-| **Skill System** | Skill catalog injection (progressive disclosure), Bayesian confidence | SkillCatalogBuilder + SkillService | ~300 |
-| **Multi-LLM Provider** | Provider CRUD, client routing, hot refresh, friendly error formatting | LLMClientManager + LLMClient + 6 implementations + LLMErrorFormatter | ~1900 |
-| **External DB Connections** | Connection mgmt / credential encryption / run SQL | DbConnectionService + SqlExecutor | ~600 |
-| **Data Management (Backup)** | Config data export/import (UPSERT merge) | DataTransferService | ~400 |
-| **Appearance & Avatars** | Background image & avatar local storage/serving | BackgroundStore + AvatarStore | ~300 |
-| **Chat History Pagination** | By-round cursor pagination (5 rounds default / 50 max) + frontend lazy loading | ConversationController + ConversationServiceImpl + ConversationMessageMapper | ~250 |
-| **Tool-Call Sequence Sanitizer** | Idempotently repairs tool_calls / tool message pairing to avoid HTTP 400 | ToolCallSequenceSanitizer | ~300 |
-| **Auto Update (Desktop)** | Releases check / download / install / pre-upgrade backup | electron/update-manager.js + update-utils.js | ~700 |
-| **DeepSeek Official Tool APIs** | Official search/fetch first, fallback to legacy pipeline | DeepSeekToolsApiClient + SearchTool + WebFetchTool | ~500 |
-
----
-
-## 8. Key Conventions & Notes
-
-1. **API Port**: Default `8084` (`server.port` in application.yml)
-2. **H2 Console**: `http://localhost:8084/h2-console`, JDBC URL: `jdbc:h2:file:./data/codecraft;MODE=MySQL;DB_CLOSE_DELAY=-1` (user `sa`, empty password)
-3. **Default Admin**: Auto-created by `UserInitializer` on first launch
-4. **Password Encryption**: MD5 (32-bit), not bcrypt — upgrade recommended for security-sensitive scenarios
-5. **Tool Return Format**: Unified `ApiResponse<T>`, code referenced from `ResponseEnum`
-6. **SSE Events**: OpenAI-compatible streaming format (`choices[].delta.content` / `reasoning_content`) + custom events `tool_call_start` / `ask_user` / `delegate_progress` / `task_error`
-7. **Sub-Agent Concurrency Limit**: 20 (hardcoded in AgentForkManager)
-8. **Tool Loop Max Iterations**: 50 (the judge may extend; cumulative extension capped at +100, and hitting the cap asks the user instead of terminating)
-9. **Snapshot Quota**: 500MB limit, auto-clean to 300MB when exceeded
-10. **Token Estimation Coefficients**: Chinese ~1.5, English ~1.0, Digits ~0.5, Emoji ~0.5
-11. **Tool-Call Sequence Pairing (hard constraint)**: `assistant.tool_calls` and `role=tool` messages must be strictly one-to-one; a single mismatch returns 400 and permanently poisons the conversation. Every LLM request exit must pass through `ToolCallSequenceSanitizer` (idempotent, copy-on-write) — any "remove one side only" patch is wrong.
-12. **Chat Message API**: always use `GET /conversation/{id}/messages/page` (by-round cursor) instead of the full `GET /conversation/{id}/messages` for long conversations.
-13. **Auto Update**: `pom.xml` is the single source of truth for the version (`scripts/sync-version.*` syncs to electron); GitHub Releases asset names must match `CodeCraft-Setup-{version}.exe` / `CodeCraft-{version}.dmg` / `CodeCraft-{version}.AppImage`.
-14. **Context injection is always full**: historical assistant `reasoning_content` is passed back as the real value (the field must exist — a missing one causes 400), and historical tool results are kept as-is. Read this before touching context building — **any change to `system` or `tools` invalidates the entire prefix cache**, and at a 98% hit rate the payback period is 100–150 turns.
-15. **Token cost collection (v3.0.9 / extended in v3.1.1)**: the SSE collection point must live in `doOnNext` (**never after `takeWhile`** — that drops the trailing usage frame); persistence happens in `doFinally` (so completion, errors and cancellations are all recorded). Pricing comes from `llm.pricing` config (including the cache-hit price); unit prices are never hard-coded. **Usage has three protocols**, declared by `LLMClient#getUsageProtocol()` and dispatched by `TokenUsageParser#parseFrame`: `openai` (single usage frame), `anthropic` (input side only in `message_start`, output side in `message_delta` — **must be merged across frames**), `ollama` (the NDJSON `done=true` trailer). `stream_options.include_usage` is enabled **per provider** via `requiresStreamUsageOption()` (needed by official GPT / Qwen / Ark / MiniMax / MiMo; DeepSeek returns usage by default; third-party compatible gateways deliberately skip it to avoid 400s). **Any model without a price in `llm.pricing.models` is never estimated** (`cost_estimate` is stored as NULL, aggregates carry `pricedRequestCount`, and the UI shows "—") — never fall back to a default price; a wrong cost is worse than no cost.
-16. **Prefix cache fingerprint (v3.0.9)**: `ContextFingerprint` hashes `system + tools` before every request and WARNs on any change. Cache invalidation raises no error, only the bill — this is the single lever that turns "silently more expensive" into "visible in logs". Watch that log line when adding or editing tool schemas.
-17. **Tool definition merging (v3.0.9)**: `git_*` (6) → `git`, `screen_capture` + `desktop_control` → `desktop`. Implemented as **pure delegation** (route by `action` to the atomic tool instances, parameters passed through); the legacy tool classes now implement `InternalTool` (not `Tool`) so they never enter `ToolRegistry` — they remain only as internal executors of the unified tools, while `normalizeToolNames()` still maps old names from historical configs. The goal is shrinking the per-turn schema and the model's choice space, not reducing registration entries.
-18. **Electron terminal PTY (v3.0.9)**: inside Electron the terminal uses a real pseudo-terminal via `node-pty` (`electron/pty-manager.js`, IPC channel, no local port); the browser degrades to `/project/exec`. `node-pty` is a native module and **must be `asarUnpack`ed**; `before-quit` must call `disposeAllSessions()` (otherwise lingering shells block exit). It ships win32/darwin prebuilds but **no linux prebuild** — Linux build machines need a node-gyp toolchain.
-19. **Long-running command backgrounding (v3.0.9)**: `command(action=exec)` **no longer kills the process** on timeout — it moves it to a background task (returning a task ID) with `wait` / `logs` / `stop` to follow up. The `timeout` parameter now **only applies to `wait`**. Duplicate calls with the same cwd + command are intercepted; one-shot tasks (cap 10) and long-lived services (cap 5) use separate pools; output is retained for 30 minutes after completion. Emergency rollback: `command.exec.background-after-seconds: 0`.
-20. **Per-turn cost roll-up (v3.1.0)**: one user question becomes several API requests inside the tool loop, so cost only maps to "what this turn cost" when aggregated by `turn_id`. The id is generated on the frontend and sent as `ChatRequest.turnId` (the same id already used by code snapshots and regenerate), stored in `llm_token_usage.turn_id`, and queried per turn via `GET /api/token-usage/turns`. **Legacy rows carry no `turn_id` and only count toward conversation/time totals** — never backfill them into a turn, that would inflate it. If the insert with `turn_id` fails it must degrade to a write without that column: losing per-turn display is acceptable, silently losing the whole ledger is not. Deleting a conversation cascade-deletes its cost detail (called explicitly from `ConversationServiceImpl`, not via a foreign key).
-21. **Compaction token-estimate basis (v3.1.2)**: the async pre-compaction estimate **must be computed on the effective messages after applying compaction records** (`applyCompactionRecords` → `toApiMessages` → `TokenEstimator.estimateMessages`) — never by summing raw DB rows. Compaction does not delete the original rows, so summing raw rows makes the ratio grow monotonically and stay above the threshold forever, producing "compress after every request → every compaction rewrites the prefix → the prompt cache is invalidated every time" (measured: 9 of 15 compactions caused a full cache miss, ~1.3M miss tokens). Three hard constraints: ① the API `content` of a TOOL message comes from its `reasoning` field (tool results are stored there) and is **not affected by `stripHistoryReasoning`** — stripping it as if it were a reasoning chain badly underestimates the context, since tool results dominate it; ② the list passed to `compact()` must be **row-for-row aligned** with the list it rebuilds internally (re-query + apply compaction records), otherwise `compressStart/compressEnd` will compact the wrong range; ③ skip compaction when the gain is not positive (summary ≥ original) — changing the prefix for nothing only costs a full cache miss. Read this before touching `CompactionService`.
-22. **Tool-result size budget (v3.1.2)**: the truncation rule for a single tool result is **defined in exactly one place** — `util/ToolResultBudget` (config `tool.result-budget.*`, per-tool budgets: `file_explorer`/`web_fetch`/`browser` 16000 chars, `command`/`web_search`/`execute_sql`/`http_request` 10000, everything else 12000). It is applied **once, before writing**, by `ToolExecutor#buildToolMessages` — the DB row (`saveToolMessage`) and the LLM request carry the **same** truncated text. Four hard constraints: ① **never add a private threshold constant anywhere else** (historically `ToolExecutor.MAX_TOOL_RESULT_CHARS` and `ContextBuilder.MAX_TOOL_CONTENT_CHARS` each hard-coded 30000; once the rules drift you get "shape A in the DB, shape B sent to the model"); ② **it must be idempotent** — truncated text carries a `…[CC-TRUNC]` marker and content already containing it is returned unchanged, otherwise the truncation boundary shifts every time history is rebuilt and the whole prompt cache is invalidated; ③ the over-budget fallback in `ContextBuilder.trimToolLoopToBudget` **reuses the same instance**, so it only touches legacy over-budget rows once and never rewrites twice; ④ the truncation point must include a guide telling the model **how to retrieve the omitted part** (`start_line`/`end_line` for `file_explorer`, `action=logs` for `command`, `WHERE`/`LIMIT` for `execute_sql`) — silently dropping half the output pushes the model to conclude from partial data or re-run the very same tool, which is more expensive than not truncating at all.
-23. **grep output must merge overlapping context windows (v3.1.2)**: `FileExplorerTool.renderGrepHits` groups hits per file and de-duplicates them through a `TreeMap<line-number, line-text>` before rendering, so adjacent/overlapping `context_lines` windows appear only once, with `...` marking gaps. The old implementation wrote **the same line number for every context row** (`lineNum - size` / `lineNum + 1`), which both made the model read the wrong lines and made the output look like "massive duplicated content", hiding the real cause. Measured on dense matches: over half of a grep result is window overlap duplication — pure cache-miss token burn (hit vs. miss input price differs by ~50×).
-
----
-
-## 9. Known Technical Debt
-
-| Issue | Severity | Recommendation |
-|-------|----------|---------------|
-| DeepSeekServiceImpl 187KB monolith | 🔴 High | Split into ChatOrchestrator / ToolLoopEngine / ResponseStreamer |
-| MD5 password storage | 🔴 High | Upgrade to bcrypt or argon2 |
-| Frontend lacks tests | 🟡 Medium | Add Vitest unit tests for core components |
-| snapshots/ directory bloat | 🟡 Medium | Add periodic cleanup or Git-based snapshots |
-| Some config hardcoded | 🟢 Low | Move DeepSeekConfig defaults to yml |
-
----
-
-## 10. Multi LLM Provider Support
-
-> Detailed documentation: [LLM_PROVIDER_SYSTEM_EN.md](./LLM_PROVIDER_SYSTEM_EN.md)
-
-CodeCraft supports multiple LLM platforms. Core components:
-
-- **llm_provider table**: Stores Provider config (code/name/baseUrl/apiKey/defaultModel/requestTemplate, etc.)
-- **LLMClient Interface**: Unified abstraction layer; all Providers must implement it (buildRequestBody/streamChat/extractContent, etc.)
-- **LLMClientManager**: Core manager for Provider registration, routing (resolveClientByCode/resolveClientByProviderId), hot refresh
-- **10 Provider Templates (v3.0.0)**: `DeepSeekClient` / `GptClient` (OpenAI official) / `OpenAIClient` (protocol contract) / `AnthropicClient` (protocol contract) / `BailianClient` (Alibaba Cloud Model Studio) / `VolcengineArkClient` (Volcengine Ark) / `OllamaClient` / `MiMoClient` / `MiniMaxClient` / `custom` (OpenAIClient minimal mode), all extending `AbstractLLMClient`; each class carries a "适用范围（选型指引）" Javadoc block
-- **Agent Binding**: agent_config table gains provider_id/provider_code fields; each Agent can be bound to a specific Provider
-- **Frontend Dynamic Switching**: CodeAssistantView supports runtime Provider switching with automatic model list refresh
-- **Provider Routing Priority (v3.0.8)**: Frontend dynamic providerCode > Agent config providerCode (must be enabled) > Agent config providerId > First available Provider; `updateRuntime()` syncs providerId from providerCode as the semantic source on write, eliminating field drift
-- **Conversation list ordering (v3.0.8)**: The four list queries in `ConversationMapper` order by `updated_at DESC` (most recently active first, refreshed by `ContextBuilder` at the start of every turn); the frontend refreshes the sidebar after every finished turn so the active conversation stays on top
-- **Project knowledge base auto-maintenance (v3.0.8)**: When write-type tools (file_writer / execute_sql) were used in the current turn, an incremental bootstrap runs asynchronously after the task ends — `.codecraft/` is created automatically when missing and only changed modules are updated otherwise (idempotent, preserves annotate); controlled by `codecraft.project-context.auto-maintain`, enabled by default
-- **DeepSeek Official Tool APIs (v2.0.3)**: `DeepSeekToolsApiClient` is enabled automatically when the Provider `baseUrl` host is `api.deepseek.com` and an API key is configured. `web_search` / `web_fetch` then prefer the official `/v1/tools/search` and `/v1/tools/fetch` endpoints and fall back to the legacy pipeline (Bing/Baidu, Jina/local) on failure. Detection uses the baseUrl host rather than providerCode, so third-party proxies / self-hosted services are never enabled
-- **Platform enhancement capabilities (v3.0.0)**: `llm_provider.extra_config` carries platform credentials (Volcengine AK/SK + search key, Alibaba Cloud AK/SK, MiniMax Coding Plan key, MiMo console cookie); capabilities work on an "opt-in + skip when credentials are missing + always fall back" basis. Balance/quota queries support DeepSeek / Volcengine / Alibaba Cloud (Bailian) / MiniMax / MiMo
-
----
-
-> 📌 **Doc Maintenance Convention**: When package structure changes, new core modules are added, or technical decisions change, please sync this document.
+| Document | Content |
+|---|---|
+| `docs/ARCHITECTURE_EN.md` (this file) | Architecture panorama and key flows |
+| `src/test/java/.../architecture/ModuleDependencyMatrix.java` | Cross-domain dependency matrix (guard data source) |
+| [docs/FAQ_EN.md](./FAQ_EN.md) / [docs/FAQ.md](./FAQ.md) | FAQ and troubleshooting |
+| [docs/RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md) / [docs/RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md) | Release process |
+| [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md) / [BUILD_AND_RUN.md](../BUILD_AND_RUN.md) | Build, run, test, package |
+| `docs/domains/<domain>.md` (+ `_EN`) | Per-domain detail docs (all 13 domains complete) |

@@ -1,0 +1,109 @@
+> 🌐 中文版：[🇨🇳 CHAT](./chat.md)
+
+# chat domain — conversation engine
+
+> Version: v5.1.0 ｜ Updated: 2026-12-16
+> Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `chat` row of `ModuleDependencyMatrix` (code)
+
+---
+
+## 1. In one sentence
+
+chat is CodeCraft's **conversation engine and orchestrator**: it serves `/api/deepseek/**`, assembles the context (prompts / project instructions / task ledger / history / tool definitions), streams from the selected LLM provider, drives the tool-calling loop, compacts the context when needed, and persists messages through the conversation domain facade.
+
+## 2. Package layout
+
+| Package | Key classes | Responsibility |
+|---|---|---|
+| `controller` | `DeepSeekController`, `PromptOptimizeController` | SSE chat, pending-question answers, supplements, compaction status/trigger, background task APIs, attachment upload; prompt optimisation (`/api/prompt/optimize`) |
+| `service` | `DeepSeekService` (facade), `ToolLoopManager`, `AgentEventBus`, `PendingQuestionStore`, `SupplementStore`, `AttachmentStore`, `AttachmentReaderService`, `LatestReminderService`, `PromptOptimizeService` | facade, tool-loop helpers, task event bus, pending answer / supplement / attachment stores, latest_reminder |
+| `service/impl` | `DeepSeekServiceImpl`, `ContextBuilder`, `CompactionService`, `MessagePersister` | main flow & streaming, context building & trimming, context compaction, message persistence |
+| `model` | dto: `ChatRequest`, `PendingQuestion`; entity: `AgentTask`; vo: `ChatResponse` | request parameters (model / thinking mode / permission / iteration budget / attachments / timezone …) |
+| `support` | `AgentToolSetResolver`, `ChatPromptFragments`, `ChatRequestFields`, `ChatResultParsing`, `CharacterPromptUtil`, `LessonTracker`, `TaskEventEnvelope` | tool-set resolution, prompt fragments, request-field normalisation, result parsing, character profile, lesson tracking, task event envelope |
+
+> Note: chat has **no mappers of its own** — conversations, messages, compaction records and raw tool results all go through the conversation domain facade; `agent_task` is maintained by `ToolLoopManager` via `JdbcTemplate` (task state, event sequence).
+
+## 3. HTTP API (`/api/deepseek`)
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/chat/stream` (SSE) | Main chat entry, body `ChatRequest`; events are batched by `SseBatchUtil` before being sent as `ServerSentEvent` |
+| POST | `/answer` | Answers an `ask_user` question: completes the waiting stream with `__ACTION__:action:message` and clears the pending record on `agent_task` |
+| POST | `/supplement` | Mid-run supplement: queued in `SupplementStore`, consumed by the tool loop on the next iteration |
+| GET | `/compaction/status` | Runtime status (compacting / elapsedSec / phase / batch / totalBatches) |
+| GET | `/compaction/detail` | Compaction details (thresholds, window cap, circuit breaker, last failure) |
+| POST | `/compaction/compact` | Manual compaction (ignores thresholds & cooldown; runs in the background, poll status) |
+| GET | `/task/{conversationId}` | Active task (pending question, event seq, real start time); when idle returns the last failed-task summary (used by "resume") |
+| GET | `/task/{conversationId}/stream?cursor=` | Reconnect event stream: only events with `seq > cursor` |
+| POST | `/task/{conversationId}/cancel` | Cancel the running background task |
+| POST | `/upload` | Upload a chat attachment (stored temporarily, returns `attachmentId`; read by the `chat_attachment` tool) |
+
+## 4. Key flows
+
+### 4.1 One conversation turn (streamChat)
+
+1. `DeepSeekController` takes `userId` from request attributes (set by `TokenAuthenticationFilter`) and wraps `DeepSeekService.streamChat` with `SseBatchUtil.batch`.
+2. `DeepSeekServiceImpl.streamChat(ChatRequest)`:
+   - normalises request fields (`ChatRequestFields`: model / provider / thinking mode / permission level / iteration budget …);
+   - resolves the tool set (`AgentToolSetResolver`: `deepseek.tool-groups` prompt group + agent config);
+   - `ContextBuilder` assembles the context: system prompt (`resources/prompts/`) + project instructions (`AGENTS.md` / `CLAUDE.md`, downgraded to a section list over `budget-agents-doc`) + task ledger (`.codecraft/tasks`) + history (incremental by compaction watermark, via conversation facade) + tool definitions (with the `task_progress` field injected);
+   - `LLMClientManager` picks the adapter; WebClient streams from the provider;
+   - chunks → `MessagePersister` → SSE; tool calls → `ToolExecutor`, results fed back into the loop (see 4.2);
+   - token usage recorded in the cost domain.
+3. After the turn, async pre-compaction may run (`CompactionService`).
+
+### 4.2 Tool loop (`ToolLoopManager`)
+
+- **Iteration budget**: `maxIterations` defaults to 50, hard cap 200 (settable by `agent_invoke` continuations); at the cap a judge (`judge_prompt.txt`) returns `extend` or `reject`.
+- **Repeat detection**: `hasRepeatedCalls` (same tool + same arguments across consecutive rounds ends the loop).
+- **Cancel**: set a cancel flag + unregister `TaskContext`; **never dispose the subscription** (keeps the completion cleanup chain intact).
+- **Event stream**: `AgentEventBus` publishes task events with a monotonically increasing `seq`; reconnects pass `cursor` to get increments only.
+- **Interactive bits**: `PendingQuestionStore` (approval wait, uuid → CompletableFuture), `SupplementStore` (supplement queue).
+
+### 4.3 Context compaction (`CompactionService`)
+
+- **One cumulative summary per conversation**, only a single watermark (`end_message_id`); the previous summary is fed into the next compaction (monotonic growth);
+- LLM calls are **batched** by character budget and **persisted once after all batches succeed** (one transaction changes the prefix once → only one cache miss);
+- thresholds (`deepseek.compaction`): warn 0.7 / compact 0.85 / drop 0.95; `protect-rounds` defaults to 2; **async pre-compaction** after a turn plus manual trigger;
+- cooldown and failure circuit breaker; runtime status/detail exposed for polling (`/compaction/status`, `/compaction/detail`).
+
+### 4.4 Context building (`ContextBuilder`)
+
+- History assembly, token budget and trimming (`trimToolLoopToBudget`: stale tool results are replaced with summaries carrying the idempotent `[CC-TRIM][工具 …` mark; the latest 8 rounds are kept intact; already-marked messages are skipped so history does not churn and break the prefix cache);
+- SSE stream parsing/cleaning (`ReasoningPassback`, `OutboundMessageNormalizer`, `ToolCallSequenceSanitizer`);
+- language instruction injection and skill tool-name formatting;
+- prefix-cache sensitive: **the tool list may only be appended at the end**; truncation happens once, before persistence (`ToolResultBudget`).
+
+## 5. Dependencies and collaboration
+
+- Allowed dependencies (`chat` row): `conversation` `agent` `llm` `cost` `tool` `workspace` `git` `asset` `datasource` `knowledge` `ops` `platform`; **no `p2p`**.
+- Facade `DeepSeekService`: `streamChat(ChatRequest)`, `streamChat(sessionId, message, agentConfigId, executionMode)`, `streamAgentDelegation(AgentDelegationCommand)`, `getActiveTask` / `getLastTaskSummary` / `subscribeToTask` / `getLatestEventSeq` / `clearPendingQuestion` / `cancelTask` / `processConversationAsync`.
+- Callers: `agent` (cross-agent delegation), `ops` (scheduled task triggers), `p2p` (remote agent invocation).
+
+## 6. Configuration (`application.yml` → `deepseek.*`)
+
+| Key | Notes |
+|---|---|
+| `base-url` / `default-model` / `thinking-mode` | default endpoint, default model, four thinking levels |
+| `max-context-tokens` / `provider-max-context-tokens` | global 1M window and per-provider overrides |
+| `compaction.*` | enable switch, 0.7 / 0.85 / 0.95 thresholds, protected rounds, batch size, async pre-compaction |
+| `tool-groups` | prompt file → allowed tool names (miss one and the model neither sees nor may call it) |
+| `upload.*` | attachment size and extension whitelist |
+
+## 7. Tests
+
+| Test | Focus |
+|---|---|
+| `chat/service/impl/CompactionEstimateTest`, `CompactionTransactionTest`, `CompactionResumeTest`, `CompactionReplaceInMemoryTest` | estimation, single-transaction persistence, resume, in-memory replacement |
+| `chat/service/impl/ContextBuilderTrimTest` | tool-loop trimming and idempotent marks |
+| `chat/service/impl/AssistantPersistDecisionTest`, `DeepSeekServiceImplBehaviorTest` | persistence decisions and main-flow behaviour |
+| `chat/service/LatestReminderServiceCheck` | latest_reminder assembly |
+| `chat/support/AgentToolSetResolverTest`, `ChatPromptFragmentsTest`, `ChatRequestFieldsTest`, `ChatResultParsingTest`, `LessonTrackerTest` | tool set, prompt fragments, request normalisation, result parsing, lesson tracking |
+
+## 8. Change notes
+
+- **Append tool names only at the tail** of the tool list — never reorder or insert (prefix-cache hits cost tens of times less);
+- hand large results to `ToolResultBudget`; tools must not truncate by themselves;
+- compaction must stay "cumulative summary + single watermark + one transaction"; do not split the persistence;
+- do not dispose the subscription when cancelling; reconnects rely on `cursor` — never replay everything;
+- read/write conversations, messages, compaction records and raw tool results through the conversation facade, never its mappers.

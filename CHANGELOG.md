@@ -5,6 +5,89 @@
 
 ---
 
+## [5.1.0] - 2026-12-16
+
+> **次版本：上下文全量注入 + 统一工具截断与续读 + 桌面窗口级操作 + 新手引导与外观增强 + 文档体系重构**：
+> 自 v5.0.0 以来共 1 个功能提交（`7a92caf`，150 文件、+10995/-2868），外加本次文档体系重构与版本号同步。
+> 后端把「上下文模式」整套拆掉——历史思考链与工具结果一律原样回传；token 估算收敛为「raw(CL100K，含 tools) × provider 校准比率」；
+> 工具结果截断收敛成「一层闸门 + 去尾保留头部 + 原文存档 + `read_tool_result` 分页续读」；
+> 新增 `agent_config_manager` 工具让模型自管理智能体；桌面操作升级为窗口级抽象（窗口枚举 / 聚焦 / 窗口级截图 / 后台投递）；
+> 前端新增新手引导页、7 款中文手写字体与皮肤、背景视频支持；文档体系同步重构：`docs/` 删 20 份旧文档、新增 13 个域的双语细节文档（26 份），依赖矩阵从文档迁入代码。
+> 后端用例 416 → 503 条全过，模块边界守卫保持严格零违规。
+
+### 🧠 上下文全量注入与 Token 估算
+
+- **上下文模式整体移除**：`full` / `balanced` / `compact` 三档废弃，历史 reasoning 与工具结果一律原样回传；请求参数（`ChatRequest`）、`sys_config`、接口参数、前端开关一并清理，`ContextMode` / `ContextModeTracker` 删除，`ContextBuilder` 瘦身约 190 行。
+- **回传口径**：`ReasoningPassback` / `OutboundMessageNormalizer` 随新模式简化——不再按档位裁剪历史思考链。
+- **token 估算统一为「raw(CL100K，含 tools) × provider 校准比率」**：`TokenEstimator` 增加按 provider 从真实 usage 学习的字符系数；移除 0.425 字符口径兜底（`TokenEstimatorCharFactorTest` 覆盖）。
+- **usage 落库更准**：流式响应不再 `takeWhile` 提前取消上游，确保 usage 帧完整落库；上下文显示优先展示最近一次真实 `prompt_tokens`。
+- **前缀缓存护栏**：`ContextFingerprint` 的「合法变更」标记改为一次性消费，避免同一变更被反复认作合法而持续破坏缓存。
+
+### 🧰 工具结果统一截断与续读
+
+- **一层闸门**：`ToolResultBudget` 重构为统一出口——去尾保留头部 + 剩余字符数提示 + 原文存档引用；各工具内部的整条体积截断全部移除（`FileReadEngine` / `FileOutputFormatter`、`WordDocService` / `ExcelDocService`、`WebFetchTool`、`HttpRequestTool`、`CommandTool`、`GitQueryTool` 等，约 12 个工具）。
+- **原文存档**：新增 `tool_result_raw` 表与 `ToolResultRaw` 实体 / `ToolResultRawMapper` / `ToolResultRawService`；被截断的工具结果原文整份落库，查询键 `(conversation_id, tool_call_id)`，截断提示里的 `result_id` 就是 `tool_call_id`；会话删除时级联清理（`ConversationServiceImpl` 同步）。
+- **续读工具 `read_tool_result`**：按 `result_id` 分页读取原文（`ReadToolResultTool` 149 行 + `ReadToolResultToolTest` 224 行）。
+- **默认工具组补 `read_tool_result`**（`application.yml` 的 `deepseek.tool-groups`），否则截断提示全是死路；新增 `DefaultToolGroupTest` 回归守护。
+
+### 🤖 模型自管理智能体与工具集刷新
+
+- **新增 `agent_config_manager` 工具**（`AgentConfigManagerTool`，449 行）：模型可自查 / 增删改智能体配置；配套 `AgentConfigManagerToolTest` 332 行。
+- **工具循环每轮稳定刷新工具集**：`ToolLoopManager` 每轮重新解析可用工具，`ToolSetMerge`（+92 行）保证「旧顺序保留、新工具追加末尾」，不打乱前缀缓存；`AgentToolSetResolver` 抽出解析逻辑并配 `AgentToolSetResolverTest`。
+
+### 🖥 桌面窗口级操作
+
+- **窗口级抽象**：新增 `DesktopWindowTool`（`windows` / `focus_window`）与支撑类 `DesktopWindow` / `DesktopWindowEnumerator` / `DesktopWindowFocuser` / `DesktopWindowRegistry` / `DesktopWindowBaseline`；新增 PowerShell 脚本 `win-list.ps1` / `win-focus.ps1` / `win-post.ps1`。
+- **窗口级截图与坐标基准校验**：`CaptureContext` / `DesktopControlTool` / `ScreenCaptureTool` 支持按窗口截图，坐标以窗口基线校验后再落点；`DesktopWindowBaselineTest` 覆盖。
+- **后台投递（PostMessage）**：新增 `DesktopBackgroundInput`（168 行），不抢前台焦点也能向窗口投递输入。
+- **常驻 UIA 脚本进程**：新增 `UiaScriptRunner` + `uia-worker.ps1`（常驻进程复用，避免每次调用都起 PowerShell），`uia-dump.ps1` 重写 277 行；元素清单支持树形缩进与文本值（`DetectedElement` / `UiaElementDetector` / `DeskElementObservationTest`）。
+- **修复**：UIA 常驻进程错误流未消费（写满管道会卡死）——已单独消费 stderr。
+
+### 🎨 新手引导与外观增强
+
+- **新手引导页**（安装后引导一次）：新增 `OnboardingView.vue`（420 行）/ `useOnboardingGuide.ts`（770 行）/ `onboarding.css`（840 行）/ `utils/onboarding.ts`；`installer.nsh` + `electron/main.js` / `preload.js` 配合首次启动只引导一次。
+- **界面字体与皮肤**：新增 7 款中文手写字体（柳建毛草 / 龙藏 / 马善政 / 文楷 / 小赖 / 站酷快乐 / 志莽行，`frontend-v3/assets/fonts/`）、`utils/fonts.ts`、`utils/themes.ts`（+292 行）、`tokens.css` 扩展 536 行、`app.css` 调整。
+- **背景视频支持**：`AppearanceController` / `BackgroundStore` 支持 mp4 / webm（视频 ≤500MB、图片 ≤10MB），背景图片类型白名单与后端对齐；`AppearanceView` / `useAppearancePage` / `utils/appearance.ts` 同步；配套 `AppearanceControllerTest` 与 `BackgroundStoreTest`。
+- **文档附件改走文件资产通道**：`ChatAttachmentTool`、`ConversationController` / `ConversationServiceImpl`、前端 `api/conversation.ts` 与 composer 调整。
+
+### 🐞 修复
+
+- 默认工具组缺 `read_tool_result`（截断提示无法续读）——已补齐并加测试。
+- UIA 常驻进程错误流未消费（管道写满卡死）——已消费。
+- 背景图片类型白名单前后端不一致——已对齐。
+- 指纹「合法变更」标记可被重复消费——改为一次性。
+- Anthropic / Bailian 客户端适配「全量回传」口径（`AnthropicClient`、`BailianClient`、`AbstractLLMClient`），不再下发与上下文模式相关的字段。
+
+### 📚 文档体系重构
+
+- **根目录文档重写**：`README.md` / `README_EN.md`、`BUILD_AND_RUN.md` / `BUILD_AND_RUN_EN.md` 按当前代码重写（构建链路、端口、默认账号、目录清单、文档索引）。
+- **`docs/` 精简**：删除 20 份过期或与代码不符的文档（`MODULE_BOUNDARIES`、`CONTEXT_SYSTEM`、`TOOL_SYSTEM` 双语、`LLM_PROVIDER_SYSTEM` 双语、`MCP_SYSTEM`、`P2P_SYSTEM` 双语、`SNAPSHOT_SYSTEM` 双语、`DEEPSEEK_SERVICE_IMPL` 双语、`DEV_QUICKREF` 双语、`ARCHITECTURE_REVIEW`、`AGENT_INVOKE_DESIGN`、`LESSON_GROWTH_OPTIMIZATION`、`REVIEW_P3_ROUND3`、`WEB_FETCH_RESEARCH`）。
+- **重写三份主文档**：`docs/ARCHITECTURE(_EN)`（全景 + 链路十节）、`docs/FAQ(_EN)`（7 分类 26 条，含默认账号 / Token 7200s / 验证码 60s / 上下文压缩水位 70-85-95% / 工具权限三层 / 快照配额 / P2P 端口与连接串前缀等）、`docs/RELEASE_CHECKLIST(_EN)`（只讲发版：CI 推 tag 与本机构建两条路径、`sync-version` 同步范围、CHANGELOG 格式、三平台 CI、SemVer 表）。
+- **新增 13 个域的双语细节文档（26 份）**：`docs/domains/` 下 chat、conversation、agent、llm、cost、tool、workspace、git、asset、datasource、knowledge、ops、p2p，每域中英各一份，统一 8 节模板（定位 / 包结构 / 对外接口 / 核心链路 / 数据表与配置 / 依赖 / 测试 / 改动注意）。
+- **依赖矩阵迁入代码**：新增 `src/test/java/.../architecture/ModuleDependencyMatrix.java` 作为唯一定义，`ModuleBoundaryTest` 改读代码矩阵判定 R6 并删除文档解析与一致性测试；`docs/MODULE_BOUNDARIES.md` 随之删除（净减约 100 行测试代码）。
+- `README(_EN)` 文档索引、`docs/ARCHITECTURE(_EN)` 文档清单同步；`AGENTS.md` 死链与旧表述定点修订（本地文件，不入库）。
+
+### 🔢 版本号同步
+
+- 代码侧 6 文件 9 处：`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.0.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 36 文件 42 处：`README(_EN)` 徽章行（4 个版本 token）、`BUILD_AND_RUN(_EN)` 各 3 处、`docs/ARCHITECTURE(_EN)` / `FAQ(_EN)` / `RELEASE_CHECKLIST(_EN)` 版本头、26 份域文档版本头、`docs/domains/ops(_EN)` 中 `SERVER_VERSION` 示例各 1 处。
+- 发版日期当天为 2026-12-16，各文档头日期无需变动。
+- 依赖版本、lockfile 依赖条目、历史 CHANGELOG 条目、以及 `BailianClient` / `BailianAdapterTest` 注释里提到「5.0.0 的错误理解」的历史说明一律未动。
+
+### 🗄 数据库结构变更
+
+- **新增表 `tool_result_raw`**（工具结果原文存档）：`id`、`conversation_id`（外键 → `conversation(id)` `ON DELETE CASCADE`）、`tool_call_id`、`tool_name`、`content LONGTEXT`、`total_chars`、`created_at`；索引 `idx_tool_result_raw_conv_tc (conversation_id, tool_call_id)`。
+- `schema.sql` 用 `CREATE TABLE IF NOT EXISTS`，老库启动时自动建表，无需手工迁移。
+
+### ⬆️ 升级说明
+
+- 覆盖安装即可；启动自动创建 `tool_result_raw` 表，无需手工迁移。
+- 上下文模式已移除：此前设置的上下文档位参数不再生效（会被忽略），历史思考链与工具结果一律原样回传。
+- 若自定义过工具组，请确认包含 `read_tool_result`（默认工具组已补齐）。
+- 前端产物已重新打包进 jar；桌面端新增脚本资源随安装包发布。
+
+---
+
 ## [5.0.0] - 2026-12-16
 
 > **主版本：领域架构重构收尾 + 阿里百炼适配器重写 + 上下文压缩超时修复**：

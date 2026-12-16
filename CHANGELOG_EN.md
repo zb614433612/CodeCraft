@@ -5,6 +5,89 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.0] - 2026-12-16
+
+> **Minor release: full context injection + unified tool-result truncation & paging + window-level desktop control + onboarding & appearance upgrades + documentation overhaul**:
+> One feature commit since v5.0.0 (`7a92caf`, 150 files, +10995/-2868), plus this documentation rebuild and the version sync.
+> The backend drops the whole "context mode" concept — historical reasoning and tool results are always passed through intact; token estimation converges on "raw (CL100K, including tools) × provider calibration ratio";
+> tool-result truncation converges on "one gate + keep head / drop tail + raw archive + `read_tool_result` paging";
+> a new `agent_config_manager` tool lets the model manage agent configs; desktop control gains a window-level abstraction (enumeration / focus / window-level screenshots / background posting);
+> the frontend adds an onboarding flow, seven Chinese handwriting fonts and themes, and background video support; documentation is rebuilt too: `docs/` loses 20 stale files and gains bilingual detail docs for all 13 domains (26 files), with the dependency matrix moved from docs into code.
+> Backend test cases grew 416 → 503, all green; the module-boundary guard stays strict with zero violations.
+
+### 🧠 Full context injection and token estimation
+
+- **Context mode removed entirely**: the `full` / `balanced` / `compact` modes are gone; historical reasoning and tool results are passed through verbatim; request parameters (`ChatRequest`), `sys_config`, endpoint parameters and frontend toggles were cleaned up together, `ContextMode` / `ContextModeTracker` deleted, and `ContextBuilder` slimmed by ~190 lines.
+- **Pass-through rules**: `ReasoningPassback` / `OutboundMessageNormalizer` simplified for the new mode — no more mode-based trimming of historical reasoning.
+- **Token estimation unified as "raw (CL100K, including tools) × provider calibration ratio"**: `TokenEstimator` learns per-provider character factors from real usage; the 0.425 character-based fallback is removed (`TokenEstimatorCharFactorTest`).
+- **More accurate usage persistence**: streaming responses no longer cancel the upstream early with `takeWhile`, so usage frames land in the database completely; the context display prefers the latest real `prompt_tokens`.
+- **Prefix-cache guard**: the "legitimate change" flag in `ContextFingerprint` is consumed once, so one change cannot keep being treated as legitimate and repeatedly break the cache.
+
+### 🧰 Unified tool-result truncation and paging
+
+- **One gate**: `ToolResultBudget` is rebuilt as the single exit — keep the head, drop the tail, show remaining-char count, and reference the archived original; all per-tool whole-body truncation is removed (`FileReadEngine` / `FileOutputFormatter`, `WordDocService` / `ExcelDocService`, `WebFetchTool`, `HttpRequestTool`, `CommandTool`, `GitQueryTool` and others, about 12 tools).
+- **Raw archive**: new `tool_result_raw` table plus `ToolResultRaw` entity / `ToolResultRawMapper` / `ToolResultRawService`; truncated originals are stored in full, keyed by `(conversation_id, tool_call_id)` where the truncation hint's `result_id` is the `tool_call_id`; deleted with the conversation (`ConversationServiceImpl` updated).
+- **`read_tool_result` tool**: pages through the archived original by `result_id` (`ReadToolResultTool`, 149 lines, with a 224-line test).
+- **Default tool group gains `read_tool_result`** (`deepseek.tool-groups` in `application.yml`) — otherwise truncation hints would be dead ends; guarded by the new `DefaultToolGroupTest`.
+
+### 🤖 Model-managed agents and tool-set refresh
+
+- **New `agent_config_manager` tool** (`AgentConfigManagerTool`, 449 lines): the model can inspect and create/update/delete agent configs; 332-line test included.
+- **Tool set refreshed stably every loop iteration**: `ToolLoopManager` re-resolves available tools each iteration; `ToolSetMerge` (+92 lines) keeps the old order and appends new tools at the end to preserve prefix caching; `AgentToolSetResolver` extracts the resolution logic with its own test.
+
+### 🖥 Window-level desktop control
+
+- **Window abstraction**: new `DesktopWindowTool` (`windows` / `focus_window`) with `DesktopWindow` / `DesktopWindowEnumerator` / `DesktopWindowFocuser` / `DesktopWindowRegistry` / `DesktopWindowBaseline`; new PowerShell scripts `win-list.ps1` / `win-focus.ps1` / `win-post.ps1`.
+- **Window-level screenshots and coordinate-baseline validation**: `CaptureContext` / `DesktopControlTool` / `ScreenCaptureTool` capture by window and validate coordinates against the window baseline before clicking (`DesktopWindowBaselineTest`).
+- **Background posting (PostMessage)**: new `DesktopBackgroundInput` (168 lines) delivers input to a window without stealing focus.
+- **Resident UIA script process**: new `UiaScriptRunner` + `uia-worker.ps1` (reuse one resident process instead of spawning PowerShell per call) and a rewritten `uia-dump.ps1` (277 lines); element lists now support tree indentation and text values (`DetectedElement` / `UiaElementDetector` / `DeskElementObservationTest`).
+- **Fix**: the resident UIA process never consumed its error stream (a full pipe would hang) — stderr is now consumed.
+
+### 🎨 Onboarding and appearance upgrades
+
+- **Onboarding page** (runs once after install): new `OnboardingView.vue` (420 lines) / `useOnboardingGuide.ts` (770 lines) / `onboarding.css` (840 lines) / `utils/onboarding.ts`; `installer.nsh` plus `electron/main.js` / `preload.js` coordinate the one-time first launch.
+- **Fonts and themes**: seven Chinese handwriting fonts (liujianmaocao / longcang / mashanzheng / wenkai / xiaolai / zcoolkuaile / zhimangxing) in `frontend-v3/assets/fonts/`, plus `utils/fonts.ts`, `utils/themes.ts` (+292 lines), `tokens.css` (+536 lines) and `app.css` adjustments.
+- **Background video support**: `AppearanceController` / `BackgroundStore` accept mp4 / webm (video ≤ 500MB, image ≤ 10MB) and the image type whitelist matches the backend; `AppearanceView` / `useAppearancePage` / `utils/appearance.ts` synced, covered by `AppearanceControllerTest` and `BackgroundStoreTest`.
+- **Document attachments now go through the file-asset channel**: `ChatAttachmentTool`, `ConversationController` / `ConversationServiceImpl`, and the frontend `api/conversation.ts` and composer updated.
+
+### 🐞 Fixes
+
+- Default tool group was missing `read_tool_result` (truncation hints could not be resumed) — fixed and tested.
+- Resident UIA process error stream unconsumed (pipe-full hang) — fixed.
+- Background image type whitelist mismatched between frontend and backend — aligned.
+- Context fingerprint "legitimate change" flag could be consumed repeatedly — now one-shot.
+- Anthropic / Bailian clients adapted to the full pass-through rule (`AnthropicClient`, `BailianClient`, `AbstractLLMClient`).
+
+### 📚 Documentation overhaul
+
+- **Root docs rewritten**: `README.md` / `README_EN.md` and `BUILD_AND_RUN.md` / `BUILD_AND_RUN_EN.md` rewritten against the current code (build pipeline, ports, default account, directory listing, doc index).
+- **`docs/` streamlined**: 20 stale or inaccurate documents removed (`MODULE_BOUNDARIES`, `CONTEXT_SYSTEM`, `TOOL_SYSTEM` pair, `LLM_PROVIDER_SYSTEM` pair, `MCP_SYSTEM`, `P2P_SYSTEM` pair, `SNAPSHOT_SYSTEM` pair, `DEEPSEEK_SERVICE_IMPL` pair, `DEV_QUICKREF` pair, `ARCHITECTURE_REVIEW`, `AGENT_INVOKE_DESIGN`, `LESSON_GROWTH_OPTIMIZATION`, `REVIEW_P3_ROUND3`, `WEB_FETCH_RESEARCH`).
+- **Three main docs rewritten**: `docs/ARCHITECTURE(_EN)` (panorama + flows, ten sections), `docs/FAQ(_EN)` (7 categories / 26 entries covering default account, 7200s tokens, 60s codes, compaction watermarks 70-85-95%, three-tier tool permission, snapshot quota, P2P port and connection-string prefix), `docs/RELEASE_CHECKLIST(_EN)` (release only: tag-driven CI vs local build, `sync-version` scope, CHANGELOG format, three-platform CI, SemVer table).
+- **13 domains of bilingual detail docs (26 files)**: `docs/domains/` now covers chat, conversation, agent, llm, cost, tool, workspace, git, asset, datasource, knowledge, ops and p2p, each with a Chinese and an English file using the same 8-section template (positioning / package layout / HTTP API / key flows / tables & config / dependencies / tests / change notes).
+- **Dependency matrix moved into code**: `src/test/java/.../architecture/ModuleDependencyMatrix.java` is now the single source of truth; `ModuleBoundaryTest` reads the code matrix for rule R6 and drops the doc parser and consistency tests; `docs/MODULE_BOUNDARIES.md` deleted accordingly (~100 lines of test code removed).
+- `README(_EN)` doc index and the `docs/ARCHITECTURE(_EN)` doc list synced; `AGENTS.md` dead links and outdated wording fixed (local file, not tracked).
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `electron/package.json` (version plus `code-craft-5.1.0.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 36 files / 42 places: the `README(_EN)` badge line (4 version tokens), 3 places each in `BUILD_AND_RUN(_EN)`, version headers of `docs/ARCHITECTURE(_EN)` / `FAQ(_EN)` / `RELEASE_CHECKLIST(_EN)`, version headers of the 26 domain docs, and the `SERVER_VERSION` example in `docs/domains/ops(_EN)`.
+- Release date is 2026-12-16, so no doc-header dates needed changing.
+- Dependency versions, lockfile dependency entries, historical CHANGELOG entries and the historical notes in `BailianClient` / `BailianAdapterTest` mentioning "the 5.0.0 misunderstanding" were left untouched.
+
+### 🗄 Database schema changes
+
+- **New table `tool_result_raw`** (raw tool-result archive): `id`, `conversation_id` (FK → `conversation(id)` `ON DELETE CASCADE`), `tool_call_id`, `tool_name`, `content LONGTEXT`, `total_chars`, `created_at`; index `idx_tool_result_raw_conv_tc (conversation_id, tool_call_id)`.
+- `schema.sql` uses `CREATE TABLE IF NOT EXISTS`, so existing databases create the table automatically on startup — no manual migration.
+
+### ⬆️ Upgrade notes
+
+- Install over the previous version; `tool_result_raw` is created automatically on startup.
+- Context mode is gone: previously stored mode settings no longer take effect (ignored), and historical reasoning and tool results are always passed through.
+- If you customised tool groups, make sure `read_tool_result` is included (the default group already is).
+- The frontend bundle is rebuilt into the jar; new desktop script resources ship with the installer.
+
+---
+
 ## [5.0.0] - 2026-12-16
 
 > **Major release: domain-architecture refactor wrap-up + Alibaba Bailian adapter rewrite + compaction timeout fix**:

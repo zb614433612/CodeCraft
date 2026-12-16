@@ -22,7 +22,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 模块边界守卫（重构批次 0 产出，对应 {@code docs/MODULE_BOUNDARIES.md}）。
+ * 模块边界守卫（重构批次 0 产出；依赖矩阵数据源为 {@link ModuleDependencyMatrix}）。
  *
  * <p>把「分层单向 / 跨域只走门面 / 依赖矩阵 / 平台基础不依赖业务域 / 实现类进 impl 子包 / SQL 必须外置」
  * 变成可执行的检查，避免结构随着新代码逐步退化。</p>
@@ -35,8 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p><b>批次 19 新增</b>：</p>
  * <ul>
- *   <li><b>R6 矩阵守卫</b>：直接解析 {@code docs/MODULE_BOUNDARIES.md} 第 2 节的依赖矩阵
- *       （文档即唯一依据，不再另存一份 Java 矩阵），矩阵未登记 / 标 {@code —} 的跨域依赖即违规；</li>
+ *   <li><b>R6 矩阵守卫</b>：依赖矩阵数据源是代码里的 {@link ModuleDependencyMatrix}，
+ *       矩阵未登记 / 标 {@code —} 的跨域依赖即违规；</li>
  *   <li><b>平台基础检查</b>：{@code common/config/util/filter} 作为 {@code platform} 行参与矩阵校验，
  *       它们依赖任何业务域都会被拦下（对应「平台基础不依赖业务域」硬约束）；</li>
  *   <li><b>R2 补齐 support / controller</b>：原 R2 只查他域 {@code mapper} / {@code service.impl}，
@@ -53,8 +53,6 @@ class ModuleBoundaryTest {
 
     /** 源码根目录（surefire 的工作目录是项目根） */
     private static final Path SOURCE_ROOT = Paths.get("src", "main", "java");
-    /** 依赖矩阵文档（矩阵唯一依据） */
-    private static final Path MATRIX_DOC = Paths.get("docs", "MODULE_BOUNDARIES.md");
     /** 报告输出位置（构建产物目录，不污染仓库） */
     private static final Path REPORT = Paths.get("target", "module-boundary-report.txt");
 
@@ -75,10 +73,8 @@ class ModuleBoundaryTest {
     private static final String R2_CONTROLLER = "R2-跨域禁引他域控制器";
     private static final String R6_MATRIX = "R6-跨域依赖不在矩阵内";
 
-    /** 已知业务域（用于从包名解析所属域；新增域时必须同步这里，否则规则对它是空转） */
-    private static final Set<String> DOMAINS = Set.of(
-            "chat", "conversation", "agent", "llm", "cost", "tool",
-            "workspace", "git", "asset", "datasource", "knowledge", "ops", "p2p");
+    /** 已知业务域（来自 {@link ModuleDependencyMatrix#DOMAINS}；新增域只改那一处） */
+    private static final Set<String> DOMAINS = Set.copyOf(ModuleDependencyMatrix.DOMAINS);
 
     /** 平台基础包（不依赖业务域，参与矩阵 platform 行校验） */
     private static final Set<String> PLATFORM = Set.of("common", "config", "util", "filter");
@@ -88,7 +84,7 @@ class ModuleBoundaryTest {
     void checkModuleBoundaries() throws IOException {
         List<SourceFile> sources = loadSources();
         Set<String> allowlist = loadAllowlist();
-        DependencyMatrix matrix = loadDependencyMatrix();
+        DependencyMatrix matrix = codeMatrix();
 
         Map<String, List<Violation>> violations = new LinkedHashMap<>();
         Map<String, List<Violation>> exempted = new LinkedHashMap<>();
@@ -115,6 +111,13 @@ class ModuleBoundaryTest {
             assertTrue(total == 0,
                     "存在 " + total + " 处未豁免的模块边界违规，详见 " + REPORT.toAbsolutePath());
         }
+    }
+
+    /** 代码内依赖矩阵（唯一数据源）：按行展开为 {@link DependencyMatrix}。 */
+    private DependencyMatrix codeMatrix() {
+        Map<String, Set<String>> allowed = new LinkedHashMap<>();
+        ModuleDependencyMatrix.matrix().forEach((row, targets) -> allowed.put(row, targets));
+        return new DependencyMatrix(allowed);
     }
 
     /**
@@ -161,7 +164,7 @@ class ModuleBoundaryTest {
             }
             if (ownRow != null && !matrix.allows(ownRow, targetDomain)) {
                 found.add(new Violation(R6_MATRIX, source.relative(), ref.line(),
-                        "依赖未在 docs/MODULE_BOUNDARIES.md 矩阵登记：" + ownRow + " → " + targetDomain
+                        "依赖未在 ModuleDependencyMatrix 登记：" + ownRow + " → " + targetDomain
                                 + "（" + ref.name() + "）"));
             }
             String targetPrefix = PKG + targetDomain + ".";
@@ -207,79 +210,6 @@ class ModuleBoundaryTest {
         String rest = qualifiedName.substring(PKG.length());
         int dot = rest.indexOf('.');
         return dot < 0 ? rest : rest.substring(0, dot);
-    }
-
-    /**
-     * 解析 {@code docs/MODULE_BOUNDARIES.md} 第 2 节依赖矩阵。
-     *
-     * <p>文档是依赖允许关系的唯一依据：这里不维护第二份 Java 矩阵，避免文档与守卫漂移。
-     * 解析失败 / 缺行 / 缺列时直接抛异常让测试失败，不静默放过。</p>
-     */
-    private DependencyMatrix loadDependencyMatrix() throws IOException {
-        if (!Files.isRegularFile(MATRIX_DOC)) {
-            throw new IllegalStateException("找不到依赖矩阵文档：" + MATRIX_DOC.toAbsolutePath());
-        }
-        List<String> headerColumns = null;
-        Map<String, Set<String>> allowed = new LinkedHashMap<>();
-        for (String rawLine : Files.readAllLines(MATRIX_DOC, StandardCharsets.UTF_8)) {
-            String line = rawLine.trim();
-            if (!line.startsWith("|")) {
-                continue;
-            }
-            String[] parts = line.split("\\|");
-            if (parts.length < 3) {
-                continue;
-            }
-            List<String> cells = new ArrayList<>();
-            for (int i = 1; i < parts.length - 1; i++) {
-                cells.add(parts[i].trim());
-            }
-            if (cells.size() < 2) {
-                continue;
-            }
-            String first = normalizeDomainToken(cells.get(0));
-            if (cells.get(0).contains("调用方")) {
-                headerColumns = new ArrayList<>();
-                for (int i = 1; i < cells.size(); i++) {
-                    headerColumns.add(normalizeDomainToken(cells.get(i)));
-                }
-                continue;
-            }
-            if (headerColumns == null) {
-                continue;
-            }
-            if (!DOMAINS.contains(first) && !"platform".equals(first)) {
-                continue;
-            }
-            Set<String> targets = new LinkedHashSet<>();
-            for (int i = 1; i < cells.size() && i - 1 < headerColumns.size(); i++) {
-                if (cells.get(i).contains("✓")) {
-                    targets.add(headerColumns.get(i - 1));
-                }
-            }
-            allowed.put(first, targets);
-        }
-        if (headerColumns == null) {
-            throw new IllegalStateException("MODULE_BOUNDARIES.md 依赖矩阵解析失败：未找到表头");
-        }
-        for (String domain : DOMAINS) {
-            if (!allowed.containsKey(domain)) {
-                throw new IllegalStateException("依赖矩阵缺少调用方行：" + domain);
-            }
-            if (!headerColumns.contains(domain)) {
-                throw new IllegalStateException("依赖矩阵缺少被调方列：" + domain);
-            }
-        }
-        if (!allowed.containsKey("platform")) {
-            throw new IllegalStateException("依赖矩阵缺少 platform 行");
-        }
-        return new DependencyMatrix(allowed);
-    }
-
-    /** 矩阵单元格里的域简写归一（conv → conversation；去掉 Markdown 加粗星号） */
-    private String normalizeDomainToken(String token) {
-        String t = token.replace("*", "").trim();
-        return "conv".equals(t) ? "conversation" : t;
     }
 
     private List<SourceFile> loadSources() throws IOException {
@@ -330,7 +260,7 @@ class ModuleBoundaryTest {
         sb.append("=== 模块边界检查报告 ===\n");
         sb.append("模式：").append(strict ? "严格（有未豁免违规即失败）" : "报告（只记录，不失败）").append('\n');
         sb.append("扫描：").append(scanned).append(" 个源文件｜白名单：").append(allowlistSize)
-                .append(" 条｜矩阵：").append(MATRIX_DOC).append('\n');
+                .append(" 条｜矩阵：ModuleDependencyMatrix\n");
 
         long total = violations.values().stream().mapToLong(List::size).sum();
         sb.append("未豁免违规：").append(total).append(" 处\n\n");

@@ -1,469 +1,220 @@
 > 🌐 English Version：[🇬🇧 FAQ_EN](./FAQ_EN.md)
+
 # 常见问题 FAQ
 
-> 开发、运行、打包过程中已踩过的坑和解决方案。
+> 按当前代码（v5.1.0）的实际行为整理。
+> 构建、运行、测试、打包的完整步骤见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；发版流程见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
 ---
 
-## 启动与运行
+## 一、启动与登录
 
-### Q1：启动报 "Port 8084 already in use"
+### Q1：启动提示 8084 端口被占用 / 后端起不来
 
 ```bash
-# Windows：查找占用进程
+# Windows：找出占用者
 netstat -ano | findstr 8084
-taskkill /PID <PID> /F
 
-# Mac/Linux
+# macOS / Linux
 lsof -i :8084
-kill -9 <PID>
 ```
 
-或者改端口：`SERVER_PORT=8084 mvn spring-boot:run`
+- 最常见原因：上一次 CodeCraft 没有完全退出，残留的 `java` 进程（命令行含 `codecraft.jar`）还占着端口与 H2 文件锁。先完全退出 CodeCraft（关闭所有窗口并确认进程已结束），再结束该 java 进程后重试。
+- 桌面端启动失败时，弹窗会附带后端日志尾部；也可查看 `<userData>/runtime/logs/backend-console.log`（Windows 为 `%APPDATA%\codecraft-desktop\runtime\logs\backend-console.log`），里面记录了 Java 路径、JAR 路径、工作目录与全部原始输出。
+- 后端日志另有 `logs/app.log`（滚动切割，保留 7 天 / 总量 200MB）。
 
----
+### Q2：为什么 8084 只能在当前电脑访问，局域网访问不了？
 
-### Q2：启动后页面能打开但 AI 不回复
+`application.yml` 的 `server.address` 固定为 `127.0.0.1`，后端只服务本机的 Electron 壳与本地浏览器，这是有意为之。
+确需局域网访问（手机调试 / 跨机协作）时，需显式改回 `0.0.0.0` **并同步收紧鉴权**，不要只改绑定地址。
 
-**原因**：API Key 未配置或无效。
+### Q3：默认账号是什么？怎么改？
 
-**检查**：
-1. 访问 `http://localhost:8084` → 左侧「模型配置」→ 检查 API Key
-2. 确认该 Provider 已启用且模型列表配置正确
-3. 查看日志 `logs/app.log` 中是否有 `401 Unauthorized` 错误
+首次启动会由 `UserInitializer` 创建默认管理员：`admin` / `123456`（密码以 MD5 存储）。登录后请在个人信息页修改密码。
 
----
+### Q4：登录后操作提示 401 / 登录过期
 
-### Q3：H2 数据库锁表 / 无法启动
+登录 Token 有效期为 7200 秒（2 小时），验证码 60 秒——由 `TokenStore` 的缓存过期控制。重新登录即可；过期后前端会引导回登录页。
 
-**现象**：`Database may be already in use` 或 `File lock exception`
+### Q5：启动很慢 / 首次启动像卡住了
 
-**原因**：上一个进程未正常退出，或同时运行了两个实例。
+- 首次启动要执行 `schema.sql` 的 100+ 条 DDL，H2 每条都会 fsync；`WRITE_DELAY=2000` 已把多次 fsync 合并，慢盘（HDD、被安全软件扫描的盘）上耗时数秒到数十秒属正常。
+- 桌面端等待后端的上限是 300 秒，并且**只要后端仍在输出日志就会自动续期**，只有「长时间零输出 + 端口无响应」才判失败；超过约 60 秒时启动画面会提示「首次启动较慢」。
+- 若确实长时间无输出：看 `backend-console.log` 是否只有启动头（说明 java 没起来，检查内置 JRE 是否存在、架构是否匹配），或看 `app.log` 停在哪一步。
 
-**解决**：
-```bash
-# ① 确保没有其他 CodeCraft 进程在运行
-jps -l | grep codecraft
-# ② 删除锁文件
-rm data/codecraft.lock.db    # Mac/Linux
-del data\codecraft.lock.db   # Windows
-# ③ 重新启动
-```
+### Q6：H2 数据库锁表 / `Database may be already in use`
 
----
-
-### Q4：Token 过期后操作失败
-
-**现象**：API 返回 `401` 或 `Token invalid`
-
-**解决**：重新登录即可获取新 Token。Token 有效期为 7200 秒（2 小时）。
-
----
-
-## 工具与 AI 行为
-
-### Q5：AI 一直循环调用同一个工具不停止
-
-**原因**：触发了重复调用检测（连续 3 次相同工具 + 相同关键参数），并经过评委评估。
-
-**解决**：
-- 等待系统自动终止（会显示终止原因）
-- 或手动点击停止按钮
-- 如果是误判，尝试换一种方式描述需求
-
----
-
-### Q6：工具执行被拦截 / 弹窗频繁
-
-**说明**：这是三层安全防护的正常行为。
-
-| 场景 | 为什么弹窗 |
-|------|-----------|
-| manual 模式 + 写文件 | 层面一：数据影响防护 |
-| manual 模式 + 跨目录操作 | 层面二：路径穿透防护 |
-| auto 模式 + delete/execute_sql/git_push | 层面三：高危操作防护 |
-
-**减少弹窗**：
-- 使用「本轮对话全部同意」选项
-- 或将 Agent 切换为 auto 模式（高危操作仍会弹窗）
-
----
-
-### Q7：文件编码乱码
-
-**原因**：文件编码不是 UTF-8。
-
-CodeCraft 内置了 `FileEncodingDetector`（基于 juniversalchardet，支持 30+ 编码自动识别），读取文件时会自动检测并转换编码。写入时始终使用 UTF-8。
-
-如果仍有问题，手动将源文件转为 UTF-8 编码。
-
----
-
-### Q8：3.6.1 发送消息报错 `unknown language 'Chinese'`
-
-**现象**：升级到 3.6.1 后发送消息失败，提示
-
-```
-请求体格式错误：Invalid 'messages[5].content': unknown language 'Chinese'.
-Expected '<date>,<weekday>,<location>,<platform>,<language>'
-```
-
-**原因**：3.6.1 接入了 DeepSeek 的 `latest_reminder` 用户元信息（格式
-`<date>,<weekday>,<location>,<platform>,<language>`），其中 `language` 必须是
-**用该语言自身书写**的官方语言名（中文只能写 `中文`，不能写 `Chinese`），DeepSeek 会做枚举校验。
-
-安装包的内置 JRE 由 `jlink` 裁剪，模块清单里没有 `jdk.localedata`，导致
-`Locale.getDisplayLanguage()` 除英文外全部回退成英文名（`zh → Chinese`）。
-**用 IDEA / 完整 JDK 跑同样的代码不会复现**，只有安装版必现——这就是「3.6.0 正常、3.6.1 报错」的根本差异
-（3.6.0 没有该功能，不发送 `latest_reminder`）。
-
-**解决**：
-- 升级到修复版本：语言名与星期名改为内置的官方白名单表，不再依赖 JRE 的 locale 数据；
-- 旧版本落库的历史 `latest_reminder` 会在重建上下文时校验，非法值自动丢弃
-  （官方允许省略历史 reminder，仅降低上下文缓存命中率，不影响对话）；
-- 自行打包时请把 `jdk.localedata` 加进 jlink 的 `--add-modules`，并追加 `--include-locales=zh,en`
-  （`BUILD_AND_RUN.md` / `docs/RELEASE_CHECKLIST.md` 已更新），随后删除 `electron/jre` 重新裁剪。
-
----
-
-## P2P 连接
-
-### Q8：P2P 连不上 / 扫码没反应
-
-**排查步骤**：
-1. 检查双方 P2P 端口（9527）是否被防火墙拦截
-2. 检查是否在同一局域网（IPv6 地址是否可达）
-3. 查看日志中 `[P2P]` 开头的记录
-4. 尝试手动输入连接字符串：`codecraft-p2p://{对方IP}:9527?fp={证书指纹}`
-
----
-
-### Q9：P2P 调用对方 Agent 被拒绝
-
-**原因**：对方取消了授权，或授权记录状态不是 active。
-
-**解决**：联系对方重新授权。每次取消授权在本地立即生效，不依赖网络通知。
-
----
-
-## 构建与打包
-
-### Q10：`mvn clean package` 失败
-
-**常见原因**：
-1. `JAVA_HOME` 未设置或指向 JRE（需要 JDK 17+）
-2. Node.js 未安装（`frontend-maven-plugin` 会自动下载，但网络问题可能导致失败）
-3. 前端编译失败 — 先单独 `cd frontend && npm install && npm run build` 排查
+说明同时有多个进程在使用同一个数据库文件（常见于上次强制结束进程后残留）。处理：
 
 ```bash
-# 跳过前端编译的构建
-mvn clean package -DskipTests -DskipFrontend=true
+# 1) 确认没有 CodeCraft 或 java(codecraft.jar) 进程在跑
+# 2) 删除锁文件后重启
+del data\codecraft.lock.db      # Windows
+rm  data/codecraft.lock.db      # macOS / Linux
 ```
 
 ---
 
-### Q11：Electron 打包时网络超时
+## 二、模型与对话
 
-```bash
-# 设置国内镜像加速
-set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
-npm install
+### Q7：发消息一直没回复 / 一直转圈
 
-# 或手动下载 Electron 二进制放到缓存目录
-# Windows: %LOCALAPPDATA%\electron\Cache\
-# macOS: ~/Library/Caches/electron/
-# Linux: ~/.cache/electron/
-```
+- 大概率是**该 Provider 的 API Key 未配置或无效**：API Key 不在配置文件里，而是存在本地数据库（`sys_config` / `llm_provider`），在前端「配置 / 模型配置」页面填写。
+- 确认该 Provider 已启用、模型名正确；`logs/app.log` 里若有 `401 Unauthorized` 基本就是 Key 问题。
+- 429 / 5xx 或网络抖动会按 `llm.retry` 配置自动退避重试（默认最多 3 次），等待即可。
 
----
+### Q8：思考模式有哪几档？
 
-## 快照与回滚
+四档，对应官方 `reasoning_effort`：`non-thinking`（关闭）、`thinking_low`（浅思考）、`thinking`（默认）、`thinking_max`（最深）。配置在 `deepseek.thinking-mode`。
 
-### Q12：回滚后发现文件没有完全恢复
+### Q9：上下文太长会怎样？会突然断片吗？
 
-**原因**：同一 turn 内同一文件只备份首次修改前的状态。如果 AI 在同一个 turn 内对同一文件做了多次修改，回滚会恢复到第一次修改之前的状态。
+不会直接丢。压缩配置（`deepseek.compaction`）：用量过 70% 预警、过 85% 触发压缩、过 95% 只告警不裁剪；默认保护最近 2 轮不压缩，并可异步预压缩（请求完成后后台进行，下次请求零延迟）。
+全局上下文上限默认 1,000,000 token，可按 Provider 单独覆盖（`provider-max-context-tokens`）。
 
-如果只需要回滚部分改动，使用「按文件回滚」。
+### Q10：工具输出被截断了，模型怎么办？
 
----
+统一由 `ToolResultBudget` 在**写入前**截断：去尾保留头部 + 提示剩余字符数；原始全文入库（`tool_result_raw`），模型用 `read_tool_result(result_id, offset, limit)` 分页续读，而不是重跑原工具。
+各工具预算在 `application.yml` 的 `tool.result-budget.tools` 里（如 `file_explorer: 120000`、`command: 20000`），可按需调整。
 
-### Q13：snapshots 目录占用空间过大
+### Q11：AI 一直在重复调用同一个工具不停止
 
-**解决**：
-- 配额机制会自动清理（500MB → 清理到 300MB）
-- 手动清理：删除 `snapshots/` 下不需要的快照目录，再删除 `.snapshots_index.json`（下次启动自动重建）
-- 或在「快照管理」前端页面查看和管理
+`ToolLoopManager` 内置重复调用检测（连续多轮相同工具 + 相同参数即判定），命中后会终止循环并给出原因；也可以手动点停止。
 
 ---
 
-## 技能系统
+## 三、工具与权限
 
-### Q14：创建的技能没有生效
+### Q12：为什么老弹授权窗？哪些操作会被拦？
 
-**排查**：
-1. 技能是否绑定了正确的 Agent 配置？（`agent_config_id` 字段）
-2. 触发词是否过于宽泛？（太短或太常见的词会被忽略）
-3. 查看日志中 `[Skill]` 开头的记录，确认匹配和注入情况
-4. 技能置信度是否过低？（低于 0.1 会被自动淘汰）
+三层防护（注解 `@ToolPermission` 声明）：
+
+| 场景 | 触发条件 |
+|---|---|
+| 数据影响 | `affectsData=true` 的工具，手动模式下执行前弹窗 |
+| 路径穿透 | `isPathSensitive=true` 且路径超出项目根目录，手动模式下弹窗 |
+| 高危操作 | `highRisk=true` 的工具，**自动模式**下也会弹窗 |
+
+减少弹窗：改用自动模式（高危仍会弹），或在弹窗里选择本轮全部同意。
+
+### Q13：新写的工具模型看不到 / 调用被拒
+
+检查两处：
+
+1. 工具类是否实现了 `Tool` 且标了 `@Component`（`ToolInitializer` 启动时自动注册所有 `Tool` bean）；
+2. **是否把工具名加进了 `application.yml` 的 `deepseek.tool-groups` 对应提示词组**——漏了的话既不会下发工具声明，调用时也会被白名单拒绝，且不会有任何报错。
+
+另外：有 `action` 参数的工具还需要同步 `ToolExecutor` 里的必填参数/动作相关表，可用 `node scripts/run-selfchecks.cjs ToolMetadataConsistency` 自检。
+
+### Q14：AI 改坏了文件能回滚吗？快照在哪？
+
+会。凡是标了 `modifiesFiles=true` 的工具（`file_writer`、`word_edit`、`excel_edit` 等）在执行前会自动创建代码快照，快照存放在 `snapshots/`，索引为 `.snapshots_index.json`；可在前端快照页面按文件回滚。
+配额：快照总量超过 500MB 时自动删除最旧的，直到降到 300MB 以下。
+
+### Q15：删除的文件能找回吗？
+
+- 项目内的文件：直接删除（单文件有代码快照兜底）；根目录、`.git`/`node_modules`/`target` 等受保护目录会拒绝删除；一次删太多会先提示确认。
+- 项目外的文件：默认移入系统回收站（可恢复）；移动失败时**拒绝删除**，不会降级成永久删除。
+- 磁盘根目录、用户主目录、系统目录一律拒绝。
 
 ---
 
-## 其他
+## 四、P2P 远程协作
 
-### Q15：如何查看完整的 AI 思考过程？
+### Q16：P2P 连不上 / 扫码没反应
 
-在前端聊天界面中，每条 AI 回复上方有「思考过程」折叠面板，点击展开即可查看 AI 的 reasoning 内容。
+1. 确认双方 P2P 监听端口（默认 9527，`p2p.port`）没有被防火墙拦截；
+2. 双方都要能访问到对方地址（P2P 走 IPv6 直连，同一局域网或双方都有 IPv6 时最容易成功）；
+3. 可改用手工连接串：`p2p://<地址>:9527?peerId=<id>&fp=<证书指纹>`（格式见 `ConnectionStringUtil`）；
+4. 证书存放在 `data/p2p/certs`，日志里搜 `[P2P]` 开头的记录。
 
-子 Agent 的思考过程：在子 Agent 面板中点击「查看详情」。
+### Q17：P2P 调用我的 Agent 被拒绝 / 没有响应
+
+- P2P 连接需要经过「连接认证」（挑战-签名 + 待确认队列），对端需确认后才建立连接；
+- 对方取消授权后本地立即生效，不需要网络通知；此时需要对方重新授权（授权记录状态回到 active）。
 
 ---
 
-### Q16：数据文件在哪里？如何备份？
+## 五、数据、备份与版本
 
-| 数据 | 位置 |
-|------|------|
-| 数据库 | `data/codecraft.mv.db` |
-| 日志 | `logs/` |
+### Q18：数据存在哪？怎么备份 / 迁移？
+
+数据目录以 java 进程的工作目录为基准（开发运行为项目根，打包运行为 `<userData>/runtime`，Windows 即 `%APPDATA%\codecraft-desktop\runtime`）：
+
+| 内容 | 位置 |
+|---|---|
+| 数据库 | `data/codecraft.mv.db`（H2 文件库） |
+| 日志 | `logs/`（app.log）；桌面端另有 `runtime/logs/backend-console.log` |
 | 快照 | `snapshots/` |
-| P2P 证书 | `data/p2p/certs/` |
-| 配置文件 | `application-local.yml` |
+| P2P 证书 | `data/p2p/certs` |
+| 运行时文件 | `runtime/`（如浏览器桥接握手文件） |
 
-备份只需复制以上文件/目录即可。
+- 页面「数据管理」支持导出 / 导入 JSON 备份（单文件上限 500MB，对应 `spring.servlet.multipart` 的 500MB 配置）。
+- 桌面端升级前会把数据库备份到 `<userData>/backups`；升级只替换程序文件，不动数据目录。
+- 「数据管理 → 重置所有数据」会清空业务数据，慎用。
 
----
+### Q19：怎么确认自己用的版本？为什么浏览器里点「检查更新」没反应？
 
-### Q17：macOS 上「关掉窗口后再打开就白屏 / 打不开」
-
-**现象**（Intel 与 Apple Silicon 芯片均会出现，与 CPU 架构无关）：
-1. 启动应用 → 正常；点窗口左上角红叉关闭；
-2. Dock 图标下的运行小圆点**不消失**（进程仍在，符合 macOS 惯例）；
-3. 再点 Dock 图标 → 界面白屏，或再次双击 `.app` 提示「启动失败」，只能强制退出后才能用。
-
-**根因**（`electron/main.js` 生命周期实现）：
-- `window-all-closed` 里无条件 `javaProcess.kill()`，但 macOS 分支不 `app.quit()` →
-  **进程留着、后端被杀**；`activate` 重建窗口时只 `loadURL`，不会重启后端 →
-  `http://localhost:8084` 连接失败 → 白屏。
-- 缺 `requestSingleInstanceLock()`：再次双击 `.app` 会拉起第二个实例，
-  第二个实例重复 spawn 后端 → 8084 端口与 H2 文件锁冲突 → 后端起不来 → 弹「启动失败」。
-- `Menu.setApplicationMenu(null)` 在 macOS 上会连带禁用 `Cmd+Q` / `Cmd+C` / `Cmd+W`，
-  用户无法正常退出应用，只能强制退出（又留下孤儿 java 进程）。
-
-**修复后的正确行为**：
-| 操作 | 结果 |
-|------|------|
-| 点红叉关窗 | 窗口关闭，应用与**后端保持后台运行**（Dock 圆点在，属预期） |
-| 再点 Dock 图标 | 秒开，无需重启后端、不再白屏 |
-| 再次双击 `.app` | 单实例锁生效，只把已有窗口唤到前台，不启动第二个实例 |
-| `Cmd+Q` / 菜单「退出」 | 真正退出，同时停止后端 java 进程 |
-| 强制退出后再次启动 | 先探测 8084 是否已有残留后端，命中则直接复用，不重复 spawn |
-
-> 一句话：**macOS 上关窗 ≠ 退出，要彻底退出请用 `Cmd+Q`**（或 Dock 右键 → 退出）。
+- 桌面端：「设置 → 版本与更新」（`/about`）；浏览器：`http://127.0.0.1:8084/v3/#/about`；接口：`GET /api/system/version`。
+- 界面**故意分开显示**「客户端版本」（安装包）与「后端版本」（jar），二者不一致一般意味着只替换了 jar 没重装客户端。
+- 自动更新依赖 Electron 主进程的更新能力；纯浏览器没有这个通道，页面会自动降级为只读版本卡片并提示到 GitHub Releases 手动下载。
 
 ---
 
-### Q18：怎么确认自己在用哪个版本？「检查更新」为什么在浏览器里点了没反应？
+## 六、构建与打包
 
-**怎么查版本**：
-1. **桌面客户端**：左下角头像 → 个人信息上方菜单，或「设置 → 版本与更新」（路由 `/about`）；
-2. **浏览器**：打开 `http://localhost:8084/v3/#/about`（旧版根路径 `/` 会自动跳到 `/v3/`）；
-3. **命令行**：`GET /api/system/version`（登录后）返回
-   `{"name":"CodeCraft","version":"5.0.0","buildTime":"...","javaVersion":"17.0.0.1","osName":"Windows 10","osArch":"amd64","pid":45800}`。
+### Q20：`mvn clean package` 失败
 
-**为什么有两个版本号**：
-| 显示项 | 来源 | 什么时候会不一致 |
-|---|---|---|
-| 客户端版本 | 安装包（`electron/package.json` 的 `version`，运行时 `app.getVersion()`） | 只替换了 `codecraft.jar` 但没重装客户端（例如手动换 jar 调试） |
-| 后端版本 | jar（`pom.xml` 的 `<version>`，经 `GET /api/system/version` 读取） | 同上 |
+依次排查：
 
-界面**故意不合并**这两个数字：合并后一旦出现「客户端 3.1.3 + 后端 3.1.4」这种半升级状态，问题会被掩盖。
+1. `JAVA_HOME` 是否指向 **JDK 17+**（不是 JRE，打包需要 `jlink`）；
+2. 前端类型检查失败：`cd frontend-v3 && npm run typecheck` 先修类型（`mvn` 构建过程中会先跑 typecheck 再 build）；
+3. 网络问题导致 node 下载失败（`frontend-maven-plugin` 会自动下载 node v22.14.0 到 `./node/`）。
 
-**浏览器里点「检查更新」只弹提示，是缺陷吗**：
-不是。自动更新依赖 Electron 主进程提供的 `electronAPI.update`（`electron/update-manager.js`），
-纯浏览器没有这个桥接，页面会自动降级为「只读版本卡片 + 更新设置只读文案」，
-并提示「到 GitHub Releases 手动下载」。要看真实的检查更新 / 下载进度 / 一键安装，请用桌面客户端。
+急用时可以跳过：
 
-**升级会不会丢数据**：
-不会。数据目录在 `userData/runtime`（数据库、日志、接收文件），安装器只替换程序文件、不触碰数据；
-安装前还会把数据库备份到 `userData/backups`（保留份数可配，默认 3 份）。
-「版本与更新 → 清理升级缓存」只删备份 / 已下载安装包 / 检测缓存，**不动数据库**；「数据管理 → 重置所有数据」才会清业务数据。
-
----
-
-### Q19：从旧版本覆盖安装 3.0.0 后，启动报「后端服务启动失败：后端服务启动超时」
-
-**典型现场**：旧版（2.0.2 / 2.0.4）一直正常，覆盖安装 3.0.0 后启动直接失败，重装一次仍然一样。
-
-现象其实分两类，排查方向完全不同 —— 先对号入座再动手：
-
-#### 现场 A：安装目录里仍是旧 jar（安装时文件被锁）
-
-判断依据（任一命中即是）：
-
-- `安装目录\resources\backend\codecraft.jar` 的修改时间仍是旧构建时间；
-- 解包后包内没有 `BOOT-INF/classes/v3-static/`。
-
-**根因（两个问题叠加）**：
-
-1. **旧后端进程没被结束，锁住了 jar**。安装器只会结束 `CodeCraft.exe`，不会结束它拉起的
-   `java.exe -jar ...\resources\backend\codecraft.jar`。这个 java 进程持有 jar 文件句柄，
-   导致 NSIS 覆盖写 `codecraft.jar` 失败 —— 而 NSIS 对这种失败是**静默的**：照样弹「安装完成」，
-   但装完安装目录里**仍是旧 jar**。
-2. **3.0.0 新增的「复用已有后端」探测存在缺陷**（v3.0.1 已修复，见下方「现场 D」）。8084 被旧 java 占着时：
-   - `/` 与 `/v3/` 都返回正常 → 复用旧后端 → 界面缺 `/v3/` 与 3.x 新接口（白屏 / 功能缺失）；
-   - `/v3/` 探测**异常**（超时 / 5xx）→ 旧实现误判为「已是新版后端」→ **完全不启动新 java** →
-     随后就绪探测对着一个没人服务的端口干等满 90 秒 → 弹出「后端服务启动超时」。
-
-#### 现场 B：jar 已是新版，但 java 根本没被启动起来
-
-判断依据：`CodeCraft.exe` 版本已经是 3.0.0、**8084 端口没有任何占用**、
-`runtime\logs\app.log` 里看不到本次启动的任何记录。
-
-这种情况说明 Spring Boot 进程根本没跑起来（还没走到写 logback 的阶段），常见原因：
-
-- 内置 JRE 缺失或与系统不匹配：`安装目录\resources\jre\bin\java.exe` 不存在（被杀毒软件隔离、
-  安装残留、跨平台打包）；
-- 内置 JRE 的 jlink 裁剪漏了模块，`java` 启动即报 `Module ... not found`；
-- 机器上既没有内置 JRE、系统也没装 Java 17+，回退到 PATH 的 `java` 时 spawn 直接 `ENOENT`；
-- jar 文件损坏（安装不完整）。
-
-排查方式（重发包起）：打开 `%APPDATA%\codecraft-desktop\runtime\logs\backend-console.log`，
-这是 java 子进程 stdout / stderr 的**原样记录**，开头几行就写明 Java 路径、JAR 路径、工作目录与平台，
-后面是 JVM / Spring Boot 的原始输出；启动失败的原生弹窗也会直接附带该日志的最后 30 行。
-若该文件只有启动头、后面一片空白，基本可判定为「java 没能启动」，请对照上面四条逐项核对。
-
-#### 现场 C：日志有内容，但停在中途（启动慢）
-
-判断依据：`runtime\logs\app.log` 里有本次启动记录，但**看不到** `Started AgentDeepseekApplication` /
-`Tomcat started on port 8084`，而且相邻两行日志的时间差常常是几十秒。实测样本：
-
-```text
-18:52:20  Application 启动
-18:53:01  Tomcat 初始化            ← 已 41 秒
-18:53:39  ParserFactory 注册解析器  ← 已 79 秒
-18:53:56  AvatarStore 初始化        ← 已 96 秒，后面还有大量 Bean 没走完
+```bash
+mvn clean package -DskipTests -DskipFrontend=true   # 只编后端
 ```
 
-**先看结论**：单纯「读取 108MB 嵌套 jar」并不会造成这种量级的断层。同一台机器上实测，
-v3.0.0 与 v2.0.4 的空库冷启动分别是 **7.8 秒 / 8.0 秒**，后端 jar 并没有随 3.0.0 变慢。
-所以出现几十秒级断层时，按下面顺序排查，别一上来就怀疑杀软：
+注意 `-DskipFrontend=true` 跳过后产物里没有 `/v3/` 前端（访问会 404），仅用于本地调试。
 
-1. **磁盘类型**：`codecraft.jar` 里的 class 是随机读取，机械硬盘（HDD）上放大到 30~60 秒是正常的；
-   若 `%APPDATA%` 被重定向到网络盘 / OneDrive 在线占位文件，还会再慢数倍。
-2. **杀毒软件实时扫描**（**仅在确实装了的情况下**）：把安装目录（默认
-   `%LOCALAPPDATA%\Programs\CodeCraft`）与 `%APPDATA%\codecraft-desktop` 加入排除项。
-   没装杀软、Windows Defender 实时防护也已关闭的机器，不会因本条变慢 —— 请直接看「现场 D」。
+### Q21：Electron 打包时网络超时
 
-v3.0.1 起，等待逻辑不再「固定轮询次数用尽即判失败」：**只要 java 仍在输出日志就自动续期**，
-并且等待上限放宽到 300 秒。超过 60 秒时启动画面显示「首次启动较慢（正在初始化数据库与类加载）…」，
-此时不要强制关闭窗口。
-
-#### 现场 D：主进程探测误判，后端根本没被启动（3.0.0 独有缺陷，v3.0.1 已修复）
-
-判断依据：报「后端服务启动超时」，但 `backend-console.log` **一个字节都没有**，
-任务管理器里也**看不到**命令行含 `codecraft.jar` 的 `java.exe`。
-
-根因在桌面壳（`electron/main.js`）的「后端代际探测」：
-
-```js
-const v3 = await httpProbe('/v3/', 1500)
-if (v3 && v3.status === 200 && ...) return 'current'
-if (v3 && v3.status === 404) return 'legacy'
-return 'current'          // ← 错误：探测失败被当成「已有可用后端」
+```bash
+set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/   # Windows
+export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ # macOS / Linux
 ```
 
-只要 `/v3/` 这一次探测没有拿到确定结果（超时 / 5xx / 连接被重置），就会被判成 `current`，
-`startBackend()` 随即 `return true` 且**不 spawn 任何 java 进程**，
-接着 `waitForBackend()` 对着一个没人服务的端口干等满 90 秒 → 报「后端服务启动超时」。
+CI 里的 Electron 打包步骤也设置了该镜像。若 `nsis-resources` 下载失败，可手动下载后放进 `%LOCALAPPDATA%\electron-builder\Cache\nsis-resources\`。
 
-这是 2.x 完全没有的代码路径（2.x 无条件直接启动后端），所以表现为
-「2.0.2 秒开、3.0.0 启动超时」，与应用数据量、磁盘、杀软都无关。
+### Q22：打包后打开 `/v3/` 404 或白屏
 
-v3.0.1 的三处修复：
+- 构建时是否带了 `-DskipFrontend=true`（导致 `v3-static` 没生成）；
+- `frontend-v3/vite.config.ts` 的 `base` 是否被改成了绝对路径（必须保持 `'./'`，Electron 以 `file://` 加载）；
+- 打包后启动失败先看 `backend-console.log`：常见是内置 JRE 到底层架构不匹配（x64 / arm64 混用）。
 
-| 位置 | 修复前 | 修复后 |
-| --- | --- | --- |
-| `detectBackendGeneration()` | `/v3/` 探测异常 → `current`（跳过启动） | 探测异常时用 TCP 判断端口：有人监听 → `legacy`（重启自己的后端，拿确定状态）；无人监听 → `none`（正常启动） |
-| `waitForBackend()` | `http.get` 没有请求超时，服务端挂起会让轮询永久停摆 | 单轮 3 秒超时，到点 `destroy` 进入下一轮 |
-| `waitForBackend()` | 固定轮询次数用尽即判失败 | 后端 30 秒内仍有输出则自动续期，只有「长时间零输出」才判失败 |
+### Q23：`mvn test` 里的模块边界测试失败
 
-同时把探测与页面加载地址由 `localhost` 统一改为 `127.0.0.1`：Windows 上 `localhost` 可能优先解析到
-`::1`，而后端 Tomcat 绑的是 IPv4，会出现「TCP 探测说端口有人监听、HTTP 探测说没响应」的自相矛盾判定，
-进而把正常机器误判成 `legacy` 或空等满超时。
-
-**手动解决（现场 A 适用，用 3.0.0 或更高版本的安装包即可，无需额外等待）**：
-
-1. 托盘图标右键退出 CodeCraft（任务管理器里不应再有 `CodeCraft.exe`）；
-2. 结束残留后端：任务管理器 → 详细信息 → 找到**命令行含 `codecraft.jar`** 的 `java.exe` 结束。
-   ⚠️ 不要「结束所有 java.exe」，IDEA 等开发工具也用它；
-3. 重新运行 `CodeCraft.Setup.3.0.1.exe` 完成安装（这一步 jar 才会真正被替换）；
-4. 启动。
-
-仓库 `scripts/fix-startup.bat` 可一键完成第 1、2 步，并检查 8084 是否已释放。
-
-**现场 B 的处理**：先按判断依据确认 `resources\jre\bin\java.exe` 是否存在；若被安全软件隔离，
-从隔离区恢复后重装；若文件本就不存在，说明安装包不完整，重新下载安装包。
-
-**已经改掉的代码**（3.0.0 重发包起生效，3.0.1 同样包含）：
-
-- 安装器 `customInit` 改为三步清理：`CodeCraft.exe` 优雅退出（触发 `before-quit` → 停后端）→
-  强制结束 `CodeCraft.exe` → 兜底清理「命令行含 `codecraft.jar`」的 `java.exe`，全部做完才覆盖文件；
-- 启动时区分 `none / current / legacy / foreign` 四种端口状态：
-  - 旧版后端或缺响应 → 先结束旧进程、等端口释放，再启动新后端（自愈）；
-  - 被其它程序占用 → 直接报错并给出「进程名 + PID」，不再盲等 90 秒；
-- 页面特征匹配从裸 `CodeCraft` 子串收紧为 `<div id="app">` / `<title>CodeCraft`，
-  避免把任意含 codecraft 字样的第三方服务误判成自家后端；
-- **新增 `runtime/logs/backend-console.log`**：java 子进程的 stdout / stderr 原样落盘，
-  并在启动失败时把最后 30 行直接拼进错误弹窗 —— 专门解决「现场 B 什么报错都看不到」的问题；
-- `findJava()` 的每一步探测（内置 JRE → `JAVA_HOME` → 系统 `PATH`）都会写入该日志，
-  版本不对或回退路径一目了然。
-
-**数据会不会丢**：不会。2.0.2 及更早的数据在安装目录内，安装器会先备份到
-`%APPDATA%\codecraft-desktop\legacy-backup`，首次启动自动恢复到 `userData/runtime`。
-旧安装器曾误备份到 `%APPDATA%\CodeCraft\legacy-backup`（productName 目录），
-新版本已兼容读取该路径 —— 历史备份仍可在上述两个目录之一找回。
+看报告 `target/module-boundary-report.txt`，按提示修 import（规则 R1~R6；依赖矩阵的数据源是代码 `ModuleDependencyMatrix`）。
+排查期间可临时 `-Dmodule.boundary.strict=false` 退回报告模式，但**不要往 `ModuleBoundaryAllowlist` 里加新条目**（只减不增）。
 
 ---
 
-### Q20. 启动还是很慢（60 秒以上），还能再快吗？
+## 七、其他
 
-**先把「慢在哪」拆开看。** 一份真实的慢机器日志（`Started ... in 68.281 seconds`）拆解如下：
+### Q24：macOS 上关掉窗口后再打开就白屏？
 
-| 阶段 | 耗时 | 说明 |
-| --- | --- | --- |
-| JVM 启动 → Tomcat 初始化 | 17.7s | 纯类加载（上万次「解压 + 解析 + 校验」） |
-| WebApplicationContext → 第一个业务 Bean | 15.4s | Spring 组件扫描 + Bean 创建 + H2 打开库文件 |
-| P2P：TLS 初始化 + Netty 绑端口 | 8.6s | 可选协作功能，却在主链路里同步执行 |
-| P2P 之后 → Tomcat 真正监听 | 8.8s | Lifecycle 收尾 + 静态资源准备 |
-| 其余（ProxyResolver 出网验证、TokenStore、建表等） | 17.8s | 其中有 100+ 条 DDL，每条一次 fsync |
+现在的实现已经处理过这个问题：macOS 上**关窗 ≠ 退出**——窗口关闭后应用与后端仍在后台（Dock 图标在，属预期行为）；再点 Dock 图标会秒开窗口。要彻底退出请用 `Cmd+Q`（或 Dock 右键 → 退出），否则会残留 java 进程占着 8084 端口。应用还有单实例锁：再次双击 `.app` 只会激活已有窗口，不会启动第二个实例。
 
-**v3.0.1 针对慢磁盘做了 5 件事**（都在不改业务逻辑的前提下）：
+### Q25：后端端口能改吗？
 
-1. **P2P 移出启动关键路径**：`ConnectionManager.start()` 从 `@Bean` 工厂方法挪到 `ApplicationReadyEvent` 之后异步执行。主界面不再等 TLS + Netty（省约 8.6s）。
-2. **移除两个「看起来能加速」实则有害的 JVM 参数**：`-XX:TieredStopAtLevel=1`（Spring 启动期大量反射代码停在 C1 反而更慢）、`-XX:+UseSerialGC`（JDK 17 的 ergonomics 本来就会按机器选 GC）。
-3. **关闭 SpringDoc**：桌面端没人看 `/api-docs`，关掉省掉 Controller 的 OpenAPI 建模（`--springdoc.api-docs.enabled=false`）。
-4. **Hikari `minimum-idle` 5 → 1**：启动少开 4 个 H2 连接（每次都要打开库文件）。
-5. **H2 `WRITE_DELAY=2000`**：把 100+ 条 DDL 触发的 fsync 合并，慢磁盘上能省数秒。代价是强杀进程时最多丢最后 2 秒写入。
+可以，但不建议：
 
-**还有一项自动生效的加速：AppCDS 类归档。**
+- 打包后可用环境变量 `SERVER_PORT` 覆盖（Electron 主进程读取它）；
+- 开发环境下 Electron 也会读 `application.yml` 的 `server.port`；
+- 但前端开发代理（`vite.config.ts`）默认指向 `127.0.0.1:8084`，需用 `CC_BACKEND=http://host:端口` 覆盖；文档与脚本里的端口也都是 8084。
 
-- 首次启动后 20 秒，主进程会在后台拉起一个「预热进程」（独立端口 + 内存库，不碰用户数据），
-  它跑完完整启动流程后正常退出，JVM 顺手把「这次加载过的类」写成 `runtime/cds/codecraft.jsa`。
-- 之后每次启动自动带上 `-XX:SharedArchiveFile` 直接内存映射复用，跳过类解析与字节码校验。
-- 实测同一台机器：**首次 7.12s → 第二次 5.54s（-22%）**。jar 更新后指纹不匹配会自动重建。
-- 归档状态可在 `runtime/logs/backend-console.log` 里搜 `[cds]` 查看。
+### Q26：怎么查看 AI 的思考过程？
 
-**如果这些都做完还是慢**，基本可以判定为硬件/环境问题，按这个顺序排查：
-
-1. **安装目录和数据目录是不是机械硬盘**：`%LOCALAPPDATA%\Programs\CodeCraft` 与
-   `%APPDATA%\codecraft-desktop\runtime`。H2 是文件库，随机 IO 在 HDD 上会放大 5~10 倍。
-2. **是否被实时防护逐文件扫描**：本项目已排除「杀软是唯一原因」，但如果确实装了第三方安全软件，
-   把安装目录 + runtime 目录加入排除项仍是最省事的加速手段。
-3. **CPU 单核性能**：类加载是单线程的，低功耗 U 系列处理器（15W）比桌面 CPU 慢 2~3 倍属正常。
-4. **内存是否吃紧**：物理内存不足触发换页时，JVM 启动会成倍变慢。任务管理器看「提交大小」是否接近上限。
-
-> 提示：启动失败/超时的现场排查见 Q19；`runtime/logs/backend-console.log` 里能看到每一行后端输出，
-> 包括 `[cds]` 归档状态、Java 探测路径、进程退出码。
-
----
-
-> 💡 找不到答案？查看日志 `logs/app.log` 中的错误信息，或在 GitHub Issues 中搜索/提问。
+前端聊天界面的消息里可展开「思考过程」面板；子 Agent 的思考过程在子 Agent 面板中查看。

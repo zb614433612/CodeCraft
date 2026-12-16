@@ -1,188 +1,151 @@
 > 🌐 English Version：[🇬🇧 RELEASE_CHECKLIST_EN](./RELEASE_CHECKLIST_EN.md)
+
 # 打包发布清单
 
-> 从代码到用户手中的完整发布流程。适用版本：v5.0.0+
+> 从代码到用户手中的完整发布流程。适用版本：v5.1.0+
+> 构建、运行、测试的完整步骤见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)，本文只讲「发版」。
 
 ---
 
-## 发布前检查
+## 0. 两条路
 
-> 🚀 **推荐方式**：使用一键构建脚本，自动完成下面 Step 1~3：
-> - Windows：`scripts\build.bat v5.0.0`
-> - Mac/Linux：`./scripts/build.sh v5.0.0`
->
-> 以下为手动步骤，供需要精细控制的场景参考。
-
-- [ ] `pom.xml` 中 `<version>` 已更新为目标版本
-- [ ] `electron/package.json` 中 `version` 已同步，且 `build.extraResources` 的 `../target/code-craft-{版本号}.jar` 路径同步
-- [ ] `frontend-v3/package.json` 的 `version` 与后端一致（4.1.0 起经典版已移除，只剩一套前端）
-- [ ] `CodeCraftMcpServer.SERVER_VERSION`（MCP 握手版本）已同步
-- [ ] `application.yml` 的 `app.version` 保持占位符 `@project.version@`（**不要写死数字**，否则「版本与更新」页会与 jar 实际版本脱节）
-- [ ] `CHANGELOG.md` 已更新
-- [ ] 所有代码已提交 `git status` 无未提交变更
-- [ ] API Key 等敏感信息未硬编码在代码中
-- [ ] `application-local.yml` 未被提交（已在 .gitignore 中）
+| 方式 | 怎么做 | 结果 |
+|---|---|---|
+| **自动（推荐）** | 推 `v*` 标签，或手动触发 `workflow_dispatch` 并填版本号 | `.github/workflows/release.yml` 三平台构建 + 自动创建 GitHub Release |
+| **手动（本机）** | `scripts\build.bat [版本]`（Windows） / `./scripts/build.sh [版本]`（macOS·Linux） | 版本同步 → Maven → jlink → electron-builder，产物在 `electron/release/` |
 
 ---
 
-## 发布后验收（版本与更新）
+## 1. 发布前检查
 
-- [ ] 打开 `http://localhost:8084/v3/#/about`（或桌面端「设置 → 版本与更新」），确认**客户端版本**与**后端版本**都是本次发布版本
-- [ ] `GET /api/system/version`（带 token）返回的 `version` 与 `pom.xml` 一致，`buildTime` 非 `@maven.build.timestamp@` 字面量
-- [ ] 桌面端点击「检查更新」能拿到最新 Release（含 notes 与安装包体积）
-- [ ] 浏览器打开 `/about` 时只显示只读版本卡片 + 「请到 GitHub Releases 手动下载」提示，**控制台无报错**
+- [ ] `pom.xml` 的 `<version>` 已改为目标版本
+- [ ] 运行 `scripts/sync-version.bat` / `bash scripts/sync-version.sh` —— 会同步：
+      `electron/package.json`（`version` 与 `extraResources` 的 `code-craft-<版本>.jar` 路径）、
+      `electron/package-lock.json` 顶层 `version`、`frontend-v3/package.json` 与其 lock 顶层 `version`
+- [ ] 手工同步 `CodeCraftMcpServer.SERVER_VERSION`（版本同步脚本不会改 Java 常量）
+- [ ] `application.yml` 的 `app.version` 仍是 `@project.version@` 占位符（**不要写死数字**，否则「版本与更新」页会与 jar 实际版本脱节）
+- [ ] `CHANGELOG.md` 已写本次版本段落（标题形如 `## [x.y.z]`，CI 会用它生成 Release 说明；缺失时 CI 会退化为 CHANGELOG 链接）
+- [ ] `git status` 干净；无敏感信息提交（`.env`、`application-local.yml` 已在 `.gitignore` 中，不要强制加入）
+- [ ] 本地 `mvn test` 通过（模块边界守卫默认严格，会随 CI 一起跑）
 
 ---
 
-## Step 1：构建后端 JAR
+## 2. 构建
 
+### 2.1 一键脚本（本机）
+
+```bat
+scripts\build.bat [版本号]      :: Windows
+```
 ```bash
-# 完整构建（含前端编译）
-mvn clean package -DskipTests
-
-# 产物：target/code-craft-{版本号}.jar（约 67MB）
+./scripts/build.sh [版本号]     # macOS / Linux
 ```
 
----
+执行顺序：版本号（缺省读 `pom.xml`）→ 同步版本 → `mvn clean package -DskipTests` → `jlink` 裁剪 `electron/jre`（存在且与当前平台匹配则跳过）→（macOS）由 `icon.png` 生成 `icon.icns` → `cd electron && npm install` → `npm run dist:win|dist:mac|dist:linux`。
 
-## Step 2：裁剪内置 JRE（仅首次或 JDK 版本变更时）
+> 注意：一键脚本跳过测试（`-DskipTests`）；CI 不会跳过。
 
-```bash
-cd electron
-
-# Windows
-"%JAVA_HOME%\bin\jlink" ^
-  --add-modules java.base,java.logging,java.sql,java.xml,java.naming,jdk.naming.dns,java.management,java.instrument,java.security.jgss,java.net.http,jdk.unsupported,java.scripting,java.compiler,java.desktop,jdk.crypto.cryptoki,jdk.security.auth,java.transaction.xa,java.rmi,java.management.rmi,jdk.localedata ^
-  --include-locales=zh,en ^
-  --strip-debug --compress 2 --no-header-files --no-man-pages ^
-  --output jre
-
-# macOS
-rm -rf jre
-export JAVA_HOME=$(/usr/libexec/java_home -v 17)
-"$JAVA_HOME/bin/jlink" \
-  --add-modules java.base,java.logging,java.sql,java.xml,java.naming,jdk.naming.dns,java.management,java.instrument,java.security.jgss,java.net.http,jdk.unsupported,java.scripting,java.compiler,java.desktop,jdk.crypto.cryptoki,jdk.security.auth,java.transaction.xa,java.rmi,java.management.rmi,jdk.localedata \
-  --include-locales=zh,en \
-  --strip-debug --compress 2 --no-header-files --no-man-pages \
-  --output jre
-```
-
-验证：`ls jre/bin/java`（macOS）或 `dir jre\bin\java.exe`（Windows）应存在。
-
-> ⚠️ **跨平台构建前必须清掉旧 JRE**
->
-> `electron/jre` 是构建机上一次裁剪的产物，**不跨平台通用**：
-> - Windows 的 JRE 里是 `bin/java.exe`，打进 dmg 后 macOS 上找不到 `bin/java` →
->   客户端启动时提示「启动失败：后端服务启动失败」或白屏；
-> - 反之先把 mac 的 JRE 留下再打 Windows 包，同样起不来。
->
-> 正确做法：切平台打包前先 `rm -rf electron/jre`（Windows 用 `rmdir /s /q electron\jre`）再按上面的命令重新裁剪。
-> `scripts/build.sh` 已内置平台校验（用 `file` 检查二进制是 Mach-O 还是 ELF），不匹配会自动重新裁剪；
-> `scripts/build.bat` 用 `java.exe` 是否存在判断，Windows 侧天然安全。
->
-> 另外 dmg 默认只产出**构建机同架构**（Intel Mac 出 x64、Apple Silicon 出 arm64），
-> 要给另一架构发版需在对应架构机器上构建（JRE 也必须与包架构一致，不能混用）。
-
----
-
-## Step 3：各平台打包
+### 2.2 手工步骤
 
 ```bash
+# 1) 同步版本号（不传参时读 pom.xml）
+bash scripts/sync-version.sh 5.0.1
+
+# 2) 构建后端 JAR（含前端，产物 target/code-craft-5.0.1.jar）
+mvn clean package -B
+
+# 3) 裁剪内置 JRE（首次、换平台或 JDK 变化时）
+#    Windows 用 %JAVA_HOME%\bin\jlink.exe，macOS/Linux 用 $JAVA_HOME/bin/jlink
+jlink --add-modules java.base,java.logging,java.sql,java.xml,java.naming,jdk.naming.dns,java.management,java.instrument,java.security.jgss,java.net.http,jdk.unsupported,java.scripting,java.compiler,java.desktop,jdk.crypto.cryptoki,jdk.security.auth,java.transaction.xa,java.rmi,java.management.rmi,jdk.localedata \
+      --include-locales=zh,en \
+      --strip-debug --compress 2 --no-header-files --no-man-pages \
+      --output electron/jre
+
+# 4) Electron 打包
 cd electron
 npm install
-
-# Windows → electron/release/CodeCraft-Setup-{版本号}.exe
-npm run dist:win
-
-# macOS → electron/release/CodeCraft-{版本号}.dmg（需在 macOS 上执行）
-npm run dist:mac
-
-# Linux → electron/release/CodeCraft-{版本号}.AppImage + .deb
-npm run dist:linux
+npm run dist:win        # 或 dist:mac / dist:linux
 ```
 
----
+### 2.3 CI 自动发布
 
-## Step 4：产物验证
-
-```bash
-# 检查产物是否存在且大小合理
-ls -lh electron/release/
-
-# 预期产物：
-# Windows: CodeCraft-Setup-{版本号}.exe  (~120MB+)
-# macOS:   CodeCraft-{版本号}.dmg      (~130MB+)
-# Linux:   CodeCraft-{版本号}.AppImage  (~130MB+)
-```
-
-- [ ] EXE/DMG/AppImage 文件存在且 > 100MB
-- [ ] Windows：在干净虚拟机中安装测试
-- [ ] macOS：DMG 挂载正常，拖到 Applications 后运行
-- [ ] 首次启动 API Key 配置流程正常
-- [ ] 发送一条简单消息验证 AI 功能正常
+- 触发：`push` 形如 `v*` 的标签，或在 Actions 里手动 `workflow_dispatch` 并填写版本号（不带 `v`）。
+- 三个平台 job 并行：
+  - `windows-latest`
+  - `macos-26-intel`（x64）+ `macos-latest`（arm64）
+  - `ubuntu-latest`
+- 每个 job：`scripts/sync-version.sh <版本>` → `mvn clean package -B`（**带全部测试**）→ jlink → electron-builder → 上传产物。
+- `create-release` 汇总全部产物创建 GitHub Release（正式发布），并从 `CHANGELOG.md` 抽取本次版本段落作为发布说明。
+- 构建失败时，测试报告与 electron-builder 日志会作为 artifact 上传。
 
 ---
 
-## Step 5：创建 Git Tag
+## 3. 产物与平台注意
 
-```bash
-git tag -a v{版本号} -m "Release v{版本号}"
-git push origin v{版本号}
-```
+### 3.1 产物命名
 
----
+| 平台 | 产物 |
+|---|---|
+| Windows | `CodeCraft Setup <version>.exe`（NSIS） |
+| macOS | `CodeCraft-<version>-x64.dmg` / `CodeCraft-<version>-arm64.dmg` |
+| Linux | `CodeCraft-<version>.AppImage` / `.deb` |
 
-## Step 6：创建 GitHub Release
+`electron/update-utils.js` 按文件名匹配更新包：Windows 取含 `Setup` 的 `.exe`（优先架构后缀），macOS 取 `.dmg`（优先 `-x64` / `-arm64`），Linux 取 `.AppImage` / `.deb`，因此**不要改产物命名**。
 
-使用 [Release发布标准化流程] 技能，或手动操作：
+### 3.2 平台注意
 
-1. 前往 `https://github.com/zb614433612/CodeCraft/releases/new`
-2. Tag：选择刚推送的 `v{版本号}`
-3. Title：`CodeCraft v{版本号}`
-4. 描述：粘贴 CHANGELOG.md 中对应版本的内容
-5. 上传产物：
-   - `CodeCraft-Setup-{版本号}.exe`
-   - `CodeCraft-{版本号}.dmg`（如有）
-   - `CodeCraft-{版本号}.AppImage`（如有）
-6. **自动更新要求（v2.0.3+，务必满足）**：
-   - Release 必须是**正式发布**（不能是 draft / pre-release）——客户端只读 `/releases/latest`；
-   - 资产必须上传到该 Release（客户端按 `assets[].browser_download_url` 下载，仅放仓库文件不生效）；
-   - 资产文件名需能被 `electron/update-utils.js` 匹配：Windows 含 `Setup` 的 `.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb`，并带版本号；
-   - `tag_name` 用 `vX.Y.Z` 形式（客户端会自动归一化 `v` 前缀，支持预发布版本比较）；
-   - 旧版本客户端需手动升级一次到 v2.0.3+，之后才能享受自动更新。
-7. 点击 Publish Release
+- macOS 的 x64 / arm64 必须**在对应架构的机器上**分别 `jlink` 并打包（JRE 架构随构建机，混用会启动失败）。
+- 跨平台打包前先删掉旧的 `electron/jre` 再重新裁剪（`build.sh` 会检查二进制格式，不匹配自动重裁）。
+- **不要删** `electron/package.json` 的 `build.npmRebuild=false`：`node-pty` 带预编译件，去掉会触发 node-gyp 重编译导致构建失败。
+- `frontend-v3/vite.config.ts` 的 `base` 必须保持 `'./'`（Electron 以 `file://` 加载，绝对路径会全 404）。
+- Windows 图标需存在 `electron/icon.ico`（多尺寸 ico）。
 
 ---
 
-## Step 7：发布后验证
+## 4. 发布后验收
 
-- [ ] Release 页面可正常访问
-- [ ] 各平台产物可正常下载
-- [ ] 下载的 EXE 可安装运行
-- [ ] `README.md` 中的下载链接指向最新 Release
-- [ ] 「设置 → 版本与更新」（`/about`）→「检查更新」能识别到新版本（客户端版本与后端版本都应显示本次版本号）
-- [ ] 下载进度与安装流程可走通（Windows 启动安装器；macOS 打开 dmg 引导拖拽）
+- [ ] GitHub Release 页面可访问，产物齐全可下载（exe / dmg × 2 / AppImage / deb）
+- [ ] 安装并启动后：桌面「设置 → 版本与更新」（`/about`）里**客户端版本**与**后端版本**都是本次版本
+- [ ] `GET /api/system/version`（登录后）返回的 `version` 与 `pom.xml` 一致，`buildTime` 不是 `@maven.build.timestamp@` 字面量
+- [ ] 桌面端「检查更新」能拿到最新 Release（含说明与安装包）
+- [ ] 浏览器打开 `/about` 只显示只读版本卡片 + 手动下载提示，控制台无报错
+- [ ] 打开 `/v3/` 能正常进入并登录，发一条消息确认 AI 回复正常
+- [ ] `README.md` / `README_EN.md` 的版本徽章已同步（手写数字）
 
 ---
 
-## 版本号规范
+## 5. 自动更新对 Release 的硬要求
 
-采用 `主版本.次版本.修订号`（SemVer）：
+客户端（`electron/update-manager.js`）读的是 `https://api.github.com/repos/<repo>/releases/latest`，因此：
+
+- Release 必须是**正式发布**（draft / prerelease 不会被 `/releases/latest` 返回）；
+- 产物必须上传到**该 Release 的 assets**（只放仓库文件不生效）；
+- 资产文件名必须能被 `electron/update-utils.js` 匹配（见 3.1）；
+- tag 使用 `vX.Y.Z` 形式；
+- 旧版本用户需先手动升级到含自动更新能力的版本（v2.0.3+）一次。
+
+> 重发同一版本时，CI 有一步会清理采用旧命名的 macOS dmg 资产，避免用户下载到旧包。
+
+---
+
+## 6. 版本号规范（SemVer）
+
+`主版本.次版本.修订号`：
 
 | 变更类型 | 版本号 | 示例 |
-|---------|--------|------|
+|---|---|---|
 | Bug 修复 | 修订号 +1 | 1.0.5 → 1.0.6 |
 | 新功能（向后兼容） | 次版本 +1 | 1.0.5 → 1.1.0 |
 | 破坏性变更 | 主版本 +1 | 1.0.5 → 2.0.0 |
 
 ---
 
-## 常见打包问题
+## 7. 常见打包问题
 
 | 问题 | 解决 |
-|------|------|
-| `jlink` 报 module not found | 检查 `JAVA_HOME` 指向 JDK（非 JRE），版本 ≥ 17 |
-| Electron 下载超时 | 设置镜像：`set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` |
-| nsis-resources 下载失败 | 手动下载放到 `%LOCALAPPDATA%\electron-builder\Cache\nsis-resources\` |
+|---|---|
+| `jlink` 报 module not found | `JAVA_HOME` 要指向 JDK（非 JRE），版本 ≥ 17 |
+| Electron 下载超时 | 设镜像：`set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` |
+| `nsis-resources` 下载失败 | 手动下载放到 `%LOCALAPPDATA%\electron-builder\Cache\nsis-resources\` |
 | macOS 打包提示无权限 | 开启开发者模式：`设置 → 隐私与安全 → 开发者选项` |
-| Windows 打包缺少图标 | 确保 `electron/icon.ico` 存在（256x256 多尺寸 ico） |
+| Windows 打包缺少图标 | 确认 `electron/icon.ico` 存在（256×256 多尺寸 ico） |

@@ -1,0 +1,109 @@
+> 🌐 English Version：[🇬🇧 CHAT_EN](./chat_EN.md)
+
+# chat 域 — 对话引擎
+
+> 版本：v5.1.0 ｜ 更新：2026-12-16
+> 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`chat` 行）
+
+---
+
+## 1. 一句话
+
+chat 是 CodeCraft 的**对话引擎与编排者**：承载 `/api/deepseek/**`，组装上下文（提示词 / 项目说明书 / 任务台账 / 历史 / 工具定义），经 LLM Provider 流式生成，驱动工具调用循环，必要时压缩上下文，并把消息落库（经 conversation 域门面）。
+
+## 2. 包结构
+
+| 包 | 主要类 | 职责 |
+|---|---|---|
+| `controller` | `DeepSeekController`、`PromptOptimizeController` | SSE 对话、回答审批、补充需求、压缩状态/触发、后台任务、附件上传；提示词优化 `/api/prompt/optimize` |
+| `service` | `DeepSeekService`（门面）、`ToolLoopManager`、`AgentEventBus`、`PendingQuestionStore`、`SupplementStore`、`AttachmentStore`、`AttachmentReaderService`、`LatestReminderService`、`PromptOptimizeService` | 对外门面、工具循环辅助、任务事件总线、审批/补充/附件暂存、latest_reminder |
+| `service/impl` | `DeepSeekServiceImpl`、`ContextBuilder`、`CompactionService`、`MessagePersister` | 主流程与流式处理、上下文构建与裁剪、上下文压缩、消息落库 |
+| `model` | dto：`ChatRequest`、`PendingQuestion`；entity：`AgentTask`；vo：`ChatResponse` | 请求参数（模型 / 思考模式 / 权限 / 迭代预算 / 附件 / 时区等） |
+| `support` | `AgentToolSetResolver`、`ChatPromptFragments`、`ChatRequestFields`、`ChatResultParsing`、`CharacterPromptUtil`、`LessonTracker`、`TaskEventEnvelope` | 工具集解析、提示词片段、请求字段归一、结果解析、角色设定、经验追踪、任务事件封装 |
+
+> 说明：chat 域**没有自己的 mapper**——会话 / 消息 / 压缩记录 / 工具原文一律经 conversation 域门面读写；`agent_task` 由 `ToolLoopManager` 用 `JdbcTemplate` 维护（任务状态、事件序号）。
+
+## 3. 对外接口（`/api/deepseek`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/chat/stream`（SSE） | 主对话入口，入参 `ChatRequest`；事件经 `SseBatchUtil.batch` 聚合后以 SSE 推送 |
+| POST | `/answer` | 回答 `ask_user` 审批问题：`__ACTION__:action:message` 回填等待中的流，并清理 `agent_task` 待审批记录 |
+| POST | `/supplement` | 执行中补充需求：写入 `SupplementStore`，工具循环下一轮消费 |
+| GET | `/compaction/status` | 压缩运行状态（compacting / elapsedSec / phase / batch / totalBatches） |
+| GET | `/compaction/detail` | 压缩详情（阈值、窗口上限、熔断与最近失败原因） |
+| POST | `/compaction/compact` | 手动触发压缩（忽略阈值与冷却，后台执行后前端轮询状态） |
+| GET | `/task/{conversationId}` | 活跃任务（含待审批问题、事件 seq、真实开始时间）；无活跃任务时返回「最近一次失败任务」摘要（供「一键继续」） |
+| GET | `/task/{conversationId}/stream?cursor=` | 重连事件流：只推 `seq > cursor` 的增量 |
+| POST | `/task/{conversationId}/cancel` | 取消运行中的后台任务 |
+| POST | `/upload` | 上传聊天附件（暂存，返回 `attachmentId`，由 `chat_attachment` 工具读取） |
+
+## 4. 核心链路
+
+### 4.1 一次对话（streamChat）
+
+1. `DeepSeekController` 从请求属性取 `userId`（由 `TokenAuthenticationFilter` 注入），把 `DeepSeekService.streamChat` 的流经 `SseBatchUtil` 聚合为 `ServerSentEvent`。
+2. `DeepSeekServiceImpl.streamChat(ChatRequest)`：
+   - 请求字段归一（`ChatRequestFields`：模型 / Provider / 思考模式 / 权限档位 / 迭代预算等）；
+   - 工具集解析（`AgentToolSetResolver`：按 `deepseek.tool-groups` 对应提示词组 + Agent 配置）；
+   - `ContextBuilder` 组装上下文：系统提示词（`resources/prompts/`）＋ 项目说明书（`AGENTS.md` / `CLAUDE.md`，超 `budget-agents-doc` 降级为章节清单）＋ 任务台账（`.codecraft/tasks`）＋ 历史（经 conversation 门面，按压缩水位线增量）＋ 工具定义（注入 `task_progress` 字段）；
+   - `LLMClientManager` 选适配器，WebClient 调 Provider 流式接口；
+   - 流式片段 → `MessagePersister` 落库 → SSE 推送；遇到工具调用 → `ToolExecutor`，结果回填后继续循环（见 4.2）；
+   - token 用量记入 cost 域。
+3. 轮次结束后按 token 水位触发异步预压缩（`CompactionService`）。
+
+### 4.2 工具循环（`ToolLoopManager`）
+
+- **迭代预算**：`maxIterations` 默认 50、硬上限 200（`agent_invoke` 续跑可指定）；到上限时由「评委」（`judge_prompt.txt`）判 `extend` / `reject`。
+- **重复调用检测**：`hasRepeatedCalls`（连续多轮同工具同参即终止循环）。
+- **取消**：置取消标志 + 注销 `TaskContext`，**不 dispose 订阅**（保证 complete 回调的清理链完整）。
+- **事件流**：`AgentEventBus` 发布任务事件（递增 seq），重连时按 `cursor` 只推增量。
+- **中途交互**：`PendingQuestionStore`（审批等待，uuid → CompletableFuture）、`SupplementStore`（补充需求队列）。
+
+### 4.3 上下文压缩（`CompactionService`）
+
+- **每会话一条累进摘要**：只用一个水位线 `end_message_id`，旧摘要作为输入参与本次压缩（只增不减）；
+- 按字符预算**分批**调 LLM，**全部批次成功后一次性落库**（一次事务只改一次前缀 → 只产生一次缓存未命中）；
+- 阈值（`deepseek.compaction`）：warning 0.7 / compact 0.85 / drop 0.95；`protect-rounds` 默认 2（最近 2 轮不压）；支持**异步预压缩**（请求完成后后台跑，下次请求零延迟）与手动触发；
+- 带冷却与失败熔断；运行状态 / 详情供前端轮询（`/compaction/status`、`/compaction/detail`）。
+
+### 4.4 上下文构建（`ContextBuilder`）
+
+- 历史消息构建、token 预算与裁剪（`trimToolLoopToBudget`：把过旧工具结果替换为带 `[CC-TRIM][工具 …` 幂等标记的摘要，最近 8 轮完整保留；已带标记的消息原样跳过，避免历史每轮变动导致前缀缓存失效）；
+- SSE 流解析与清洗（`ReasoningPassback`、`OutboundMessageNormalizer`、`ToolCallSequenceSanitizer`）；
+- 语言指令注入、技能工具名格式化；
+- 前缀缓存敏感：**工具清单只能在尾部追加**；截断只在写入前做一次（`ToolResultBudget`）。
+
+## 5. 依赖与协作
+
+- 允许依赖（`chat` 行）：`conversation` `agent` `llm` `cost` `tool` `workspace` `git` `asset` `datasource` `knowledge` `ops` `platform`；**不依赖 `p2p`**。
+- 对外门面 `DeepSeekService`：`streamChat(ChatRequest)`、`streamChat(sessionId, message, agentConfigId, executionMode)`、`streamAgentDelegation(AgentDelegationCommand)`、`getActiveTask` / `getLastTaskSummary` / `subscribeToTask` / `getLatestEventSeq` / `clearPendingQuestion` / `cancelTask` / `processConversationAsync`。
+- 调用方：`agent`（跨智能体委托）、`ops`（定时任务到点触发）、`p2p`（远端 Agent 调用）。
+
+## 6. 配置（`application.yml` → `deepseek.*`）
+
+| 键 | 说明 |
+|---|---|
+| `base-url` / `default-model` / `thinking-mode` | 默认 Provider 端点、默认模型、思考模式四档 |
+| `max-context-tokens` / `provider-max-context-tokens` | 全局 1M 窗口与按 Provider 覆盖 |
+| `compaction.*` | 压缩开关与 0.7 / 0.85 / 0.95 阈值、保护轮数、批大小、异步预压缩 |
+| `tool-groups` | 提示词文件 → 可用工具名清单（漏登记 → 模型看不到且被白名单拒绝） |
+| `upload.*` | 附件大小与扩展名白名单 |
+
+## 7. 测试
+
+| 测试 | 关注点 |
+|---|---|
+| `chat/service/impl/CompactionEstimateTest`、`CompactionTransactionTest`、`CompactionResumeTest`、`CompactionReplaceInMemoryTest` | 压缩估算、事务一次性落库、断点续压、内存替换 |
+| `chat/service/impl/ContextBuilderTrimTest` | 工具循环裁剪与幂等标记 |
+| `chat/service/impl/AssistantPersistDecisionTest`、`DeepSeekServiceImplBehaviorTest` | 落库判定与主流程行为 |
+| `chat/service/LatestReminderServiceCheck` | latest_reminder 组装 |
+| `chat/support/AgentToolSetResolverTest`、`ChatPromptFragmentsTest`、`ChatRequestFieldsTest`、`ChatResultParsingTest`、`LessonTrackerTest` | 工具集、提示词片段、请求归一、结果解析、经验追踪 |
+
+## 8. 改动注意
+
+- 工具清单**只追加尾部**，不要重排或插队（前缀缓存命中价差数十倍）；
+- 大结果一律交给 `ToolResultBudget` 截断，工具内不要自带截断；
+- 压缩必须「累计摘要 + 单水位线 + 一次事务落库」；不要拆成多次落库；
+- 取消任务不要 dispose 订阅；重连靠 `cursor`，不要重放全量事件；
+- 会话/消息/压缩记录/工具原文的读写走 conversation 门面，禁止直连其 mapper。

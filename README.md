@@ -3,16 +3,14 @@
 <div align="center">
   <h1>CodeCraft 🛠️</h1>
   <p><strong>多 LLM 驱动的桌面端 AI 编程 Agent</strong></p>
-  <p>自然语言对话驱动：自动读写文件、搜索代码、执行命令、管理 Git，复杂任务自动拆解并行执行</p>
+  <p>用自然语言对话驱动：读代码、改文件、跑命令、管 Git、联网检索、操作浏览器与桌面</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.0.0-7C5CFC" alt="v5.0.0">
+    <img src="https://img.shields.io/badge/version-5.1.0-7C5CFC" alt="v5.1.0">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
     <img src="https://img.shields.io/badge/Electron-33-47848F?logo=electron" alt="Electron 33">
-    <img src="https://img.shields.io/badge/Multi--LLM-9%20Providers-4B7BF5" alt="Multi-LLM">
-    <img src="https://img.shields.io/badge/tools-24-8A2BE2" alt="24 tools">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform">
   </p>
@@ -20,107 +18,102 @@
 
 ---
 
-## 📖 这是什么
+## 快速开始
 
-CodeCraft 是一个**桌面端 AI 编程 Agent**（Windows / macOS / Linux）：用自然语言对话驱动它读写文件、搜索代码、执行命令、管理 Git，复杂任务自动拆解为多个子 Agent 并行执行。
+1. 到 [GitHub Releases](https://github.com/zb614433612/CodeCraft/releases) 下载当前平台安装包（安装包自带 JRE，无需另装 Java）：
+   - Windows：`CodeCraft Setup x.y.z.exe`
+   - macOS：`CodeCraft-x.y.z-arm64.dmg` / `CodeCraft-x.y.z-x64.dmg`
+   - Linux：`CodeCraft-x.y.z.AppImage` / `.deb`
+2. 首次启动会在本机拉起后端（`127.0.0.1:8084`），按引导完成初始化；
+3. 登录后到「配置」页面添加一个 LLM Provider 并填 API Key（密钥存本地 H2，不写配置文件），即可开始对话。
 
-与聊天型 AI 不同，它具备**完整工具调用能力**——24 个内置工具覆盖文件、命令、网络、数据库、Git、桌面自动化、浏览器自动化等场景，像一位能独立干活的工程师。
+> 首次启动默认管理员账号：`admin` / `123456`，登录后请及时修改。
 
-**四个核心特点**：
+---
 
-- **多 LLM**：9 类 Provider 模板（DeepSeek / GPT / OpenAI 兼容 / Anthropic / 通义千问 / 火山方舟 / Ollama / MiMo / MiniMax），运行时热切换，每个 Agent 可绑定不同 Provider 与模型
-- **多 Agent**：角色化 Agent + 任务自动拆解 + 最多 20 个并发；Agent 之间可互相委托（`agent_invoke`）
-- **安全可控**：手动模式逐次授权、自动模式高危操作仍需确认；AI 改文件前自动快照，支持按消息 / 文件 / 会话三种粒度回滚
-- **开箱即用**：安装包内置 JRE + 前端产物 + H2 数据库，零配置；升级自动备份、不丢数据
+## 核心能力
 
-## ✨ 核心能力
+### 🤖 对话式编程 Agent
+- 多轮工具调用循环 + SSE 流式输出；支持 DeepSeek 思考模式四档（`non-thinking` / `thinking_low` / `thinking` / `thinking_max`）。
+- 上下文自动压缩（异步预压缩）、前缀缓存保护、工具结果统一体积预算（截断原文入库，`read_tool_result` 分页续读）。
+- 权限分级：自动模式直接执行；手动模式对写操作 / 越界路径 / 高危操作弹窗授权。
 
-| 能力 | 一句话说明 |
+### 🧰 26 个内置工具
+文件（`file_explorer`、`file_writer`、`word_edit`、`excel_edit`）、终端（`command`）、Git（`git`）、数据库（`execute_sql`）、联网（`web_search`、`web_fetch`、`http_request`、`check_network`）、项目（`project_info`）、任务（`task_manager`、`schedule_task`）、协作（`agent`、`agent_invoke`、`ask_clarification`）、扩展（`skill`、`lesson`、`mcp_server_manager`、`agent_config_manager`）、桌面与浏览器（`desktop`、`browser`）、历史（`query_tool_history`）、截断续读（`read_tool_result`）与附件（`chat_attachment`）。
+
+### 🧠 多 LLM Provider
+内置 Provider 模板：DeepSeek、火山方舟（ark / doubao）、阿里百炼（qwen / dashscope / tongyi）、MiniMax、小米 MiMo、GPT、OpenAI 兼容、Anthropic、Ollama、Mistral，以及自定义端点；支持模型能力声明（推理 / 视觉）与「模型列表探测 / 余额查询」。
+
+### 🕸️ 多智能体协作
+- 子 Agent 并行（`agent` fork），独立上下文、文件变更汇总与进度面板；
+- 跨智能体委托（`agent_invoke`）：把任务交给另一个已配置的智能体实例，可续跑会话。
+
+### 🌐 P2P 远程协作
+两台运行 CodeCraft 的电脑通过加密通道（TLS 自签名 + 认证）互相调用对方 Agent：扫码信令交换、连接认证、远端授权与文件传输。
+
+### 🔌 MCP 双向接入
+- 作为 MCP 客户端：连接外部 MCP Server，把其工具注册进模型工具表；
+- 作为 MCP 服务端：`/mcp` 端点对外暴露 CodeCraft 工具给其它客户端（默认关闭）。
+
+### 🌱 成长体系
+踩坑经验库（`lesson`：错误码归一、检索排序、弯路通道、反馈闭环）、技能（`skill`）、项目说明书（`AGENTS.md` / `CLAUDE.md` 注入）与任务台账（`.codecraft/tasks/`）。
+
+### 💰 成本看板
+按会话 / 轮次统计 token 与缓存命中，支持峰谷分时计价（DeepSeek 官网口径）与多 Provider 单价配置；未配置单价的模型只统计不估算金额。
+
+### 🖥️ 桌面与浏览器自动化
+- 桌面：截图 + 元素识别（UIAutomation / OCR）、归一化坐标的键鼠操作；
+- 浏览器：基于 Electron CDP 的 DOM 级操作（snapshot / click / fill / wait 等）。
+
+### 📦 其他
+代码快照与回滚、Office 文档读写（`.docx` / `.xlsx`）、PDF/Word/Excel 附件解析与图片理解、PTY 终端、代码编辑器（CodeMirror 6 + 格式化 + 代码补全）、定时任务、数据备份导入导出、外观主题与新手引导、多用户与菜单权限。
+
+---
+
+## 技术栈
+
+| 层 | 技术 |
 |---|---|
-| **多 Agent 并行** | 角色化配置（系统提示词 / 工具集 / 模型），任务拆解后子 Agent 独立会话并行执行 |
-| **Agent 互调** | `agent_invoke` 让 A 委托 B 独立执行；信任链传递、环检测、深度 ≤3 |
-| **9 类 LLM Provider** | 统一抽象层屏蔽 API 差异；OpenAI / Anthropic 为公共契约模板，兼容 Azure / OpenRouter / vLLM 等 |
-| **24 个内置工具** | 文件读写/搜索、命令执行、网络请求、数据库、Git、桌面与浏览器自动化、项目知识库 |
-| **代码快照回滚** | 改文件前自动备份，按消息 / 文件 / 会话三种粒度回滚，500MB 配额自动清理 |
-| **技能与经验库** | 技能渐进式披露（目录注入 + 按需加载）；踩坑经验自动沉淀、检索注入、反馈转正 |
-| **上下文压缩** | 三级渐进（预警 → 压缩 → 丢弃），LLM 摘要 + 保护带，超长对话不崩 |
-| **P2P 远程协作** | Netty + TLS 点对点，二维码配对，可把 Agent 授权给远程伙伴调用 |
-| **MCP 双向支持** | 作为 Client 接入外部 MCP Server；作为 Server 对外暴露内置工具 |
-| **定时任务** | Cron / 一次性任务绑定 Agent 自动执行，每次执行独立会话追溯 |
-| **应用内更新** | 启动自动检查 Releases，带进度下载 + 一键安装，升级前自动备份数据库 |
+| 后端 | Java 17 · Spring Boot 3.4.0 · MyBatis 3.0.3 · H2（MySQL 兼容，文件库）· Caffeine · Spring WebFlux（SSE）· Netty（P2P）· MCP Java SDK 2.0.0 |
+| 前端 | Vue 3.5 · TypeScript · Vite 8 · Pinia 3 · vue-router · CodeMirror 6 · xterm |
+| 桌面 | Electron 33 · node-pty · electron-builder（NSIS / DMG / AppImage / deb）· 内置 jlink 裁剪 JRE |
+| 构建 | Maven（含 `frontend-maven-plugin`）· GitHub Actions（推 `v*` 标签三平台发布） |
 
-## 🏗️ 技术栈
+---
 
-| 层级 | 技术 |
-|---|---|
-| 后端 | Java 17 + Spring Boot 3.4（WebFlux + SSE 流式） |
-| 前端 | Vue 3.5 + TypeScript + Vite 8（`frontend-v3/`，服务在 `/v3/`） |
-| 桌面壳 | Electron 33（安装包内置 JRE） |
-| 存储 | H2 嵌入式 + Caffeine 缓存 |
-| 构建 | Maven 3.8+ + npm |
+## 项目结构（简）
 
-## 🚀 快速开始
-
-### 直接用（普通用户）
-
-到 **[GitHub Releases](https://github.com/zb614433612/CodeCraft/releases)** 下载安装包：
-
-- Windows → `CodeCraft-Setup-x.x.x.exe`
-- macOS → `CodeCraft-x.x.x.dmg`
-- Linux → `CodeCraft-x.x.x.AppImage`
-
-双击安装，**无需安装 Java**（JRE 已内置）。首次使用到「模型配置」页添加一个 LLM Provider 即可开始。
-
-### 开发模式
-
-```bash
-# 环境：JDK 17+ / Maven 3.8+ / Node.js 20+（CI 固定 v22.14.0）
-mvn clean package -DskipTests    # 构建后端 + 自动编译前端
-mvn spring-boot:run              # 启动，访问 http://localhost:8084
+```
+code-craft/
+├── src/main/java/com/example/agentdeepseek/   # 后端（13 个业务域）
+├── src/main/resources/                          # 配置 / SQL / 提示词 / 桌面脚本
+├── src/test/java/                               # 测试与自检
+├── frontend-v3/                                 # Vue 3 前端（产物 → src/main/resources/v3-static/）
+├── electron/                                    # 桌面壳与打包配置
+├── scripts/                                     # 构建 / 版本同步 / 自检脚本
+├── docs/                                        # 架构与子系统文档
+└── .github/workflows/release.yml                # 自动发布流水线
 ```
 
-### 单独跑前端（热更新）
+从源码构建与本地运行见 [`BUILD_AND_RUN.md`](./BUILD_AND_RUN.md)；编码规范与结构契约见 [`AGENTS.md`](./AGENTS.md)。
 
-```bash
-cd frontend-v3
-npm install
-npm run dev        # http://localhost:5173，/api 代理到 8084（可用 CC_BACKEND 覆盖）
-```
+---
 
-### 启动 Electron 桌面壳
+## 文档
 
-```bash
-mvn clean package -DskipTests    # 先构建 jar
-cd electron && npm install       # 仅首次
-npm start                        # 生产模式：自动拉起 jar + 打开窗口
-npm run dev                      # 开发模式：需先手动启动后端
-```
+- [`BUILD_AND_RUN.md`](./BUILD_AND_RUN.md) — 构建、运行、测试与发布
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — 架构全景（总图 + 核心链路）
+- 模块边界与依赖矩阵 — `src/test/java/.../architecture/ModuleDependencyMatrix.java`（代码内维护，守卫数据源）
+- [`docs/FAQ.md`](./docs/FAQ.md) — 常见问题与排障
+- [`docs/RELEASE_CHECKLIST.md`](./docs/RELEASE_CHECKLIST.md) — 发布流程
+- `docs/domains/<域>.md` — 每域一份细节文档（13 个域已全部补齐，如 [`docs/domains/chat.md`](./docs/domains/chat.md)）
 
-### 测试
+---
 
-```bash
-mvn test -DskipFrontend=true -B  # 70 个自检程序（子进程隔离），约 60 秒
-```
+## 贡献
 
-## 📚 文档
+欢迎提 Issue / PR，详见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 与 [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md)。
 
-| 文档 | 内容 |
-|---|---|
-| [BUILD_AND_RUN.md](./BUILD_AND_RUN.md) | 构建、测试、三平台安装包打包 |
-| [ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 分层架构、模块边界、关键设计 |
-| [CONTEXT_SYSTEM.md](./docs/CONTEXT_SYSTEM.md) | 上下文拼装与三级压缩 |
-| [LLM_PROVIDER_SYSTEM.md](./docs/LLM_PROVIDER_SYSTEM.md) | Provider 抽象层与平台增强能力 |
-| [TOOL_SYSTEM.md](./docs/TOOL_SYSTEM.md) | 工具注册、执行与权限模型 |
-| [P2P_SYSTEM.md](./docs/P2P_SYSTEM.md) | P2P 协议、连接认证与 Agent 远程调用 |
-| [MCP_SYSTEM.md](./docs/MCP_SYSTEM.md) | MCP 双向接入 |
-| [SNAPSHOT_SYSTEM.md](./docs/SNAPSHOT_SYSTEM.md) | 快照存储与回滚 |
-| [FAQ.md](./docs/FAQ.md) | 常见问题排查 |
-| [CHANGELOG.md](./CHANGELOG.md) | 版本变更记录 |
+## 许可证
 
-## 🏷️ Topics
-
-`ai-coding-assistant` `coding-agent` `ai-agent` `deepseek` `openai` `gpt` `anthropic` `qwen` `volcengine` `ollama` `mimo` `minimax` `multi-llm` `vibe-coding` `developer-tools` `ai-pair-programming` `autonomous-agents` `multi-agent` `task-decomposition` `code-generation` `agentic-ai` `open-source` `git-automation` `self-hosted` `natural-language-programming`
-
-## 📄 License
-
-[MIT](./LICENSE)
+[MIT License](./LICENSE)
