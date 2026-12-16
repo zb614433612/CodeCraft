@@ -2,7 +2,7 @@
 
 # tool 域 — AI 工具（执行器 · 权限 · 后处理 · 内置工具集）
 
-> 版本：v5.1.0 ｜ 更新：2026-12-16
+> 版本：v5.1.1 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`tool` 行）
 
 ---
@@ -113,6 +113,7 @@ tool 域是 **AI 工具的统一执行与治理层**：工具接口与注册表�
 
 - 统一截断在**写入前执行一次**（`ToolResultBudget.apply(工具名, 原文, 可存档则传 toolCallId)`）；历史组装阶段只做幂等兜底，不能回溯改写（截断点漂移会让前缀缓存全量失效）；
 - 截断形态：**去尾保留头部** + 剩余字符数提示 + `result_id`（= `tool_call_id`，三处同一个值：截断提示、落库原文、`read_tool_result` 查询）；
+- 展示侧同语义（2026-12-17）：后端结构化 `tool_result` 事件截断（8000 字符，`ToolLoopManager#clipForEvent`）与前端工具卡片截断（4000 字符，`clipToolDetail`）同样**保头去尾**（不再「中间省略」），仅保留尾部 `[TOOL_RESULT]` 差异块与 `---TASK_JSON---` 任务清单块；
 - 被截断的原文经 `ToolResultRawService.saveRaw(...)` 存入 `tool_result_raw`（不进上下文），模型用 `read_tool_result` 按 `result_id + offset/limit` 分页续读；
 - 无会话 ID 时传 null 引用号（提示里不承诺「已存档」，避免模型去查查不到）；
 - 预算：`tool.result-budget.default-chars=12000`，按工具覆盖（`file_explorer: 120000`、`web_fetch: 24000`、`read_tool_result: 30000`、`task_manager: 30000`、`lesson: 20000`、`command: 20000` 等）；`enabled=false` 是应急回退开关。

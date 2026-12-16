@@ -19,9 +19,8 @@ import java.util.Map;
  * 都在这个字符串里，可达数万字符（约上万 token）。
  * </p>
  * <p>
- * 低估的直接后果：{@code estimateMessages} 是所有裁剪/压缩决策的依据
- * （{@code trimToTokenBudget} / {@code trimToolLoopToBudget} / {@code CompactionService.decide}），
- * 低估 → 判定「未超限」→ 不裁剪 → 请求真的超限 → API 返回 400，整轮任务失败。
+ * 低估的直接后果：{@code estimateMessages} 是上下文估算（锥点增量 / 兵底比率）的依据，
+ * 低估 → 判定「未超限」→ 不压缩 → 请求真的超限 → API 返回 400，整轮任务失败。
  * 这类缺陷不报错、不抛异常，只能靠数据断言发现。
  * </p>
  *

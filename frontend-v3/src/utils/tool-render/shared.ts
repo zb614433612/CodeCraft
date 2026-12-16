@@ -148,18 +148,39 @@ export function truncate(text: string | undefined | null, max = 80): string {
 }
 
 /**
- * 工具输出截断：**保头也保尾**。
+ * 工具输出展示截断：**保头去尾**（与后端统一工具结果截断 ToolResultBudget 同语义）。
  *
- * 尾部常带 `[TOOL_RESULT]`（增删行数）与 `---TASK_JSON---`（任务清单），
- * 一刀切掉会让徽章永远 +0 -0、任务清单回放失效。
+ * <p>旧实现保头又保尾（「中间省略」），会让人误以为模型也拿到了头尾两段；
+ * 模型侧已统一为「去尾保留头部 + 剩余字符数提示」，展示侧保持一致。
+ * 仅保留两个必须完整存在的尾部特殊块：`[TOOL_RESULT]…[/TOOL_RESULT]`（差异卡片徽章）
+ * 与 `---TASK_JSON---`（任务清单）。</p>
  */
 export function clipToolDetail(text: string, max = 4000): string {
   const raw = String(text || '')
   if (raw.length <= max) return raw
-  const tailLen = Math.min(1200, Math.floor(max * 0.3))
-  const headLen = max - tailLen - 40
-  const omitted = raw.length - headLen - tailLen
-  return `${raw.slice(0, headLen)}\n…（中间省略 ${omitted} 字符）…\n${raw.slice(-tailLen)}`
+  const original = raw.length
+  let tail = extractPreservedTailBlocks(raw, max)
+  const markerReserve = 120
+  let head = Math.max(0, max - markerReserve - (tail.length > 0 ? tail.length + 1 : 0))
+  if (head <= 0) {
+    tail = ''
+    head = Math.max(0, max - markerReserve)
+  }
+  const marker = `\n…（显示已截断：原文共 ${original} 字符，已显示前 ${head} 字符，后面还有 ${Math.max(0, original - head)} 字符未在卡片展示）…\n`
+  return `${raw.slice(0, head)}${marker}${tail}`
+}
+
+/** 提取必须完整保留的尾部特殊块（[TOOL_RESULT] 块 / ---TASK_JSON--- 块），上限取展示预算的 2/5 */
+function extractPreservedTailBlocks(raw: string, max: number): string {
+  let preserveStart = -1
+  const toolResultStart = raw.lastIndexOf('[TOOL_RESULT]')
+  if (toolResultStart >= 0) preserveStart = toolResultStart
+  const taskJsonStart = raw.lastIndexOf('---TASK_JSON---')
+  if (taskJsonStart >= 0 && (preserveStart < 0 || taskJsonStart < preserveStart)) preserveStart = taskJsonStart
+  if (preserveStart < 0) return ''
+  const tail = raw.slice(preserveStart)
+  const tailCap = Math.floor(max * 0.4)
+  return tail.length > tailCap ? tail.slice(tail.length - tailCap) : tail
 }
 
 /**

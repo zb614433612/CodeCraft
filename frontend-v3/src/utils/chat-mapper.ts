@@ -129,7 +129,7 @@ export function toChatMessages(
           key: `${name}#${index}`,
           name,
           summary: summarizeTool(content),
-          // 保头也保尾：尾部常带 `[TOOL_RESULT]`（增删行数）与 `---TASK_JSON---`（任务清单）
+          // 展示截断保头去尾（尾部特殊块 [TOOL_RESULT] / ---TASK_JSON--- 单独保留）
           detail: clipToolDetail(content, TOOL_DETAIL_LIMIT),
           /*
             状态优先用后端落库的真实值（tool_status）；为 null（本次改造前的历史数据）

@@ -413,7 +413,7 @@ public interface LLMClient {
             return messages;
         }
         if (supportsLatestReminder()) {
-            // 裁剪/压缩可能把 user 删掉却留下 reminder；后者必须紧跟 user，否则 DeepSeek 直接 400。
+            // 压缩可能把 user 删掉却留下 reminder；后者必须紧跟 user，否则 DeepSeek 直接 400。
             return pruneOrphanLatestReminders(messages);
         }
         List<Map<String, Object>> filtered = new ArrayList<>(messages.size());

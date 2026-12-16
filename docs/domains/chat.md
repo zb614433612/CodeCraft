@@ -2,7 +2,7 @@
 
 # chat 域 — 对话引擎
 
-> 版本：v5.1.0 ｜ 更新：2026-12-16
+> 版本：v5.1.1 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`chat` 行）
 
 ---
@@ -64,12 +64,13 @@ chat 是 CodeCraft 的**对话引擎与编排者**：承载 `/api/deepseek/**`�
 
 - **每会话一条累进摘要**：只用一个水位线 `end_message_id`，旧摘要作为输入参与本次压缩（只增不减）；
 - 按字符预算**分批**调 LLM，**全部批次成功后一次性落库**（一次事务只改一次前缀 → 只产生一次缓存未命中）；
-- 阈值（`deepseek.compaction`）：warning 0.7 / compact 0.85 / drop 0.95；`protect-rounds` 默认 2（最近 2 轮不压）；支持**异步预压缩**（请求完成后后台跑，下次请求零延迟）与手动触发；
+- 阈值（`deepseek.compaction`）：warning 0.7 / compact 0.85（**纯压缩，无滑动窗口裁剪**）；`protect-rounds` 默认 2（最近 2 轮不压）；支持**异步预压缩**（请求完成后后台跑，下次请求零延迟）与手动触发；
 - 带冷却与失败熔断；运行状态 / 详情供前端轮询（`/compaction/status`、`/compaction/detail`）。
 
 ### 4.4 上下文构建（`ContextBuilder`）
 
-- 历史消息构建、token 预算与裁剪（`trimToolLoopToBudget`：把过旧工具结果替换为带 `[CC-TRIM][工具 …` 幂等标记的摘要，最近 8 轮完整保留；已带标记的消息原样跳过，避免历史每轮变动导致前缀缓存失效）；
+- 历史消息构建（纯压缩模型，无滑动窗口裁剪）；
+- 上下文大小估算统一走「会话锚点 + 同口径 raw 有符号增量」（`TokenEstimator.measureContextTokens`）：锚点 = 最近一次真实 usage 的 `prompt_tokens` 与同一次请求的 raw（落库在 `llm_token_usage.prompt_raw_tokens`）以及 envelope 指纹（`prompt_envelope_digest` = provider|model|tools 的 SHA-256，重启后从最新一条用量重建一并接回），无锚点 / 换 Provider / 指纹不一致 → 回退固定启发式绝对值（raw 本身，标为 estimated，不乘学得比率、增量归零；对齐 deepseek-harness 的 baseline.kind='estimated'）；同时额外存一份「可持久化表面」raw（`prompt_base_raw`，剔除 latest_reminder 行/图片块），供展示端（`measureDisplayContextTokens`）用同一函数重建 DB 可见表面后算差值；
 - SSE 流解析与清洗（`ReasoningPassback`、`OutboundMessageNormalizer`、`ToolCallSequenceSanitizer`）；
 - 语言指令注入、技能工具名格式化；
 - 前缀缓存敏感：**工具清单只能在尾部追加**；截断只在写入前做一次（`ToolResultBudget`）。

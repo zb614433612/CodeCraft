@@ -52,7 +52,7 @@
             :title="assetDisplayName(asset)"
             @click="previewMessageImage(asset)"
           >
-            <img v-if="asset.previewUrl" :src="asset.previewUrl" :alt="asset.filename" />
+            <img v-if="asset.previewUrl" :src="asset.previewUrl" :alt="asset.filename" @error="onAssetImageError(asset)" />
             <span v-else class="cc-msg-file__ph">🖼️</span>
           </button>
           <!-- 文档：图标 + 文件名 + 大小，点击下载（旧临时通道无法下载时给出提示） -->
@@ -305,7 +305,8 @@ import {
   docTypeIcon,
   docTypeOf,
   fileAssetDisplayName,
-  formatAssetSize
+  formatAssetSize,
+  getFilePreviewBlobUrl
 } from '../api/file-asset'
 import ToolResultCard from './ToolResultCard.vue'
 
@@ -659,6 +660,36 @@ function assetDocIcon(asset: MessageFileAsset): string {
 /** 附件大小文案（仅文档展示；0/未知时不显示） */
 function assetSizeText(size?: number): string {
   return size && size > 0 ? formatAssetSize(size) : ''
+}
+
+/** 缩略图自愈重试过的资产（防止拿到新 URL 仍失败时无限重试） */
+const assetPreviewRetried = new Set<number>()
+
+/**
+ * 附件缩略图加载失败时自愈（2026-12-16）。
+ *
+ * <p>现场：用户消息气泡的缩略图 src 可能是发送时创建的本地 objectURL（`blob:`）。一旦那个
+ * URL 被回收（切会话 / 新建会话时的清理逻辑曾无差别 revoke），`<img>` 就裂成 alt 文字；
+ * 而历史消息的缩略图是走带鉴权的 fetch 转 blob，不会裂。两条通道表现不一致，用户看到的就是
+ * 「模型能正常看图、气泡里却是裂图」。</p>
+ *
+ * <p>两道兜底：① 失败后改用服务端预览（`/api/files/{id}/preview`，带鉴权 + api 层有缓存），
+ * 与历史消息走同一条路；② 仍失败就清掉 previewUrl 退回占位图标——宁可显示一个「图还没加载」
+ * 的占位，也不要留一个裂图 + alt 文本。</p>
+ */
+async function onAssetImageError(asset: MessageFileAsset) {
+  if (!asset.id || assetPreviewRetried.has(asset.id)) {
+    // 已经重试过仍失败：退回占位图标（模板的 v-else 分支），不再留裂图
+    asset.previewUrl = undefined
+    return
+  }
+  assetPreviewRetried.add(asset.id)
+  try {
+    const url = await getFilePreviewBlobUrl(asset.id)
+    asset.previewUrl = url
+  } catch {
+    asset.previewUrl = undefined
+  }
 }
 
 /** 点击图片：打开灯箱（blob URL 已在发送时或历史回显阶段准备好） */

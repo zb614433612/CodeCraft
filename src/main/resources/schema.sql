@@ -731,6 +731,9 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
   provider VARCHAR(50) COMMENT 'Provider编码，如 deepseek / openai / anthropic',
   model VARCHAR(100) COMMENT '模型名，如 deepseek-v4-pro',
   prompt_tokens INT DEFAULT 0 COMMENT '输入 token 总数（命中+未命中）',
+  prompt_raw_tokens INT COMMENT '该次请求发出前的上下文 raw 计数（messages+tools，未乘比率）——上下文锥点：与 prompt_tokens 成对，重启后用它重建「锥点+增量」计量',
+  prompt_base_raw INT COMMENT '同一次请求的「可持久化表面」raw（剔除 latest_reminder 行与图片/文件块）：展示端从 DB 只能重建这部分，与 prompt_raw_tokens 成对供展示端算同口径增量',
+  prompt_envelope_digest VARCHAR(64) COMMENT '该次请求的 envelope 指纹（provider|model|tools 定义的 SHA-256）：对齐 deepseek-harness「请求头变了旧锥点作废」，重启后重建锥点时一并用它校验',
   completion_tokens INT DEFAULT 0 COMMENT '输出 token 总数（含思考链）',
   total_tokens INT DEFAULT 0 COMMENT '输入+输出总 token',
   cache_hit_tokens INT DEFAULT 0 COMMENT '缓存命中输入 token（prompt_cache_hit_tokens）',
@@ -768,6 +771,33 @@ ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS pricing_version VARCHAR(32)
 ALTER TABLE llm_token_usage ADD COLUMN pricing_version VARCHAR(32);
 ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS unit_price_snapshot VARCHAR(200);
 ALTER TABLE llm_token_usage ADD COLUMN unit_price_snapshot VARCHAR(200);
+
+-- ============================================================
+-- 老库迁移：llm_token_usage 增加 prompt_raw_tokens（上下文锥点，2026-12-17）
+-- 背景：上下文 token 计量改为「会话锥点（最近一次真实 usage 的 prompt_tokens）+ 同口径 raw 有符号增量」，
+--      锥点只有存在内存里才能算增量；进程重启后需要从最近一条用量记录里把「那次请求的 raw」找回来。
+--      历史数据没有这一列（NULL）→ 重建不出锥点，自动回退 raw×比率的兵底口径，不影响使用。
+-- 说明：H2 支持 IF NOT EXISTS；MySQL/MariaDB 不支持时该句报错由 continue-on-error 容忍，
+--      下一句不带 IF NOT EXISTS 的写法作为 MySQL 兜底。
+-- ============================================================
+ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS prompt_raw_tokens INT;
+ALTER TABLE llm_token_usage ADD COLUMN prompt_raw_tokens INT;
+
+-- 老库迁移：llm_token_usage 增加 prompt_base_raw（展示端同口径锥点快照，2026-12-17）
+-- 背景：展示端从 DB 重建的上下文不含 latest_reminder / 图片块等瞬态内容，必须用同口径的 base 快照做增量，
+--      否则显示值会系统性偏低。历史数据为 NULL → 展示端退回用 prompt_raw_tokens 当 base（偏差小、不影响使用）。
+-- 说明：H2 支持 IF NOT EXISTS；MySQL/MariaDB 不支持时该句报错由 continue-on-error 容忍，
+--      下一句不带 IF NOT EXISTS 的写法作为 MySQL 兜底。
+-- ============================================================
+ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS prompt_base_raw INT;
+ALTER TABLE llm_token_usage ADD COLUMN prompt_base_raw INT;
+
+-- 老库迁移：llm_token_usage 增加 prompt_envelope_digest（请求头指纹，2026-12-17）
+-- 背景：对齐 deepseek-harness「提供方用量只在规范请求头完全相同时才可复用」：换模型/换工具集/改配置后
+--      旧锥点必须作废；指纹随用量落库后，重启重建的锥点与内存期的锥点行为一致。
+--      历史数据为 NULL → 不校验指纹（与旧行为一致）。
+ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS prompt_envelope_digest VARCHAR(64);
+ALTER TABLE llm_token_usage ADD COLUMN prompt_envelope_digest VARCHAR(64);
 
 -- ============================================================
 -- 新增 SYSTEM 菜单：成本看板（LLM 用量与费用统计，只读页面）

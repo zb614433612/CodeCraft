@@ -5,6 +5,65 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.1] - 2026-12-17
+
+> **Patch release: context metering aligned with deepseek-harness + pure compaction cleanup + display-side tool clipping matched to the model side + four frontend UX fixes**:
+> Everything since v5.1.0 (previously unreleased working tree):
+> context token metering becomes "session anchor (real usage) + same-scale signed raw delta", with the display side rebuilding through the same function plus a persisted-surface snapshot;
+> without an anchor / after a provider switch / on a request-header fingerprint mismatch it falls back to the fixed heuristic absolute (no learned ratio);
+> sliding-window trimming is removed entirely, so compaction disabled really means no compaction and no trimming;
+> tool-result display clipping switches from "keep head and tail with middle omitted" to the same "keep head, drop tail + remaining count" the model side uses;
+> four UX issues are fixed (broken attachment thumbnails, over-long skill pills hard-cut, onboarding stepper hidden by the desktop shell, too-bright light theme); versions and docs are synced.
+
+### 📐 Context metering (aligned with deepseek-harness token-meter)
+
+- **Session anchor + signed delta**: absolute values trust only the latest real usage `prompt_tokens`; heuristics only produce a same-scale raw delta (a negative delta after compaction makes the displayed number drop immediately). The anchor is persisted with usage (`llm_token_usage.prompt_raw_tokens`) and restored from the latest usage row after a restart. Guards, the tool loop, async pre-compaction and the display all go through the single entry `TokenEstimator.measureContextTokens` / `measureDisplayContextTokens`.
+- **Display side aligned**: the conversation context stat no longer hand-sums; it builds API-shaped messages with the exact same rules as request reconstruction (skipping `interrupted_partial`, stripping the tool-result display wrapper, wrapping summaries via `HistorySummaryFormat`, normalising assistant/tool messages via `OutboundMessageNormalizer`) and calls `estimateMessagesRaw`. A "persisted surface" raw (`prompt_base_raw`, excluding `latest_reminder` rows and image/file blocks) is stored next to the anchor so the delta cannot drop transient content. New shared `HistorySummaryFormat` unifies the summary wrapper across the compaction and conversation domains.
+- **Fallback aligned with harness**: without an anchor or after a provider switch it no longer multiplies by a learned ratio but returns the fixed heuristic absolute (raw itself, zero delta). A request-header fingerprint `prompt_envelope_digest` (SHA-256 of provider | model | tools) invalidates the old anchor when the model, tool set or config changes; the next successful usage re-anchors.
+
+### ✂️ Pure compaction cleanup (sliding-window trimming removed)
+
+- Deleted ~400 lines of trimming logic from `ContextBuilder` (`trimToTokenBudget` / `trimWithinProtectBand` / `trimToolLoopToBudget` / `findNextSummaryCursor` / `findProtectStart` / `TRIM_SUMMARY_MARK` / `PROTECT_RECENT_TOOL_ROUNDS`), plus the "fall back to sliding-window dropping" branch when compaction is disabled (compaction off now truly means no compaction and no trimming);
+- Removed `DeepSeekConfig.Compaction.dropThreshold`, `deepseek.compaction.drop-threshold` from `application.yml`, the frontend `CompactionDetail.dropThreshold` and the danger-level styling in the composer;
+- Removed the now meaningless `ContextBuilderTrimTest`; compaction / guard / display responsibilities stay as before.
+
+### 🖥 Display-side tool clipping matched to the model side
+
+- **Backend structured event**: `ToolLoopManager.clipForEvent` switches from "keep head and tail, omit the middle" to "keep head, drop tail + original/shown/remaining char counts", preserving only the trailing `[TOOL_RESULT]` diff block and `---TASK_JSON---` task block intact;
+- **Frontend tool card**: `clipToolDetail` follows the same head-only rule (8000 backend / 4000 frontend), so "middle omitted" no longer appears;
+- New `ToolLoopManagerClipTest` guard.
+
+### 🐛 UX fixes
+
+- **Broken attachment thumbnails after sending images** (reproducible on Alibaba Bailian and others): switching / creating a conversation now only revokes local preview URLs not referenced by any message (`releaseUnusedLocalPreviews`); a failed thumbnail load falls back to the server preview and then to a placeholder icon (`ChatMessage.vue`);
+- **Over-long skill / collaboration pills hard-cut**: `.cc-skill-hit` / `.cc-proc` / `.cc-collabpop__name` now wrap and drop the fixed pixel width; sub-agent and delegation summary pills are fixed too;
+- **Onboarding stepper half-hidden under the desktop shell's 32px title bar**: `onboarding.css` shifts the whole layer down 32px under the desktop shell and changes the page height to `100%` so the bottom is not clipped;
+- **Light theme too bright**: second darkening pass in `tokens.css` (app background `#E4E7EE`, cards `#F3F5F9`, sub-surfaces `#E9ECF3`, borders and text deepened further to keep small-text contrast AA).
+
+### 📚 Documentation
+
+- Updated `docs/domains/chat.md` / `chat_EN.md`, `conversation.md` / `_EN`, `tool.md` / `_EN`: anchor + delta metering, persisted-surface snapshot and request-header fingerprint, fallback branch, display clipping semantics;
+- All version headers now dated `2026-12-17` (no documentation files added or removed).
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `electron/package.json` (version plus `code-craft-5.1.1.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 36 files / 42 lines (46 version tokens): `README.md`/`README_EN.md` badges (1 line, 2 tokens each), `BUILD_AND_RUN.md`/`BUILD_AND_RUN_EN.md` (3 lines, 4 tokens each), version headers in `docs/ARCHITECTURE.md`/`_EN`, `docs/FAQ.md`/`_EN`, `docs/RELEASE_CHECKLIST.md`/`_EN` (6 lines), the 26 `docs/domains/` headers, and the two `SERVER_VERSION` example lines in `docs/domains/ops.md`/`ops_EN.md`; every header with `更新 / Updated` now carries the `2026-12-17` date.
+- Deliberately excluded: lockfile dependency versions (e.g. `ora`, `commander` with `^5.1.0`), historical CHANGELOG entries, and the historical comment in `BailianClient`.
+
+### 🗄 Database changes
+
+- `llm_token_usage` gains three columns: `prompt_raw_tokens` (request-side raw paired with the anchor), `prompt_base_raw` (persisted-surface raw for the display side), `prompt_envelope_digest` (request-header fingerprint). Both the table definition and legacy-database `ALTER` migration are in `schema.sql` (H2 `IF NOT EXISTS` plus MySQL-compatible statements). NULL historical rows degrade gracefully to the previous behaviour (no fingerprint check, full raw as the display base).
+
+### ⬆️ Upgrade notes
+
+- No manual DB work: columns are added at startup; old conversations re-anchor on their next real request.
+- With compaction disabled (`deepseek.compaction.enabled=false`) there is no sliding-window dropping at all.
+- Tool-card display now keeps the head only (plus the trailing `[TOOL_RESULT]` / `---TASK_JSON---` blocks); the full result still follows the model-side unified truncation with the read-back tool.
+- Frontend static assets changed — repackage or restart the desktop app to pick it up.
+
+---
+
 ## [5.1.0] - 2026-12-16
 
 > **Minor release: full context injection + unified tool-result truncation & paging + window-level desktop control + onboarding & appearance upgrades + documentation overhaul**:

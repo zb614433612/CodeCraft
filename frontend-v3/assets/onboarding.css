@@ -119,7 +119,10 @@ html.ob-onboarding {
 }
 
 /* ---------- 页面骨架 ---------- */
-.ob-page { position: relative; z-index: 1; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+/* 高度用 100% 而不是 100vh：桌面壳里 .ob-root 要从 32px 处开始（见文件末尾的让位规则），
+ * 换成 100vh 会把底部的页脚顶出视窗、被 .ob-root 的 overflow: hidden 截掉。
+ * .ob-root 本身是 position: fixed; inset: 0，100% 就等于可视高度，浏览器环境无差异。 */
+.ob-page { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
 .ob-header { flex: none; height: 68px; padding: 0 36px; }
 .ob-header__in { width: 100%; max-width: 1240px; height: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .ob-brand { display: flex; align-items: center; gap: 10px; }
@@ -838,3 +841,15 @@ html.ob-onboarding {
   *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition-duration: .001s !important; }
   .ob-anim { opacity: 1 !important; }
 }
+
+/* ---------- Electron 桌面壳让位（2026-12-16 修复） ----------
+ * 桌面壳是 titleBarStyle: 'hidden' 的无边框窗口：顶部 32px 由 App.vue 的 .cc-titlebar
+ * 覆盖（窗口拖动区 + 原生最小化/关闭按钮，position: fixed; z-index: 100）。
+ * 引导页和登录页一样是「独立全屏、不套 AppShell」的路由：
+ *   · 登录页在 app.css 里有 `html.cc-electron .cc-login { padding-top: 32px; }` 让位；
+ *   · 引导页当时漏了这一条 —— .ob-root 是 inset: 0 的 fixed 全屏层，页头（含步骤条）
+ *     直接从 y=0 开始画，结果上半截被那 32px 标题栏压住，看起来「步骤条只显示了一半」。
+ * 所以这里把整页下移 32px；进度条（fixed，贴顶 3px）同步下移，否则会被压在标题栏底下。
+ * `html.cc-electron` 由 index.html 的早期脚本 / AppShell 挂上，浏览器环境匹配不到。 */
+html.cc-electron .ob-root { top: 32px; }
+html.cc-electron .ob-progress { top: 32px; }

@@ -18,6 +18,9 @@
         <result property="provider" column="provider"/>
         <result property="model" column="model"/>
         <result property="promptTokens" column="prompt_tokens"/>
+        <result property="promptRawTokens" column="prompt_raw_tokens"/>
+        <result property="promptBaseRawTokens" column="prompt_base_raw"/>
+        <result property="promptEnvelopeDigest" column="prompt_envelope_digest"/>
         <result property="completionTokens" column="completion_tokens"/>
         <result property="totalTokens" column="total_tokens"/>
         <result property="cacheHitTokens" column="cache_hit_tokens"/>
@@ -33,24 +36,24 @@
     <!-- 全字段列清单（含 turn_id） -->
     <sql id="usageColumns">
         id, conversation_id, turn_id, message_id, iteration, provider, model,
-        prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+        prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
         reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
     </sql>
 
     <!-- 最近明细列清单（不含 turn_id，与迁移前的显式列一致） -->
     <sql id="recentColumns">
         id, conversation_id, message_id, iteration, provider, model,
-        prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+        prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
         reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
     </sql>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id"
             parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
         INSERT INTO llm_token_usage (conversation_id, turn_id, message_id, iteration, provider, model,
-            prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
+            prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
             reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at)
         VALUES (#{conversationId}, #{turnId}, #{messageId}, #{iteration}, #{provider}, #{model},
-            #{promptTokens}, #{completionTokens}, #{totalTokens}, #{cacheHitTokens}, #{cacheMissTokens},
+            #{promptTokens}, #{promptRawTokens}, #{promptBaseRawTokens}, #{promptEnvelopeDigest}, #{completionTokens}, #{totalTokens}, #{cacheHitTokens}, #{cacheMissTokens},
             #{reasoningTokens}, #{costEstimate}, #{pricingPeriod}, #{pricingVersion}, #{unitPriceSnapshot},
             #{createdAt})
     </insert>

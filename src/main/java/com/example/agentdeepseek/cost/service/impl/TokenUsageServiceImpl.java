@@ -15,6 +15,7 @@ import com.example.agentdeepseek.llm.support.TokenUsageParser;
 import com.example.agentdeepseek.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.PeakPricingSpec;
 import com.example.agentdeepseek.llm.profile.ProviderRegistry;
+import com.example.agentdeepseek.util.TokenEstimator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -698,7 +699,20 @@ public class TokenUsageServiceImpl implements TokenUsageService {
         if (conversationId == null) {
             return null;
         }
-        return usageMapper.selectLatestUsage(conversationId);
+        LlmTokenUsage latest = usageMapper.selectLatestUsage(conversationId);
+        /*
+          上下文锥点重建（2026-12-17）：锥点（最近一次真实 usage 的 prompt_tokens + 同一次请求的 raw）
+          平时在内存里；进程重启后内存为空，就从库里最新一条用量把锥点接回来——
+          否则重启后所有会话都退化为 raw×比率的兵底口径（精度下降，且压缩后显示不会回落）。
+          prompt_raw_tokens 为空（历史数据）时 rememberContextAnchor 会直接忽略，行为不变。
+        */
+        if (latest != null && latest.getPromptRawTokens() != null) {
+            int baseRaw = latest.getPromptBaseRawTokens() == null ? -1 : latest.getPromptBaseRawTokens();
+            TokenEstimator.rememberContextAnchor(conversationId, latest.getProvider(),
+                    latest.getPromptRawTokens(), latest.getPromptTokens(), baseRaw,
+                    latest.getPromptEnvelopeDigest());
+        }
+        return latest;
     }
 
     @Override

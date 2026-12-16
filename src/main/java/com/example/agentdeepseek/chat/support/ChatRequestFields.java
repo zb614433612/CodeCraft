@@ -35,6 +35,49 @@ public final class ChatRequestFields {
     }
 
     /**
+     * 读取「发送前 raw token」（由工具循环/主链路写入 {@code _estimatedPromptRaw}）。
+     *
+     * <p>与 {@link #readEstimatedPromptTokens} 的区别：估算值是「raw × 当时比率」的产物，
+     * 一旦比率变了它就过期了（一批延迟回放的样本会把比率校准带飞，2026-12-17 事故）；
+     * raw 与比率无关，作为 calibration 的分母始终成立。缺失时返回 0（表示本次不做校准）。</p>
+     */
+    public static int readEstimatedPromptRaw(Map<String, Object> apiRequest) {
+        if (apiRequest == null) {
+            return 0;
+        }
+        Object value = apiRequest.get("_estimatedPromptRaw");
+        return value instanceof Number number ? number.intValue() : 0;
+    }
+
+    /**
+     * 读取「可持久化表面 raw」（由 prepare / 工具循环写入 {@code _estimatedPromptBaseRaw}）。
+     *
+     * <p>与 {@link #readEstimatedPromptRaw} 的区别：剔除 latest_reminder 行、图片/文件块等瞬态内容，
+     * 与展示端从 DB 重建出的口径一致。与完整 raw 成对落库，供展示端算同口径增量；缺失返回 0。</p>
+     */
+    public static int readEstimatedPromptBaseRaw(Map<String, Object> apiRequest) {
+        if (apiRequest == null) {
+            return 0;
+        }
+        Object value = apiRequest.get("_estimatedPromptBaseRaw");
+        return value instanceof Number number ? number.intValue() : 0;
+    }
+
+    /**
+     * 读取本次请求的 envelope 指纹（由 prepare / 工具循环写入 {@code _envelopeDigest}）。
+     *
+     * <p>provider | model | tools 定义的 SHA-256，用于「请求头变了旧锥点作废」的校验
+     * （对齐 deepseek-harness）。缺失返回 null，表示不校验指纹。</p>
+     */
+    public static String readEnvelopeDigest(Map<String, Object> apiRequest) {
+        if (apiRequest == null) {
+            return null;
+        }
+        Object value = apiRequest.get("_envelopeDigest");
+        return value instanceof String s && !s.isEmpty() ? s : null;
+    }
+
+    /**
      * 读取「tools 定义的 raw token 估算」（由 prepareConversationContext 写入 {@code _toolsRawTokens}）。
      *
      * <p>异步预压缩用它把统计口径补齐为「messages raw + tools raw」，与请求前守卫、

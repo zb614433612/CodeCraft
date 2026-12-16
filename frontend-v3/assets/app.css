@@ -1459,8 +1459,10 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
 /* keyframes cc-blink 定义在 assets/motion.css（§2.2） */
 
 /* ============================ 8. 过程折叠 ============================ */
-.cc-proc { display: flex; align-items: center; gap: var(--sp-2); }
+/* flex-wrap：技能 / 协作标签在窄宽下换行，而不是被同行挤成半截（见 .cc-skill-hit 注释） */
+.cc-proc { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .cc-proc__btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1500,20 +1502,28 @@ html[data-theme="dark"] .cc-msg-ai__body code { color: #B7A6FF; }
 .cc-proc__more:hover { background: var(--card-2); color: var(--text-1); }
 
 /* 技能命中标签：标识「本轮真正执行过的技能」（skill action=load），与思考按钮同一行。
- * 用胶囊 + 主色淡底，和 `.cc-tag` 区分开：这里表达的是「发生过的事件」而不是静态属性。 */
+ * 用胶囊 + 主色淡底，和 `.cc-tag` 区分开：这里表达的是「发生过的事件」而不是静态属性。
+ *
+ * ⚠ 不能用「max-width: 220px + 单行省略」：技能名常见「CodeCraft 发版标准化流程」这种
+ *   十几字的名称，220px 装不下会被硬切；而且 inline-flex 容器里的文本是匿名 flex 项，
+ *   text-overflow 不生效，连省略号都出不来（截成半个字，看起来就是「显示不完整」）。
+ *   现在改为「不限宽（上限=整行）+ 允许折行」，名字完整可见；`.cc-proc` 已加 flex-wrap，
+ *   太长的胶囊会整块换到下一行，而不是把同行按钮挤扁。 */
 .cc-skill-hit {
   display: inline-flex;
   align-items: center;
-  max-width: 220px;
+  max-width: 100%;
+  min-width: 0;
   padding: 2px 8px;
   border-radius: var(--r-full);
   font-size: var(--fs-xs);
   font-weight: 600;
+  line-height: 1.45;
   color: var(--accent);
   background: var(--accent-lt);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 /* 本轮协作标签（2026-12-08）：可点击打开「本轮协作清单」。
  * 与技能标签造型一致，但必须给出手型指针与 hover/active 反馈——

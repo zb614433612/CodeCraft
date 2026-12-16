@@ -5,6 +5,65 @@
 
 ---
 
+## [5.1.1] - 2026-12-17
+
+> **修订版：上下文计量对齐 deepseek-harness + 纯压缩模型收口 + 工具展示截断与模型侧统一 + 四处前端体验修复**：
+> 自 v5.1.0 以来的全部改动（未发版工作区）：
+> 上下文 token 计量改为「会话锚点（真实 usage）+ 同口径 raw 有符号增量」，展示端用同一函数重建并新增可持久化表面快照；
+> 无锚点 / 换 Provider / 请求头指纹不一致时退回固定启发式绝对值（不再乘学得比率）；
+> 彻底删除滑动窗口裁剪，压缩关闭时就是真的不压不剪；
+> 工具结果展示层的「中间省略保头保尾」改为与模型侧一致的「保头去尾 + 剩余字符数提示」；
+> 修复附件缩略图裂图、技能胶囊过长被硬切、引导页步骤条被桌面壳遮住、浅色主题偏亮四类体验问题；并同步版本号与文档。
+
+### 📐 上下文计量（对齐 deepseek-harness token-meter）
+
+- **会话锚点 + 有符号增量**：绝对值只信最近一次真实 usage 的 `prompt_tokens`，启发式只算同口径 raw 差值（压缩后增量为负、显示立即回落）；锚点随用量落库（`llm_token_usage.prompt_raw_tokens`），重启后由最新一条用量自动接回；守门、工具循环、异步预压缩、展示统一走 `TokenEstimator.measureContextTokens` / `measureDisplayContextTokens` 单一入口。
+- **展示端同口径对齐**：会话上下文统计不再手写累加，改为按与请求侧重建完全相同的规则拼 API 形态消息（跳过 `interrupted_partial`、剥工具结果展示包装、摘要按 `HistorySummaryFormat` 包装、assistant/tool 走 `OutboundMessageNormalizer`）再调 `estimateMessagesRaw`；新增「可持久化表面」raw（`prompt_base_raw`，剔除 `latest_reminder` 合成行与图片/文件块），与锚点成对落库，避免差值把瞬态内容算丢；新增公共包装 `HistorySummaryFormat` 统一压缩域与会话域的摘要格式。
+- **兜底分支对齐 harness**：无锚点 / 换 Provider 时不再乘学得比率，返回固定启发式绝对值（raw 本身、增量归零）；新增请求头指纹 `prompt_envelope_digest`（provider | model | tools 定义的 SHA-256），换模型 / 换工具集 / 改配置即作废旧锚点，下一次成功用量重新锚定。
+
+### ✂️ 纯压缩模型收口（彻底移除滑动窗口裁剪）
+
+- 删除 `ContextBuilder` 的 `trimToTokenBudget` / `trimWithinProtectBand` / `trimToolLoopToBudget` / `findNextSummaryCursor` / `findProtectStart` / `TRIM_SUMMARY_MARK` / `PROTECT_RECENT_TOOL_ROUNDS` 等约 400 行裁剪逻辑，以及压缩关闭时的「退回滑动窗口丢弃」分支（压缩关闭 = 真不压不剪）；
+- 删除 `DeepSeekConfig.Compaction.dropThreshold`、`application.yml` 的 `deepseek.compaction.drop-threshold`、前端 `CompactionDetail.dropThreshold` 与输入区危险档样式判断；
+- 删除已无意义的 `ContextBuilderTrimTest`；压缩/守卫/展示路径保持原分工。
+
+### 🖥 工具结果展示截断与模型侧统一
+
+- **后端结构化事件**：`ToolLoopManager.clipForEvent` 由「保头保尾、中间省略」改为「保头去尾 + 原文共/已显示/剩余字符数提示」，仅完整保留尾部 `[TOOL_RESULT]` 差异块与 `---TASK_JSON---` 任务清单块；
+- **前端工具卡片**：`clipToolDetail` 同步改为保头去尾（后端 8000 / 前端 4000 两层一致），不再出现「中间省略」；
+- 新增 `ToolLoopManagerClipTest` 护栏。
+
+### 🐛 体验修复
+
+- **发图后气泡缩略图裂图**（阿里百炼等平台可复现）：切会话/新建会话改为只回收「未被任何消息引用」的本地预览地址（`releaseUnusedLocalPreviews`），并在缩略图加载失败时自动改用服务端预览、仍失败退回占位图标（`ChatMessage.vue`）；
+- **技能/协作胶囊标签过长被硬切**：`.cc-skill-hit` / `.cc-proc` / `.cc-collabpop__name` 改为可折行并解除固定像素宽，子 Agent 与委托汇总标签一并修复；
+- **引导页步骤条被桌面壳顶部 32px 遮住一半**：`onboarding.css` 在桌面壳下整体下移 32px，并把整页高度改为 `100%` 避免底部被截；
+- **浅色主题偏亮**：`tokens.css` 第二轮压暗（应用底色 `#E4E7EE`、卡片 `#F3F5F9`、次面 `#E9ECF3`、描边与字色整体压深，保证小字对比度达标）。
+
+### 📚 文档
+
+- 更新 `docs/domains/chat.md` / `chat_EN.md`、`conversation.md` / `_EN`、`tool.md` / `_EN`：记录锚点+增量口径、可持久化表面快照与请求头指纹、兜底分支、展示侧截断语义；
+- 全部版本头日期同步为 `2026-12-17`（文档体系无增删文件）。
+
+### 🔢 版本号同步
+
+- 代码侧 6 文件 9 处：`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.1.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 36 文件 42 行（46 个版本 token）：`README.md`/`README_EN.md` 徽章各 1 行 2 token、`BUILD_AND_RUN.md`/`BUILD_AND_RUN_EN.md` 各 3 行 4 token、`docs/ARCHITECTURE.md`/`_EN`、`docs/FAQ.md`/`_EN`、`docs/RELEASE_CHECKLIST.md`/`_EN` 版本头 6 行、`docs/domains/` 26 份版本头、`docs/domains/ops.md`/`ops_EN.md` 的 `SERVER_VERSION` 示例 2 行；全部带 `更新 / Updated` 的版本头日期改为 `2026-12-17`。
+- 已排除误伤点：lockfile 依赖版本（如 `ora`、`commander` 等 `^5.1.0`）、历史 CHANGELOG 条目、`BailianClient` 历史注释。
+
+### 🗄 数据库变更
+
+- `llm_token_usage` 新增 3 列：`prompt_raw_tokens`（请求侧 raw，锚点配对）、`prompt_base_raw`（可持久化表面 raw，展示端同口径）、`prompt_envelope_digest`（请求头指纹）；`schema.sql` 建表与老库 `ALTER` 迁移均已补齐（H2 `IF NOT EXISTS` + MySQL 兼容写法），历史数据为 NULL 时平滑退回旧行为（不校验指纹、用完整 raw 当展示基准）。
+
+### ⬆️ 升级说明
+
+- 无需手工改库：启动时自动补列；老会话发一次真实请求后重新锚定。
+- 关闭压缩（`deepseek.compaction.enabled=false`）后不再有任何滑动窗口丢弃行为。
+- 工具卡片展示改为保头去尾（仅保留 `[TOOL_RESULT]` / `---TASK_JSON---` 尾部块）；完整结果仍以模型侧统一截断的头部 + 续读工具为准。
+- 前端静态资源有改动，需重新打包或重启桌面端生效。
+
+---
+
 ## [5.1.0] - 2026-12-16
 
 > **次版本：上下文全量注入 + 统一工具截断与续读 + 桌面窗口级操作 + 新手引导与外观增强 + 文档体系重构**：

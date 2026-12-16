@@ -255,7 +255,7 @@ export function useChatStream(deps: ChatStreamDeps) {
                 const pending = tools.find(t => t.state === 'running' && t.name === name)
                 if (pending) {
                   pending.summary = abbreviate(summaryLine, 80)
-                  // 保头也保尾：尾部常带 [TOOL_RESULT]（增删行数）与 ---TASK_JSON---（任务清单）
+                  // 展示截断保头去尾（与后端统一截断同语义）；尾部特殊块（[TOOL_RESULT] / ---TASK_JSON---）单独保留
                   pending.detail = detail
                   pending.state = 'done'
                 } else {
@@ -455,9 +455,7 @@ export function useChatStream(deps: ChatStreamDeps) {
           /*
             任务清单用「未截断原文」解析（2026-12-07 修复）。
 
-            detail 是展示用截断副本（保头 2800 + 保尾 1200 字符）：任务 JSON 超过尾部保留区
-            时会被切断，---TASK_JSON--- 标记也可能落在中间省略区 —— 解析失败后看板会停在
-            旧版本（八九个任务就能撞上）。文本通道与历史回放都用的原文，这里与它们对齐。
+            detail 是展示用截断副本（保头去尾，仅保留尾部 [TOOL_RESULT] / ---TASK_JSON--- 特殊块）；任务 JSON 属尾部特殊块，但为防容量上限截掉，解析一律用原文（文本通道与历史回放同口径）。
            */
           const taskItems = parseTaskManagerOutput(result.content || '')
           if (taskItems) deps.setSessionTasks(taskItems, key)

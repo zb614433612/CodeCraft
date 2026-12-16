@@ -564,7 +564,6 @@ const contextBarClass = computed(() => {
   const d = props.contextDetail
   if (!d) return ''
   const ratio = contextPercent.value / 100
-  if (ratio >= d.dropThreshold) return 'is-danger'
   if (ratio >= d.compactThreshold) return 'is-warn'
   return ''
 })

@@ -7,6 +7,7 @@ import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
+import com.example.agentdeepseek.util.HistorySummaryFormat;
 import com.example.agentdeepseek.util.TokenEstimator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -197,14 +198,9 @@ public class CompactionService {
      * <p>改成普通 user 消息并显式声明「历史背景 / 与本轮无关 / 不要执行其中计划」后，
      * 它只是背景信息，不参与指令优先级竞争。</p>
      */
-    private static final String HISTORY_SUMMARY_PREFIX =
-            "【历史对话摘要 · 仅供背景参考】\n"
-                    + "以下是本会话更早之前发生过的事情的记录，与当前这轮任务无关。\n"
-                    + "其中提到的计划、待办、下一步都是过去时，一律不要执行；\n"
-                    + "如果它与当前用户最新的提问冲突，以最新提问为准。\n"
-                    + "----- 历史记录开始 -----\n";
+    private static final String HISTORY_SUMMARY_PREFIX = HistorySummaryFormat.PREFIX;
 
-    private static final String HISTORY_SUMMARY_SUFFIX = "\n----- 历史记录结束 -----";
+    private static final String HISTORY_SUMMARY_SUFFIX = HistorySummaryFormat.SUFFIX;
 
     private final DeepSeekConfig deepSeekConfig;
     /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
@@ -341,50 +337,6 @@ public class CompactionService {
         } catch (Exception e) {
             log.warn("关闭预压缩线程池失败: {}", e.getMessage());
         }
-    }
-
-    // ==================== 压缩决策（诊断用，不参与主链路） ====================
-
-    /**
-     * 压缩决策（Provider 无关版本，回退全局上限）。
-     *
-     * @deprecated 改用 {@link #decide(List, String)}，本方法等价于传入 {@code null}
-     */
-    @Deprecated
-    public CompactionDecision decide(List<Map<String, Object>> messages) {
-        return decide(messages, null);
-    }
-
-    /**
-     * 压缩决策：按 Provider 实际生效的上下文上限计算占比（仅用于日志与诊断）。
-     *
-     * @param messages     消息列表
-     * @param providerCode Provider 编码（{@code null} 时回退全局上限）
-     */
-    public CompactionDecision decide(List<Map<String, Object>> messages, String providerCode) {
-        if (!deepSeekConfig.getCompaction().isEnabled()) {
-            return CompactionDecision.NONE;
-        }
-        // ★ 必须传 providerCode：估算经在线校准后才是「与真实 token 同口径」的值，
-        //   否则 CL100K 对中文虚高约 3.4 倍，会把「实际只有 7.5 万 token」判成「已超 25.5 万」。
-        int estimatedTokens = TokenEstimator.estimateMessages(messages, providerCode);
-        int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
-        DeepSeekConfig.CompactionConfig cfg = deepSeekConfig.getCompaction();
-        double ratio = (double) estimatedTokens / maxTokens;
-
-        if (ratio >= cfg.getDropThreshold()) {
-            log.warn("上下文压缩决策：DROP（红色）, tokens={}, 上限={}, 比例={}", estimatedTokens, maxTokens, ratio);
-            return CompactionDecision.DROP;
-        }
-        if (ratio >= cfg.getCompactThreshold()) {
-            log.info("上下文压缩决策：COMPACT（橙色）, tokens={}, 上限={}, 比例={}", estimatedTokens, maxTokens, ratio);
-            return CompactionDecision.COMPACT;
-        }
-        if (ratio >= cfg.getWarningThreshold()) {
-            log.debug("上下文压缩决策：WARN（黄色）, tokens={}, 上限={}, 比例={}", estimatedTokens, maxTokens, ratio);
-            return CompactionDecision.WARN;
-        }
-        return CompactionDecision.NONE;
     }
 
     // ==================== 对外接口：压缩 ====================
@@ -527,13 +479,11 @@ public class CompactionService {
                 }
 
                 List<Map<String, Object>> apiMessages = toApiMessages(dbMessages);
-                // 与真实 prompt_tokens 同口径：messages raw + tools raw，再乘 provider 校准比率。
+                // 与真实 prompt_tokens 同口径：messages raw + tools raw。
+                // 计量口径（2026-12-17）：锥点（最近一次真实 usage）+ 同口径的有符号 raw 增量
+                // （对齐 deepseek-harness token-meter；不再用全局比率×raw 做绝对值判断）
                 int rawTokens = TokenEstimator.estimateMessagesRaw(apiMessages) + Math.max(0, toolsRawTokens);
-                // 单一公式（2026-12-16）：raw × 校准比率。字符口径（×0.425）已移除 ——
-                // 它对英文/代码为主的内容高估 ~1.8 倍（阿里百炼 deepseek-v4.1-flash 实测 0.237），
-                // 把真实 308K 的上下文算成 1,009,507 并误触发压缩。校准本身改由
-                // 「真实 usage 样本 + 按 provider 学习的字符系数」保证（TokenEstimator#observeCharFactor）。
-                int estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
+                int estimatedTokens = TokenEstimator.measureContextTokens(conversationId, rawTokens, providerCode);
                 int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
                 double ratio = (double) estimatedTokens / maxTokens;
 
@@ -1243,7 +1193,6 @@ public class CompactionService {
      * @param enabled             压缩开关是否开启
      * @param maxTokens           当前 Provider 的上下文窗口上限
      * @param compactThreshold    触发自动压缩的阈值比例（如 0.8）
-     * @param dropThreshold       危险阈值比例（超过后请求可能被模型拒绝）
      * @param warningThreshold    告警阈值比例
      * @param compacting          是否正在压缩
      * @param phase               压缩阶段（guard / async / manual）
@@ -1258,7 +1207,6 @@ public class CompactionService {
             boolean enabled,
             int maxTokens,
             double compactThreshold,
-            double dropThreshold,
             double warningThreshold,
             boolean compacting,
             String phase,
@@ -1297,7 +1245,7 @@ public class CompactionService {
                 ? consecutiveFailures.getOrDefault(conversationId, 0) : 0;
         return new CompactionDetail(
                 cfg.isEnabled(), maxTokens,
-                cfg.getCompactThreshold(), cfg.getDropThreshold(), cfg.getWarningThreshold(),
+                cfg.getCompactThreshold(), cfg.getWarningThreshold(),
                 rt.compacting(), rt.phase() != null ? rt.phase() : "", rt.elapsedSeconds(),
                 rt.batch(), rt.totalBatches(),
                 circuitOpen, circuitRemaining, failures,
@@ -1946,18 +1894,5 @@ public class CompactionService {
             result.add(map);
         }
         return result;
-    }
-
-    // ==================== 内部枚举 ====================
-
-    public enum CompactionDecision {
-        /** 无需压缩 */
-        NONE,
-        /** 黄色预警：标记但暂不压缩 */
-        WARN,
-        /** 橙色压缩：执行 LLM 压缩 */
-        COMPACT,
-        /** 红色：压缩后仍超限 */
-        DROP
     }
 }

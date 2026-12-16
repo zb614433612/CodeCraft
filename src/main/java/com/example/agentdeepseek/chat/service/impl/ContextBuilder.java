@@ -1,6 +1,5 @@
 package com.example.agentdeepseek.chat.service.impl;
 
-import com.example.agentdeepseek.config.DeepSeekConfig;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
@@ -14,8 +13,6 @@ import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
 import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.ReasoningPassback;
-import com.example.agentdeepseek.util.TokenEstimator;
-import com.example.agentdeepseek.util.ToolResultBudget;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,7 +27,6 @@ import java.util.*;
  * <p>
  * 从 DeepSeekServiceImpl 拆分出来，负责：
  * - 从数据库构建历史消息列表
- * - Token 预算管理与滑动窗口裁剪
  * - SSE 流式响应的解析与清洗
  * - 语言指令注入
  * - 技能工具名格式化
@@ -41,44 +37,6 @@ import java.util.*;
 public class ContextBuilder {
 
     private static final int SESSION_NAME_TRUNCATE_LENGTH = 6;
-
-    /**
-     * 工具循环裁剪摘要的识别前缀（幂等标记）。
-     *
-     * <p>凡是 content 以此开头的 tool 消息，说明已被 {@link #trimToolLoopToBudget} 摘要过，
-     * 后续轮次必须<b>原样跳过</b>：重复改写会让历史每轮都变一次，前缀缓存全量失效
-     * （实测 TTFB 从 1.4s 退化到 20s），同时让模型看到的历史始终不稳定 ——
-     * 这是「均衡模式失忆」的放大器之一。</p>
-     *
-     * <p><b>⚠️ 为什么必须用这么长的独特前缀（2026-11-16 修复）</b>：
-     * 此前这里只写 {@code "[工具 "}，历史上「精简模式」生成的摘要文案同样是
-     * {@code "[工具 xxx 调用成功/失败...]"} 开头 —— 两者<b>撞了前缀</b>。
-     * 后果：被精简过的 tool 消息，在后续 {@code trimToolLoopToBudget} 里
-     * 会被误判成「已摘要过」而永久跳过，即使它还带着几百字符的可压缩正文。
-     * 于是工具循环裁剪的收敛能力被削弱：明明还有可压缩空间，却判定「无处可压」提前退出，
-     * 最终仍然把超限请求发出去（API 400）。</p>
-     *
-     * <p>因此改用带方括号嵌套的独特串，与 {@code ToolResultBudget.MARK}（{@code "…[CC-TRUNC]"}）
-     * 互不包含，任何一方都不会误吞另一方。</p>
-     */
-    private static final String TRIM_SUMMARY_MARK = "[CC-TRIM][工具 ";
-
-    /**
-     * 工具循环裁剪时<b>完整保留</b>的最近工具调用轮数。
-     *
-     * <p>⚠️ 这个值直接决定模型「还记得最近几步」。旧实现硬编码保留 2 轮，
-     * 导致每个工具结果只完整存活 2 轮就被摘要成空壳 —— 模型永远只看得到「刚刚这两步」，
-     * 再往前全忘，表现为反复重新表态、重复同一批操作（用户反馈的「均衡模式失忆」）。</p>
-     *
-     * <p>为什么取 8：单条工具结果已被 {@code ToolResultBudget} 在写入前截到
-     * 10K~12K 字符（约 2.5K~3K tokens），8 轮 ≈ 2 万~2.4 万 tokens，相对 30 万+ 的
-     * 上下文预算只占 8%，成本可接受；而 8 步的连续视野足以让模型建立「我在做什么、
-     * 做到哪一步」的稳定认知，不必频繁回头重做。</p>
-     *
-     * <p>若保留 8 轮后仍超限，{@link #trimToolLoopToBudget} 的逐级扩展会继续向更早的轮次推进，
-     * 因此调大此值不会导致裁剪失效，只会让「开始损失记忆」的位置更晚出现。</p>
-     */
-    private static final int PROTECT_RECENT_TOOL_ROUNDS = 8;
 
     /**
      * 工具结果「展示包装」的固定头部（与 {@code ToolLoopManager#formatToolResult} 严格一致）。
@@ -102,9 +60,6 @@ public class ContextBuilder {
     /** 会话域门面（批次 12b：原来直连会话域数据访问层，现收口为门面调用） */
     private final ConversationService conversationService;
     private final CompactionService compactionService;
-    private final DeepSeekConfig deepSeekConfig;
-    /** 工具结果体积预算（与 ToolExecutor 共用同一份规则，保证截断幂等、前缀稳定） */
-    private final ToolResultBudget toolResultBudget;
     /** 桌面截图消息重建：按消息查文件引用，再补回与内存一致的 file 块（经 asset 门面） */
     private final FileAssetService fileAssetService;
     private final FileVisionService fileVisionService;
@@ -116,16 +71,12 @@ public class ContextBuilder {
 
     public ContextBuilder(ConversationService conversationService,
                           CompactionService compactionService,
-                          DeepSeekConfig deepSeekConfig,
-                          ToolResultBudget toolResultBudget,
                           FileAssetService fileAssetService,
                           FileVisionService fileVisionService,
                           LLMClientManager llmClientManager,
                           LatestReminderService latestReminderService) {
         this.conversationService = conversationService;
         this.compactionService = compactionService;
-        this.deepSeekConfig = deepSeekConfig;
-        this.toolResultBudget = toolResultBudget;
         this.fileAssetService = fileAssetService;
         this.fileVisionService = fileVisionService;
         this.llmClientManager = llmClientManager;
@@ -215,10 +166,8 @@ public class ContextBuilder {
      *
      * <p>上下文注入固定为全量模式：历史 reasoning 回传真实值、历史工具结果原样保留。</p>
      *
-     * <p><b>为什么需要 providerCode（2026-11-16）</b>：上下文上限不再由全局单值决定——
-     * 不同平台窗口差异大（DeepSeek 官方 1M / 火山 Coding Plan 1049K / 部分中转站 128K），
-     * 用同一个值管所有 Provider 会「偏小时提前裁剪、偏大时直接 400」。
-     * 实际取值见 {@link DeepSeekConfig#resolveMaxContextTokens(String)}。</p>
+     * <p><b>为什么传 providerCode</b>：不同平台对历史消息的渲染有差异（如 latest_reminder、
+     * 图像块格式），同一份历史在不同 Provider 下必须保持与当轮内存态一致才能保住前缀缓存。</p>
      *
      * @param providerCode Provider 编码；{@code null} 时回退全局上限
      */
@@ -385,47 +334,15 @@ public class ContextBuilder {
         // 空 assistant 消息整条丢弃，保证序列一定合法（宁可丢信息，也绝不让会话卡死）。
         ToolCallSequenceSanitizer.sanitize(result);
 
-        // 4. 上下文预算（2026-11-23 重构：构建阶段不再自行压缩）
-        //
-        //    【为什么把压缩从这里移走】
-        //    本方法执行时，技能目录 / 附件提示 / 知识库摘要 / 语言指令 / 图像块都还没注入，
-        //    也看不到本次请求的 tools 定义（约 6 万 token 的固定地板）。用它做压缩决策会
-        //    系统性低估真实请求体，造成「压缩器认为没超、真正请求却超限」的口径错位，
-        //    进而出现「刚压完又被守卫判定超限、反复压缩改前缀」。
-        //
-        //    【现在由谁负责】
-        //    DeepSeekServiceImpl#enforceContextGuard：在 prepareConversationContext 末尾、
-        //    全部注入完成之后、apiRequest 构建之前执行，统计口径 =
-        //    system + 最新摘要 + 水位线之后的对话 + 全部注入 + tools（与真正发出的请求体同源）。
-        //    工具循环每一轮迭代另有同口径守卫（handleToolCallIteration）。
-        //
-        //    【这里保留什么】
-        //    只保留 compaction 被显式关闭时的滑动窗口兜底（此时没有入库摘要可用）。
-        int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
-        boolean compactionEnabled = deepSeekConfig.getCompaction().isEnabled();
+        // 此方法仅负责历史重建；上下文大小判定 / 压缩由 DeepSeekServiceImpl#enforceContextGuard
+        // （请求前守卫）与 handleToolCallIteration（工具循环守卫）负责——纯压缩模型，无滑动窗口裁剪。
 
-        /*
-          ⚠️ 只在「压缩被显式关闭」时才做全量分词估算（2026-11-23）。
-
-          开启压缩时，请求前守卫会按「含 tools + 全部注入」的口径统一算一次；
-          这里再算一遍纯属重复开销 —— 几十万 token 的 CL100K 分词是百毫秒级，
-          每个请求都算两次没有意义。关闭压缩时没有入库摘要可用，只能在这里判断并裁剪。
-         */
-        if (!compactionEnabled) {
-            int estimatedTokens = TokenEstimator.estimateMessages(result, providerCode);
-            if (estimatedTokens > maxTokens * deepSeekConfig.getCompaction().getDropThreshold()) {
-                log.warn("压缩功能已关闭，退回滑动窗口丢弃：估算 {} tokens, 上限 {}",
-                        estimatedTokens, maxTokens);
-                trimToTokenBudget(result, maxTokens, providerCode);
-            }
-        }
-
-        // 压缩/裁剪都可能切断 assistant(tool_calls) 与 tool 消息的配对关系，返回前再净化一次（幂等）
+        // 压缩都可能切断 assistant(tool_calls) 与 tool 消息的配对关系，返回前再净化一次（幂等）
         ToolCallSequenceSanitizer.sanitize(result);
 
         // ===== 5. reasoning_content 兜底补齐（400 不复发的最后一道防线）=====
         // DeepSeek thinking + tools 场景下，任何一条 assistant 缺少 reasoning_content 都会 400。
-        // 上面的各条路径（智能压缩 / 滑动窗口丢弃）都可能改写消息列表，
+        // 压缩会改写消息列表，
         // 未来新增路径也可能忘记写该字段。缺字段必炸、补空串无害，因此统一扫一遍兜底。
         int padded = 0;
         for (Map<String, Object> message : result) {
@@ -634,417 +551,7 @@ public class ContextBuilder {
         }
     }
 
-    // ==================== Token 管理 ====================
-
-    /**
-     * Token 感知的上下文滑动窗口裁剪（兜底策略）
-     * 从最早的历史开始，按完整轮次（user + assistant + tool）裁剪，保留保护带
-     *
-     * <p><b>2026-11-16 修复「移除了 0 条消息」</b>：原实现只按保护带计算可裁剪区，
-     * 而从 {@code idx = 1} 起裁的循环在「user 轮次不足 protectRounds」时（工具循环里
-     * 常见只有 1 条 user 消息）会因 {@code protectStart = 1} 导致循环条件
-     * {@code idx < lastIdx} 恒不成立——即使估算已远超丢弃阈值，也一条都删不掉。
-     * 日志证据：{@code 上下文丢弃完成：移除了 0 条消息，剩余 273 条，估算 429388 tokens}。</p>
-     *
-     * <p>修复方式：保护带裁完后若仍超限，按阈值降级——先缩保护带至最近 1 轮，
-     * 仍超限则放开保护带（只保留 system prompt 与最后一条 user 提问）。
-     * 这是「宁可有损、也不能把超限请求发给 API」的兜底取舍。</p>
-     *
-     * @param messages 消息列表（会直接修改）
-     * @param maxTokens token 上限
-     */
-    public void trimToTokenBudget(List<Map<String, Object>> messages, int maxTokens) {
-        trimToTokenBudget(messages, maxTokens, null);
-    }
-
-    /**
-     * 滑动窗口丢弃（带 provider 校准口径）。
-     *
-     * @param messages     消息列表（会直接修改）
-     * @param maxTokens    token 上限（真实 token 口径）
-     * @param providerCode Provider 编码，用于把估算换算到与 maxTokens 同一口径
-     */
-    public void trimToTokenBudget(List<Map<String, Object>> messages, int maxTokens, String providerCode) {
-        if (messages == null || messages.isEmpty()) return;
-
-        int estimatedTokens = TokenEstimator.estimateMessages(messages, providerCode);
-        if (estimatedTokens <= maxTokens) return;
-
-        int beforeSize = messages.size();
-        log.warn("上下文滑动窗口丢弃：估算 {} tokens (上限 {}), 开始裁剪（共 {} 条消息）",
-                estimatedTokens, maxTokens, beforeSize);
-
-        int protectRounds = deepSeekConfig.getCompaction().getProtectRounds();
-
-        /*
-         * 降级序列：先按配置的保护带裁（正常路径）；裁完仍超限则逐级缩小保护带。
-         * 每一级都复用同一套裁剪循环，只是 protectRounds 递减。
-         */
-        int[] protectRoundsSteps = {protectRounds, 1, 0};
-        for (int step = 0; step < protectRoundsSteps.length; step++) {
-            int rounds = protectRoundsSteps[step];
-            if (step > 0) {
-                log.warn("保护带（{} 轮）内已无更多可裁内容，降级保护带至 {} 轮后重试裁剪", protectRoundsSteps[step - 1], rounds);
-            }
-            estimatedTokens = trimWithinProtectBand(messages, maxTokens, rounds, providerCode);
-            if (estimatedTokens <= maxTokens) break;
-        }
-
-        int trimmed = beforeSize - messages.size();
-        log.info("上下文丢弃完成：移除了 {} 条消息，剩余 {} 条，估算 {} tokens",
-                trimmed, messages.size(), estimatedTokens);
-    }
-
-    /**
-     * 在指定保护带轮次下执行一轮滑动窗口裁剪，返回裁剪后的估算 token 数。
-     *
-     * <p><b>⚠️ 不可突破的底线</b>：无论保护带降到多低，<b>最后一条 user 消息及其之后的
-     * 全部消息（当前轮次）永远不裁</b>。理由：裁掉用户的提问，模型就没有可回答的对象，
-     * API 会直接 400 或答非所问——这比「上下文超限」严重得多。
-     * （自检用例 {@code ContextBuilderTrimTest} 覆盖了该约束，修复前实测会把 62 条裁到 2 条
-     * 且删掉 user 提问。）</p>
-     *
-     * @param messages     消息列表（会直接修改）
-     * @param maxTokens    token 上限
-     * @param protectRounds 保护带轮数（最近的 N 轮 user 对话不裁）
-     * @param providerCode Provider 编码（用于把估算换算到与 maxTokens 同一口径）
-     * @return 裁剪后的估算 token 数
-     */
-    private int trimWithinProtectBand(List<Map<String, Object>> messages, int maxTokens,
-                                      int protectRounds, String providerCode) {
-        int idx = 1;
-        int lastIdx = resolveTrimUpperBound(messages, protectRounds);
-
-        /*
-         * 可裁区为空（单 user 工具循环的常态）：idx 落在当前轮次起点上，
-         * 此时「没有更早的轮次可丢」——正确策略是交给
-         * trimToolLoopToBudget 做「旧 tool 消息摘要化 + 超大消息截断」，
-         * 而不是在这里硬删当前提问（那会让模型失去回答对象，比超限严重得多）。
-         */
-        while (idx < lastIdx) {
-            int endIdx = idx + 1;
-            while (endIdx < lastIdx) {
-                String role = (String) messages.get(endIdx).get("role");
-                if ("user".equals(role) || "system".equals(role)) break;
-                endIdx++;
-            }
-
-            for (int i = endIdx - 1; i >= idx; i--) {
-                messages.remove(i);
-            }
-
-            /* 删除后保护带与当前轮次起点都会左移，必须重算上界 */
-            lastIdx = resolveTrimUpperBound(messages, protectRounds);
-
-            int estimatedTokens = TokenEstimator.estimateMessages(messages, providerCode);
-            if (estimatedTokens <= maxTokens) return estimatedTokens;
-        }
-
-        return TokenEstimator.estimateMessages(messages, providerCode);
-    }
-
-    /**
-     * 计算滑动窗口可裁区的上界（下标区间 {@code [1, 返回值)} 允许删除）。
-     *
-     * <p>上界必须同时满足两个约束，取<b>较严</b>的那个（即 {@code min}）：</p>
-     * <ol>
-     *   <li><b>保护带约束</b>：最近的 {@code protectRounds} 轮不裁 → 上界不超过
-     *       {@link #findProtectStart} 的返回值；</li>
-     *   <li><b>当前轮次底线</b>：最后一条 user 提问及其之后的所有消息永不可裁 →
-     *       上界不超过 {@link #findLastUserIndex} 的返回值。</li>
-     * </ol>
-     *
-     * <p><b>为什么第 2 条不能省</b>：工具循环里通常只有 1 条 user 消息（index 1），
-     * 而裁剪固定从 {@code idx = 1} 起跳——若只用保护带约束，{@code protectRounds}
-     * 降到 0 时上界会落到 2，于是 {@code [1,2)} 正好把用户提问删掉。
-     * 自检用例曾实测出「62 条裁到 2 条且 user 提问消失」，正是缺了这条底线。</p>
-     *
-     * @param messages      消息列表
-     * @param protectRounds 保护带轮数
-     * @return 可裁区上界（{@code idx} 大于等于它时不裁任何消息）
-     */
-    private int resolveTrimUpperBound(List<Map<String, Object>> messages, int protectRounds) {
-        int protectStart = findProtectStart(messages, protectRounds);
-        int currentRoundStart = findLastUserIndex(messages);
-        return Math.min(protectStart, currentRoundStart);
-    }
-
-    /**
-     * 查找最后一条 user 消息的下标（当前轮次起点）。
-     *
-     * @param messages 消息列表
-     * @return 最后一条 user 的下标；不存在时返回 {@code messages.size()}（表示「全部受保护」）
-     */
-    private int findLastUserIndex(List<Map<String, Object>> messages) {
-        if (messages == null || messages.isEmpty()) return 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            if ("user".equals(messages.get(i).get("role"))) {
-                return i;
-            }
-        }
-        return messages.size();
-    }
-
-    /**
-     * 工具循环专用上下文裁剪（兜底策略，防工具循环内消息无限膨胀导致 API 400 超限）
-     * <p>
-     * 与 {@link #trimToTokenBudget} 的区别：
-     * - trimToTokenBudget 基于 user 轮次保护带，工具循环内通常只有 1 条 user 消息，
-     *   findProtectStart 会返回 1 导致裁剪循环不执行，保护带逻辑失效；
-     * - 本方法专门处理工具循环场景：
-     *   1. 将最早的历史 tool 消息 content 替换为"[工具 xxx 调用成功/失败]"摘要
-     *      （tool_call_id 必须保留，API 格式要求，只替换 content）；
-     *   2. 摘要化后仍超限时，对剩余超大 tool 消息做首尾截断。
-     * </p>
-     * <p>
-     * ⚠️ 第 2 步的截断必须复用 {@link ToolResultBudget}（与
-     * {@code ToolExecutor#buildToolMessages} 同一份规则）：
-     * 已在写入前裁剪过的内容会因幂等标记被原样返回，
-     * 只有「存量超预算数据」才会真正被改一次，改完即稳定——这是前缀缓存不失效的前提。
-     * </p>
-     *
-     * @param messages 消息列表（会直接修改）
-     * @param maxTokens token 上限
-     * @deprecated 2026-11-17 起<b>不再使用</b>，请改用 {@code CompactionService#compact}（压缩并入库）。
-     *
-     *             <p><b>原因</b>：本方法只改写内存 messages，无法与 DB 保持一致 ——
-     *             下一轮用户发言时 {@link #buildMessagesFromHistory} 从 DB 重建，
-     *             tool 消息又变回完整原文，而上一轮内存里是「[CC-TRIM][工具…]」摘要。
-     *             同一条消息两种形态 → 本次请求不再是上一次的真前缀
-     *             → 从差异点起全部按未命中重新 prefill（实测 125K 上下文 ≈ 30 秒）。
-     *             实测佐证：{@code llm_token_usage} 中 {@code iteration=0} 的
-     *             {@code cache_hit_tokens} 从 45952(98.8%) 掉到全部 0，
-     *             而同一轮内 {@code iteration>=1} 始终 95%+（因为同轮复用同一内存列表）。</p>
-     *
-     *             <p>压缩（compaction）与裁剪的本质区别：前者把摘要<b>写入
-     *             {@code conversation_compaction}</b>，之后每次重建都得到
-     *             「system + 摘要 + 其后消息」这一稳定前缀；后者只改内存，必然破坏前缀。</p>
-     */
-    @Deprecated
-    public void trimToolLoopToBudget(List<Map<String, Object>> messages, int maxTokens) {
-        if (messages == null || messages.isEmpty()) return;
-
-        int estimated = TokenEstimator.estimateMessages(messages);
-        if (estimated <= maxTokens) return;
-        log.warn("工具循环上下文裁剪：估算 {} tokens (上限 {}), 共 {} 条消息", estimated, maxTokens, messages.size());
-
-        // 1. 构建 tool_call_id → tool_name 映射（用于摘要文案）
-        Map<String, String> tcIdToName = new HashMap<>();
-        for (Map<String, Object> msg : messages) {
-            Object tcObj = msg.get("tool_calls");
-            if (tcObj instanceof JsonNode tcNode && tcNode.isArray()) {
-                for (JsonNode tc : tcNode) {
-                    String id = tc.path("id").asText();
-                    String name = tc.path("function").path("name").asText();
-                    if (!id.isEmpty() && !"null".equals(id) && !name.isEmpty() && !"null".equals(name)) {
-                        tcIdToName.put(id, name);
-                    }
-                }
-            }
-        }
-
-        /*
-          ===== 2. 确定摘要区 =====
-
-          ★ 2026-11-16 修复「均衡模式失忆」的真正根因（用户直接指出）：
-
-          旧实现是 `assistantWithToolCallsSeen >= 2` —— 只把**最后 2 轮**完整工具调用留在可摘要区之外。
-          而工具结果是按轮次滑动的：第 N 轮时 t(N-1)/tN 完整，到第 N+1 轮时 t(N-1) 就退化成
-          「倒数第三条」，立刻被摘要掉。于是**每个工具结果只完整存活 2 轮**，模型永远只看得见
-          「刚刚这两步」，再往前全是空壳。
-
-          这不是「从旧到新逐步压缩」的直觉语义，而是「每走一步就丢一步记忆」：
-          模型看不到「我已经读过这个文件、已经定位到根因、已经改完第 1 处」，
-          于是每轮都重新表态「我不再验证了，直接动手」，然后重复同一批操作 —— 即用户说的「失忆」。
-
-          修复：把保护窗口从 2 轮提升到 PROTECT_RECENT_TOOL_ROUNDS 轮（默认 8），
-          让近期的连续执行链完整可见；更早的部分才收敛成「保留首部的摘要」。
-          若保留 8 轮后仍超限，下面的逐级扩展会继续向前压，保证一定收敛。
-         */
-        int summaryEnd = 0; // [0, summaryEnd) 区间内的 tool 消息摘要化
-        int assistantWithToolCallsSeen = 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            Map<String, Object> msg = messages.get(i);
-            if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
-                assistantWithToolCallsSeen++;
-                if (assistantWithToolCallsSeen > PROTECT_RECENT_TOOL_ROUNDS) {
-                    summaryEnd = i;
-                    break;
-                }
-            }
-        }
-
-        /*
-          ===== 3. 摘要化 [0, summaryEnd) 内的 tool 消息（保留 tool_call_id，替换 content）=====
-
-          ★ 2026-11-16 修复「均衡模式失忆」：两处缺陷叠加导致模型完全看不到自己做过什么
-
-          缺陷一（信息归零）：旧实现把成功结果整体替换成
-              "[工具 xxx 调用成功 - 上下文超限已裁剪，完整结果请用 query_tool_history 查询]"
-          这是一句**不含任何内容**的空壳。工具循环里模型靠「工具结果」判断进度，
-          结果全被抹成同样的空串后，它就不知道「读过哪个文件、发现了什么、改到哪一步」，
-          表现为反复输出同一句开场白、把已经做对的事重新做一遍 —— 即用户说的「失忆」。
-          修复：摘要必须保留结果首部（成功 400 / 失败 300 字符），让模型能认出「这是哪一步」。
-
-          缺陷二（覆盖不足 + 每轮重复改写）：
-          旧实现只处理 [0, summaryEnd)（保留最近 1 轮），而工具循环的 token 大头往往还在
-          被保留的尾部；于是每一轮都判定「仍超限 → 再裁一次」，历史被反复改写 →
-          前缀缓存持续失效（实测 TTFB 从 1.4s 退化到 20s）→ 行为更不稳定。
-          修复：① 逐级扩大可摘要范围直到降到上限或无处可扩；② 已摘要的消息带标记幂等跳过，
-          保证「第一次裁完就稳定」，后续轮次不再动历史。
-         */
-        int compacted = 0;
-        int cursor = summaryEnd;
-        while (true) {
-            for (int i = 0; i < cursor; i++) {
-                Map<String, Object> msg = messages.get(i);
-                if (!"tool".equals(msg.get("role"))) continue;
-                String content = (String) msg.get("content");
-                if (content == null || content.isEmpty()) continue;
-                // 幂等：已摘要过的消息不再改写（否则每轮都会重写历史 → 缓存全失效）
-                if (content.startsWith(TRIM_SUMMARY_MARK)) continue;
-
-                String toolCallId = (String) msg.get("tool_call_id");
-                String toolName = toolCallId != null ? tcIdToName.getOrDefault(toolCallId, "unknown") : "unknown";
-
-                String prefix = content.length() > 200 ? content.substring(0, 200) : content;
-                boolean isError = prefix.startsWith("ERROR:") || prefix.startsWith("ERROR：")
-                        || prefix.startsWith("Error:") || prefix.startsWith("Error：")
-                        || prefix.startsWith("Exception:") || prefix.startsWith("Exception：")
-                        || prefix.contains("【缺少参数】") || prefix.contains("【未找到】")
-                        || prefix.contains("【查询失败】") || prefix.contains("【无匹配")
-                        || prefix.contains("【无数据】") || prefix.contains("Permission denied")
-                        || prefix.contains("Access denied") || prefix.contains("命令执行失败")
-                        || prefix.contains("操作失败：");
-
-                if (isError) {
-                    // 失败信息对「避免重复踩坑」价值极高，保留更多首部
-                    String shortContent = content.length() > 300 ? content.substring(0, 300) + "…" : content;
-                    // 注意：TRIM_SUMMARY_MARK 已包含「[工具 」前缀，此处不要再拼「工具」
-                    msg.put("content", TRIM_SUMMARY_MARK + toolName + " 已执行（失败）] " + shortContent);
-                } else {
-                    // 成功结果保留首部摘要：模型据此能认出「做过这一步」，不再重复劳动
-                    String preview = content.length() > 400 ? content.substring(0, 400) + "…" : content;
-                    msg.put("content", TRIM_SUMMARY_MARK + toolName
-                            + " 已执行（结果已压缩，完整内容可用 query_tool_history 查询）] " + preview);
-                }
-                compacted++;
-            }
-
-            estimated = TokenEstimator.estimateMessages(messages);
-            if (estimated <= maxTokens) break;
-
-            // 覆盖仍不足 → 把下一条 assistant(tool_calls) 纳入可摘要区，逐步向近处扩展
-            int nextCursor = findNextSummaryCursor(messages, cursor);
-            if (nextCursor <= cursor) break;
-            cursor = nextCursor;
-        }
-
-        // 4. 仍超限：对剩余超大 tool 消息按从新到旧顺序做首尾截断（统一走 ToolResultBudget，保证幂等）
-        estimated = TokenEstimator.estimateMessages(messages);
-        int truncated = 0;
-        if (estimated > maxTokens) {
-            for (int i = messages.size() - 1; i >= 0 && estimated > maxTokens; i--) {
-                Map<String, Object> msg = messages.get(i);
-                if (!"tool".equals(msg.get("role"))) continue;
-                String content = (String) msg.get("content");
-                if (content == null || content.isEmpty()) continue;
-                String toolCallId = (String) msg.get("tool_call_id");
-                String toolName = toolCallId != null ? tcIdToName.getOrDefault(toolCallId, "unknown") : "unknown";
-                String shrunk = toolResultBudget.apply(toolName, content);
-                // 未变化 = 未超预算或已带截断标记（幂等跳过），不重复计数
-                if (shrunk == null || shrunk.equals(content)) continue;
-                msg.put("content", shrunk);
-                truncated++;
-                estimated = TokenEstimator.estimateMessages(messages);
-            }
-        }
-
-        log.info("工具循环裁剪完成：摘要化 {} 条, 截断 {} 条, 剩余估算 {} tokens", compacted, truncated, estimated);
-    }
-
-    /**
-     * 计算「下一档可摘要区上界」，用于 {@link #trimToolLoopToBudget} 逐级扩大摘要范围。
-     *
-     * <p>背景：旧实现只摘要化 {@code [0, summaryEnd)}（保留最近 1 轮完整工具调用），
-     * 但工具循环里 token 大头常常还压在尾部；一次摘要降不到上限，于是<b>每一轮</b>
-     * 都判定「仍超限 → 再裁一次」，历史被反复改写、前缀缓存持续失效，模型看到的历史
-     * 每轮都不一样 —— 与「摘要成空壳」叠加后就是用户感知的「均衡模式失忆」。</p>
-     *
-     * <p>本方法把可摘要上界向后推一个 {@code assistant(tool_calls)} 的位置，
-     * 使调用方可以「摘要 → 重新估算 → 仍超限再扩大」逐步收敛，直到降到上限或无处可扩。</p>
-     *
-     * <p><b>不可突破的底线</b>：最后一条 {@code assistant(tool_calls)} 及其之后的消息
-     * （即当前正在进行的这一轮）永远不摘要 —— 否则模型连「刚刚这一步的结果」都看不到，
-     * 会立刻重复执行同一次工具调用。</p>
-     *
-     * @param messages 消息列表
-     * @param cursor   当前可摘要区上界（不含）
-     * @return 新的上界（严格大于 {@code cursor}）；无可扩展空间时返回 {@code -1}
-     */
-    private int findNextSummaryCursor(List<Map<String, Object>> messages, int cursor) {
-        if (messages == null || messages.isEmpty()) return -1;
-
-        // 找到最后一条 assistant(tool_calls)：它及其之后属于「当前轮」，一律保护
-        int lastAssistantWithTc = -1;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            Map<String, Object> msg = messages.get(i);
-            if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
-                lastAssistantWithTc = i;
-                break;
-            }
-        }
-        int limit = lastAssistantWithTc >= 0 ? lastAssistantWithTc : messages.size();
-
-        for (int i = Math.max(cursor, 0); i < limit; i++) {
-            Map<String, Object> msg = messages.get(i);
-            if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
-                return i + 1;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * 查找保护带的起始位置
-     * 从后往前找，找到第 protectRounds 个 user 消息的索引
-     *
-     * <p><b>返回值语义（2026-11-16 修正）</b>：返回的是「保护带第一条消息的下标」。
-     * 调用方 {@link #trimToTokenBudget} 把 [0, protectStart) 视为可裁剪区。
-     * 当 user 轮次数不足 {@code protectRounds} 时（工具循环里常见只有 1 条 user 消息），
-     * 原实现返回 1 —— 于是可裁剪区变成 [0,1)，而裁剪循环从 {@code idx = 1} 起跳、
-     * 条件 {@code idx < lastIdx}（lastIdx = 1）直接不成立，<b>一条都删不掉</b>：
-     * 日志表现为「上下文丢弃完成：移除了 0 条消息」。</p>
-     *
-     * <p>修正为「返回 0」：用户明确要求丢弃时应允许裁掉全部历史轮次（保护带为空）。
-     * 只有 user 消息本身受调用方 {@code idx} 起点保护（{@code idx} 从 1 开始，
-     * 第 0 条通常是 system prompt，永不被裁）。</p>
-     */
-    private int findProtectStart(List<Map<String, Object>> messages, int protectRounds) {
-        if (messages == null || messages.isEmpty()) return 0;
-        int roundsFound = 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            String role = (String) messages.get(i).get("role");
-            if ("user".equals(role)) {
-                roundsFound++;
-                if (roundsFound > protectRounds) {
-                    return i + 1;
-                }
-            }
-        }
-        /*
-         * 轮次不足保护带：说明「全部历史都在保护带内」。此处返回 1（保护带从下标 1 起，
-         * 即除 system prompt 外全部保护），语义与原实现一致。
-         *
-         * ⚠️ 但要特别注意：调用方 trimToTokenBudget 的可裁剪区是 [idx=1, protectStart)，
-         * 返回 1 会让该区间为空、裁剪循环整体不执行（日志表现为「移除了 0 条消息」）。
-         * 因此「是否允许突破保护带」的决策必须放在调用方——它才知道当前是否已越过
-         * 丢弃阈值、是否必须让保护带让位。详见 trimToTokenBudget 的降级分支。
-         */
-        return 1;
-    }
-
-    // ==================== SSE 流解析 ====================
+// ==================== SSE 流解析 ====================
 
     /**
      * 从delta节点中提取content和reasoning_content字段

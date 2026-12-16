@@ -721,19 +721,64 @@ public class ToolLoopManager {
     }
 
     /**
-     * 事件里的 content 截断：保头也保尾（尾部常带 [TOOL_RESULT] 增删行数与 ---TASK_JSON--- 任务清单）。
+     * 事件里的 content 截断：**保头去尾**，与统一工具结果截断（ToolResultBudget）同一语义。
      *
      * <p>文本包装仍发原始 content（模型上下文与历史需要）；这里只限制结构化事件体积，
      * 避免一条大文件读取让 SSE 流量翻倍。</p>
+     *
+     * <p><b>为何不再保尾（2026-12-17）</b>：旧实现保头又保尾（中间省略），与模型侧统一的
+     * 「去尾保留头部 + 剩余字符数提示」口径不一致，同一个工具卡片看起来像另一种截断；
+     * 改为只保留开头，并带上「原文共 / 已显示 / 剩余」提示，与上下文里模型看到的一致。
+     * 仅保留两个必须完整存在的尾部特殊块：{@code [TOOL_RESULT]…[/TOOL_RESULT]}（前端差异卡片）与
+     * {@code ---TASK_JSON---}（任务清单解析）。</p>
      */
-    private static String clipForEvent(String content) {
+    static String clipForEvent(String content) {
         final int max = 8000;
-        if (content.length() <= max) return content;
-        int tail = 1800;
-        int head = max - tail - 40;
-        return content.substring(0, head)
-                + "\n…（中间省略 " + (content.length() - head - tail) + " 字符）…\n"
-                + content.substring(content.length() - tail);
+        if (content == null || content.length() <= max) {
+            return content;
+        }
+        int original = content.length();
+        String tailBlocks = extractPreservedTailBlocks(content, max);
+        int tailLen = tailBlocks.length();
+        // 标记预留：保证「原文共 / 已显示 / 剩余」三个数字写全（位数变化不影响预算收敛，这里直接留余量）
+        int markerReserve = 120;
+        int head = Math.max(0, max - markerReserve - (tailLen > 0 ? tailLen + 1 : 0));
+        if (head <= 0) {
+            // 极端：尾部特殊块就占满预算，宁可只给头部 + 提示
+            tailBlocks = "";
+            tailLen = 0;
+            head = Math.max(0, max - markerReserve);
+        }
+        String marker = "\n…（显示已截断：原文共 " + original + " 字符，已显示前 " + head
+                + " 字符，后面还有 " + Math.max(0, original - head) + " 字符未在卡片展示）…\n";
+        return content.substring(0, Math.min(head, original)) + marker + tailBlocks;
+    }
+
+    /**
+     * 提取必须完整保留的尾部特殊块（{@code [TOOL_RESULT]} 块 / {@code ---TASK_JSON---} 块）。
+     *
+     * <p>这两个块是前端差异卡片与任务看板的数据源，被截掉会导致「大输出时徽章 / 任务清单不更新」。
+     * 容量上限取事件预算的 2/5，防单块异常膨胀反客为主。</p>
+     */
+    private static String extractPreservedTailBlocks(String content, int max) {
+        int preserveStart = -1;
+        int toolResultStart = content.lastIndexOf("[TOOL_RESULT]");
+        if (toolResultStart >= 0) {
+            preserveStart = toolResultStart;
+        }
+        int taskJsonStart = content.lastIndexOf("---TASK_JSON---");
+        if (taskJsonStart >= 0 && (preserveStart < 0 || taskJsonStart < preserveStart)) {
+            preserveStart = taskJsonStart;
+        }
+        if (preserveStart < 0) {
+            return "";
+        }
+        String tail = content.substring(preserveStart);
+        int tailCap = max * 2 / 5;
+        if (tail.length() > tailCap) {
+            tail = tail.substring(tail.length() - tailCap);
+        }
+        return tail;
     }
 
     /**

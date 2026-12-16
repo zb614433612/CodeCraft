@@ -2,7 +2,7 @@
 
 # chat domain — conversation engine
 
-> Version: v5.1.0 ｜ Updated: 2026-12-16
+> Version: v5.1.1 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `chat` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -64,12 +64,13 @@ chat is CodeCraft's **conversation engine and orchestrator**: it serves `/api/de
 
 - **One cumulative summary per conversation**, only a single watermark (`end_message_id`); the previous summary is fed into the next compaction (monotonic growth);
 - LLM calls are **batched** by character budget and **persisted once after all batches succeed** (one transaction changes the prefix once → only one cache miss);
-- thresholds (`deepseek.compaction`): warn 0.7 / compact 0.85 / drop 0.95; `protect-rounds` defaults to 2; **async pre-compaction** after a turn plus manual trigger;
+- thresholds (`deepseek.compaction`): warn 0.7 / compact 0.85 (**compaction only — no sliding-window trimming**); `protect-rounds` defaults to 2; **async pre-compaction** after a turn plus manual trigger;
 - cooldown and failure circuit breaker; runtime status/detail exposed for polling (`/compaction/status`, `/compaction/detail`).
 
 ### 4.4 Context building (`ContextBuilder`)
 
-- History assembly, token budget and trimming (`trimToolLoopToBudget`: stale tool results are replaced with summaries carrying the idempotent `[CC-TRIM][工具 …` mark; the latest 8 rounds are kept intact; already-marked messages are skipped so history does not churn and break the prefix cache);
+- History assembly (compaction-only model, no sliding-window trimming);
+- Context size is measured through one entry point — session anchor plus a same-scale signed raw delta (`TokenEstimator.measureContextTokens`): the anchor is the latest real usage `prompt_tokens` paired with that same request's raw count (persisted in `llm_token_usage.prompt_raw_tokens`) and an envelope fingerprint (`prompt_envelope_digest`, SHA-256 of provider|model|tools), both restored from the latest usage row after a restart; with no anchor, a provider switch or a fingerprint mismatch it falls back to the fixed heuristic absolute (raw itself, marked estimated, no learned ratio, zero delta — mirroring deepseek-harness `baseline.kind='estimated'`). A second "persisted surface" raw (`prompt_base_raw`, excluding latest_reminder rows and image blocks) is stored in the same row so the display side (`measureDisplayContextTokens`) can rebuild the DB-visible surface through the same function and take the delta;
 - SSE stream parsing/cleaning (`ReasoningPassback`, `OutboundMessageNormalizer`, `ToolCallSequenceSanitizer`);
 - language instruction injection and skill tool-name formatting;
 - prefix-cache sensitive: **the tool list may only be appended at the end**; truncation happens once, before persistence (`ToolResultBudget`).

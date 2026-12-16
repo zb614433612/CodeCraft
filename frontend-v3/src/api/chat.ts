@@ -337,8 +337,6 @@ export interface CompactionDetail {
   maxTokens: number
   /** 触发自动压缩的阈值比例（如 0.8） */
   compactThreshold: number
-  /** 危险阈值比例（超过后请求可能被模型拒绝，如 0.9） */
-  dropThreshold: number
   /** 告警阈值比例（如 0.6） */
   warningThreshold: number
   /** 是否正在压缩 */

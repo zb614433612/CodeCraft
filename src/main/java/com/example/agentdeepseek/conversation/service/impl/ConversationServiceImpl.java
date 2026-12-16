@@ -16,7 +16,11 @@ import com.example.agentdeepseek.conversation.model.vo.TurnPromptVO;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.conversation.service.ToolResultRawService;
 import com.example.agentdeepseek.asset.service.FileAssetService;
+import com.example.agentdeepseek.util.HistorySummaryFormat;
+import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.TokenEstimator;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -28,8 +32,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 
 /**
  * 会话服务实现
@@ -59,6 +65,21 @@ public class ConversationServiceImpl implements ConversationService {
 
     /** 工具结果原文存档（统一截断配套：会话删除时级联清理原文） */
     private final ToolResultRawService toolResultRawService;
+
+    /** 展示端上下文重建：DB 里的 tool_calls JSON 需要还原成树，才能与请求侧同口径估算 */
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /**
+     * 工具结果「展示包装」固定头（与 chat 域 ToolLoopManager#formatToolResult 严格一致）。
+     *
+     * <p>DB 里 TOOL 消息的 reasoning 列存的是带虚线框的展示文本，而真正发给模型的是未包装的原始
+     * content。展示端要与请求侧同口径算 raw，就必须先剥回原文——否则每条工具结果多算约 30 token。</p>
+     */
+    private static final String TOOL_RESULT_WRAPPER_PREFIX =
+            "\n\n" + "-".repeat(48) + "工具调用:" + "-".repeat(48) + "\n";
+
+    /** 中断截断消息的类型（展示用，不参与上下文重建；请求侧与展示侧都必须跳过） */
+    private static final String TYPE_INTERRUPTED_PARTIAL = "interrupted_partial";
 
     /**
      * 构造器注入（AGENTS.md 硬边界）。
@@ -428,41 +449,111 @@ public class ConversationServiceImpl implements ConversationService {
                 return 0;
             }
 
-            // 2) 累计 raw token（CL100K 口径，与 TokenEstimator#estimateMessagesRaw 同源）
-            long rawTokens = summary == null ? 0L : TokenEstimator.estimate(summary);
+            // 2) 按「与请求侧重建同口径」构造 API 形态消息，再统一走 estimateMessagesRaw：
+            //    2026-12-17 对齐 deepseek-harness：surface 必须两端同一个函数，否则差值会带上系统性偏差
+            //    （旧实现手写累加：给工具结果多算展示包装、漏算 tool_call_id 结构与摘要包装、
+            //     还把中断截断消息算了进去）。
+            //    注：请求侧的孤立消息净化器在 llm 域，会话域不跨域引用；孤立消息属脏数据，
+            //    正常会话几乎不会出现，误差可忽略。
+            List<Map<String, Object>> apiMessages = new ArrayList<>();
+            Queue<String> pendingToolCallIds = new LinkedList<>();
+            if (summary != null && !summary.isBlank()) {
+                // 摘要固定为 user 角色的历史背景消息（包装格式与 CompactionService 落库一致）
+                Map<String, Object> summaryMessage = new LinkedHashMap<>();
+                summaryMessage.put("role", MessageRole.USER.getValue());
+                summaryMessage.put("content", HistorySummaryFormat.wrap(summary));
+                apiMessages.add(summaryMessage);
+            }
             for (ConversationMessage msg : messages) {
+                if (TYPE_INTERRUPTED_PARTIAL.equals(msg.getMessageType())) {
+                    continue;
+                }
                 MessageRole role = msg.getRole();
                 if (role == null) {
                     continue;
                 }
-                rawTokens += 4; // 每条消息的结构开销（与 estimateMessagesRaw 同口径）
-                switch (role) {
-                    case TOOL -> {
-                        // 工具结果存放在 reasoning 列（content 列恒为 null，见 ContextBuilder 注释）
-                        rawTokens += TokenEstimator.estimate(msg.getReasoning()) + TokenEstimator.estimate(msg.getContent());
+                if (role == MessageRole.USER || role == MessageRole.SYSTEM) {
+                    Map<String, Object> messageMap = new LinkedHashMap<>();
+                    messageMap.put("role", role.getValue());
+                    messageMap.put("content", msg.getContent() != null ? msg.getContent() : "");
+                    apiMessages.add(messageMap);
+                } else if (role == MessageRole.ASSISTANT) {
+                    JsonNode toolCallsNode = null;
+                    if (msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
+                        try {
+                            toolCallsNode = objectMapper.readTree(msg.getToolCalls());
+                            if (toolCallsNode != null && toolCallsNode.isArray()) {
+                                for (JsonNode tc : toolCallsNode) {
+                                    JsonNode idNode = tc.path("id");
+                                    if (!idNode.isMissingNode() && !idNode.isNull()) {
+                                        String id = idNode.asText();
+                                        if (id != null && !id.isEmpty() && !"null".equals(id)) {
+                                            pendingToolCallIds.add(id);
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            toolCallsNode = null;
+                        }
                     }
-                    case ASSISTANT -> {
-                        rawTokens += TokenEstimator.estimate(msg.getContent()) + TokenEstimator.estimate(msg.getToolCalls());
-                        // 历史 reasoning 原样回传（上下文固定全量）
-                        rawTokens += TokenEstimator.estimate(msg.getReasoning());
+                    apiMessages.add(OutboundMessageNormalizer.assistantWithToolCalls(
+                            msg.getContent(), msg.getReasoning(), toolCallsNode));
+                } else if (role == MessageRole.TOOL) {
+                    if (!pendingToolCallIds.isEmpty()) {
+                        String toolCallId = pendingToolCallIds.poll();
+                        String content = msg.getReasoning() != null ? msg.getReasoning()
+                                : (msg.getContent() != null ? msg.getContent() : "");
+                        apiMessages.add(OutboundMessageNormalizer.toolResult(
+                                toolCallId, stripToolResultWrapper(content)));
                     }
-                    default -> rawTokens += TokenEstimator.estimate(msg.getContent());
                 }
             }
+            long rawTokens = TokenEstimator.estimateMessagesRaw(apiMessages);
 
             if (rawTokens <= 0) {
                 return 0;
             }
             // 3) tools 定义：用上一次真实请求记下的 raw token（未知时按 0，下一请求后自动补齐）
             long toolsRaw = TokenEstimator.toolsRawOf(conversationId);
-            // 4) 唯一公式（2026-12-16）：raw × 校准比率 —— 与各守卫、异步预压缩同源
+            // 4) 展示口径（2026-12-17）：锥点 + 同口径的有符号 raw 增量。
+            //    注意这里用 measureDisplayContextTokens：它的基准是锥点里成对落库的
+            //    「可持久化表面」raw（prompt_base_raw），与 DB 重建出来的这部分同口径；
+            //    latest_reminder / 图片块等瞬态内容两边都不算，不会报错把差值算丢。
+            //    压缩后 raw 变小 → 增量变负 → 显示立即回落。
             long totalRaw = Math.min(Integer.MAX_VALUE, rawTokens + toolsRaw);
-            return TokenEstimator.applyRatio((int) totalRaw, providerCode);
+            return TokenEstimator.measureDisplayContextTokens(conversationId, (int) totalRaw, providerCode);
         } catch (Exception e) {
             log.warn("计算上下文 token 失败（降级为 0）: conversationId={}, err={}",
                     conversationId, e.getMessage());
             return 0;
         }
+    }
+
+    /**
+     * 剥离工具结果的「展示包装」，还原当轮真正发给模型的原始 content（与 chat 域 ContextBuilder 同规则）。
+     */
+    private String stripToolResultWrapper(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw == null ? "" : raw;
+        }
+        if (!raw.startsWith(TOOL_RESULT_WRAPPER_PREFIX)) {
+            return raw;
+        }
+        int offset = TOOL_RESULT_WRAPPER_PREFIX.length();
+        if (raw.startsWith("> **", offset)) {
+            int lineEnd = raw.indexOf('\n', offset);
+            if (lineEnd > 0) {
+                offset = lineEnd + 1;
+            }
+        }
+        String body = raw.substring(offset);
+        if (body.endsWith("\n\n")) {
+            body = body.substring(0, body.length() - 2);
+        } else if (body.endsWith("\n")) {
+            body = body.substring(0, body.length() - 1);
+        }
+        return body;
     }
 
     @Override

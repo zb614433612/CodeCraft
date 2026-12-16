@@ -55,6 +55,31 @@ public class LlmTokenUsage {
     /** 输入 token 总数（命中 + 未命中） */
     private int promptTokens;
 
+    /**
+     * 该次请求发出前的上下文 raw 计数（messages + tools，未乘比率）。
+     *
+     * <p>与 {@link #promptTokens} 成对构成「上下文锥点」（2026-12-17）：上下文 token 估算 =
+     * 锥点真实值 + 同口径 raw 增量。落库目的是进程重启后能把锥点找回来（否则退化为
+     * raw×比率的兵底口径）。历史数据为 null（无锥点，不影响使用）。</p>
+     */
+    private Integer promptRawTokens;
+
+    /**
+     * 同一次请求的「可持久化表面」raw（剔除 latest_reminder 行与图片/文件块）。
+     *
+     * <p>展示端从 DB 只能重建这部分，所以与 {@link #promptRawTokens} 成对落库，
+     * 供锥点重建时把展示口径的基准一并接回来（缺省 null 时退回用完整 raw 当基准）。</p>
+     */
+    private Integer promptBaseRawTokens;
+
+    /**
+     * 该次请求的 envelope 指纹（provider | model | tools 定义的 SHA-256）。
+     *
+     * <p>对齐 deepseek-harness：「提供方用量只在规范请求头完全相同时才可复用」。
+     * 换模型/换工具集/改配置后旧锥点作废，退回固定启发式估算；重启后重建锥点时用它校验。</p>
+     */
+    private String promptEnvelopeDigest;
+
     /** 输出 token 总数（含思考链） */
     private int completionTokens;
 

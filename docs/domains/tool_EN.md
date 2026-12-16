@@ -2,7 +2,7 @@
 
 # tool domain — AI tools (executor · permissions · post-edit · built-in tools)
 
-> Version: v5.1.0 ｜ Updated: 2026-12-16
+> Version: v5.1.1 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `tool` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -113,6 +113,7 @@ Supporting pieces:
 
 - Truncation happens **once, before persistence** (`ToolResultBudget.apply(tool, raw, toolCallId if archivable)`); history assembly only has an idempotent fallback — never rewrite retroactively (drifting truncation points destroy the prefix cache);
 - Shape: **keep head, drop tail** + remaining char count + `result_id` (= `tool_call_id`, the same value in three places: the hint, the archived row, the `read_tool_result` lookup);
+- The display side matches (2026-12-17): the structured `tool_result` event clip (8000 chars, `ToolLoopManager#clipForEvent`) and the frontend tool-card clip (4000 chars, `clipToolDetail`) are head-only as well (no more "middle omitted"), preserving only the trailing `[TOOL_RESULT]` diff block and the `---TASK_JSON---` task block;
 - Truncated originals are stored via `ToolResultRawService.saveRaw(...)` into `tool_result_raw` (never entering context); the model pages through them with `read_tool_result(result_id, offset/limit)`;
 - Without a conversation id pass a null reference (the hint must not promise an archive that does not exist);
 - Budgets: `tool.result-budget.default-chars=12000`, per-tool overrides (`file_explorer: 120000`, `web_fetch: 24000`, `read_tool_result: 30000`, `task_manager: 30000`, `lesson: 20000`, `command: 20000`, ...); `enabled=false` is the emergency rollback switch.

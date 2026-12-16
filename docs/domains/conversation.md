@@ -2,7 +2,7 @@
 
 # conversation 域 — 会话与消息
 
-> 版本：v5.1.0 ｜ 更新：2026-12-16
+> 版本：v5.1.1 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`conversation` 行）
 
 ---
@@ -48,7 +48,8 @@ SQL 映射：`src/main/resources/mapper/conversation/` 下 4 个 XML（与 4 个
 
 ### 4.2 上下文 token 统计
 
-- `computeContextTokens(conversationId)` 口径与真实重建一致：压缩摘要（水位线之前）＋ 水位线之后的全部消息（含 reasoning 与工具结果原文），最后加 tools 定义的固定地板；
+- `computeContextTokens(conversationId)` 按「与请求侧重建同口径」构造 API 形态消息（跳过 `interrupted_partial`、按 `OutboundMessageNormalizer` 还原 assistant/tool、剥掉工具结果展示包装、摘要按 `HistorySummaryFormat` 包装），再统一走 `TokenEstimator.estimateMessagesRaw` + 记住的 tools raw；
+- 估值走展示口径 `TokenEstimator.measureDisplayContextTokens`：锥点真实 `prompt_tokens` +（当前 base raw − 锥点 `prompt_base_raw`）；base 口径 = 剔除 `latest_reminder` 合成行与图片/文件块（展示端从 DB 只能重建这部分），拉平两端差值；压缩后 raw 变小→增量为负→显示立即回落；
 - `getContextStats` 复用同一口径，供聊天页「上下文 xx」轻量刷新。
 
 ### 4.3 删除与级联

@@ -170,9 +170,13 @@ function goDetail(item: CollaborationRef) {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-1, #111827);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 名称允许折行（原来是单行省略）：子Agent / 委托名常带中文长描述，
+     弹层只有一列宽，截断后看不出派的是哪个，用户反馈过「名字显示不全」。
+     折行后仍受父级 min-width: 0 约束，不会把「查看」按钮挤出去。 */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
 }
 
 .cc-collabpop__meta {

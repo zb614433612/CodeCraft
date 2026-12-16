@@ -187,9 +187,8 @@ public class TokenEstimator {
             // tool_calls 当成 15 token 的固定开销。但实测 tool_calls 的 JSON 里
             // `function.arguments` 才是体积大头 —— file_writer 写一个完整文件时，
             // 全部文件内容都在 arguments 字符串里，动辄数万字符（≈上万 token）。
-            // 严重低估的直接后果：estimateMessages 是所有裁剪/压缩决策的依据
-            // （trimToTokenBudget / trimToolLoopToBudget / CompactionService.decide），
-            // 低估 → 判定「没超限」→ 不裁剪 → 请求真的超限 → API 400，整轮失败。
+            // 严重低估的直接后果：estimateMessages 是上下文估算（锥点增量与兵底比率）的依据，
+            // 低估 → 判定「没超限」→ 不压缩 → 请求真的超限 → API 400，整轮失败。
             // 因此这里按实际 JSON 文本精确估算，只保留极小的结构开销。
             if (msg.containsKey("tool_calls")) {
                 Object toolCalls = msg.get("tool_calls");
@@ -427,6 +426,54 @@ public class TokenEstimator {
                 finalEstimate, actualPromptTokens, String.format("%.3f", observed));
     }
 
+    /**
+     * 用真实 usage 校准比率 —— <b>以 raw 为分母的无状态口径</b>（推荐，2026-12-17）。
+     *
+     * <p><b>为什么必须用 raw 而不是「发送前估算」</b>（本次事故场景）：
+     * {@link #calibrate(String, int, int)} 的入参 {@code finalEstimate} 必须是「按<b>当前</b> ratio
+     * 算出来的估算」，它的反推公式 {旧比率 × 观测} 也建立在这个假设上。
+     * 但真实数据里这个假设很容易破：
+     * <ul>
+     *   <li>一轮工具循环 100+ 次迭代的 usage 往往在<b>一轮结束时才回放</b>（客户端断线重连 / 后台完成），
+     *       每条快照的 expected 都是<b>请求发出时</b>算的（旧 ratio）；回放时 ratio 已经变了；</li>
+     *   <li>首条样本把 ratio 从 0.22 反推到 0.906，第二条样本仍拿着旧 ratio(0.22) 的 expected，
+     *       观测比率还是 4.1，于是「反推」算成 0.906×4.1=3.7 → 夹到 {@link #MAX_RATIO}=3.0；</li>
+     *   <li>到顶之后 observed 恒为 4.1（仍被当异常），反推 3.0×4.1=12.4 → 再夹回 3.0，
+     *       <b>永久锁死在上限</b>，估算虚高 3 倍 → 445K 真实上下文被判 1.44M，55% 就触发压缩。</li>
+     * </ul>
+     * raw 是 CL100K 口径的原始计数，<b>不依赖任何 ratio</b>：真实比率就是 {@code actual / raw}，
+     * 与当前 ratio 无关。于是「样本过时」「回放乱序」都不再有影响，且从 3.0 也能自愈：
+     * 每次滑动平均向 {@code actual/raw} 靠 30%，几轮就回来了。</p>
+     *
+     * @param providerCode Provider 编码（可为 null，计入全局比率）
+     * @param rawTokens    本次请求的 raw token（{@link #estimateTotalRaw}，含 tools，<b>未乘比率</b>）
+     * @param actualPromptTokens API 返回的真实 {@code usage.prompt_tokens}
+     */
+    public static synchronized void calibrateByRaw(String providerCode, int rawTokens, int actualPromptTokens) {
+        if (rawTokens <= 0 || actualPromptTokens <= 0) {
+            return;
+        }
+        double truth = (double) actualPromptTokens / (double) rawTokens;
+        if (truth < MIN_RATIO || truth > MAX_RATIO) {
+            // 真值比率超出合理区间：只可能是 usage 帧错乱 / 代理改写 / 跨 provider 混用，丢弃样本
+            // （注意：这里只看「actual/raw」本身，与当前 ratio 是多少无关，不会被旧 ratio 带偏）
+            log.warn("Token 校准观测异常，已丢弃该次样本: provider={}, raw={}, 真实={}, 真值比率={}（合理区间 [{}, {}]）",
+                    providerLabel(providerCode), rawTokens, actualPromptTokens,
+                    String.format("%.3f", truth), MIN_RATIO, MAX_RATIO);
+            return;
+        }
+        String key = normalizeProviderKey(providerCode);
+        double oldRatio = CALIBRATION.getOrDefault(key, DEFAULT_RATIO);
+        double newRatio = clampRatio(oldRatio * (1 - CALIBRATION_ALPHA) + truth * CALIBRATION_ALPHA);
+        CALIBRATION.put(key, newRatio);
+        // 旧口径（估算分母）的异常计数到此清零：它描述的是「旧 ratio 的偏差」，对新比率已无意义
+        ABNORMAL_STREAK.remove(key);
+        log.info("[Token校准-raw] provider={} 比率 {} → {}（raw={}, 真实={}, 真值比率={}）",
+                providerLabel(providerCode),
+                String.format("%.3f", oldRatio), String.format("%.3f", newRatio),
+                rawTokens, actualPromptTokens, String.format("%.3f", truth));
+    }
+
     /** 日志用的 provider 展示名 */
     private static String providerLabel(String providerCode) {
         return providerCode == null || providerCode.isEmpty() ? "<global>" : providerCode;
@@ -592,6 +639,228 @@ public class TokenEstimator {
         return v == null ? 0 : v;
     }
 
+    /*
+      ══════════════════════════════════════════════════════════════════════════
+      会话级「锥点 + 有符号增量」上下文计量（2026-12-17，对齐 deepseek-harness 的
+      token-meter：tokenMeter.measure 的 baseline + surfaceDelta 模型）
+
+      【为什么不能再用「全局比率 × raw」做绝对值判断】
+      全局 ratio 要同时拟合中文/代码/base64 图片等所有内容形态，一个样本就能把它推偏 30%，
+      而偏差直接进入「与窗口上限比较」的绝对值；再加上样本延迟回放（ratio 变了但估算还是
+      旧 ratio 算的），反推链式放大 → 顶到上限 3.0 锁死。harness 的做法：
+        · 绝对值只信 provider 真实 usage（锥点 prompt_tokens）；
+        · 启发式估算只算「相对锥点的有符号变化」（同一口径下的差值，尺度误差相消）：
+          当前 token = 锥点 prompt_tokens + (当前 raw − 锥点 raw)；
+        · 压缩后 raw 变小 → 增量变负 → 估算立即回落（不会出现「压完显示还更大」）；
+        · 换了 provider / 没有锥点时 → 回退到固定启发式绝对值（raw 本身，标为 estimated，不乘学得比率）。
+
+      锥点来源：每次真实 usage 落库时，把「本次请求的 raw」与「本次真实 prompt_tokens」成对记住
+      （两者来自同一个请求，天然对齐，不存在过期问题）。
+      ══════════════════════════════════════════════════════════════════════════
+     */
+
+    /**
+     * 会话上下文锥点：最近一次真实请求的 prompt_tokens 与它对应的 raw（含 tools）。
+     *
+     * <p>{@code baseRawTokens} 是同一次请求的「可持久化表面」raw（剔除 latest_reminder 行、
+     * 图片/文件块等瞬态内容，见 chat 域 estimatePersistedSurfaceRaw）：展示端从 DB 只能重建出这部分，
+     * 两边必须用同一口径算增量，否则差值会把瞬态部分算丢；旧锥点或无快照时为 -1（退回 rawTokens）。</p>
+     *
+     * <p>{@code envelopeDigest} 是这次请求的 envelope 指纹（provider | model | tools 定义，
+     * 对齐 deepseek-harness 的「只有规范请求头完全相同时才复用提供方用量」）：请求头变了（换模型/
+     * 换工具集/改配置）旧锥点就不能再当基准，否则增量会跨分词器/跨工具 schema 相减；
+     * 旧锥点或未知时为 null（不做指纹校验）。</p>
+     */
+    public record ContextAnchor(int promptTokens, int rawTokens, String provider, int baseRawTokens,
+                                String envelopeDigest) {
+        /** 供展示口径使用的基准 raw：缺 base 快照时退回完整 raw（相当于假设瞬态为 0） */
+        public int effectiveBaseRawTokens() {
+            return baseRawTokens > 0 ? baseRawTokens : rawTokens;
+        }
+    }
+
+    private static final java.util.Map<Long, ContextAnchor> CONTEXT_ANCHORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 记住会话的上下文锥点（由 usage 落库处调用：raw 与 prompt_tokens 来自同一次请求）。
+     *
+     * @param conversationId    会话 ID（null 忽略）
+     * @param providerCode      本次请求的 Provider（换平台后旧锥点作废）
+     * @param rawTokens         本次请求的 raw（messages + tools，未乘比率）
+     * @param actualPromptTokens 本次请求真实的 usage.prompt_tokens
+     */
+    public static void rememberContextAnchor(Long conversationId, String providerCode,
+                                             int rawTokens, int actualPromptTokens) {
+        rememberContextAnchor(conversationId, providerCode, rawTokens, actualPromptTokens, -1);
+    }
+
+    /**
+     * 同上，额外记录「可持久化表面」raw（展示端与请求侧对齐口径用）。
+     *
+     * @param baseRawTokens 本次请求剔除瞬态内容（latest_reminder / 图片文件块）后的 raw；未知传 -1
+     */
+    public static void rememberContextAnchor(Long conversationId, String providerCode,
+                                             int rawTokens, int actualPromptTokens,
+                                             int baseRawTokens) {
+        rememberContextAnchor(conversationId, providerCode, rawTokens, actualPromptTokens, baseRawTokens, null);
+    }
+
+    /**
+     * 同上，额外记录本次请求的 envelope 指纹（请求头变了旧锥点自动作废，对齐 deepseek-harness）。
+     *
+     * @param envelopeDigest 由 {@link #envelopeDigest(String, String, Object)} 算出的指纹；未知传 null
+     */
+    public static void rememberContextAnchor(Long conversationId, String providerCode,
+                                             int rawTokens, int actualPromptTokens,
+                                             int baseRawTokens, String envelopeDigest) {
+        if (conversationId == null || rawTokens <= 0 || actualPromptTokens <= 0) {
+            return;
+        }
+        // 锥点自检：真实 ÷ raw 必须在合理区间，否则是 usage 帧错乱/跨请求配对，宁可不用锥点
+        double truth = (double) actualPromptTokens / (double) rawTokens;
+        if (truth < MIN_RATIO || truth > MAX_RATIO) {
+            return;
+        }
+        if (CONTEXT_ANCHORS.size() >= PROFILE_CACHE_MAX) {
+            CONTEXT_ANCHORS.clear();
+        }
+        CONTEXT_ANCHORS.put(conversationId, new ContextAnchor(actualPromptTokens, rawTokens,
+                normalizeProviderKey(providerCode), baseRawTokens, envelopeDigest));
+    }
+
+    /** 读取会话的上下文锥点；未观测到返回 null（供诊断与自检） */
+    public static ContextAnchor contextAnchorOf(Long conversationId) {
+        return conversationId == null ? null : CONTEXT_ANCHORS.get(conversationId);
+    }
+
+    /**
+     * 计算会话当前上下文的 token 数（唯一口径：锥点 + 有符号增量）。
+     *
+     * <p>这是所有「与窗口上限比较」与展示端估算（展示端走 {@link #measureDisplayContextTokens}，
+     * 基准换成可持久化表面 raw）的<b>唯一入口</b>：请求前守卫、工具循环守卫、异步预压缩阈值、
+     * 会话上下文统计均调用本方法。不要再用 {@link #applyRatio} 直接对 raw 做绝对值判断
+     * （它仅留给旧的逐消息估算接口）。</p>
+     *
+     * @param conversationId 会话 ID（可为 null）
+     * @param rawTokens      当前上下文（messages + tools）的 raw 计数（与锥点同口径）
+     * @param providerCode   当前 Provider（与锥点不同则忽略锥点）
+     * @return 估算的当前上下文 token 数；{@code rawTokens<=0} 返回 0
+     */
+    public static int measureContextTokens(Long conversationId, int rawTokens, String providerCode) {
+        return measureContextTokens(conversationId, rawTokens, providerCode, null);
+    }
+
+    /**
+     * 同上，但带 envelope 指纹校验（对齐 deepseek-harness 的「请求头完全一致才复用提供方用量」）。
+     *
+     * <p>只有三种情况都满足才用锥点：① 有锥点且 Provider 一致；② 传入指纹（或锥点指纹）为空或相等；
+     * 否则退回<b>固定启发式绝对值</b>（返回 raw 本身，不用任何学得的全局比率，且不带增量）——
+     * 这正是 harness 的 baseline.kind='estimated' 分支：估算就是估算，不拿可能被样本带偏的比率
+     * 伪装成绝对值；下一次真实请求成功后会重建锥点，届时重新回到 usage 基准。</p>
+     *
+     * <p>⚠️ 为何不照搬 harness 的「usage 不得低于启发式全量估算」门槛：它家的启发式是 4 字符/token
+     * （对中文严重低估，usage 几乎恒高于它）；我们的启发式是 CL100K raw（实测系统性略高于真实，
+     * 中文密集时甚至高几倍），照搬会导致锥点几乎恒被作废 —— 又回到原 bug。这里用锥点创建时的
+     * 真值比率合理区间自检（{@link #MIN_RATIO}..{@link #MAX_RATIO}）代替。</p>
+     *
+     * @param envelopeDigest 当前请求的指纹（可 null：不校验指纹）
+     */
+    public static int measureContextTokens(Long conversationId, int rawTokens, String providerCode,
+                                           String envelopeDigest) {
+        if (rawTokens <= 0) {
+            return 0;
+        }
+        ContextAnchor anchor = conversationId == null ? null : CONTEXT_ANCHORS.get(conversationId);
+        if (anchorMatches(anchor, providerCode, envelopeDigest)) {
+            // 启发式只算「相对锥点的有符号变化」：同一口径下尺度误差相消，压缩会得到负增量
+            long total = (long) anchor.promptTokens() + ((long) rawTokens - (long) anchor.rawTokens());
+            return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, total));
+        }
+        // 无锥点 / 换平台 / 请求头不一致：固定启发式绝对值（estimated），不乘学得比率、不做增量
+        return rawTokens;
+    }
+
+    /** 锥点是否可用于本次测量（Provider 一致且 envelope 指纹不冲突） */
+    private static boolean anchorMatches(ContextAnchor anchor, String providerCode, String envelopeDigest) {
+        if (anchor == null || anchor.rawTokens() <= 0) {
+            return false;
+        }
+        if (!anchor.provider().equals(normalizeProviderKey(providerCode))) {
+            return false;
+        }
+        if (envelopeDigest == null || anchor.envelopeDigest() == null) {
+            return true;
+        }
+        return anchor.envelopeDigest().equals(envelopeDigest);
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ENVELOPE_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * 计算一次请求的 envelope 指纹（provider | model | tools 定义，SHA-256）。
+     *
+     * <p>对齐 deepseek-harness：提供方用量只在「规范请求头完全相同」时才可复用；
+     * 工具 schema / 模型变化会改变分词结果与图片定价路由，旧锥点的增量不能跨过去相减。</p>
+     *
+     * @param providerCode Provider 编码
+     * @param model        模型名
+     * @param tools        请求体里的 tools 定义（List / JsonNode / String 均可，空则不参与）
+     * @return 十六进制指纹；序列化异常时返回 null（调用方按「不校验指纹」处理）
+     */
+    public static String envelopeDigest(String providerCode, String model, Object tools) {
+        try {
+            String toolsText;
+            if (tools == null) {
+                toolsText = "";
+            } else if (tools instanceof String s) {
+                toolsText = s;
+            } else {
+                toolsText = ENVELOPE_MAPPER.writeValueAsString(tools);
+            }
+            String raw = normalizeProviderKey(providerCode) + "|"
+                    + (model == null ? "" : model) + "|" + toolsText;
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            log.debug("计算 envelope 指纹失败（按不校验处理）: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 展示端专用：用「可持久化表面」raw（从 DB 按请求侧同口径重建）算当前上下文 token。
+     *
+     * <p>与 {@link #measureContextTokens} 的唯一区别是基准：请求侧守卫拿的是完整发出去的消息
+     * （含 latest_reminder / 图片块等瞬态内容），而展示端从 DB 只能重建可持久化那部分。
+     * 若两边混用不同 raw，差值会系统性带上「瞬态部分」的偏差，故锥点里成对落了一个 base 快照，
+     * 这里必须用 {@link ContextAnchor#effectiveBaseRawTokens()} 对齐。</p>
+     *
+     * @param conversationId 会话 ID（可为 null）
+     * @param baseRawTokens  当前可持久化表面的 raw 计数（与锥点 base 同口径）
+     * @param providerCode   当前 Provider
+     */
+    public static int measureDisplayContextTokens(Long conversationId, int baseRawTokens, String providerCode) {
+        if (baseRawTokens <= 0) {
+            return 0;
+        }
+        ContextAnchor anchor = conversationId == null ? null : CONTEXT_ANCHORS.get(conversationId);
+        if (anchor != null && anchor.rawTokens() > 0
+                && anchor.provider().equals(normalizeProviderKey(providerCode))) {
+            long total = (long) anchor.promptTokens()
+                    + ((long) baseRawTokens - (long) anchor.effectiveBaseRawTokens());
+            return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, total));
+        }
+        // 无锥点：固定启发式绝对值（同请求侧兜底，不乘学得比率）
+        return baseRawTokens;
+    }
+
     /**
      * 由请求体字符数反推真实 prompt_tokens（usage 帧丢失时的兜底观测值）。
      *
@@ -729,6 +998,7 @@ public class TokenEstimator {
         CALIBRATION.clear();
         CHAR_FACTOR.clear();
         LAST_TOOLS_RAW.clear();
+        CONTEXT_ANCHORS.clear();
     }
 
     private static String normalizeProviderKey(String providerCode) {

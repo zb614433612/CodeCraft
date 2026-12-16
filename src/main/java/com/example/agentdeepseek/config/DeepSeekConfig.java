@@ -85,8 +85,8 @@ public class DeepSeekConfig {
      * 上下文窗口差异很大：DeepSeek 官方 1M，火山方舟 Coding Plan 档位为 1049K（≈1M），
      * 而部分中转站/小模型只有 128K~256K。用一个全局值管所有 Provider 会两头出错：</p>
      * <ul>
-     *   <li><b>全局值偏小</b>（如 300K 管 1M 窗口的平台）→ 提前触发压缩/丢弃，
-     *       裁剪动作本身会改变消息前缀，导致前缀缓存失效（单价差约 50 倍），
+     *   <li><b>全局值偏小</b>（如 300K 管 1M 窗口的平台）→ 提前触发压缩，
+     *       压缩动作本身会改变消息前缀，导致前缀缓存失效（单价差约 50 倍），
      *       且每次请求体反复变化、变大，拉长首字节延迟；</li>
      *   <li><b>全局值偏大</b>（如 1M 管 128K 窗口的中转站）→ 真的把超限请求发出去，
      *       直接 API 400。</li>
@@ -114,7 +114,7 @@ public class DeepSeekConfig {
      * 取指定 Provider 实际生效的上下文 token 上限。
      *
      * <p>命中 {@link #providerMaxContextTokens} 则用覆盖值，否则回落全局
-     * {@link #maxContextTokens}。所有「按 token 上限做压缩/裁剪决策」的位置都必须走
+     * {@link #maxContextTokens}。所有「按 token 上限做压缩决策」的位置都必须走
      * 本方法，不要再直接读 {@code getMaxContextTokens()}，否则 Provider 覆盖会失效。</p>
      *
      * @param providerCode Provider 编码（可为 null / 空白，此时直接回落全局值）
@@ -175,11 +175,6 @@ public class DeepSeekConfig {
          * 橙色压缩阈值（token 用量比例），达到此值立即触发 LLM 压缩
          */
         private double compactThreshold = 0.85;
-
-        /**
-         * 红色丢弃阈值（token 用量比例），压缩后仍超此值则执行滑动窗口丢弃
-         */
-        private double dropThreshold = 0.95;
 
         /**
          * 保护带轮数：最近 N 轮对话不压缩。

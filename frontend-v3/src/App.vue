@@ -277,7 +277,7 @@ import {
   parseSkillHitFromToolOutput,
   parseSkillHitsFromSummaries
 } from './utils/skill-hit'
-/* 工具输出截断：保头也保尾（尾部带 [TOOL_RESULT] 增删行数与 ---TASK_JSON--- 任务清单） */
+/* 工具输出展示截断：保头去尾（尾部特殊块 [TOOL_RESULT] / ---TASK_JSON--- 单独保留） */
 import { clipToolDetail } from './utils/tool-render'
 /* ---- 成本可观测：会话 / 单轮真实用量（聊天页每轮成本 + 输入区底部会话合计） ---- */
 /* 2026-12-05：用量状态与拉取已拆到 composables/useChatUsage.ts，App.vue 只消费返回值 */
@@ -2289,7 +2289,8 @@ async function onSelectConversation(id: string) {
     dropConversationState(previous)
   }
   activeConversationId.value = id
-  releaseAllLocalPreviews()
+  // 只回收「没被任何消息引用」的预览：已随消息发出的 objectURL 不能碰，否则气泡裂图
+  releaseUnusedLocalPreviews()
   attachments.value = []
   chatError.value = ''
   chatChangesOpen.value = false
@@ -2645,7 +2646,8 @@ function onNewChat() {
   }
   activeConversationId.value = `${DRAFT_PREFIX}${Date.now()}`
   // 新会话没有 id，tasks / 审批 / 改动 / 分页状态都由新 key 派生为空，无需逐个清
-  releaseAllLocalPreviews()
+  // 同上：已发出的图片预览还在旧会话的气泡里，不能整体 revoke
+  releaseUnusedLocalPreviews()
   attachments.value = []
   chatError.value = ''
   chatLoadError.value = ''
@@ -2984,7 +2986,37 @@ function releaseLocalPreview(url?: string): void {
   localPreviewUrls.delete(url)
 }
 
-/** 释放所有仍存活的本地预览地址（切会话 / 新建会话 / 卸载时） */
+/**
+ * 释放「不再被任何消息引用」的本地预览地址（切会话 / 新建会话时）。
+ *
+ * <p><b>为什么不能无条件全部 revoke（2026-12-16 修复）</b>：发送时 useChatSend 会把附件的
+ * `previewUrl`（就是这个 objectURL）原样挂到 user 消息的 `fileAssets` 上，附件区随即清空 ——
+ * 从这一刻起 URL 的引用方只剩消息气泡。若切会话/新建会话时照旧一古脑 revoke，缓存里的
+ * 消息缩略图就变成死链接（`blob:` 已失效 → 只剩 alt 文字、裂图）。
+ * 更要命的是「正在跑流的会话」：切回来时 onSelectConversation 命中「内存里有缓存 + 还在
+ * 流式」会直接 return，不再走 loadMessageFileRefs 重新拉 blob 补缩略图，裂图就一直留着
+ * （现象：桌面端发完图缩略图裂开，但模型能正常看图）。
+ *
+ * <p>现在的口径：消息还在用就留着；等消息列表被服务端历史替换掉（下次切回来）后，
+ * 这些孤儿 URL 会在那一次调用里被回收，不会永久泄漏。
+ */
+function releaseUnusedLocalPreviews(): void {
+  const inUse = new Set<string>()
+  for (const list of Object.values(messagesMap.value)) {
+    for (const msg of list) {
+      for (const asset of msg.fileAssets ?? []) {
+        if (asset.previewUrl) inUse.add(asset.previewUrl)
+      }
+    }
+  }
+  for (const url of Array.from(localPreviewUrls)) {
+    if (inUse.has(url)) continue
+    URL.revokeObjectURL(url)
+    localPreviewUrls.delete(url)
+  }
+}
+
+/** 无差别释放全部本地预览地址（页面卸载时用：即将销毁，不必再判引用） */
 function releaseAllLocalPreviews(): void {
   for (const url of localPreviewUrls) {
     URL.revokeObjectURL(url)

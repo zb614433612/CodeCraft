@@ -1087,8 +1087,21 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           字符口径已从守卫里拿掉；校准改由「真实 usage 样本 + 按 provider 学习的字符系数」保证
           （见 TokenEstimator#observeCharFactor）。
          */
-        int preRequestEstimatedTokens = TokenEstimator.applyRatio(
-                TokenEstimator.estimateTotalRaw(historyMessages, toolsList), guardProviderCode);
+        int preRequestRawTokens = TokenEstimator.estimateTotalRaw(historyMessages, toolsList);
+        // ★ 展示端对齐（2026-12-17）：剔除瞬态内容（latest_reminder 行、图片/文件块）后的 raw。
+        //   展示端从 DB 只能重建这部分，两者成对落库（锥点 base 快照 + 完整 raw），差值才不会把瞬态算丢。
+        int preRequestBaseRawTokens = estimatePersistedSurfaceRaw(historyMessages);
+        // 重启后内存没有锥点：从库里最新一条用量重建（TokenUsageServiceImpl#latestUsage 顺带把锥点接回）
+        if (storageConversationId != null && TokenEstimator.contextAnchorOf(storageConversationId) == null) {
+            tokenUsageService.latestUsage(storageConversationId);
+        }
+        // envelope 指纹（provider|model|tools）：对齐 deepseek-harness——请求头变了（换模型/换工具集）
+        // 旧锥点就不能再当基准，否则增量会跨分词器/跨工具 schema 相减
+        String prepareEnvelopeDigest = TokenEstimator.envelopeDigest(guardProviderCode, effectiveModel, toolsList);
+        // 2026-12-17：统一走「锥点 + 有符号增量」口径（对齐 deepseek-harness 的 token-meter）；
+        // 无锥点/换平台/请求头不一致 → 固定启发式绝对值（estimated），不再乘学得比率
+        int preRequestEstimatedTokens = TokenEstimator.measureContextTokens(
+                storageConversationId, preRequestRawTokens, guardProviderCode, prepareEnvelopeDigest);
         boolean contextGuardNeeded = isContextGuardNeeded(
                 storageConversationId, preRequestEstimatedTokens, guardProviderCode);
 
@@ -1105,6 +1118,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // 记录发送前的校准后估算值（与真正请求体同口径）：响应回来后用于在线校准。
         // 工具循环会按每轮迭代覆盖它，两者口径一致（都含 tools）。
         apiRequest.put("_estimatedPromptTokens", preRequestEstimatedTokens);
+        // ★ 2026-12-17：校准分母改用 raw（与比率无关）。估算值是「raw × 当时比率」的产物，
+        //   一批延迟回放的 usage 快照会把过期 denominators 当当前口径去校准 → 比率被推到上限 3.0 锁死
+        //   （真实 445K 被估成 1.44M、55% 就触发压缩）。raw 与 ratio 无关，永远能算出真实比率。
+        apiRequest.put("_estimatedPromptRaw", preRequestRawTokens);
+        apiRequest.put("_estimatedPromptBaseRaw", preRequestBaseRawTokens);
+        apiRequest.put("_envelopeDigest", prepareEnvelopeDigest);
         // latest_reminder 的 App 端定位信息：工具循环里中途补充需求时复用（_ 前缀不会发给 API）
         apiRequest.put("_userTimeZone", request.getUserTimeZone());
         apiRequest.put("_userLocale", request.getUserLocale());
@@ -1213,29 +1232,30 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * @param messages       即将发送的消息列表（压缩成功会被原地改写为「摘要 + 其后消息」）
      * @param toolsList      即将发送的 tools 定义（作为「压不掉也删不得」的地板计入总量）
      * @param providerCode   Provider 编码（决定上下文上限与校准比率）
-     * @return 与真实请求体同口径的校准后 token 估算
+     * @return 校准后估算与 raw（同源，raw 供在线校准当分母；比率变得再偏也能反推回真实值）
      */
-    private int enforceContextGuard(Long conversationId,
-                                    List<Map<String, Object>> messages,
-                                    List<Map<String, Object>> toolsList,
-                                    String providerCode) {
+    private ContextGuardOutcome enforceContextGuard(Long conversationId,
+                                                    List<Map<String, Object>> messages,
+                                                    List<Map<String, Object>> toolsList,
+                                                    String providerCode,
+                                                    String envelopeDigest) {
         int maxTokens = deepSeekConfig.resolveMaxContextTokens(providerCode);
         int rawTokens = TokenEstimator.estimateTotalRaw(messages, toolsList);
-        // 单一公式（2026-12-16）：raw × 校准比率。字符口径（×0.425）已拿掉——它对英文/代码类
-        // 内容高估 ~1.8 倍，既会提前触发压缩，又会以「观测真值」把校准比率推向失真上限。
-        int estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
+        // 统一计量口径（2026-12-17）：锥点（最近一次真实 usage）+ 与锥点同口径的有符号 raw 增量；
+        // 请求头（envelope 指纹）不一致时锥点作废，退回固定启发式绝对值（estimated）
+        int estimatedTokens = TokenEstimator.measureContextTokens(conversationId, rawTokens, providerCode, envelopeDigest);
 
         boolean enabled = deepSeekConfig.getCompaction().isEnabled();
         double compactThreshold = deepSeekConfig.getCompaction().getCompactThreshold();
         if (!enabled || estimatedTokens <= maxTokens * compactThreshold) {
-            return estimatedTokens;
+            return new ContextGuardOutcome(estimatedTokens, rawTokens);
         }
 
         // 冷却/熔断期内跳过：压缩刚改过前缀，再压会把前缀反复推翻；连续失败时也不该反复白等超时。
         if (compactionService.isRecentlyCompacted(conversationId)) {
             log.debug("请求前守卫：上下文已超阈值但处于压缩冷却/熔断期，本轮跳过。估算 {} tokens, 上限 {}",
                     estimatedTokens, maxTokens);
-            return estimatedTokens;
+            return new ContextGuardOutcome(estimatedTokens, rawTokens);
         }
 
         log.info("请求前守卫触发：估算 {} tokens（raw={}，含 tools 与全部注入）> 上限 {} × {}，执行压缩：conversationId={}",
@@ -1245,7 +1265,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // compact 返回的是「不含 tools」的 messages 估算，这里按含 tools 口径重算，
             // 保证 _estimatedPromptTokens 与真正发送的请求体同源（否则校准会引入系统性偏差）。
             rawTokens = TokenEstimator.estimateTotalRaw(messages, toolsList);
-            estimatedTokens = TokenEstimator.applyRatio(rawTokens, providerCode);
+            estimatedTokens = TokenEstimator.measureContextTokens(conversationId, rawTokens, providerCode, envelopeDigest);
             log.info("请求前守卫压缩完成：压缩服务返回 {} tokens（不含 tools），重估含 tools={} tokens（raw={}）",
                     afterCompact, estimatedTokens, rawTokens);
         } else {
@@ -1258,7 +1278,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             + "或减少单轮工具输出，而不是继续压缩（保护带是设计边界，不参与压缩）",
                     estimatedTokens, maxTokens, deepSeekConfig.getCompaction().getProtectRounds());
         }
-        return estimatedTokens;
+        return new ContextGuardOutcome(estimatedTokens, rawTokens);
+    }
+
+    /** 请求前守卫的返回值：校准后的估算值 + raw（同一次计算的产物，一起写回 apiRequest） */
+    private record ContextGuardOutcome(int estimatedTokens, int rawTokens) {
     }
 
     /**
@@ -1283,9 +1307,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             List<Map<String, Object>> toolsList = (List<Map<String, Object>>) apiRequest.get("tools");
             String providerCode = ChatRequestFields.resolveProviderCode(apiRequest);
 
-            int estimated = enforceContextGuard(
-                    context.storageConversationId(), messages, toolsList, providerCode);
-            apiRequest.put("_estimatedPromptTokens", estimated);
+            ContextGuardOutcome guard = enforceContextGuard(
+                    context.storageConversationId(), messages, toolsList, providerCode,
+                    ChatRequestFields.readEnvelopeDigest(apiRequest));
+            apiRequest.put("_estimatedPromptTokens", guard.estimatedTokens());
+            apiRequest.put("_estimatedPromptRaw", guard.rawTokens());
             int guardToolsRaw = TokenEstimator.estimateToolsRaw(toolsList);
             apiRequest.put("_toolsRawTokens", guardToolsRaw);
             TokenEstimator.rememberRequestProfile(context.storageConversationId(), guardToolsRaw);
@@ -1591,7 +1617,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                         persistTokenUsageSafely(
                                 conversationId, (String) apiRequest.get("_turnId"), 0,
                                 providerCode, chatUsageModel, chatUsageRef.get(),
-                                ChatRequestFields.readEstimatedPromptTokens(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
+                                ChatRequestFields.readEstimatedPromptRaw(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
+                                ChatRequestFields.readEstimatedPromptBaseRaw(apiRequest),
+                                ChatRequestFields.readEnvelopeDigest(apiRequest),
                                 chatRequestStartedAt);
                     }));
         }
@@ -2723,18 +2751,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 refreshToolSetForIteration(conversationId, initialApiRequest);
             }
 
-            // ★ 工具循环上下文预算守卫（2026-11-17 改造：只压缩，绝不裁剪）
+            // ★ 工具循环上下文预算守卫（只压缩，绝不裁剪）
             //
             //   阈值取「该 Provider 实际生效上限」的 85%，预留输出空间与估算偏差。
-            //
-            //   【为什么废除旧的 trimToolLoopToBudget】
-            //   旧实现把历史 tool 消息 content 就地替换成「[CC-TRIM][工具…]」摘要，但只改内存：
-            //   下一轮用户发言时 buildMessagesFromHistory 从 DB 重建，tool 消息又变回完整原文，
-            //   与上一轮内存中的摘要形态不同 → 本次请求不再是上一次的真前缀
-            //   → 从差异点起全部按未命中重新 prefill（125K 上下文 ≈ 30 秒）。
-            //   实测：iteration=0 的 cache_hit_tokens 全部为 0，而 iteration≥1 始终 95%+。
-            //
-            //   现在改为「压缩并入库」：压缩区间写入 conversation_compaction，
+            //   超限时走「压缩并入库」：压缩区间写入 conversation_compaction，
             //   之后每次重建都得到「system + 摘要 + 其后消息」这一稳定前缀。
             final String loopProviderCode = ChatRequestFields.resolveProviderCode(initialApiRequest);
             int toolLoopGuardLimit = (int) (deepSeekConfig.resolveMaxContextTokens(loopProviderCode) * 0.85);
@@ -2751,8 +2771,16 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             */
             Object loopToolsDef = initialApiRequest.get("tools");
             int loopRawTokens = TokenEstimator.estimateTotalRaw(messages, loopToolsDef);
-            // 单一公式（2026-12-16）：raw × 校准比率（字符口径已移除，原因见 prepareConversationContext 守卫注释）
-            int loopEstimatedTokens = TokenEstimator.applyRatio(loopRawTokens, loopProviderCode);
+            // 重启后内存没有锥点：从库里最新一条用量重建
+            if (conversationId != null && TokenEstimator.contextAnchorOf(conversationId) == null) {
+                tokenUsageService.latestUsage(conversationId);
+            }
+            // 统一计量口径（2026-12-17）：锥点 + 有符号增量（与请求前守卫、异步预压缩同源）；
+            // envelope 指纹不一致（换模型/换工具集）→ 锥点作废，退回固定启发式绝对值
+            String loopModel = String.valueOf(initialApiRequest.getOrDefault("model", ""));
+            String loopEnvelopeDigest = TokenEstimator.envelopeDigest(loopProviderCode, loopModel, loopToolsDef);
+            int loopEstimatedTokens = TokenEstimator.measureContextTokens(
+                    conversationId, loopRawTokens, loopProviderCode, loopEnvelopeDigest);
             if (loopEstimatedTokens > toolLoopGuardLimit) {
                 /*
                   ★ 防抖 + 线程保护（2026-11-17，Bug A/B 双修）。
@@ -2782,7 +2810,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                           请求体同源 —— 否则校准会引入系统性偏差。
                          */
                         loopRawTokens = TokenEstimator.estimateTotalRaw(messages, loopToolsDef);
-                        loopEstimatedTokens = TokenEstimator.applyRatio(loopRawTokens, loopProviderCode);
+                        loopEstimatedTokens = TokenEstimator.measureContextTokens(
+                                conversationId, loopRawTokens, loopProviderCode, loopEnvelopeDigest);
                         log.info("工具循环内压缩完成：压缩服务返回 {} tokens（不含 tools），重估含 tools={} tokens（raw={}）",
                                 afterLoopCompact, loopEstimatedTokens, loopRawTokens);
                     }
@@ -2813,6 +2842,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // ★ 记录「发送前的校准后估算值」：响应回来后用它和真实 usage.prompt_tokens 比对，
             //   持续修正 TokenEstimator 的 provider 比率（_ 前缀字段不会被放进请求体发给 API）。
             apiRequest.put("_estimatedPromptTokens", loopEstimatedTokens);
+            // 同步写 raw（校准分母）：本轮后续若发生压缩，loopRawTokens 已由上面重算过，两者仍同源
+            apiRequest.put("_estimatedPromptRaw", loopRawTokens);
+            // 展示端同口径 raw（剔除瞬态内容）；每次迭代重算，与 loopRawTokens 同源
+            apiRequest.put("_estimatedPromptBaseRaw", estimatePersistedSurfaceRaw(messages));
+            apiRequest.put("_envelopeDigest", loopEnvelopeDigest);
 
             // 始终使用流式请求
             // ★ 在 Flux 完成后兜底检查补充队列：当 AI 以纯文本回复结束时（没有更多 tool_calls），
@@ -4418,7 +4452,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     persistTokenUsageSafely(
                             conversationId, (String) apiRequest.get("_turnId"), iteration,
                             usageProvider, usageModel, usageRef.get(),
-                            ChatRequestFields.readEstimatedPromptTokens(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
+                            ChatRequestFields.readEstimatedPromptRaw(apiRequest), ChatRequestFields.readRequestChars(apiRequest),
+                            ChatRequestFields.readEstimatedPromptBaseRaw(apiRequest),
+                            ChatRequestFields.readEnvelopeDigest(apiRequest),
                             requestStartedAt);
                 });
     }
@@ -5415,22 +5451,22 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                          String provider, String model,
                                          TokenUsageParser.UsageSnapshot snapshot,
                                          java.time.ZonedDateTime requestStartedAt) {
-        persistTokenUsageSafely(conversationId, turnId, iteration, provider, model, snapshot, 0, 0, requestStartedAt);
+        persistTokenUsageSafely(conversationId, turnId, iteration, provider, model, snapshot, 0, 0, -1, null, requestStartedAt);
     }
 
     /**
      * 成本可观测：把单次请求的 usage 落库，并顺带校准 token 估算比率。
      *
-     * @param expectedPromptTokens 发送前 {@link TokenEstimator#estimateMessages(List, String)}
-     *                             算出的校准后估算值；{@code <=0} 表示本次不校准
+     * @param rawPromptTokens 发送前 {@link TokenEstimator#estimateTotalRaw} 算出的 raw token（messages + tools，
+     *                        未乘比率）；{@code <=0} 表示本次不校准
      */
     private void persistTokenUsageSafely(Long conversationId, String turnId, int iteration,
                                          String provider, String model,
                                          TokenUsageParser.UsageSnapshot snapshot,
-                                         int expectedPromptTokens,
+                                         int rawPromptTokens,
                                          java.time.ZonedDateTime requestStartedAt) {
         persistTokenUsageSafely(conversationId, turnId, iteration, provider, model, snapshot,
-                expectedPromptTokens, 0, requestStartedAt);
+                rawPromptTokens, 0, -1, null, requestStartedAt);
     }
 
     /**
@@ -5438,11 +5474,15 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      *
      * @param requestChars 本次请求体字符数（{@code apiRequest._requestChars}）；
      *                     为 0 时兜底通道不生效（只依赖真实 usage）
+     * @param baseRawTokens 本次请求「可持久化表面」raw（剔除 latest_reminder / 图片块），
+     *                     与 rawPromptTokens 成对存进锥点，供展示端同口径算增量；未知传 -1
+     * @param envelopeDigest 本次请求的 envelope 指纹（provider|model|tools）；未知传 null（不校验）
      */
     private void persistTokenUsageSafely(Long conversationId, String turnId, int iteration,
                                          String provider, String model,
                                          TokenUsageParser.UsageSnapshot snapshot,
-                                         int expectedPromptTokens, int requestChars,
+                                         int rawPromptTokens, int requestChars, int baseRawTokens,
+                                         String envelopeDigest,
                                          java.time.ZonedDateTime requestStartedAt) {
         if (snapshot == null || snapshot.getTotalTokens() <= 0) {
             /*
@@ -5460,21 +5500,30 @@ public class DeepSeekServiceImpl implements DeepSeekService {
               让守卫恢复「只在真正接近上限时才压缩」。
               注意：此处不落库 —— 估算值记进成本看板会污染真实计费数据。
             */
-            calibrateFromRequestChars(provider, expectedPromptTokens, requestChars);
+            calibrateFromRequestChars(provider, rawPromptTokens, requestChars);
             return;
         }
         /*
          * ★ 在线校准（2026-11-17 新增）：这是整条链路上唯一能拿到「真实 prompt_tokens」的地方。
          *   TokenEstimator 用 CL100K_BASE 估 DeepSeek token，中文场景实测高估约 3.4 倍
          *   （估算 438225 vs 实际 130290），导致「实际只有 7.5 万 token」就被判成「已超 25.5 万」
-         *   → 每轮误触发压缩/裁剪 → 前缀缓存全量失效 → 首 token 30 秒。
+         *   → 每轮误触发压缩 → 前缀缓存全量失效 → 首 token 30 秒。
          *   这里用真实值反推比率，后续估算自动收敛到真实口径。
          *
          * 放在 try 之外：即使后续落库失败（老库缺列等），校准也不应丢掉。
          */
-        if (expectedPromptTokens > 0 && snapshot.getPromptTokens() > 0) {
+        if (rawPromptTokens > 0 && snapshot.getPromptTokens() > 0) {
             try {
-                TokenEstimator.calibrate(provider, expectedPromptTokens, snapshot.getPromptTokens());
+                TokenEstimator.calibrateByRaw(provider, rawPromptTokens, snapshot.getPromptTokens());
+                /*
+                  记住上下文锥点（2026-12-17，对齐 deepseek-harness token-meter）：
+                  把「本次请求的 raw」与「本次真实 prompt_tokens」成对记住，今后的上下文估算
+                  都用「锥点 + 同口径 raw 增量」（压缩后增量变负，估算立即回落）。
+                  这里的 raw 与 usage 来自同一次请求，天然对齐，不存在旧样本过期问题。
+                */
+                TokenEstimator.rememberContextAnchor(
+                        conversationId, provider, rawPromptTokens, snapshot.getPromptTokens(),
+                        baseRawTokens, envelopeDigest);
                 /*
                   顺手学「字符→token 系数」（2026-12-16）：有真实 usage 时把本 provider 的真实系数
                   记下来，供 usage 帧丢失时的兜底观测使用 —— 兜底值以后再也不会拿写死的 0.425
@@ -5488,6 +5537,19 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         try {
             LlmTokenUsage entity = tokenUsageParser.toEntity(
                     conversationId, turnId, null, iteration, provider, model, snapshot, requestStartedAt);
+            // 上下文锥点落库（2026-12-17）：与 snapshot.promptTokens 成对，重启后靠它重建锥点
+            if (rawPromptTokens > 0) {
+                entity.setPromptRawTokens(rawPromptTokens);
+            }
+            // 展示端同口径 raw（可持久化表面）：与 prompt_raw_tokens 成对落库
+            if (baseRawTokens > 0) {
+                entity.setPromptBaseRawTokens(baseRawTokens);
+            }
+            // envelope 指纹（provider|model|tools）：重启后重建锥点时一并接回，
+            // 保证「请求头变了旧锥点作废」的本内存锥点与落库口径一致
+            if (envelopeDigest != null && !envelopeDigest.isEmpty()) {
+                entity.setPromptEnvelopeDigest(envelopeDigest);
+            }
             try {
                 tokenUsageService.recordUsage(entity);
             } catch (Exception insertError) {
@@ -5513,6 +5575,50 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     }
 
     /**
+     * 估算「可持久化表面」的 raw（= 完整请求 raw − 瞬态内容）。
+     *
+     * <p>瞬态内容指不会（也不该）落进 conversation_message 表的部分：
+     * ① {@code latest_reminder} 合成行（重建时才会从 user.latest_reminder 合成）；
+     * ② user 消息里的图片/文件内容块（重建时会排除，只保留文本块）。</p>
+     *
+     * <p>展示端（会话上下文统计）从 DB 只能重建可持久化那部分，因此锥点里成对记住这支 raw
+     * （列 {@code prompt_base_raw}），两边用同一口径算增量——否则差值会把瞬态部分算丢，
+     * 显示值比真实请求系统性偏低。</p>
+     */
+    static int estimatePersistedSurfaceRaw(List<Map<String, Object>> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return 0;
+        }
+        List<Map<String, Object>> base = new ArrayList<>(messages.size());
+        for (Map<String, Object> msg : messages) {
+            if (msg == null) {
+                continue;
+            }
+            if (LLMClient.LATEST_REMINDER_ROLE.equals(msg.get("role"))) {
+                continue;
+            }
+            Object content = msg.get("content");
+            if (content instanceof List<?> parts) {
+                StringBuilder text = new StringBuilder();
+                for (Object part : parts) {
+                    if (part instanceof Map<?, ?> block && "text".equals(block.get("type"))) {
+                        Object value = block.get("text");
+                        if (value != null) {
+                            text.append(value);
+                        }
+                    }
+                }
+                Map<String, Object> copy = new HashMap<>(msg);
+                copy.put("content", text.toString());
+                base.add(copy);
+            } else {
+                base.add(msg);
+            }
+        }
+        return TokenEstimator.estimateMessagesRaw(base);
+    }
+
+    /**
      * usage 帧丢失时的兜底校准：用请求体字符数反推真实 prompt_tokens。
      *
      * <p>为什么需要它：{@code persistTokenUsageSafely} 的 {@code snapshot==null} 分支说明了根因 ——
@@ -5523,10 +5629,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * 从真实 usage 学习（没学过时用 0.425 兜底）。观测噪声由滑动平均（α=0.3）吸收。</p>
      *
      * @param provider              Provider 编码（用于分平台隔离比率）
-     * @param expectedPromptTokens  本次发送前的校准后估算值（对应实际发出的 messages）
+     * @param rawPromptTokens  本次请求的 raw token（校准分母，与比率无关）
      * @param requestChars          本次请求体字符数（含 tools 定义）
      */
-    private void calibrateFromRequestChars(String provider, int expectedPromptTokens, int requestChars) {
+    private void calibrateFromRequestChars(String provider, int rawPromptTokens, int requestChars) {
         // 2026-12-16：按该 provider 实测学到的字符系数换算（未学过才用 0.425 兜底）
         int observedTokens = TokenEstimator.estimateFromRequestChars(requestChars, provider);
         /*
@@ -5535,19 +5641,19 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           而两个入参任一为 0 时本方法会静默 return，无法从日志区分「没触发」还是「触发了但被丢」。
           留这一条后，下次只需 grep [Token校准-兜底] 就能判定：
             · requestChars=0        → handleStreamingPhase 的埋点未生效（请求体字符数没传到 doFinally）
-            · expectedPromptTokens=0 → 守卫处的估算值没写进 apiRequest（或该请求走了无埋点的旧路径）
+            · rawPromptTokens=0 → 守卫处的估算值没写进 apiRequest（或该请求走了无埋点的旧路径）
             · observedTokens 落在 [0.10, 2.00] 之外的实际比率 → 说明估算口径仍有偏差
         */
-        log.info("[Token校准-兜底] provider={} expectedPromptTokens={} requestChars={} observedTokens={}",
-                provider, expectedPromptTokens, requestChars, observedTokens);
-        if (expectedPromptTokens <= 0 || requestChars <= 0) {
+        log.info("[Token校准-兜底] provider={} rawPromptTokens={} requestChars={} observedTokens={}",
+                provider, rawPromptTokens, requestChars, observedTokens);
+        if (rawPromptTokens <= 0 || requestChars <= 0) {
             return;
         }
         if (observedTokens <= 0) {
             return;
         }
         try {
-            TokenEstimator.calibrate(provider, expectedPromptTokens, observedTokens);
+            TokenEstimator.calibrateByRaw(provider, rawPromptTokens, observedTokens);
             log.debug("[Token校准-兜底] provider={} 请求体={} chars → 观测真实值≈{} tokens（usage 帧丢失，走字符数反推）",
                     provider, requestChars, observedTokens);
         } catch (Exception e) {

@@ -2,7 +2,7 @@
 
 # conversation domain — conversations & messages
 
-> Version: v5.1.0 ｜ Updated: 2026-12-16
+> Version: v5.1.1 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `conversation` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -48,7 +48,8 @@ Every endpoint first calls `getOwnedConversation(conversationId, userId)`; "not 
 
 ### 4.2 Context token statistics
 
-- `computeContextTokens(conversationId)` matches real context rebuilding: compaction summary (before watermark) + all messages after the watermark (including reasoning and raw tool results) + the fixed tools-definition floor;
+- `computeContextTokens(conversationId)` builds API-shaped messages with the same rules as the request side (skips `interrupted_partial`, restores assistant/tool messages through `OutboundMessageNormalizer`, strips the tool-result display wrapper, wraps the summary via `HistorySummaryFormat`) and then runs `TokenEstimator.estimateMessagesRaw` plus the remembered tools raw;
+- The value is computed through `TokenEstimator.measureDisplayContextTokens`: anchor `prompt_tokens` + (current base raw − anchor `prompt_base_raw`), where the base surface excludes transient content (`latest_reminder` rows, image/file blocks) that the DB cannot rebuild; a smaller raw after compaction gives a negative delta and the number drops immediately;
 - `getContextStats` reuses the same formula for the lightweight "context xx" refresh on the chat page.
 
 ### 4.3 Deleting and cascading

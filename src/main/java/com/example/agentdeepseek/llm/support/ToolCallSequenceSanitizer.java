@@ -29,8 +29,8 @@ import java.util.Map;
  * <ul>
  *   <li>工具调用已下发并落库（assistant.tool_calls），工具结果还没落库时任务被中断 / SSE 连接断开 /
  *       应用被强制关闭 / 进程崩溃 → 只剩 assistant 的 tool_calls；</li>
- *   <li>工具结果已落库但上游 assistant 的 tool_calls 被历史修复逻辑 / 上下文裁剪移除 → 只剩孤立 tool 消息；</li>
- *   <li>上下文压缩、滑动窗口裁剪把 assistant 与 tool 消息切到了不同分支。</li>
+ *   <li>工具结果已落库但上游 assistant 的 tool_calls 被历史修复逻辑 / 上下文压缩移除 → 只剩孤立 tool 消息；</li>
+ *   <li>上下文压缩把 assistant 与 tool 消息切到了不同分支。</li>
  * </ul>
  *
  * <h3>净化策略（宁可丢信息，绝不阻断聊天）</h3>
