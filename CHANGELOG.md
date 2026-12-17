@@ -5,6 +5,84 @@
 
 ---
 
+## [5.1.2] - 2026-12-17
+
+> **桌面自动化 P0–P2 对齐 deepseek-harness + 子 Agent 超时不再中断（改由主 Agent 自行取消）+ 流式空闲超时兜底 + 多智能体并行 SSE 队头阻塞修复**：
+> 桌面工具补齐窗口级抽象：逐窗口抓图（PrintWindow，不再把压在它上面的窗口截进来）、UIA 常驻 worker（省掉每次约 1.3 秒冷启动）、语义动作改「快照直引」、后台投递 PostMessage + 前后帧差分回执、用户空闲门禁与安全开关（系统输入总开关 / 密码管理器黑名单）、按住键账本、批内条件与等待（when / onError / wait_for）、增量读树（showDiff）、应用目录与启动（apps / launch）；
+> 子 Agent 收集等待超时不再结束任务（返回「⏳ 仍在运行」，任务继续在后台跑），是否结束改由主 Agent 用新增的 `agent action=cancel` 自行决定；
+> `agent_config_manager` 补齐 `create` / `delete`（delete 两段式确认 + 七道闸门）；
+> 流式响应加 300 秒空闲超时，Provider 中途挂起不再让任务永远停在「生成中」；
+> 并修掉两处前缀缓存断裂（图像块缓存被就地改写、桌面截图注入的块键顺序与重建侧不一致）与多智能体并行时全部会话 SSE 一起顿住的队头阻塞；浅色主题再做一轮压暗（用户反馈「还是太亮」）。
+
+### 🖥 桌面自动化（P0–P2，对齐 deepseek-harness CUA）
+
+- **逐窗口抓图**：`desktop(action=capture, window=N)` 改为逐窗口抓取（`PrintWindow(PW_RENDERFULLCONTENT)`，不包含遮挡窗口与光标）；16×16 采样黑图检测 + 尺寸比对判失败后回退屏幕矩形抓取，并在返回文本里显式告知「可能含遮挡物」。新增开关 `desktop.capture.window-capture`（默认开）。
+- **坐标基准更稳**：窗口级坐标基准除「句柄 + 窗口矩形」外新增 DPI 比对（`win-list.ps1` 取 `GetDpiForWindow`），显示缩放变化也能识别；8px 容差防阴影/抖动误判，窗口枚举失败时降级为不校验；归一化坐标 1000 一律 clamp 到区域内（原先会落到边界外一像素）。
+- **UIA 常驻 worker**：`uia-worker.ps1` + `UiaScriptRunner`（Spring 单例，检测器与操作器共用）常驻 PowerShell 进程，首次约 1.7 秒、之后约 0.85 秒（原每次现起约 2.1~2.2 秒）；stderr 有独立守护线程读空，避免写满管道把 worker 卡在写错误流上（表现为整轮桌面操作偶发全超时）。
+- **语义动作走「快照直引」**：`uia-dump` 在 worker 内保留本次披露的元素引用并回传 `snapshotId`，`uia-act` 带 `snapshotId + 1-based 编号` 直接触发（`matchedBy=snapshot`），不再全量扫描打分（同名/同型控件不再点错，也省掉每次约 0.3 秒的 FindAll）；快照失效（worker 重启 / 被新快照顶掉 / 控件消失）明确报 `stale_snapshot` 让模型重读；OCR 兜底出来的元素一律不带 snapshotId。
+- **后台投递（PostMessage）**：`targetWindow` 动作优先走后台投递（不挪鼠标、不抢前台）；投递成功 ≠ 生效，失败一律回退系统级键鼠，投递成功也用前后帧差分给出回执；落点被遮挡（`point_not_in_window` / `no_target_control`）**不再回退**系统级，直接拒执行并提示先 focus / 移开遮挡物再重截。
+- **用户空闲门禁与安全开关**：系统级键鼠派发前读 `GetLastInputInfo`（`win-idle.ps1`，在常驻 worker 内跑），`quiet 500ms / maxWait 1000ms`，等不到就不派发（读不到读数一律放行）；新增 `desktop.control.allow-system-input`（关掉后彻底禁用系统级 Robot 输入，只留后台投递与免坐标语义动作）与 `desktop.control.blocked-apps`（默认拦下 1password / keepass / bitwarden 等密码管理器）。
+- **批内条件执行（轻量版 PTC）**：每个动作支持 `when={name, elementType, aid}` 前置守卫（命中才执行）与 `onError=continue`（失败也继续，默认 stop）；新增 `desktop(action=wait_for)`——`until=element` 等控件出现并刷新元素快照、`until=change` 按抽样网格比像素变化，默认 3 秒超时 / 250ms 轮询，可放进 `actions` 批量里「点按钮 → 等「确定」出现 → 点确定」一个批次跑完。
+- **按住不放的键进账本**：`key_down` / `key_up` / `release_held` + `DesktopHeldInputRegistry`（大小写归一化去重）；取消或失败（非 `onError=continue`）时自动释放，成功回执里若还有没放的键会明确提醒（防 Ctrl/Shift 粘住导致之后所有点击都变成 Ctrl+点击）。
+- **少花往返的三处新能力**：`capture(elements=false)` 单次跳过 UIA；新增 `desktop(action=read_tree)`（只跑 UIA 枚举、不截图不上传、不消耗图片上下文，沿用最近一次截图的坐标基准但不建基准）；`capture` / `read_tree` 支持 `showDiff=true` 输出【元素变化】（+ 新增 / ~ 变化 / - 消失；有 AutomationId 按 aid 对齐、否则按 type+name、同名按出现顺序配对）。
+- **应用目录与启动**：新增 `desktop(action=apps)`（开始菜单 `shell:AppsFolder` 枚举，可 `query` 过滤）与 `desktop(action=launch)`（先查目录唯一命中取其 target，否则把参数当 target；盘符路径直接起、其余走 `shell:AppsFolder\<target>`）。
+- **键码分两套**：PostMessage 要 Win32 虚拟键码、`java.awt.Robot` 要 `KeyEvent` 常量（回车 13 vs 10、Delete 46 vs 127），不能互用；脚本只收数值键码。
+- **窗口变化提醒**：`desktop_window` 清单对比上次给出「标题 / 位置 / 尺寸 / 前台」变化（新窗口不算变化，避免刷屏）。
+
+### 🤖 子 Agent / 委托：超时不再中断，是否结束由主 Agent 决定
+
+- **collect / batch_collect 等待超时不再结束子 Agent**：超时只返回 `SubAgentResult.stillRunning`（status=`running`，附「继续等 / inspect 看进度 / cancel」指引），**不再** `future.cancel` + 断流 + interrupt + 清注册表；任务继续在后台跑、已产出进度保留。
+- **新增 `agent action=cancel`**：主 Agent 可自己判断卡住（两次 inspect 进度完全无变化 / collect 连续超时）后主动取消，再用**新的 agent_id** 重新 fork；取消走与主任务取消同一套中断链路（`future.cancel(true)` + 断流 + 中断线程 + 清理注册表），带会话归属校验。
+- **inspect 给「实时进度头」**：运行中的子 Agent 在详情前先给出「第几轮 / 快照消息数 / 最近活动 N 秒前」，超过 2 分钟无新活动附卡住提醒。
+- **`agent_invoke` 的 poll 加无进展判定**：把「事件数 + 最近动作」当进度签名，连续 2 次无变化直接提示可 `cancel` 后重新委托（`create_session` 重做 / `continue_session` 续跑）。
+- **自动收集与汇总口径同步**：主任务结尾的自动收集把「仍在运行」单独统计并提示「⏳ 还有 N 个子 Agent 仍在后台运行（未中断、进度保留）」；存在仍在运行的子 Agent 时汇总提示词改为「如实汇总，仍在运行的必须标注 ⏳ 仍在运行并列出 agent_id，禁止编造结果」。
+- **清理口径修正**：`cancelByConversation` 的目标集合改为「待收集清单 ∪ 运行中注册表里属于本会话的子 Agent」，避免已报告「仍在运行」的子 Agent 在主任务取消时变成孤儿线程继续烧 token。
+
+### 🧩 `agent_config_manager` 补齐 create / delete
+
+- **新增 `create` / `delete` 两个 action**（由 4 个扩为 6 个）：模型可在对话里自建归属于当前用户的智能体（`name` 必填，`description` / `avatar` / `tools` / `system_prompt` 可选；`tools` 不传或空数组 = 不限定使用全部工具，**不会**写成空清单）；模型 / 温度 / 执行模式 / 工作目录等调度参数仍不可由工具设置（传了忽略并在文案里点名），新建的智能体也不会自动切换当前会话。
+- **`delete` 两段式确认 + 七道闸门**：硬拒绝 5 条（配置不存在 / 内置 / 系统级 / 非本人 / 当前会话在用）+ 缺 `agent_config_id` + 未带 `confirm=true`，按此顺序判定，**内置必须早于系统级**（种子内置智能体同时是系统级）；不带 `confirm` 只返回「将删除什么」的预览（含 5 类级联数据与不可恢复提示、默认智能体额外警示），确认后带 `confirm=true` 才真删；`confirm` 只认布尔 `true`；`delete` 的 ID 必须显式传入，**不回退当前会话智能体**。
+- **`ToolExecutor` 同步**：可用动作清单补 `create` / `delete`，`buildCorrectExample` 补 create 示例与带 `confirm: true` 的 delete 示例，`inferAgentConfigManagerAction` 新增 `name` 护栏（带 `name` 且无 `agent_config_id` 时不推断为 `update_tools`，避免「想创建却忘传 action」把当前会话的工具清单覆盖掉）；必填参数前置校验表**不新增条目**（`confirm` 永不入表）。
+- **`ToolLoopManager` 重复调用签名**：`create` 补 `name` 维度（否则 create 时 `agent_config_id` 为空会塌成 `agent_config_manager:create`，连续建两个不同名智能体被误判打转）、`delete` 补 `confirm` 维度（「预览 → 真删」不再同签名）。
+
+### ⏱ 流式响应空闲超时与错误措辞
+
+- **300 秒空闲超时兜底**：无工具路径与工具循环路径的流式响应都加「相邻两帧最大间隔 300 秒」超时（与 `responseTimeout`、`AbstractLLMClient.DEFAULT_STREAM_TIMEOUT` 对齐）；Provider 中途挂起（连接不断、数据不来）不再让 `agent_task` 永远 running、前端永远显示「生成中」。工具调用参数已收齐时超时按正常完成收尾，否则走任务级错误回调把任务置 failed 并下发 `task_error`。
+- **超时措辞单独区分**：流式空闲超时不再说成「无法连接到模型服务」，改为「模型响应超时」（`errorKey` 仍保持 `network_error`，不影响前端已有分类）。
+
+### 🛠 前缀缓存与并发修复
+
+- **图像块缓存被就地改写导致前缀断裂**：`FileVisionService` 块缓存改为返回副本（含内层 `image_url` map），适配器出口 `stripImageDetail` 的就地改写不再污染缓存（否则下一轮重建少 13 个字符 → 整段前缀失效）。
+- **桌面截图注入的消息键顺序不一致**：`DeepSeekServiceImpl.appendInjectedUserMessages` 的 text 块由 `HashMap` 改为 `LinkedHashMap`，与 `ContextBuilder.buildHistoryUserContent` 重建时一致（`type → text`），修掉一次丢 20~30 万字符前缀的「改写型断裂」。
+- **多智能体并行时 SSE 队头阻塞**：`spring.task.execution` 线程池由 Boot 默认 core=8 扩到 `core=32 / max=64 / queue=512`（此前全应用所有会话的 SSE 流共用 8 个线程，任一慢客户端就占死一个）；`AgentEventBus` 由方法级 `synchronized`（全局一把锁）改为按通道加锁，seq 分配与游标推进仍在锁内，保证同一通道严格单调。
+
+### 🧪 测试
+
+- 新增 `DesktopP0Test` / `DesktopP1Test` / `DesktopP2Test`、`DesktopP1ToolTest` / `DesktopP2ToolTest`、`AgentForkManagerCancelTest`、`AgentEventBusConcurrencyTest`、`ToolLoopManagerToolKeyTest`、`ToolExecutorActionInferTest`、`FileVisionServiceBlockCopyTest`。
+- 补齐 `AgentConfigManagerToolTest`（16 条 create + 15 条 delete + 4 条元数据/回归护栏，action 枚举断言由 4 改 6）、`DeepSeekServiceImplBehaviorTest`（流式空闲超时三种分支）、`InvokeMessageQueryTest`（无进展判定）、`LLMErrorFormatterTest`（超时措辞）。
+
+### 🎨 浅色主题第三轮压暗
+
+- **底色再压一档**（用户反馈「还是太亮」）：`frontend-v3/assets/tokens.css` 默认浅色块应用底色 `#E4E7EE → #D6DAE4`、次面 `#DBDFE8 → #CBD0DC`、卡片 `#F3F5F9 → #E4E8F0`、卡片内次级 `#E9ECF3 → #D9DEE9`、用户气泡底 `#E2DCFA → #D5CCF5`。
+- **描边 / 阴影 / 遮罩同步压深**：`--border #C9CEDB → #BCC3D2`、`--border-strong #B2B9C9 → #A2AAC0`，遮罩 `.38 → .42`，三级阴影整体加深一档（暗底上不显白边，层次感不靠亮度拉）。
+- **字色整体压深一档**：主 / 次 / 辅助 / 占位 `#12121C / #3C3C55 / #5D5D79 / #8888A0 → #0F0F18 / #31314A / #4F4F68 / #75758D`，更暗的底上小字仍达 AA（text-3 约 6.4:1）。
+- 只改默认浅色块：深色主题与各皮肤块（自带基底）不动。
+
+### 🔢 版本号同步
+
+- 代码侧 6 文件 9 处：`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.2.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`。
+- 文档侧 36 文件 46 处：`README.md` / `README_EN.md` 徽章各 1 行 2 处、`BUILD_AND_RUN.md` / `_EN` 各 4 处、`docs/ARCHITECTURE.md` / `_EN`、`docs/FAQ.md` / `_EN`、`docs/RELEASE_CHECKLIST.md` / `_EN` 版本头共 6 处、`docs/domains/` 26 份版本头 + `ops.md` / `ops_EN.md` 的 `SERVER_VERSION` 示例 2 处；版本头日期同为 `2026-12-17`。
+- 已排除误伤点：lockfile 依赖版本、`NetworkToolConfig` / `application.yml` 的 Safari UA 字符串（`605.1.15` 含 `5.1.1` 子串）、历史 CHANGELOG 条目、`WebFetchCoreLogicTest` 里的 UA 常量。
+
+### ⬆️ 升级说明
+
+- 无数据库变更（`schema.sql` 未改）；后端有变更，需重新打包或重启后端。
+- 新增 `desktop.*` 配置项都有默认值，不配也能跑：`desktop.capture.window-capture`、`desktop.control.user-activity-check` / `user-activity-quiet-ms` / `user-activity-max-wait-ms`、`allow-system-input`、`blocked-apps`（默认拦密码管理器）。
+- `spring.task.execution` 线程池已调大（32/64/512），多智能体并行时 SSE 不再互相排队。
+- 前端静态资源有改动（`tokens.css` 浅色主题第三轮压暗），需重新打包或重启桌面端生效；安装包内 jar 名随版本变为 `code-craft-5.1.2.jar`。
+
+---
+
 ## [5.1.1] - 2026-12-17
 
 > **修订版：上下文计量对齐 deepseek-harness + 纯压缩模型收口 + 工具展示截断与模型侧统一 + 四处前端体验修复**：

@@ -73,7 +73,9 @@ public final class DesktopWindowBaseline {
         }
         Rectangle was = new Rectangle(ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight());
         Rectangle now = new Rectangle(current.x(), current.y(), current.width(), current.height());
-        return new CheckResult(sameBounds(was, now) ? Status.VALID : Status.MOVED, current);
+        // DPI 也一起比：显示缩放变了但窗口矩形凑巧没变时，坐标依然会偏
+        boolean dpiChanged = ctx.dpi() > 0 && current.dpi() > 0 && ctx.dpi() != current.dpi();
+        return new CheckResult(sameBounds(was, now) && !dpiChanged ? Status.VALID : Status.MOVED, current);
     }
 
     /** 两个矩形是否在容差内一致 */
@@ -101,13 +103,24 @@ public final class DesktopWindowBaseline {
         String title = ctx == null || ctx.windowTitle().isBlank() ? "目标窗口" : "「" + ctx.windowTitle() + "」";
         if (result.status() == Status.MOVED) {
             DesktopWindow now = result.current();
+            boolean dpiChanged = ctx != null && now != null
+                    && ctx.dpi() > 0 && now.dpi() > 0 && ctx.dpi() != now.dpi();
             StringBuilder sb = new StringBuilder();
-            sb.append("【窗口已变化】").append(title).append("的窗口位置或尺寸和上次窗口截图时不一样了");
+            sb.append("【窗口已变化】").append(title)
+                    .append(dpiChanged ? "的显示缩放（DPI）和上次窗口截图时不一样了"
+                            : "的窗口位置或尺寸和上次窗口截图时不一样了");
             if (now != null && ctx != null) {
                 sb.append("（截图时 ").append(ctx.windowX()).append(",").append(ctx.windowY())
-                        .append(" ").append(ctx.windowWidth()).append("×").append(ctx.windowHeight())
-                        .append(" → 现在 ").append(now.x()).append(",").append(now.y())
-                        .append(" ").append(now.width()).append("×").append(now.height()).append("）");
+                        .append(" ").append(ctx.windowWidth()).append("×").append(ctx.windowHeight());
+                if (ctx.dpi() > 0) {
+                    sb.append(", dpi=").append(ctx.dpi());
+                }
+                sb.append(" → 现在 ").append(now.x()).append(",").append(now.y())
+                        .append(" ").append(now.width()).append("×").append(now.height());
+                if (now.dpi() > 0) {
+                    sb.append(", dpi=").append(now.dpi());
+                }
+                sb.append("）");
             }
             sb.append("——上次窗口截图里的 0~1000 坐标已经对应不到原来的位置了，为避免点错，本批动作未执行。\n")
                     .append("下一步：重新调用 desktop(action=capture, window=N) 截图建立新基准，再按新图读数执行。");

@@ -13,7 +13,7 @@
 # Output JSON (UTF-8 without BOM):
 #   {"total":<all top-level windows>,"capped":<bool>,
 #    "windows":[{"hwnd":<long>,"title":"...","cls":"...","pid":<int>,"proc":"notepad",
-#                "x":<int>,"y":<int>,"w":<int>,"h":<int>,
+#                "x":<int>,"y":<int>,"w":<int>,"h":<int>,"dpi":<int>,
 #                "minimized":<bool>,"foreground":<bool>}, ...]}
 #   Coordinates are PHYSICAL pixels (SetProcessDpiAwareness(2) below).
 #   Order = top-level z-order (EnumWindows order) after filtering, foreground first.
@@ -56,6 +56,7 @@ public static class CodeCraftWin {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
@@ -123,6 +124,9 @@ $callback = [CodeCraftWin+EnumWindowsProc]{
     $h = $r.Bottom - $r.Top
     if ($w -le 0 -or $h -le 0) { return $true }
 
+    $script:dpiValue = 0
+    try { $script:dpiValue = [int][CodeCraftWin]::GetDpiForWindow($hWnd) } catch { }
+
     [void]$script:handles.Add([PSCustomObject]@{
         hwnd       = [int64]$hWnd
         title      = $title
@@ -134,6 +138,7 @@ $callback = [CodeCraftWin+EnumWindowsProc]{
         h          = [int]$h
         minimized  = [bool][CodeCraftWin]::IsIconic($hWnd)
         foreground = ([bool]($hWnd -eq $script:foreground))
+        dpi        = $script:dpiValue
     })
     return $true
 }
@@ -164,6 +169,7 @@ for ($i = 0; $i -lt $ordered.Count -and $i -lt $MaxWindows; $i++) {
         h         = $it.h
         minimized = $it.minimized
         foreground = $it.foreground
+        dpi        = $it.dpi
     }
 }
 

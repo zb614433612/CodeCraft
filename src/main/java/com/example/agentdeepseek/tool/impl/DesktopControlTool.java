@@ -7,10 +7,14 @@ import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.ClickFeedbackSupport;
 import com.example.agentdeepseek.tool.desktop.DesktopActionSummary;
 import com.example.agentdeepseek.tool.desktop.DesktopBackgroundInput;
+import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
 import com.example.agentdeepseek.tool.desktop.DesktopElementOperator;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
+import com.example.agentdeepseek.tool.desktop.DesktopHeldInputRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopPlatformAdapter;
+import com.example.agentdeepseek.tool.desktop.DesktopUserActivity;
 import com.example.agentdeepseek.tool.desktop.DetectedElement;
+import com.example.agentdeepseek.tool.desktop.ElementDetectionResult;
 import com.example.agentdeepseek.tool.desktop.ElementOperationResult;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifySupport;
@@ -37,7 +41,9 @@ import java.awt.Rectangle;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.Transferable;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
@@ -84,11 +90,12 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     /** 已知动作类型（hover=悬停探测：移入等待 tooltip 后自动出校验图；后三个为免坐标语义动作） */
     private static final Set<String> KNOWN_ACTIONS = Set.of(
             "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "key", "type", "screen_size", "hover",
-            "click_element", "set_value", "focus_element");
+            "click_element", "set_value", "focus_element", "scroll_into_view", "wait_for",
+            "key_down", "key_up", "release_held");
 
     /** 免坐标语义动作（走 UIA 控件能力直接触发，不需要坐标基准、不经过点击预检） */
     private static final Set<String> SEMANTIC_ACTIONS = Set.of(
-            "click_element", "set_value", "focus_element");
+            "click_element", "set_value", "focus_element", "scroll_into_view");
 
     /** type 动作文本长度上限（防超大文本刷剪贴板） */
     private static final int TYPE_TEXT_MAX_LENGTH = 10000;
@@ -108,6 +115,9 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     /** ★ 点击回执等待时长上限（毫秒；配置值超出时 clamp，防止点击后长时间阻塞） */
     private static final int CLICK_FEEDBACK_WAIT_MAX_MS = 3000;
 
+    /** 粘贴后恢复原剪贴板的延迟（毫秒）：给应用异步读取剪贴板留时间 */
+    private static final long CLIPBOARD_RESTORE_DELAY_MS = 250L;
+
     private final DesktopConfig config;
     private final CaptureContextRegistry captureContextRegistry;
     private final DesktopPlatformAdapter platformAdapter;
@@ -125,6 +135,12 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     private final DesktopElementOperator elementOperator;
     /** 后台投递（PostMessage 到目标窗口子控件，不挪鼠标、不抢前台） */
     private final DesktopBackgroundInput backgroundInput;
+    /** 用户活动检测（系统级键鼠前检查空闲间隔；可空=不做检查） */
+    private final DesktopUserActivity userActivity;
+    /** 元素检测器（wait_for 等条件等待用；可空=不支持 wait_for(until=element)） */
+    private final DesktopElementDetector elementDetector;
+    /** 按住不放的键账本（key_down/key_up/release_held 用；可空=不记账） */
+    private final DesktopHeldInputRegistry heldInputs;
 
     public DesktopControlTool(DesktopConfig config,
                               CaptureContextRegistry captureContextRegistry,
@@ -137,7 +153,10 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                               DesktopWindowRegistry windowRegistry,
                               DesktopWindowEnumerator windowEnumerator,
                               DesktopElementOperator elementOperator,
-                              DesktopBackgroundInput backgroundInput) {
+                              DesktopBackgroundInput backgroundInput,
+                              DesktopUserActivity userActivity,
+                              DesktopElementDetector elementDetector,
+                              DesktopHeldInputRegistry heldInputs) {
         this.config = config;
         this.captureContextRegistry = captureContextRegistry;
         this.platformAdapter = platformAdapter;
@@ -150,6 +169,9 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         this.windowEnumerator = windowEnumerator;
         this.elementOperator = elementOperator;
         this.backgroundInput = backgroundInput;
+        this.userActivity = userActivity;
+        this.elementDetector = elementDetector;
+        this.heldInputs = heldInputs;
     }
 
     @Override
@@ -173,6 +195,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 + " 个动作（按序执行，减少往返）；也支持单动作形态（顶层直接传 action 与动作参数）。"
                 + "\n【动作集】mouse_move(x,y) / mouse_click(x,y,button,clicks) / mouse_drag(fromX,fromY,toX,toY) / "
                 + "mouse_scroll(x,y,amount 正上负下) / key(key,modifiers[]) / type(text 键入文本) / "
+                + "key_down(key) / key_up(key) / release_held（按住不放 / 释放 / 全部释放） / "
                 + "hover(x,y,waitMs?,capture?)（悬停探测：移入等待 tooltip 后自动生成校验图） / screen_size(查屏幕尺寸)。"
                 + "\n【hover 悬停探测】对拿不准语义的图标/按钮：先 hover 到目标坐标 → 等待 waitMs 毫秒（默认 800，0~3000）"
                 + "等 tooltip 出现 → 自动截图并在悬停点绘制准星（校验图，同时完成该点校验登记，之后点击同点直接放行）——"
@@ -190,9 +213,15 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 + "click_element(element=\"3\") 触发按钮/菜单项/列表项；"
                 + "set_value(element=\"3\", value=\"文本\") 直接写入输入框；"
                 + "focus_element(element=\"3\") 聚焦控件。"
+                + "scroll_into_view(element=\"3\") 把列表/树里的项目滚到可见区（ScrollItemPattern；控件需支持 scrollitem 能力）。"
                 + "element 可换成 name（如 name=\"保存\"，可加 elementType=\"Button\" 缩小范围）。"
                 + "这三个动作不需要坐标基准、不经过点击预检；"
-                + "若控件本身不支持程序化触发，返回文案会说明原因并提示改用 mouse_click 坐标点击兜底。";
+                + "若控件本身不支持程序化触发，返回文案会说明原因并提示改用 mouse_click 坐标点击兜底。"
+                + "\n【批内条件执行】每个动作可带 when={name,elementType,aid}：执行前先读一次界面，条件命中才执行，否则跳过（摘要里写「跳过」）；"
+                + "动作可带 onError=\"continue\"：失败了也继续后面的动作（默认 stop：立即停下并把已完成的列出来）。"
+                + "\n【条件等待 wait_for】在 actions 里插一步「等」：wait_for(until=\"element\", name=\"确定\", elementType=\"Button\", timeoutMs=3000)"
+                + " 等控件出现（命中后会刷新元素快照，可直接 click_element）；wait_for(until=\"change\", timeoutMs=3000) 等画面发生变化。"
+                + "适合「点按钮 → 等弹窗 → 点确定」在一批里跑完，不用每步回一趟模型。";
     }
 
     @Override
@@ -214,7 +243,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         ObjectNode itemProps = objectMapper.createObjectNode();
         itemProps.set("action", enumNode("动作类型",
                 "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover"
-                        + " / click_element / set_value / focus_element"));
+                        + " / click_element / set_value / focus_element / scroll_into_view / wait_for"
+                        + " / key_down / key_up / release_held"));
         itemProps.set("x", intNode("X 归一化坐标（0~1000；读最近截图的网格刻度：0=最左、1000=最右）"));
         itemProps.set("y", intNode("Y 归一化坐标（0~1000；读最近截图的网格刻度：0=最上、1000=最下）"));
         itemProps.set("button", enumNode("鼠标按键（mouse_click/mouse_drag 用）", "left / right / middle"));
@@ -242,6 +272,20 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         itemProps.set("elementType", strNode("控件类型过滤（语义动作用，可选；如 Button / MenuItem，"
                 + "用于缩小同名元素范围）"));
         itemProps.set("value", strNode("要写入的文本（set_value 用；传空字符串表示清空输入框）"));
+        ObjectNode whenNode = objectMapper.createObjectNode();
+        whenNode.put("type", "object");
+        whenNode.put("description", "【可选，批内条件执行】前置条件：命中才执行本动作，否则跳过（不影响后续动作）。字段与 wait_for 条件一致，都给了要同时满足");
+        ObjectNode whenProps = objectMapper.createObjectNode();
+        whenProps.set("name", strNode("控件名称（包含匹配）"));
+        whenProps.set("elementType", strNode("控件类型（相等，如 Button）"));
+        whenProps.set("aid", strNode("控件 AutomationId（相等）"));
+        whenNode.set("properties", whenProps);
+        itemProps.set("when", whenNode);
+        itemProps.set("onError", strNode("【可选，批内条件执行】stop（默认：失败即停）或 continue（失败记下但继续后面的动作）"));
+        itemProps.set("until", enumNode("wait_for 等待条件（wait_for 用）", "element / change"));
+        itemProps.set("aid", strNode("控件 AutomationId（wait_for 条件，可选；与 name/elementType 都给时需同时满足）"));
+        itemProps.set("timeoutMs", intNode("等待超时毫秒（wait_for 用，可选；默认 3000，最大 15000）"));
+        itemProps.set("pollMs", intNode("轮询间隔毫秒（wait_for 用，可选；默认 250，最小 50）"));
         itemProps.set("targetWindow", intNode("【可选，鼠标/滚轮/key 用】目标窗口编号（取 windows 清单的 #N）：带上后优先走"
                 + "后台投递（不移动鼠标、不抢前台）；投递失败自动回退系统级键鼠。"
                 + "不写时：若最近一次截图是窗口级（capture window=N），默认就是那个窗口。"));
@@ -253,7 +297,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         // 单动作兼容：顶层字段
         properties.set("action", enumNode("单动作兼容模式：直接传一个动作类型 + 对应参数（等价于 actions 数组只含一个元素）",
                 "mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover"
-                        + " / click_element / set_value / focus_element"));
+                        + " / click_element / set_value / focus_element / scroll_into_view / wait_for"));
         properties.set("x", intNode("单动作模式：X 归一化坐标（0~1000）"));
         properties.set("y", intNode("单动作模式：Y 归一化坐标（0~1000）"));
         properties.set("button", enumNode("单动作模式：鼠标按键", "left / right / middle"));
@@ -278,6 +322,10 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         properties.set("name", strNode("单动作模式：元素名称（语义动作用；element 未提供时按名称查找）"));
         properties.set("elementType", strNode("单动作模式：控件类型过滤（语义动作用，可选）"));
         properties.set("value", strNode("单动作模式：要写入的文本（set_value 用）"));
+        properties.set("until", enumNode("单动作模式：wait_for 等待条件", "element / change"));
+        properties.set("aid", strNode("单动作模式：控件 AutomationId（wait_for 条件，可选）"));
+        properties.set("timeoutMs", intNode("单动作模式：wait_for 超时毫秒（可选，默认 3000）"));
+        properties.set("pollMs", intNode("单动作模式：wait_for 轮询间隔毫秒（可选，默认 250）"));
         properties.set("targetWindow", intNode("单动作模式：目标窗口编号（取 windows 清单的 #N）—— 带上则优先后台投递（不挪鼠标）"));
 
         parameters.set("properties", properties);
@@ -344,6 +392,12 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             }
         }
 
+        // 5.45 应用黑名单（按窗口进程名）：命中就拒整批（坐标动作与后台投递都拦）
+        String blockedError = checkBlockedApps(actions, captureContext);
+        if (blockedError != null) {
+            return blockedError;
+        }
+
         // 5.5 预检闸门（先验证后执行）：click/drag 坐标未经准星校验时，先生成校验图（不执行任何动作）
         if (verifyRegistry != null && verifyPreviewRenderer != null) {
             List<int[]> pending = DesktopVerifySupport.pendingVerifyPoints(
@@ -386,11 +440,21 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             if (isCancelled(conversationId, hadContexts)) {
                 log.info("桌面控制检测到任务取消，停止后续动作: conversationId={}, done={}/{}",
                         conversationId, i, actions.size());
+                releaseHeldInputsQuietly(robot);
                 return buildCancelledText(doneSummaries, i, actions.size());
             }
 
             String type = DesktopActionSummary.actionType(act);
             String summary = DesktopActionSummary.summarize(act);
+
+            // ★ when 守卫（批内条件执行）：条件不满足就跳过本动作，不影响后续
+            String skipReason = evaluateWhen(act);
+            if (skipReason != null) {
+                doneSummaries.add(summary + "：（跳过）" + skipReason);
+                log.info("桌面动作被 when 条件跳过 [{}/{}]: {} - {}", i + 1, actions.size(), summary, skipReason);
+                continue;
+            }
+
             try {
                 // ★ 动作附加说明（如 hover 的校验图生成结果；其余动作为 null）
                 String actionNote = executeAction(robot, act, type, captureContext);
@@ -399,6 +463,15 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 log.info("桌面动作已执行 [{}/{}]: {}", i + 1, actions.size(), summary);
             } catch (ActionFailedException e) {
                 log.warn("桌面动作失败 [{}/{}] {}: {}", i + 1, actions.size(), summary, e.getMessage());
+                // ★ onError=continue：记下失败但继续后面的动作（默认 stop：立即停下并返回部分成功）
+                if ("continue".equalsIgnoreCase(act.path("onError").asText(""))) {
+                    doneSummaries.add(summary + "：失败（onError=continue，继续后面的动作）— " + e.getMessage());
+                    if (i < actions.size() - 1 && delayMs > 0) {
+                        sleepQuietly(delayMs);
+                    }
+                    continue;
+                }
+                releaseHeldInputsQuietly(robot);
                 return buildPartialFailureText(doneSummaries, i, actions.size(), summary, e.getMessage());
             }
 
@@ -408,13 +481,14 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                     Thread.sleep(delayMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    releaseHeldInputsQuietly(robot);
                     return buildCancelledText(doneSummaries, i + 1, actions.size());
                 }
             }
         }
 
-        // 8. 成功返回
-        return buildSuccessText(doneSummaries, actions.size());
+        // 8. 成功返回（还有按住未放的键要提醒：它们会持续影响后续输入）
+        return buildSuccessText(doneSummaries, actions.size()) + buildHeldInputsNote();
     }
 
     // ==================== 授权豁免（预检轮无副作用） ====================
@@ -469,6 +543,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             case "mouse_move" -> {
                 int x = toScreenX(ctx, act, "x");
                 int y = toScreenY(ctx, act, "y");
+                requireUserIdle();
                 robot.mouseMove(x, y);
             }
             case "mouse_click" -> {
@@ -480,6 +555,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 DesktopWindow target = resolveTargetWindow(act, ctx);
                 String bgNote = tryBackgroundClick(target, x, y, act.path("button").asText("left"), clicks, ctx);
                 if (bgNote == null) {
+                    requireUserIdle();
                     robot.mouseMove(x, y);
                     // ★ 点击命中回执：点击前抓基准帧 F0（在 mouseMove 之后抓取——隔离 hover 视觉变化，
                     //   避免"未命中"场景因 hover 变色误报；配置关闭/抓取失败返回 null → 自动跳过回执）
@@ -503,6 +579,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 int toX = toScreenX(ctx, act, "toX");
                 int toY = toScreenY(ctx, act, "toY");
                 int buttonMask = resolveButtonMask(act.path("button").asText("left"));
+                requireUserIdle();
                 robot.mouseMove(fromX, fromY);
                 sleepQuietly(CLICK_INTERVAL_MS);
                 robot.mousePress(buttonMask);
@@ -526,8 +603,9 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                     throw new ActionFailedException("mouse_scroll 的 amount 不能为 0");
                 }
                 DesktopWindow target = resolveTargetWindow(act, ctx);
-                String bgNote = tryBackgroundScroll(target, x, y, amount);
+                String bgNote = tryBackgroundScroll(target, x, y, amount, ctx);
                 if (bgNote == null) {
+                    requireUserIdle();
                     robot.mouseMove(x, y);
                     // 约定：正数向上、负数向下；Robot.mouseWheel 正数向下 → 取反
                     robot.mouseWheel(-amount);
@@ -550,6 +628,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 if (keyBgNote != null) {
                     note = keyBgNote;
                 } else {
+                    requireUserIdle();
                     for (int mod : modifierCodes) {
                         robot.keyPress(mod);
                     }
@@ -572,7 +651,50 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                     throw new ActionFailedException("type 文本过长（" + text.length() + " 字符，上限 "
                             + TYPE_TEXT_MAX_LENGTH + "）");
                 }
+                requireUserIdle();
                 pasteViaClipboard(robot, text);
+            }
+            case "key_down" -> {
+                String keyName = act.path("key").asText("").trim();
+                if (keyName.isEmpty()) {
+                    throw new ActionFailedException("key_down 缺少 key 参数（如 \"shift\"、\"ctrl\"）。");
+                }
+                int keyCode = resolveKeyCode(keyName);
+                requireUserIdle();
+                robot.keyPress(keyCode);
+                if (heldInputs != null) {
+                    heldInputs.hold(ToolContext.getConversationId(), keyName);
+                }
+                note = "已按住 " + keyName + "（未释放）——请稍后用 key_up(key=\"" + keyName
+                        + "\") 放开，或 release_held 一次释放全部";
+            }
+            case "key_up" -> {
+                String keyName = act.path("key").asText("").trim();
+                if (keyName.isEmpty()) {
+                    throw new ActionFailedException("key_up 缺少 key 参数（要与 key_down 的 key 一致）。");
+                }
+                int keyCode = resolveKeyCode(keyName);
+                robot.keyRelease(keyCode);
+                if (heldInputs != null) {
+                    heldInputs.release(ToolContext.getConversationId(), keyName);
+                }
+                note = "已释放 " + keyName;
+            }
+            case "release_held" -> {
+                Long heldConversationId = ToolContext.getConversationId();
+                List<String> keys = heldInputs == null ? List.of() : heldInputs.heldKeys(heldConversationId);
+                for (String key : keys) {
+                    try {
+                        robot.keyRelease(resolveKeyCode(key));
+                    } catch (Exception ignored) {
+                        // 键名解析失败也要继续释放其它键
+                    }
+                }
+                if (heldInputs != null) {
+                    heldInputs.clear(heldConversationId);
+                }
+                note = keys.isEmpty() ? "当前没有按住未放的键"
+                        : "已释放仍按住的键：" + String.join("、", keys);
             }
             case "hover" -> {
                 // ★ hover 悬停探测：移入 → 等待 tooltip → 自动截图出校验图（复用预检图链路，无点击副作用）
@@ -581,6 +703,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 if (ctx == null) {
                     throw new ActionFailedException("缺少坐标基准，请先调用 desktop(action=capture) 截图（坐标使用 0~1000 归一化值）");
                 }
+                requireUserIdle();
                 robot.mouseMove(ctx.normToScreenX(normX), ctx.normToScreenY(normY));
                 int waitMs = resolveHoverWaitMs(act);
                 sleepQuietly(waitMs);
@@ -611,9 +734,328 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             case "click_element" -> note = executeSemanticAction(act, "click");
             case "set_value" -> note = executeSemanticAction(act, "setvalue");
             case "focus_element" -> note = executeSemanticAction(act, "focus");
+            case "scroll_into_view" -> note = executeSemanticAction(act, "scrollintoview");
+            case "wait_for" -> note = executeWaitFor(act);
             default -> throw new ActionFailedException("未知动作类型: " + type);
         }
         return note;
+    }
+
+    // ==================== when 守卫（批内条件执行） ====================
+
+    /**
+     * when 守卫：动作带 {@code when={name, elementType, aid}} 时，先读一次界面元素树，
+     * 只有条件命中才执行本动作，否则跳过（不报错、不阻断后面的动作）。
+     *
+     * <p>给「不确定按钮在不在」这类步骤用：放一个带 when 的 click_element，不在就跳过，
+     * 不用回一趟模型判断。</p>
+     *
+     * @return null = 继续执行；非 null = 跳过原因（直接写进动作摘要）
+     */
+    private String evaluateWhen(JsonNode act) {
+        JsonNode when = act.path("when");
+        if (!when.isObject()) {
+            return null;
+        }
+        String name = when.path("name").asText("").trim();
+        String type = when.path("elementType").asText("").trim();
+        String aid = when.path("aid").asText("").trim();
+        if (name.isEmpty() && type.isEmpty() && aid.isEmpty()) {
+            return null;
+        }
+        if (elementDetector == null) {
+            return null;
+        }
+        ElementDetectionResult result = elementDetector.detect(currentReadArea());
+        for (DetectedElement element : result.elements()) {
+            if (matchesWait(element, name, type, aid)) {
+                return null;
+            }
+        }
+        return "当前界面没有匹配条件的控件（name=\"" + name + "\""
+                + (type.isEmpty() ? "" : ", elementType=" + type)
+                + (aid.isEmpty() ? "" : ", aid=" + aid) + "）";
+    }
+
+    // ==================== 条件等待（wait_for：等控件出现 / 等画面变化） ====================
+
+    /** wait_for 默认超时（毫秒） */
+    private static final int WAIT_FOR_DEFAULT_TIMEOUT_MS = 3000;
+
+    /** wait_for 超时上限（毫秒）——等待是阻塞的，别让一次调用挂太久 */
+    private static final int WAIT_FOR_MAX_TIMEOUT_MS = 15000;
+
+    /** wait_for 默认轮询间隔（毫秒） */
+    private static final int WAIT_FOR_DEFAULT_POLL_MS = 250;
+
+    /** wait_for 轮询间隔下限（毫秒） */
+    private static final int WAIT_FOR_MIN_POLL_MS = 50;
+
+    /**
+     * 条件等待（wait_for）：等某个控件出现，或等画面发生变化。
+     *
+     * <p>解决「点一下按钮 → 得回一趟模型再截图看弹窗出来没有」这种一步一往返的慢：
+     * 放进 actions 批量里就能写「点按钮 → 等「确定」出现 → 点确定」一个批次跑完。</p>
+     */
+    private String executeWaitFor(JsonNode act) throws ActionFailedException {
+        String until = act.path("until").asText("element").trim().toLowerCase(Locale.ROOT);
+        if (until.isEmpty()) {
+            until = "element";
+        }
+        int timeoutMs = clampInt(act.path("timeoutMs").asInt(WAIT_FOR_DEFAULT_TIMEOUT_MS),
+                100, WAIT_FOR_MAX_TIMEOUT_MS);
+        int pollMs = clampInt(act.path("pollMs").asInt(WAIT_FOR_DEFAULT_POLL_MS),
+                WAIT_FOR_MIN_POLL_MS, 2000);
+        if ("change".equals(until)) {
+            return waitForChange(timeoutMs, pollMs);
+        }
+        if (!"element".equals(until)) {
+            throw new ActionFailedException("wait_for 的 until 只支持 element（等控件出现）或 change（等画面变化），"
+                    + "收到：" + until);
+        }
+        return waitForElement(act, timeoutMs, pollMs);
+    }
+
+    /**
+     * 等某个控件出现（每 pollMs 读一次界面元素树）。
+     *
+     * <p>命中后会把这次读到的清单写回会话快照（编号与 snapshotId 一起刷新），
+     * 所以后续可以直接 click_element(element="#N")。</p>
+     */
+    private String waitForElement(JsonNode act, int timeoutMs, int pollMs) throws ActionFailedException {
+        if (elementDetector == null) {
+            throw new ActionFailedException("当前环境未装配元素检测器，wait_for(until=element) 不可用；可改用 until=change 等画面变化。");
+        }
+        String wantedName = act.path("name").asText("").trim();
+        String wantedType = act.path("elementType").asText("").trim();
+        String wantedAid = act.path("aid").asText("").trim();
+        if (wantedName.isEmpty() && wantedType.isEmpty() && wantedAid.isEmpty()) {
+            throw new ActionFailedException("wait_for(until=element) 至少需要 name / elementType / aid 之一，"
+                    + "用来描述要等的控件（如 {\"action\":\"wait_for\",\"name\":\"确定\",\"elementType\":\"Button\"}）。");
+        }
+        Rectangle area = currentReadArea();
+        Long conversationId = ToolContext.getConversationId();
+        long started = System.currentTimeMillis();
+        long deadline = started + timeoutMs;
+        while (true) {
+            ElementDetectionResult result = elementDetector.detect(area);
+            if (result.status() == ElementDetectionResult.Status.UNSUPPORTED) {
+                return "wait_for(until=element) 当前不可用：" + result.detail()
+                        + "（元素检测仅 Windows 生效）。可改用 wait_for(until=change) 等画面变化。";
+            }
+            List<DetectedElement> elements = result.elements();
+            int index = 0;
+            for (DetectedElement element : elements) {
+                index++;
+                if (!matchesWait(element, wantedName, wantedType, wantedAid)) {
+                    continue;
+                }
+                if (elementRegistry != null && conversationId != null) {
+                    elementRegistry.put(conversationId, result.snapshotId(), elements);
+                }
+                long cost = System.currentTimeMillis() - started;
+                return "已等到控件 " + describeElement(element) + " 出现（元素 #" + index + "，用时 " + cost
+                        + " ms）；元素清单已刷新，可直接 click_element(element=\"" + index + "\") 或按坐标点击。";
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return "等待 " + timeoutMs + " ms 超时：没有出现匹配的控件（name=\"" + wantedName + "\""
+                        + (wantedType.isEmpty() ? "" : ", elementType=" + wantedType)
+                        + (wantedAid.isEmpty() ? "" : ", aid=" + wantedAid) + "）。\n"
+                        + "可 desktop(action=read_tree) 看当前有哪些控件，或把 timeoutMs 调大些重试。";
+            }
+            // 取消检查：wait_for 会阻塞最多 15 秒，取消时要能尽快退出（不能只等超时）
+            if (isCancelled(conversationId, false)) {
+                return "等待被取消（已等 " + (System.currentTimeMillis() - started) + " ms）。";
+            }
+            // 用可中断的 sleep：sleepQuietly 会把 InterruptedException 吃掉重设中断标志，
+            // 在循环里会变成「每轮 sleep 立即抛」的忙等，直到 deadline
+            try {
+                Thread.sleep(pollMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ActionFailedException("等待被中断。");
+            }
+        }
+    }
+
+    /**
+     * 等画面发生变化（每 pollMs 截一次当前区域，与基准帧抽样比较）。
+     *
+     * <p>适合等那些「没有控件可等」的变化：加载完成、页面切换、进度条消失（后者靠元素等不到）。</p>
+     */
+    private String waitForChange(int timeoutMs, int pollMs) throws ActionFailedException {
+        Rectangle area = currentReadArea();
+        BufferedImage before;
+        try {
+            before = new Robot().createScreenCapture(area);
+        } catch (Exception e) {
+            throw new ActionFailedException("wait_for(until=change) 截图失败：" + e.getMessage());
+        }
+        long started = System.currentTimeMillis();
+        long deadline = started + timeoutMs;
+        try {
+            Robot robot = new Robot();
+            while (true) {
+                Thread.sleep(pollMs);
+                BufferedImage now = robot.createScreenCapture(area);
+                if (framesDiffer(before, now)) {
+                    return "画面已发生变化（用时 " + (System.currentTimeMillis() - started) + " ms）——"
+                            + "可 desktop(action=read_tree, showDiff=true) 或再截图确认现在的界面。";
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    return "等待 " + timeoutMs + " ms 超时：画面没有明显变化。"
+                            + "可 desktop(action=capture) 看当前界面，或改用 wait_for(until=element) 等特定控件。";
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ActionFailedException("等待被中断。");
+        } catch (Exception e) {
+            throw new ActionFailedException("wait_for(until=change) 执行失败：" + e.getMessage());
+        }
+    }
+
+    /** 控件是否匹配 wait_for 的等待条件（null/空白参数不参与比较） */
+    static boolean matchesWait(DetectedElement element, String name, String type, String aid) {
+        if (element == null) {
+            return false;
+        }
+        if (aid != null && !aid.isEmpty() && !aid.equalsIgnoreCase(element.automationId())) {
+            return false;
+        }
+        if (type != null && !type.isEmpty() && !type.equalsIgnoreCase(element.type())) {
+            return false;
+        }
+        if (name != null && !name.isEmpty()) {
+            String elementName = element.name() == null ? "" : element.name();
+            if (!elementName.equalsIgnoreCase(name) && !elementName.contains(name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 两帧是否「有变化」：在抽样网格上比较像素（每信道差 > 30 算变），变化占比 ≥ 0.2% 即算变化。
+     *
+     * <p>抽样而不是逐像素：一帧 1920x1080 逐像素比要几十毫秒，抽样到 128x72 点只要 1ms 左右，
+     * 而「弹窗弹出 / 页面切换」这类变化的面积远大于 0.2%。</p>
+     */
+    static boolean framesDiffer(BufferedImage a, BufferedImage b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) {
+            return true;
+        }
+        int stepX = Math.max(1, a.getWidth() / 128);
+        int stepY = Math.max(1, a.getHeight() / 72);
+        long total = 0;
+        long changed = 0;
+        for (int y = 0; y < a.getHeight(); y += stepY) {
+            for (int x = 0; x < a.getWidth(); x += stepX) {
+                total++;
+                if (pixelDiff(a.getRGB(x, y), b.getRGB(x, y)) > 30) {
+                    changed++;
+                }
+            }
+        }
+        // 0.2% ≈ total / 500
+        return total > 0 && changed * 500L >= total;
+    }
+
+    /** 两个像素的最大单信道差异（0~255） */
+    private static int pixelDiff(int p1, int p2) {
+        int dr = Math.abs(((p1 >> 16) & 0xFF) - ((p2 >> 16) & 0xFF));
+        int dg = Math.abs(((p1 >> 8) & 0xFF) - ((p2 >> 8) & 0xFF));
+        int db = Math.abs((p1 & 0xFF) - (p2 & 0xFF));
+        return Math.max(dr, Math.max(dg, db));
+    }
+
+    /** wait_for 读屏/读树用的区域：最近一次截图的坐标基准区域；没有时用全虚拟屏并集 */
+    private Rectangle currentReadArea() {
+        Long conversationId = ToolContext.getConversationId();
+        CaptureContext ctx = conversationId == null ? null : captureContextRegistry.get(conversationId);
+        if (ctx != null && ctx.physicalWidth() > 0 && ctx.physicalHeight() > 0) {
+            return new Rectangle(ctx.physicalX(), ctx.physicalY(), ctx.physicalWidth(), ctx.physicalHeight());
+        }
+        Rectangle union = null;
+        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            Rectangle bounds = device.getDefaultConfiguration().getBounds();
+            union = (union == null) ? bounds : union.union(bounds);
+        }
+        return union == null ? new Rectangle(0, 0, 1920, 1080) : union;
+    }
+
+    /** 把整数夹到 [min, max] */
+    private static int clampInt(int value, int min, int max) {
+        return Math.min(Math.max(value, min), max);
+    }
+
+    // ==================== 按住不放的键（held inputs） ====================
+
+    /** 成功回执里的「仍按住的键」提醒（没有则空串） */
+    private String buildHeldInputsNote() {
+        if (heldInputs == null) {
+            return "";
+        }
+        List<String> keys = heldInputs.heldKeys(ToolContext.getConversationId());
+        if (keys.isEmpty()) {
+            return "";
+        }
+        return "\n· 【仍按住的键】" + String.join("、", keys)
+                + "——它们现在还处于按下状态（会持续影响后续输入）。请尽快用 key_up(key=\"…\") 释放，"
+                + "或 release_held 一次释放全部。";
+    }
+
+    /** 取消/失败时把仍按住的键放开（best-effort，不抛） */
+    private void releaseHeldInputsQuietly(Robot robot) {
+        if (heldInputs == null) {
+            return;
+        }
+        Long conversationId = ToolContext.getConversationId();
+        List<String> keys = heldInputs.heldKeys(conversationId);
+        for (String key : keys) {
+            try {
+                robot.keyRelease(resolveKeyCode(key));
+            } catch (Exception ignored) {
+                // 释不掉就继续试下一个（不阻断取消/失败返回）
+            }
+        }
+        heldInputs.clear(conversationId);
+    }
+
+    // ==================== 用户空闲门禁（系统级键鼠前） ====================
+
+    /**
+     * 系统级键鼠输入前的「用户空闲」门禁。
+     *
+     * <p>Robot 的键鼠走真实桌面输入队列：用户正在打字 / 挪鼠标时点下去，既打断用户，
+     * 也可能被用户的下一次输入覆盖。这里等一个短暂的空闲间隔；等不到就不派发本次系统输入
+     * （后台投递与免坐标语义动作不走这条路径，不受影响）。</p>
+     *
+     * @throws ActionFailedException 用户在 maxWait 内仍在操作 → 本批停止执行
+     */
+    private void requireUserIdle() throws ActionFailedException {
+        // 系统级输入总开关：关掉后只能用后台投递（targetWindow）或免坐标语义动作
+        if (!config.getControl().isAllowSystemInput()) {
+            throw new ActionFailedException("系统级键鼠输入已被关闭（desktop.control.allow-system-input=false）——"
+                    + "本次没有移动真实鼠标/键盘。\n"
+                    + "下一步：改用带 targetWindow 的后台投递（不挪鼠标、不抢前台）或免坐标语义动作"
+                    + "（click_element / set_value / scroll_into_view 等）；或在应用配置里打开系统输入开关。");
+        }
+        if (userActivity == null || !config.getControl().isUserActivityCheck()) {
+            return;
+        }
+        DesktopUserActivity.WaitResult wait = userActivity.awaitQuiet(
+                config.getControl().getUserActivityQuietMs(),
+                config.getControl().getUserActivityMaxWaitMs());
+        if (!wait.ok()) {
+            throw new ActionFailedException("用户正在操作这台电脑（最近 " + wait.idleMs()
+                    + " 毫秒内有键盘/鼠标输入），为避免打断用户，本批已停止执行（没有发出系统级输入）。\n"
+                    + "下一步：稍后重试；或改用带 targetWindow 的后台投递 / 免坐标语义动作"
+                    + "（click_element / set_value 等，不动鼠标、不抢前台）。");
+        }
     }
 
     // ==================== 窗口级基准校验（batch6） ====================
@@ -649,6 +1091,64 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             log.debug("窗口基准校验异常（跳过校验）: {}", e.getMessage());
             return null;
         }
+    }
+
+    // ==================== 应用黑名单（按窗口进程名） ====================
+
+    /**
+     * 应用黑名单检查：被点名（targetWindow / 窗口级截图基准）的窗口，若其进程在黑名单里，整批拒执行。
+     *
+     * @return null = 放行；非 null = 可直接返回给模型的拒绝文案
+     */
+    private String checkBlockedApps(List<JsonNode> actions, CaptureContext ctx) {
+        if (config.getControl().getBlockedApps() == null || config.getControl().getBlockedApps().isEmpty()) {
+            return null;
+        }
+        Long conversationId = ToolContext.getConversationId();
+        for (JsonNode act : actions) {
+            int number = act.path("targetWindow").asInt(0);
+            if (number > 0 && windowRegistry != null) {
+                DesktopWindow w = windowRegistry.byNumber(conversationId, number);
+                if (isBlockedApp(w == null ? "" : w.processName(), config.getControl().getBlockedApps())) {
+                    return blockedAppMessage(w);
+                }
+            }
+        }
+        if (ctx != null && ctx.isWindowScoped() && windowRegistry != null && conversationId != null) {
+            DesktopWindowRegistry.WindowSnapshot snapshot = windowRegistry.get(conversationId);
+            if (snapshot != null) {
+                for (DesktopWindow w : snapshot.windows()) {
+                    if (w.hwnd() == ctx.windowHwnd()) {
+                        if (isBlockedApp(w.processName(), config.getControl().getBlockedApps())) {
+                            return blockedAppMessage(w);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 窗口进程名是否命中黑名单（不区分大小写；空进程名不参与匹配） */
+    static boolean isBlockedApp(String processName, List<String> blocked) {
+        if (processName == null || processName.isBlank() || blocked == null || blocked.isEmpty()) {
+            return false;
+        }
+        String proc = processName.trim();
+        for (String item : blocked) {
+            if (item != null && !item.isBlank() && proc.equalsIgnoreCase(item.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String blockedAppMessage(DesktopWindow window) {
+        return "【拒绝操作】「" + windowTitleOf(window, null) + "」（" + window.processName()
+                + "）在禁止操作的应用名单里（desktop.control.blocked-apps），本次没有执行任何动作。\n"
+                + "密码管理器等敏感应用不应由自动操作触碰；确需处理请用户手动完成，"
+                + "或在应用配置的 desktop.control.blocked-apps 里调整名单。";
     }
 
     // ==================== 后台投递（batch6） ====================
@@ -702,7 +1202,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
      * @return 成功=回执文案（含“不挪鼠标”说明）；null=未走后台（调用方回退系统级键鼠）
      */
     private String tryBackgroundClick(DesktopWindow target, int screenX, int screenY,
-                                      String button, int clicks, CaptureContext ctx) {
+                                      String button, int clicks, CaptureContext ctx)
+            throws ActionFailedException {
         if (target == null || backgroundInput == null) {
             return null;
         }
@@ -710,6 +1211,11 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         BufferedImage before = captureClickBeforeFrame(ctx);
         DesktopBackgroundInput.Result result = backgroundInput.click(target, screenX, screenY, button, clicks);
         if (!result.ok()) {
+            if (DesktopBackgroundInput.isOccluded(result.reason())) {
+                // 落点最上层不是目标窗口（被遮挡 / 坐标越出窗口）：不回退系统级硬点——
+                // 那样会把点击打到遮住它的窗口上，模型根本看不出点错了地方
+                throw new ActionFailedException(occlusionMessage(target, ctx));
+            }
             log.debug("后台点击未命中（回退系统级键鼠）: reason={}", result.reason());
             return null;
         }
@@ -720,17 +1226,21 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         return feedback == null ? base : base + "；" + feedback;
     }
 
-    /** 尝试后台滚轮；成功返回回执，null=回退系统级 */
-    private String tryBackgroundScroll(DesktopWindow target, int screenX, int screenY, int amount) {
+    /** 尝试后台滚轮；成功返回回执，null=回退系统级；落点被遮挡时拒执行（同 click） */
+    private String tryBackgroundScroll(DesktopWindow target, int screenX, int screenY, int amount, CaptureContext ctx)
+            throws ActionFailedException {
         if (target == null || backgroundInput == null) {
             return null;
         }
         DesktopBackgroundInput.Result result = backgroundInput.scroll(target, screenX, screenY, amount);
         if (!result.ok()) {
+            if (DesktopBackgroundInput.isOccluded(result.reason())) {
+                throw new ActionFailedException(occlusionMessage(target, ctx));
+            }
             log.debug("后台滚轮未命中（回退系统级键鼠）: reason={}", result.reason());
             return null;
         }
-        return "已后台投递滚轮 " + amount + " 格到「" + windowTitleOf(target, null) + "」（不移动鼠标）";
+        return "已后台投递滚轮 " + amount + " 格到「" + windowTitleOf(target, ctx) + "」（不移动鼠标）";
     }
 
     /** 尝试后台按键；成功返回回执，null=回退系统级。
@@ -764,15 +1274,31 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         return "hwnd=" + target.hwnd();
     }
 
+    /**
+     * 落点被遮挡 / 越出目标窗口时的拒绝文案。
+     *
+     * <p>宁可拒执行，也不能回退系统级硬点：那种情况下最上层命中的是遮挡它的窗口，
+     * 点下去会把点击甩到别的程序上，模型却以为操作了目标窗口。</p>
+     */
+    private static String occlusionMessage(DesktopWindow target, CaptureContext ctx) {
+        return "落点被遮挡或不在目标窗口内——该坐标最上层命中的不是「" + windowTitleOf(target, ctx)
+                + "」的窗口/控件（被别的窗口挡住了，或坐标已超出该窗口范围）。\n"
+                + "为避免把点击甩到遮挡它的窗口上，本批已停止执行（没有发出任何输入）。\n"
+                + "下一步：先 desktop(action=windows, focus_window=N) 把目标窗口切到前台（或移开遮挡窗口），"
+                + "再用 desktop(action=capture, window=N) 重新截图确认后执行；"
+                + "若本来就不需要指定窗口，可去掉 targetWindow 改用全屏截图坐标。";
+    }
+
     // ==================== 免坐标语义动作（batch4） ====================
 
     /**
-     * 元素定位线索（元素本身 + 来源提示，用于失败文案）。
+     * 元素定位线索（元素本身 + 来源提示 + 截图清单编号，用于失败文案与快照直引）。
      *
      * @param element 目标元素（截图清单里的，或调用方按名称临时构造的）
      * @param hint    来源附加说明（可空）
+     * @param number  1-based 元素编号（与【元素清单】的 #N 一致；0 = 未知 / 按名称定位）
      */
-    private record ElementRef(DetectedElement element, String hint) {
+    private record ElementRef(DetectedElement element, String hint, int number) {
     }
 
     /**
@@ -809,7 +1335,11 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             value = act.path("value").asText("");
         }
 
-        ElementOperationResult result = elementOperator.perform(action, ref.element(), value);
+        // 快照直引：带上当前元素的 UIA 快照标识 + 编号，worker 直接用保留的原生控件引用
+        // （不再全量扫描打分，同名控件不会撞车）；无快照 / 按名称定位时编号为 0，退回按线索匹配
+        String snapshotId = elementRegistry == null ? "" : elementRegistry.snapshotIdOf(conversationId);
+        ElementOperationResult result = elementOperator.perform(action, ref.element(), value,
+                snapshotId, ref.number());
         if (result.ok()) {
             DetectedElement actual = result.element() == null ? ref.element() : result.element();
             StringBuilder sb = new StringBuilder();
@@ -845,7 +1375,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                         + "：最近一次截图的元素清单里没有这个编号（可能已过期，或编号超出范围）。"
                         + "请先重新调用 desktop(action=capture)，再按新清单的编号调用；也可以改用坐标点击。");
             }
-            return new ElementRef(element, "");
+            return new ElementRef(element, "", number);
         }
 
         String name = act.path("name").asText("").trim();
@@ -857,11 +1387,11 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                 ? List.of()
                 : elementRegistry.byName(conversationId, name, elementType);
         if (!candidates.isEmpty()) {
-            return new ElementRef(candidates.get(0), "");
+            return new ElementRef(candidates.get(0), "", 0);
         }
         // 清单里没有（或清单已过期）：交给脚本侧全量扫描按名称查找
         return new ElementRef(new DetectedElement(name, elementType, 0, 0, 0, 0),
-                "名称由调用方指定，未经截图清单确认");
+                "名称由调用方指定，未经截图清单确认", 0);
     }
 
     /**
@@ -890,6 +1420,13 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     private String buildSemanticFailureHint(ElementRef ref, ElementOperationResult result) {
         DetectedElement actual = result.element() == null ? ref.element() : result.element();
         StringBuilder sb = new StringBuilder();
+        if (result.isStaleSnapshot()) {
+            sb.append("元素编号 #").append(ref.number()).append(" 已失效：它属于上一次读到的界面快照，")
+                    .append("那次快照保存的控件引用已经不在了（界面变化、进程重启，或已被新一次截图 / 读树顶掉）。\n")
+                    .append("下一步：重新 desktop(action=capture) 或 desktop(action=read_tree) 取最新【元素清单】后按新编号调用；")
+                    .append("也可以改用 name=\"控件名\" 或 mouse_click 坐标点击。本次没有发出任何输入。");
+            return sb.toString();
+        }
         if (result.isNotFound()) {
             sb.append("没找到要操作的控件").append(describeElement(actual))
                     .append("（界面可能已变化，或该名称/编号已失效）。\n")
@@ -927,6 +1464,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             case "toggle" -> "切换";
             case "expand" -> "展开";
             case "collapse" -> "折叠";
+            case "scrollintoview" -> "滚动到可见";
             default -> pattern == null || pattern.isBlank() ? "未知" : pattern;
         };
     }
@@ -945,22 +1483,74 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
      * 文本输入（统一走剪贴板 + 粘贴快捷键）：
      * Robot 键盘对 IME/中文/特殊符号不可靠，剪贴板方案覆盖全字符集且与业界 Computer Use 工具一致。
      * macOS 粘贴快捷键为 Cmd+V（VK_META），其余平台为 Ctrl+V。
+     *
+     * <p><b>粘贴后会把用户原来的剪贴板文本放回去</b>（best-effort）：不恢复的话等于替用户把
+     * 剪贴板清空成我们刚输入的那段文本。原内容是图片或其他类型时备份为空，此时只能不恢复</p>
      */
     private void pasteViaClipboard(Robot robot, String text) throws ActionFailedException {
+        Clipboard clipboard;
+        ClipboardBackup backup = null;
         try {
-            Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            backup = ClipboardBackup.capture(clipboard);
             clipboard.setContents(new StringSelection(text), null);
         } catch (Exception e) {
             throw new ActionFailedException("写入剪贴板失败: " + e.getMessage());
         }
         int pasteModifier = "macos".equals(platformAdapter.getPlatform())
                 ? KeyEvent.VK_META : KeyEvent.VK_CONTROL;
-        robot.keyPress(pasteModifier);
         try {
-            robot.keyPress(KeyEvent.VK_V);
-            robot.keyRelease(KeyEvent.VK_V);
+            robot.keyPress(pasteModifier);
+            try {
+                robot.keyPress(KeyEvent.VK_V);
+                robot.keyRelease(KeyEvent.VK_V);
+            } finally {
+                robot.keyRelease(pasteModifier);
+            }
         } finally {
-            robot.keyRelease(pasteModifier);
+            restoreClipboard(clipboard, backup);
+        }
+    }
+
+    /**
+     * 粘贴前的剪贴板备份（只备份能原样放回的文本）。
+     *
+     * @param text 原剪贴板的文本内容；null = 原剪贴板为空 / 不是文本 / 读不到
+     */
+    private record ClipboardBackup(String text) {
+
+        static ClipboardBackup capture(Clipboard clipboard) {
+            try {
+                Transferable current = clipboard.getContents(null);
+                if (current == null || !current.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+                    return new ClipboardBackup(null);
+                }
+                Object data = current.getTransferData(DataFlavor.stringFlavor);
+                return new ClipboardBackup(data == null ? null : String.valueOf(data));
+            } catch (Exception ignored) {
+                // 剪贴板可能被别的程序独占，或内容不可读 —— 当作没有备份
+                return new ClipboardBackup(null);
+            }
+        }
+
+        boolean hasText() {
+            return text != null;
+        }
+    }
+
+    /**
+     * 恢复粘贴前的剪贴板文本（best-effort：不支持的类型 / 恢复失败只记日志，不影响已完成的输入）。
+     */
+    private void restoreClipboard(Clipboard clipboard, ClipboardBackup backup) {
+        if (clipboard == null || backup == null || !backup.hasText()) {
+            return;
+        }
+        try {
+            // 应用在 Ctrl+V 后可能异步读取剪贴板，稍等一会儿再恢复
+            Thread.sleep(CLIPBOARD_RESTORE_DELAY_MS);
+            clipboard.setContents(new StringSelection(backup.text()), null);
+        } catch (Exception e) {
+            log.debug("粘贴后恢复剪贴板失败（忽略）: {}", e.getMessage());
         }
     }
 
@@ -1374,7 +1964,13 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
 
     private String buildSuccessText(List<String> doneSummaries, int total) {
         StringBuilder sb = new StringBuilder();
-        sb.append("✅ 桌面操作已执行完成（").append(total).append(" 个动作）：\n");
+        long failed = doneSummaries.stream().filter(s -> s.contains("失败（onError=continue")).count();
+        if (failed > 0) {
+            sb.append("⚠️ 桌面操作已执行（").append(total).append(" 个动作，其中 ").append(failed)
+                    .append(" 个失败但按 onError=continue 继续）：\n");
+        } else {
+            sb.append("✅ 桌面操作已执行完成（").append(total).append(" 个动作）：\n");
+        }
         for (int i = 0; i < doneSummaries.size(); i++) {
             sb.append(i + 1).append(". ").append(doneSummaries.get(i)).append("\n");
         }

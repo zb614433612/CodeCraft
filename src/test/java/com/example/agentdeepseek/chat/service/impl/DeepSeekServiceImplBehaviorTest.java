@@ -5,11 +5,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import reactor.core.publisher.Flux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -126,5 +130,50 @@ class DeepSeekServiceImplBehaviorTest {
         assertEquals("RuntimeException", noMsg);
 
         assertEquals("未知错误", call("describeJudgeFailure", t, (Object) null));
+    }
+
+    // ==================== guardStreamIdleTimeout（流式空闲超时兜底，2026-12-17） ====================
+
+    @DisplayName("guardStreamIdleTimeout：空闲超时且工具调用未收齐 → 以 TimeoutException 终止（不能静默挂死）")
+    @Test
+    void guardStreamIdleTimeout_errorsWhenIdle() {
+        AtomicBoolean idleLogged = new AtomicBoolean(false);
+        Flux<String> guarded = DeepSeekServiceImpl.guardStreamIdleTimeout(
+                Flux.never(), Duration.ofMillis(30), () -> false, () -> { }, e -> idleLogged.set(true));
+
+        Throwable err = null;
+        try {
+            guarded.collectList().block(Duration.ofSeconds(3));
+        } catch (Throwable t) {
+            err = t;
+        }
+        assertNotNull(err, "流长时间无数据必须报错，不能永远不结束");
+        assertTrue(err instanceof java.util.concurrent.TimeoutException
+                        || err.getCause() instanceof java.util.concurrent.TimeoutException,
+                "应以 TimeoutException 终止，实际: " + err);
+        assertTrue(idleLogged.get(), "空闲超时应触发日志回调");
+    }
+
+    @DisplayName("guardStreamIdleTimeout：空闲超时但工具调用已收齐 → 按正常结束（不把已收齐的工具调用判失败）")
+    @Test
+    void guardStreamIdleTimeout_completesWhenToolsAlreadyComplete() {
+        AtomicBoolean tailLogged = new AtomicBoolean(false);
+        Flux<String> guarded = DeepSeekServiceImpl.guardStreamIdleTimeout(
+                Flux.never(), Duration.ofMillis(30), () -> true, () -> tailLogged.set(true), e -> { });
+
+        List<String> list = guarded.collectList().block(Duration.ofSeconds(3));
+        assertNotNull(list);
+        assertTrue(list.isEmpty(), "工具调用已收齐时尾部超时应按空流正常结束");
+        assertTrue(tailLogged.get(), "尾部超时应走「按正常结束」分支");
+    }
+
+    @DisplayName("guardStreamIdleTimeout：正常数据流原样透传，行为不变")
+    @Test
+    void guardStreamIdleTimeout_passesThroughNormalStream() {
+        Flux<String> guarded = DeepSeekServiceImpl.guardStreamIdleTimeout(
+                Flux.just("a", "b"), Duration.ofSeconds(5), () -> false, () -> { }, e -> { });
+
+        List<String> list = guarded.collectList().block(Duration.ofSeconds(3));
+        assertEquals(List.of("a", "b"), list);
     }
 }

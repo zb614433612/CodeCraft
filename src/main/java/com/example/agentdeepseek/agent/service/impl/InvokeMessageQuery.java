@@ -91,6 +91,31 @@ public class InvokeMessageQuery {
         if (action != null && !action.isBlank()) {
             sb.append("【最近动作】").append(truncate(action, 150)).append("\n");
         }
+        /*
+          2026-12-17：连续无进展判定。把「事件数 + 最近动作」当作进度签名，与上一次 poll 对比：
+          连续无变化时在结果里明确提示——A 可据此判断「B 可能卡住」，主动 action=cancel 取消后重新委托。
+          （是否结束由 A 自行决定，这里只提供判断依据与建议，不自动取消。）
+         */
+        String signature = "ev=" + (eventCount == null ? "-" : eventCount)
+                + "|act=" + (action == null ? "" : action);
+        if (record.lastProgressSignature != null) {
+            if (record.lastProgressSignature.equals(signature)) {
+                record.noProgressPolls++;
+                sb.append("【进展】⚠️ 与上次查询相比无任何新进展（连续 ").append(record.noProgressPolls).append(" 次）\n");
+                if (record.noProgressPolls >= 2) {
+                    sb.append("【判断】连续 ").append(record.noProgressPolls).append(" 次 poll 无新进展，B 可能已卡住。")
+                            .append("如判定卡住：agent_invoke action=cancel call_id=").append(record.callId)
+                            .append("（或 session_id=").append(record.sessionId).append("）取消，再重新委托")
+                            .append("（create_session 重做，或 continue_session 让 B 带着现状续跑）\n");
+                }
+            } else {
+                record.noProgressPolls = 0;
+                sb.append("【进展】✅ 与上次查询相比有新进展\n");
+            }
+        } else {
+            record.noProgressPolls = 0;
+        }
+        record.lastProgressSignature = signature;
         sb.append("【建议】稍后再 poll；或 poll wait_sec=60 等待（任务完成会立即返回，无需空转轮询）");
         if (record.degraded) {
             sb.append("\n【注意】内存调用记录缺失，按会话最新任务/最近委托消息近似查询——多任务历史时请核对");

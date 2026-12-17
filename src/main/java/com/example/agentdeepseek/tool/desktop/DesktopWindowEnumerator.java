@@ -160,7 +160,8 @@ public class DesktopWindowEnumerator {
                     node.path("w").asInt(0),
                     node.path("h").asInt(0),
                     node.path("minimized").asBoolean(false),
-                    node.path("foreground").asBoolean(false)));
+                    node.path("foreground").asBoolean(false),
+                    node.path("dpi").asInt(0)));
         }
         return new WindowList(windows, root.path("total").asInt(windows.size()),
                 root.path("capped").asBoolean(false), "");

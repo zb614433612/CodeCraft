@@ -2,7 +2,7 @@
 
 # agent domain — agents (config · cross-agent delegation · forked sub-agents)
 
-> Version: v5.1.1 ｜ Updated: 2026-12-17
+> Version: v5.1.2 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `agent` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -86,6 +86,7 @@ Flow: **resolveAgent (validate B) → trust-chain check (loop / depth) → sessi
 ### 4.3 Forked sub-agents (`AgentForkManager` / `agent` tool)
 
 - **20 concurrent max**: dedicated executor (`SynchronousQueue` + `AbortPolicy`; rejects explicitly when full, never borrows the caller thread); default 30 iterations; the judge may extend up to a cumulative 100.
+- **Collect timeout no longer ends a sub-agent** (2026-12-17): when `collect` / `batch_collect` hits its wait timeout (`timeout` param, default 120 / 300s) it only returns `SubAgentResult.stillRunning` (status=`running`, with "keep waiting / inspect / cancel" guidance); it does **not** `future.cancel`, dispose the stream, interrupt the worker, or clean the registry — the task keeps running in the background with its progress intact. Ending it is the main agent's own call via `agent action=cancel` (same chain as `cancelByConversation`: `future.cancel(true)` + stream dispose + `worker.interrupt()` + registry cleanup).
 - **Streaming model calls**: `SubAgentStreamAggregator` collects frames / merges / times out; live deltas go through `SubAgentStreamHub` (`replay().limit(200)`) to `/api/sub-agents/{agentId}/stream`; on finish it `complete`s and records the id as terminated (later subscribers get an immediately-completed empty stream — no sink rebuild).
 - **Risky-tool approval**: `SubAgentApprovalWaiter` (120s timeout). Five invariants: ① restore the interrupt flag on `InterruptedException`; ② after approval re-run the rejected tool with the **original arguments** and **replace** the "needs authorization" tool message in history; ③ set a session-level approval after approving; ④ timeout / exception means "skip approval and continue", never fail the sub-agent; ⑤ no SSE channel (scheduled tasks) → skip.
 - **Completion signal**: the final report must start with `【任务完成】` to count as explicit delivery; otherwise the completion judge ( `SubAgentCompletionJudge`) decides and `completionSuspicious` is set.

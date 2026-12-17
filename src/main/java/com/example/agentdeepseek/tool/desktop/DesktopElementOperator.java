@@ -24,6 +24,9 @@ public interface DesktopElementOperator {
     /** 动作：聚焦 */
     String ACTION_FOCUS = "focus";
 
+    /** 动作：滚动到可见（ScrollItemPattern.ScrollIntoView） */
+    String ACTION_SCROLL_INTO_VIEW = "scrollintoview";
+
     /**
      * 对指定元素执行语义操作。
      *
@@ -33,4 +36,23 @@ public interface DesktopElementOperator {
      * @return 操作结果（不可为 null）
      */
     ElementOperationResult perform(String action, DetectedElement element, String value);
+
+    /**
+     * 快照直引版语义操作：带上截图 / 读树产生的 {@code snapshotId} 与元素编号，
+     * 由平台 worker 直接用保留的原生控件引用触发（不再重新扫描树、不靠名称打分，
+     * 也不会因同名控件而点错）。
+     *
+     * <p>默认实现忽略快照信息，退回按元素线索匹配（供尚未支持快照的实现 / 测试假对象沿用）。</p>
+     *
+     * @param action        动作（{@link #ACTION_CLICK} / {@link #ACTION_SET_VALUE} / {@link #ACTION_FOCUS}）
+     * @param element       目标元素线索（与快照编号对应的那条记录）
+     * @param value         写入值（仅 {@link #ACTION_SET_VALUE} 使用；其余传 null）
+     * @param snapshotId    UIA 快照标识（空字符串 = 无快照，退回按线索匹配）
+     * @param elementNumber 1-based 元素编号（与截图【元素清单】的 #N 一致；≤ 0 表示未知）
+     * @return 操作结果（不可为 null）
+     */
+    default ElementOperationResult perform(String action, DetectedElement element, String value,
+                                          String snapshotId, int elementNumber) {
+        return perform(action, element, value);
+    }
 }

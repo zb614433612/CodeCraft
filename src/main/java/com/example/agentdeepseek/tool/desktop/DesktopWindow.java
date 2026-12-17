@@ -26,6 +26,8 @@ package com.example.agentdeepseek.tool.desktop;
  * @param height      窗口高（物理像素）
  * @param minimized   是否最小化（最小化窗口不可截图 / 不可后台投递，只能先还原）
  * @param foreground  是否当前前台窗口（后台投递时可能被它抢焦点影响）
+ * @param dpi         窗口 DPI（GetDpiForWindow；0=未知）。窗口截图时记下它，动作前比对：
+ *                    显示缩放变了但窗口矩形凑巧没变时，坐标依然会偏
  */
 public record DesktopWindow(
         long hwnd,
@@ -38,7 +40,8 @@ public record DesktopWindow(
         int width,
         int height,
         boolean minimized,
-        boolean foreground
+        boolean foreground,
+        int dpi
 ) {
 
     /** 字段规范化：null → 空串；非法尺寸视为 0（由调用方判无效） */
@@ -46,6 +49,14 @@ public record DesktopWindow(
         title = title == null ? "" : title;
         className = className == null ? "" : className;
         processName = processName == null ? "" : processName;
+    }
+
+    /**
+     * 兼容构造（无 DPI 信息，DPI 记为 0 = 未知）：供历史调用方与单测沿用 11 参形态。
+     */
+    public DesktopWindow(long hwnd, String title, String className, int processId, String processName,
+                         int x, int y, int width, int height, boolean minimized, boolean foreground) {
+        this(hwnd, title, className, processId, processName, x, y, width, height, minimized, foreground, 0);
     }
 
     /** 窗口矩形是否有效（非最小化、有面积）——无效时不可作为坐标基准 */

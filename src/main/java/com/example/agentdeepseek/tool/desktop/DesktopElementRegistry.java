@@ -32,14 +32,17 @@ public class DesktopElementRegistry {
     private static final int MAX_ENTRIES = 200;
 
     /**
-     * 一次截图的元素快照。
+     * 一次截图 / 读树的元素快照。
      *
+     * @param snapshotId        UIA 快照标识（仅 UIA 枚举时有值；OCR 兜底 / 未检测为空字符串）。
+     *                          语义动作带着它 + 编号直引 worker 里保留的原生控件引用。
      * @param elements          元素清单（1-based 编号 = 下标+1）
      * @param capturedAtEpochMs 写入时间戳（毫秒；过期判定用）
      */
-    public record ElementSnapshot(List<DetectedElement> elements, long capturedAtEpochMs) {
+    public record ElementSnapshot(String snapshotId, List<DetectedElement> elements, long capturedAtEpochMs) {
 
         public ElementSnapshot {
+            snapshotId = snapshotId == null ? "" : snapshotId;
             elements = elements == null ? List.of() : List.copyOf(elements);
         }
     }
@@ -57,10 +60,22 @@ public class DesktopElementRegistry {
      * 避免旧编号继续被误用）。
      */
     public void put(Long conversationId, List<DetectedElement> elements) {
+        put(conversationId, "", elements);
+    }
+
+    /**
+     * 记录会话最近一次截图 / 读树的元素快照（带 UIA 快照标识）。
+     *
+     * <p><b>为什么快照标识要写在这里</b>：worker 里保留的是「本次枚举出来的那些控件」的原生引用，
+     * 编号只有配上同一个 snapshotId 才指向正确的控件。新的一次截图 / 读树会直接覆盖本会话的
+     * 快照（旧编号连同旧 snapshotId 一起作废），语义动作拿着旧 snapshotId 会被 worker 报
+     * {@code stale_snapshot}，不会误点到另一个同名控件。</p>
+     */
+    public void put(Long conversationId, String snapshotId, List<DetectedElement> elements) {
         if (conversationId == null) {
             return;
         }
-        snapshots.put(conversationId, new ElementSnapshot(elements, System.currentTimeMillis()));
+        snapshots.put(conversationId, new ElementSnapshot(snapshotId, elements, System.currentTimeMillis()));
     }
 
     /**
@@ -79,6 +94,16 @@ public class DesktopElementRegistry {
             return null;
         }
         return snapshot;
+    }
+
+    /**
+     * 读取当前元素快照的 UIA 快照标识（无快照 / 已过期 / 非 UIA 来源→ 空字符串）。
+     *
+     * <p>语义动作用它带着编号一起交给 worker 直引控件；空字符串时 worker 退回按名称打分匹配。</p>
+     */
+    public String snapshotIdOf(Long conversationId) {
+        ElementSnapshot snapshot = get(conversationId);
+        return snapshot == null ? "" : snapshot.snapshotId();
     }
 
     /**

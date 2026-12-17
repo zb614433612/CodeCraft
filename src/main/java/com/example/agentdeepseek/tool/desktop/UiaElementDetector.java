@@ -30,6 +30,10 @@ import java.util.Map;
  * <p>兼容旧格式（纯数组）：解析时自动识别，避免历史脚本/单测样例失效。batch5 新增的
  * val/focused/sel/exp/depth 缺失时取默认值（空串/false/null/0），旧脚本输出照样能解析。</p>
  *
+ * <p><b>batch5.1：快照直引（snapshotId）</b>：脚本把本次披露的元素对象留在常驻 worker
+ * 内存里，并在输出里带一个 {@code snapshotId}。语义动作带着（snapshotId + 编号）回传，
+ * worker 直接用保留的原生引用触发，不再全量扫描打分（同名控件不会撞车，也省一次扫描）。</p>
+ *
  * <p><b>失败不再静默</b>（batch4 改造）：降级时返回带 {@link ElementDetectionResult.Status} 的结果，
  * 让 screen_capture 能明确告知模型"当前界面认不出来，坐标只能估读"，而不是悄悄退回瞎猜坐标。</p>
  *
@@ -88,10 +92,12 @@ public class UiaElementDetector implements DesktopElementDetector {
             int total = root != null && root.isObject() ? root.path("total").asInt(elements.size()) : elements.size();
             int matched = root != null && root.isObject() ? root.path("matched").asInt(elements.size()) : elements.size();
             boolean capped = root != null && root.isObject() && root.path("capped").asBoolean(false);
-            log.debug("UIA 元素检测完成: region={},{},{},{} physical, total={}, matched={}, out={}, capped={}",
+            String snapshotId = parseSnapshotId(root);
+            int unreadable = root != null && root.isObject() ? root.path("unreadable").asInt(0) : 0;
+            log.debug("UIA 元素检测完成: region={},{},{},{} physical, total={}, matched={}, out={}, capped={}, snapshot={}, unreadable={}",
                     physicalRegion.x, physicalRegion.y, physicalRegion.width, physicalRegion.height,
-                    total, matched, elements.size(), capped);
-            return ElementDetectionResult.of(elements, total, matched, capped, "");
+                    total, matched, elements.size(), capped, snapshotId, unreadable);
+            return ElementDetectionResult.of(elements, total, matched, capped, "", snapshotId, unreadable);
         } catch (Exception e) {
             log.debug("UIA 元素检测失败: {}", e.getMessage());
             return ElementDetectionResult.failed(e.getMessage());
@@ -104,6 +110,23 @@ public class UiaElementDetector implements DesktopElementDetector {
                 }
             }
         }
+    }
+
+    /**
+     * 解析脚本输出里的 UIA 快照标识（★ 纯函数，供验证）：缺失 / 非对象 / 非字符串 → 空字符串。
+     *
+     * <p>旧脚本不输出这个字段，此时返回空字符串：语义动作会自动退回按名称打分匹配，
+     * 不会把旧格式当成「快照存在但编号对不上」而报错。</p>
+     */
+    static String parseSnapshotId(JsonNode root) {
+        if (root == null || !root.isObject()) {
+            return "";
+        }
+        JsonNode node = root.path("snapshotId");
+        if (node.isMissingNode() || node.isNull()) {
+            return "";
+        }
+        return node.asText("").trim();
     }
 
     /**

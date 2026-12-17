@@ -47,6 +47,16 @@ public class InvokeRecord {
     final Long callerUserId;
     /** 终态时间戳（COMPLETED/FAILED/CANCELLED 时写入；全局活动快照的终态窗口按此计算） */
     volatile Long finishedAt;
+    /**
+     * 上一次 poll 观察到的进度签名（事件数|最近动作，2026-12-17）。
+     *
+     * <p>用于「连续无新进展」判定：两次 poll 签名一致 → noProgressPolls 累加，
+     * 在 poll 结果里提示 A——A 可据此自行判断「B 卡住了」，主动 action=cancel 后重新委托。
+     * 不自动取消（是否结束由 A 决定）。</p>
+     */
+    volatile String lastProgressSignature;
+    /** 连续「无新进展」的 poll 次数（进度变化时归零） */
+    volatile int noProgressPolls;
 
     InvokeRecord(String callId, Long callerAgentConfigId, Long callerConversationId, Long callerTaskId,
                  String callerTurnId,

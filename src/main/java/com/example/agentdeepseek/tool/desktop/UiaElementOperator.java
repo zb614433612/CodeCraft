@@ -22,7 +22,9 @@ import java.util.Map;
  * <p><b>为什么参数走 UTF-8 JSON 文件而不是命令行</b>：中文元素名经 Windows 命令行传递时会被
  * 系统 ANSI 代码页转换弄乱（JVM 拼命令行用系统编码），走文件可完全规避编码问题。</p>
  *
- * <p>脚本侧按 AutomationId → 名称 → 类型 → 矩形中心距 打分定位控件，再通过控件自身的
+ * <p>脚本侧定位顺序：① 带 {@code snapshotId + elementId} 时直接用 uia-dump.ps1 留在常驻 worker
+ * 里的原生控件引用（不扫描、不打分，同名控件不会撞车；失效返回 {@code stale_snapshot}）；
+ * ② 否则按 AutomationId → 名称 → 类型 → 矩形中心距 打分定位控件。命中后通过控件自身的
  * Control Pattern 执行动作——<b>全程不移动鼠标、不产生键鼠事件</b>，因此不受窗口遮挡、
  * 最小化、DPI 缩放影响。</p>
  *
@@ -52,6 +54,16 @@ public class UiaElementOperator implements DesktopElementOperator {
 
     @Override
     public ElementOperationResult perform(String action, DetectedElement element, String value) {
+        return perform(action, element, value, "", 0);
+    }
+
+    /**
+     * 带快照直引的语义操作：{@code snapshotId} + {@code elementNumber} 都有效时，脚本用
+     * uia-dump.ps1 留在 worker 里的原生控件引用直接触发，不再全量扫描打分。
+     */
+    @Override
+    public ElementOperationResult perform(String action, DetectedElement element, String value,
+                                          String snapshotId, int elementNumber) {
         if (!DesktopPlatforms.isWindows()) {
             return ElementOperationResult.failure(ElementOperationResult.REASON_ERROR,
                     "当前系统不是 Windows（语义操作仅在 Windows 生效）");
@@ -76,6 +88,11 @@ public class UiaElementOperator implements DesktopElementOperator {
             params.put("rect", element.x() + "," + element.y() + ","
                     + element.width() + "," + element.height());
             params.put("value", value == null ? "" : value);
+            // 快照直引：带上快照标识与 1-based 编号，worker 直接用保留的控件引用（不扫描）
+            if (snapshotId != null && !snapshotId.isBlank() && elementNumber > 0) {
+                params.put("snapshotId", snapshotId);
+                params.put("elementId", String.valueOf(elementNumber));
+            }
             params.put("outFile", outFile.toString());
             objectMapper.writeValue(paramFile.toFile(), params);
 

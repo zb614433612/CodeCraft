@@ -2,7 +2,7 @@
 
 # git domain — Git operations
 
-> Version: v5.1.1 ｜ Updated: 2026-12-17
+> Version: v5.1.2 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `git` row of `ModuleDependencyMatrix` (code)
 
 ---

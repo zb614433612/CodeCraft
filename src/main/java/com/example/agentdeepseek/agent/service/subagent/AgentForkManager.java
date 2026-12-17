@@ -403,7 +403,7 @@ public class AgentForkManager {
                 // 子Agent结束：给详情页的实时流发完成信号（晚订阅者会改读 /messages）
                 streamHub.complete(agentId);
                 Thread.currentThread().setName(originalThreadName);
-                // M2 修复：清除中断标志——被 cancelByConversation/collectAgent 超时 interrupt 过的线程
+                // M2 修复：清除中断标志——被 cancelAgent/cancelByConversation interrupt 过的线程
                 // 回池复用（30s 内）时，残留的中断标志会让新子Agent的 isInterrupted 检查误命中，
                 // 导致新任务无理由以「中断」结束
                 Thread.interrupted();
@@ -460,22 +460,22 @@ public class AgentForkManager {
             runningAgents.remove(agentId);
             return result;
         } catch (TimeoutException e) {
-            // 超时后清理资源，避免内存泄漏和后续操作失败
-            future.cancel(true);
-            // 真正中断执行线程：blockingChat 阻塞在 HTTP 调用上时，cancel 只标记 future，
-            // 线程仍会继续运行消耗 token。interrupt 配合 executeSubAgentCycle 的中断检查才能停止。
-            // 先断流再 interrupt：流式订阅不断开时，interrupt 只能打中等待中的线程，
-            // 已排队的帧仍会继续消耗 token（与主链路取消同一套语义）
-            disposeStream(agentId);
-            Thread worker = agentThreads.get(agentId);
-            if (worker != null) {
-                worker.interrupt();
-                log.warn("子Agent {} 收集超时（{}s），已发送中断信号", agentId, timeoutSec);
-            }
+            /*
+              ★ 2026-12-17：收集等待超时不再结束子Agent。
+              旧实现在这里 future.cancel + 断流 + worker.interrupt + 清理注册表 —— 把「等不到结果」
+              当成「该结束」（子Agent 已跑了几十分钟、前面内容全废）。
+              现在主Agent 有 agent action=cancel 自主取消的出口：超时只是「还没等到」，
+              任务继续在后台跑、进度保留；A 可再次 collect 续等 / inspect 看进度 / 自行 cancel。
+             */
+            log.info("子Agent {} 收集等待超时（{}s），任务仍在后台运行（不中断）", agentId, timeoutSec);
+            /*
+              仅从待收集清单移除：本次已经向主Agent 报告过「仍在运行」，
+              不清理会让主任务结尾的自动收集（每次 300s）与后续每个回合都重复白等
+              （两处自动收集串联 → 一轮就能卡 600s，且永远不会结束）。
+              runningAgents / agentFutures 保留：仍可用 agent action=collect（显式 agent_id）/ inspect / cancel。
+             */
             removePending(agentId);
-            agentFutures.remove(agentId);
-            runningAgents.remove(agentId);
-            return SubAgentResult.timeout(agentId, timeoutSec);
+            return SubAgentResult.stillRunning(agentId, timeoutSec);
         } catch (Exception e) {
             // 异常时也清理资源
             future.cancel(true);
@@ -575,13 +575,17 @@ public class AgentForkManager {
             log.warn("batchCollectAgents 等待异常", e);
         }
 
-        // 收集所有结果（此时每个 future 应已完成或超时）
+        // 收集所有结果（此时每个 future 应已完成或返回「仍在运行」）
         List<SubAgentResult> results = new ArrayList<>();
         for (int i = 0; i < futures.size(); i++) {
             String agentId = futureAgentIds.get(i);
             try {
                 SubAgentResult result = futures.get(i).getNow(
-                        SubAgentResult.failed(agentId, "future not completed"));
+                        SubAgentResult.stillRunning(agentId, timeoutSec));
+                if ("running".equals(result.getStatus())) {
+                    // 已报告「仍在运行」→ 不再留在待收集清单（否则下一轮自动收集又白等 300s）
+                    removePending(agentId);
+                }
                 results.add(result);
             } catch (Exception e) {
                 results.add(SubAgentResult.failed(agentId, e.getMessage()));
@@ -602,7 +606,7 @@ public class AgentForkManager {
      * 级联取消指定会话的所有子Agent（Phase 18：多 Agent 并行任务）
      * <p>
      * 主任务取消时调用：中断执行线程 + 清理注册表，防止幽灵运行挤占共享线程池（20 并发）。
-     * 复用 collectAgent 超时清理逻辑（future.cancel + worker.interrupt），
+     * 与 {@link #cancelAgent} 走同一套中断链路（future.cancel + 断流 + worker.interrupt），
      * 配合子Agent工具循环的中断检查实现真正停止。
      * </p>
      *
@@ -610,10 +614,27 @@ public class AgentForkManager {
      * @return 被取消的子Agent数量
      */
     public int cancelByConversation(Long conversationId) {
+        if (conversationId == null) {
+            return 0;
+        }
+        /*
+          目标集合 = 待收集清单 ∪ 运行中注册表里属于本会话的子Agent。
+          2026-12-17：已报告「仍在运行」的子Agent 会被从待收集清单移除（避免每回合重复自动等待），
+          只扫 pending 会漏掉它们 → 主任务取消时变成孤儿线程继续烧 token。
+         */
+        Set<String> targets = new LinkedHashSet<>();
         Set<String> pending = pendingAgentsByConversation.get(conversationId);
-        if (pending == null || pending.isEmpty()) return 0;
+        if (pending != null) {
+            targets.addAll(pending);
+        }
+        for (Map.Entry<String, SubAgentContext> entry : runningAgents.entrySet()) {
+            if (conversationId.equals(entry.getValue().getConversationId())) {
+                targets.add(entry.getKey());
+            }
+        }
+        if (targets.isEmpty()) return 0;
         int count = 0;
-        for (String agentId : new ArrayList<>(pending)) {
+        for (String agentId : targets) {
             CompletableFuture<SubAgentResult> future = agentFutures.get(agentId);
             if (future != null && !future.isDone()) {
                 future.cancel(true);
@@ -631,6 +652,73 @@ public class AgentForkManager {
         }
         pendingAgentsByConversation.remove(conversationId);
         return count;
+    }
+
+    /**
+     * 主动取消（结束）一个正在运行的子Agent（2026-12-17，主Agent 自主决策出口）。
+     *
+     * <p><b>为什么需要</b>：主 Agent 是任务负责人，应该能自己判断「这个分身已经卡住/不再需要」
+     * 并主动收场，而不是只能反复 collect 空等。典型用法：
+     * 两次 inspect 的「轮次 / 消息数 / 最近活动」都没变、或 collect/batch_collect 连续超时
+     * → 判定卡住 → cancel 后用新的 agent_id 重新 fork。</p>
+     *
+     * <p>与 {@link #cancelByConversation(Long)}（主任务取消时级联清理）走同一套中断链路：
+     * future.cancel(true) + 断流 + interrupt 线程 + 清理注册表；子Agent 线程在下一个中断检查点退出
+     * （流式订阅会先 dispose，避免中断了还继续烧 token）。</p>
+     *
+     * <p>归属校验：只能取消「本会话 fork 出来的」子Agent，防跨会话误杀；
+     * 已结束/不存在的 agentId 返回说明而非报错（让 A 能据此改走 collect/inspect）。</p>
+     *
+     * @param agentId              子Agent ID
+     * @param callerConversationId 调用方会话ID（归属校验）
+     * @return 处理结果（cancelled=true 表示确实发出了取消信号）
+     */
+    public CancelOutcome cancelAgent(String agentId, Long callerConversationId) {
+        if (agentId == null || agentId.isBlank()) {
+            return new CancelOutcome(false, "【参数缺失】action=cancel 需要 agent_id 参数。");
+        }
+        SubAgentContext ctx = runningAgents.get(agentId);
+        CompletableFuture<SubAgentResult> future = agentFutures.get(agentId);
+        if (ctx == null && future == null) {
+            Optional<SubAgentLog> logOpt = subAgentLogMapper.selectByAgentId(agentId);
+            if (logOpt.isEmpty()) {
+                return new CancelOutcome(false, "未找到子Agent：" + agentId + "（请确认 agent_id 是否拼写正确）");
+            }
+            SubAgentLog log = logOpt.get();
+            if (callerConversationId != null && log.getParentConversationId() != null
+                    && !callerConversationId.equals(log.getParentConversationId())) {
+                return new CancelOutcome(false, "❌ 无权取消：子Agent " + agentId + " 不属于当前会话");
+            }
+            return new CancelOutcome(false, "子Agent " + agentId + " 已结束（状态：" + log.getStatus()
+                    + "），无需取消；可用 agent action=collect agent_id=" + agentId + " 取回结果，或 inspect 查看详情");
+        }
+        Long owner = ctx != null ? ctx.getConversationId() : null;
+        if (owner != null && callerConversationId != null && !owner.equals(callerConversationId)) {
+            return new CancelOutcome(false, "❌ 无权取消：子Agent " + agentId + " 不属于当前会话");
+        }
+        boolean cancelled = false;
+        if (future != null && !future.isDone()) {
+            future.cancel(true);
+            cancelled = true;
+        }
+        // 先断流再 interrupt（流式订阅不断开会继续烧 token）；removePending 依赖 runningAgents，故先调它
+        disposeStream(agentId);
+        Thread worker = agentThreads.get(agentId);
+        if (worker != null) {
+            worker.interrupt();
+        }
+        removePending(agentId);
+        agentFutures.remove(agentId);
+        runningAgents.remove(agentId);
+        log.warn("子Agent已被主Agent主动取消: agentId={}, conversationId={}", agentId, callerConversationId);
+        return new CancelOutcome(cancelled,
+                "✅ 已取消子Agent " + agentId + "（已中断执行并清理，不再消耗 token）\n"
+                        + "【下一步】若任务仍需完成：重新 fork 一个新的子Agent（请换新的 agent_id，如 " + agentId
+                        + "-2，避免与旧记录混淆）；已产出的部分可用 agent action=inspect agent_id=" + agentId + " 查看");
+    }
+
+    /** cancelAgent 的处理结果（cancelled=true 表示确实发出了取消信号） */
+    public record CancelOutcome(boolean cancelled, String message) {
     }
 
     /**
@@ -699,6 +787,15 @@ public class AgentForkManager {
         }
         SubAgentLog log = logOpt.get();
 
+        /*
+          2026-12-17：运行中的子Agent 在详情前先加一段「实时进度」头——
+          A 隔一段时间 inspect 两次，对比「第几轮 / 消息数 / 最近活动」是否变化，
+          长时间无变化即可判定可能卡住，主动 agent action=cancel 后重新 fork。
+          非运行中返回空串，不改变原有输出格式。
+         */
+        String runningHeader = buildRunningProgressHeader(agentId);
+
+        String body;
         switch (scope) {
             case "summary": {
                 // 重建完整的SubAgentResult并格式化输出
@@ -718,19 +815,51 @@ public class AgentForkManager {
                         result.setDeletedFiles(deleted);
                     } catch (Exception ignored) {}
                 }
-                return result.toResultString();
+                body = result.toResultString();
+                break;
             }
             case "diff":
-                return log.getFileChanges() != null ? log.getFileChanges() : "无文件变更记录";
+                body = log.getFileChanges() != null ? log.getFileChanges() : "无文件变更记录";
+                break;
             case "thinking":
-                return extractThinkingFromMessages(log.getFullMessages());
+                body = extractThinkingFromMessages(log.getFullMessages());
+                break;
             case "calls":
-                return extractToolCallsFromMessages(log.getFullMessages());
+                body = extractToolCallsFromMessages(log.getFullMessages());
+                break;
             case "full_log":
-                return formatFullLog(log);
+                body = formatFullLog(log);
+                break;
             default:
-                return "未知的scope: " + scope + "，支持：summary / diff / thinking / calls / full_log";
+                body = "未知的scope: " + scope + "，支持：summary / diff / thinking / calls / full_log";
         }
+        return runningHeader + body;
+    }
+
+    /**
+     * 运行中子Agent的「实时进度头」（inspect 前置，2026-12-17）。
+     *
+     * <p>三个字段就是判断「有没有新进展」的依据：第几轮 / 快照消息数 / 最近活动距今多久。
+     * 非运行中（不在内存注册表或状态不是 running）返回空串，不打扰原有输出。</p>
+     */
+    private String buildRunningProgressHeader(String agentId) {
+        SubAgentContext live = runningAgents.get(agentId);
+        if (live == null || !"running".equals(live.getStatus())) {
+            return "";
+        }
+        long idleSec = Math.max(0, (System.currentTimeMillis() - live.getLastActivityAt()) / 1000);
+        int msgCount = live.getLiveMessages() != null ? live.getLiveMessages().size() : 0;
+        StringBuilder sb = new StringBuilder();
+        sb.append("⏳ 【运行中】第 ").append(live.getLiveIteration() + 1).append(" 轮")
+                .append(" · 快照消息 ").append(msgCount).append(" 条")
+                .append(" · 最近活动 ").append(idleSec).append(" 秒前\n");
+        if (idleSec >= 120) {
+            sb.append("⚠️ 已超过 2 分钟没有任何新活动（可能是模型/工具卡住）；")
+                    .append("可隔一会儿再 inspect 对比一次，仍无变化则用 agent action=cancel agent_id=")
+                    .append(agentId).append(" 取消后重新 fork\n");
+        }
+        sb.append("——————\n");
+        return sb.toString();
     }
 
     /**
@@ -786,12 +915,14 @@ public class AgentForkManager {
             context.setLiveIteration(iteration);
             snapshotMessages(context, messages);
 
-            // 检查线程中断（collectAgent 超时后会发送中断信号），避免孤儿线程继续消耗 token
+            // 检查线程中断（主Agent 主动取消 / 会话级联取消 会发中断信号），避免孤儿线程继续消耗 token
             if (Thread.currentThread().isInterrupted()) {
                 log.warn("子Agent {} 收到中断信号，停止执行（已迭代 {} 次）", context.getAgentId(), iteration);
                 SubAgentResult interrupted = SubAgentResult.timeout(context.getAgentId(), 0);
                 // 覆盖 timeout() 生成的"超时（0秒）"占位文案，语义化为中断原因
-                interrupted.setSummary("已被主Agent中断（收集超时）");
+                // 2026-12-17：中断只来自「主Agent 主动取消（agent action=cancel）/ 会话取消」——
+                //   收集等待超时已改为不中断子Agent（仍返回「仍在运行」）
+                interrupted.setSummary("已被主Agent取消（agent action=cancel 或会话取消）");
                 interrupted.setErrorMessage("子Agent被中断，已迭代 " + iteration + " 次");
                 interrupted.setIterationsUsed(iteration);
                 return interrupted;
@@ -838,7 +969,11 @@ public class AgentForkManager {
             SubAgentStreamAggregator.StreamResult streamResult;
             try {
                 streamResult = streamAggregator.aggregate(client, apiRequest, Duration.ofSeconds(300),
-                        (channel, text) -> streamHub.push(context.getAgentId(), channel, text),
+                        (channel, text) -> {
+                            streamHub.push(context.getAgentId(), channel, text);
+                            // 2026-12-17：流式每来一帧都算「有新进展」，供 inspect 的最近活动时间判定
+                            context.setLastActivityAt(System.currentTimeMillis());
+                        },
                         disposable -> agentStreams.put(context.getAgentId(), disposable));
             } catch (Exception e) {
                 log.warn("子Agent流式调用失败: agentId={}, err={}", context.getAgentId(), e.getMessage());
@@ -981,7 +1116,7 @@ public class AgentForkManager {
             }
             if (approval.status() == SubAgentApprovalWaiter.Outcome.Status.INTERRUPTED) {
                 SubAgentResult interrupted = SubAgentResult.timeout(context.getAgentId(), 0);
-                interrupted.setSummary("等待用户授权时被主Agent中断（收集超时或取消）");
+                interrupted.setSummary("等待用户授权时被取消（主Agent cancel 或会话取消）");
                 interrupted.setErrorMessage("子Agent被中断，已迭代 " + (iteration + 1) + " 次");
                 interrupted.setIterationsUsed(iteration + 1);
                 return interrupted;
@@ -1079,6 +1214,8 @@ public class AgentForkManager {
      */
     private void snapshotMessages(SubAgentContext context, List<Map<String, Object>> messages) {
         try {
+            // 2026-12-17：每轮快照也是一次活动（供 inspect 的「最近活动」时长判定）
+            context.setLastActivityAt(System.currentTimeMillis());
             int from = Math.max(0, messages.size() - LIVE_SNAPSHOT_LIMIT);
             List<Map<String, Object>> copy = new ArrayList<>(messages.size() - from);
             for (int i = from; i < messages.size(); i++) {
@@ -1201,8 +1338,15 @@ public class AgentForkManager {
         // 2. 构建评委上下文（复用 ToolLoopManager）
         String judgeContext = toolLoopManager.buildJudgeContext(messages);
 
-        // 3. 调用评委 API（禁用 thinking 以获得更快响应，超时 180s，跟随子Agent的Provider选择）
-        String response = deepSeekAnalyzer.analyzeWithoutThinking(judgePrompt, judgeContext, 180, providerCode);
+        /*
+          3. 调用评委 API（禁用 thinking 以获得更快响应，跟随子Agent的Provider选择）
+
+          ★ 2026-12-17 与主评委口径对齐：原 180s × (DEFAULT_MAX_RETRIES=2) + 退避 ≈ 最坏 9 分钟，
+            且全程无事件（2026-12-16 主评委已因同样原因收紧为 60s / 1 次重试）。
+            子 Agent 评委同属「失败可降级」的轻量判定（失败走 evaluateWithSubJudgeFallback），
+            这里收紧到 60s × 1 次重试（最坏约 2 分钟），不让子 Agent 白等。
+         */
+        String response = deepSeekAnalyzer.analyzeWithoutThinking(judgePrompt, judgeContext, 60, providerCode, 1);
 
         // 4. 检查是否返回错误
         /*

@@ -19,9 +19,12 @@
 #   collapse   ExpandCollapsePattern.Collapse()
 #   toggle     TogglePattern.Toggle()
 #
-# Locating: a fast exact-match pass (AutomationId / Name equality) is tried first; if it finds
-# nothing, a full enumeration pass scores candidates (aid exact > name exact > name contains,
-# plus ControlType and rectangle-center proximity bonuses) and picks the best one.
+# Locating order:
+#   (1) snapshotId + elementId -> the element object retained by uia-dump.ps1 in this worker
+#       (no tree scan at all; a vanished element or an evicted snapshot fails with stale_snapshot);
+#   (2) a fast exact-match pass (AutomationId / Name equality, UIA-side filtering);
+#   (3) a full enumeration pass that scores candidates (aid exact > name exact > name contains,
+#       plus ControlType and rectangle-center proximity bonuses) and picks the best one.
 #
 # Output JSON:
 #   success: {"ok":true,"action":..,"used":..,"matchedBy":..,"name":..,"type":..,"aid":..,
@@ -40,6 +43,8 @@ param(
     [string]$Aid = "",
     [string]$Rect = "",
     [string]$Value = "",
+    [string]$SnapshotId = "",
+    [string]$ElementId = "",
     [string]$OutFile = "uia-act-result.json",
     [string]$ParamFile = ""
 )
@@ -59,6 +64,8 @@ if ($ParamFile -ne '') {
         if ($null -ne $cfg.aid) { $Aid = [string]$cfg.aid }
         if ($null -ne $cfg.rect) { $Rect = [string]$cfg.rect }
         if ($null -ne $cfg.value) { $Value = [string]$cfg.value }
+        if ($null -ne $cfg.snapshotId) { $SnapshotId = [string]$cfg.snapshotId }
+        if ($null -ne $cfg.elementId) { $ElementId = [string]$cfg.elementId }
         if ($null -ne $cfg.outFile -and [string]$cfg.outFile -ne '') { $OutFile = [string]$cfg.outFile }
     } catch { }
 }
@@ -148,6 +155,7 @@ function Get-Caps($element) {
             elseif ($pn -like '*SelectionItemPattern*') { $list += 'select' }
             elseif ($pn -like '*ExpandCollapsePattern*') { $list += 'expand' }
             elseif ($pn -like '*TogglePattern*') { $list += 'toggle' }
+            elseif ($pn -like '*ScrollItemPattern*') { $list += 'scrollitem' }
         }
         if ($list.Count -gt 0) { $caps = ($list | Select-Object -Unique) -join ',' }
     } catch { }
@@ -169,12 +177,52 @@ function Get-Info($element) {
     return $info
 }
 
-# ---- 4) Locate the element ----
+# ---- 3.5) Snapshot direct reference (tried first: no scan, no scoring) ----
+# When the caller passes the snapshotId + elementId of a preceding uia-dump.ps1 run, the
+# retained AutomationElement is used as-is. Snapshots live in the long-lived worker process,
+# so a worker restart, an evicted snapshot or a vanished element is reported as stale_snapshot
+# instead of falling back to a heuristic that might hit a different same-named control.
 $best = $null
 $bestScore = -1
 $bestMatchedBy = ''
 $candidates = 0
 $root = $AE::RootElement
+
+if ($SnapshotId -ne '' -and $ElementId -ne '') {
+    $snapMap = $null
+    try {
+        if ($null -ne $global:CC_UIA_SNAPSHOTS) { $snapMap = $global:CC_UIA_SNAPSHOTS[$SnapshotId] }
+    } catch { }
+    if ($null -eq $snapMap) {
+        $result.ok = $false
+        $result.reason = 'stale_snapshot'
+        $result.message = 'snapshot is no longer held by the worker (it restarted, or newer reads replaced it); read fresh UI state and use the new element numbers'
+        Write-Result -Payload $result
+        exit 0
+    }
+    $hit = $null
+    try { $hit = $snapMap[[string]$ElementId] } catch { }
+    if ($null -eq $hit) {
+        $result.ok = $false
+        $result.reason = 'stale_snapshot'
+        $result.message = 'element number is not part of this snapshot; read fresh UI state and use the new element numbers'
+        Write-Result -Payload $result
+        exit 0
+    }
+    try { $null = $hit.Current.Name } catch {
+        $result.ok = $false
+        $result.reason = 'stale_snapshot'
+        $result.message = 'the retained element no longer exists; read fresh UI state and use the new element numbers'
+        Write-Result -Payload $result
+        exit 0
+    }
+    $best = $hit
+    $bestScore = 100
+    $bestMatchedBy = 'snapshot'
+}
+
+# ---- 4) Locate the element (skipped when the snapshot reference resolved it) ----
+if ($best -eq $null) {
 
 # 4.1 fast exact pass: AutomationId equality / Name equality (UIA-side filtering, no full scan)
 $exactConditions = @()
@@ -265,6 +313,8 @@ if ($best -eq $null) {
         exit 0
     }
 }
+
+}   # end of "locate by criteria" block (skipped when the snapshot reference resolved it)
 
 # ---- 5) Nothing found ----
 if ($best -eq $null -or $bestScore -le 0) {
@@ -364,6 +414,12 @@ try {
             $obj = $null
             if ($best.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$obj)) {
                 ([System.Windows.Automation.TogglePattern]$obj).Toggle(); $used = 'toggle'
+            } else { $failure = 'no_pattern' }
+        }
+        'scrollintoview' {
+            $obj = $null
+            if ($best.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$obj)) {
+                ([System.Windows.Automation.ScrollItemPattern]$obj).ScrollIntoView(); $used = 'scrollintoview'
             } else { $failure = 'no_pattern' }
         }
         default {

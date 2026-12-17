@@ -81,11 +81,27 @@ spring:
       # 会话/智能体名称出现「鐢ㄦ埛」这类 mojibake。
       encoding: UTF-8
 
-  # 定时任务线程池配置
+  # 任务线程池配置
   task:
+    # 定时任务线程池配置
     scheduling:
       pool:
         size: 3
+    # 应用异步线程池（applicationTaskExecutor）
+    # Spring MVC 的异步返回（包括 Flux → SseEmitter 的 SSE 写出）都跑在这个池上：
+    # Spring 的 ReactiveTypeHandler 把每个 SSE 元素交给 taskExecutor.execute(sendTask) 去写，
+    # 而 SseEmitter.send 底层是 ServletOutputStream 阻塞写。
+    # 2026-12-17：Boot 默认 core-size=8 且队列无界（max 被忽略 → 永远不会超过 8 个线程），
+    #   全应用所有会话的 SSE 流共用这 8 个线程；多智能体并行时，任一客户端读取慢就会占死一个线程，
+    #   造成跨会话的队头阻塞（全部流同时顿住，恢复后一次性涌出一大段）。
+    #   这里按并发流数扩到 core=32 / 队列 512 / max=64，让几十路并行流互不排队。
+    execution:
+      thread-name-prefix: task-
+      pool:
+        core-size: 32
+        max-size: 64
+        queue-capacity: 512
+        keep-alive: 60s
 
   # 文件上传（multipart）配置
   # 注意：这里是**全局限额**，各业务接口另有更严格的类型/体积校验（头像 5MB、背景图 10MB、文件资产 64MB 等），

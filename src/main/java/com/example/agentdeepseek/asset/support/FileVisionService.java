@@ -125,7 +125,8 @@ public class FileVisionService {
             String cacheKey = providerCode + "::" + assetId;
             Map<String, Object> cached = blockCache.getIfPresent(cacheKey);
             if (cached != null) {
-                blocks.add(cached);
+                // 2026-12-17：返回副本，不把缓存里的对象交出去 —— 否则调用方（stripImageDetail）就地改写会污染缓存
+                blocks.add(copyBlock(cached));
                 accepted++;
                 continue;
             }
@@ -167,7 +168,7 @@ public class FileVisionService {
                 }
             }
             blockCache.put(cacheKey, block);
-            blocks.add(block);
+            blocks.add(copyBlock(block));
             accepted++;
             if (supportsFiles) {
                 log.info("图像注入（file 块）: assetId={}, name={}, fileId={}", assetId, name, asset.getFileId());
@@ -178,6 +179,24 @@ public class FileVisionService {
                     providerCode, supportsFiles, blocks.size(), warnings.size());
         }
         return new FileBlocksResult(blocks, warnings);
+    }
+
+    /**
+     * 返回块的独立副本（2026-12-17 前缀断裂修复）。
+     *
+     * <p>块（含内层 image_url map）会被多方共享：缓存里的同一实例会进入不同轮次、不同消息。
+     * 而适配器在请求出口会 {@code stripImageDetail(messages)}（去掉 image_url.detail）且是
+     * <b>就地改写</b>（Bailian / MiMo / MiniMax）。旧实现直接把缓存实例交出去 → 一次剔除后缓存里的
+     * 块永久缺 detail → 下一轮重建出的消息少 13 个字符（flatten 后的「, detail=auto」）
+     * → 前缀断裂、整段缓存失效。</p>
+     */
+    private static Map<String, Object> copyBlock(Map<String, Object> block) {
+        Map<String, Object> copy = new LinkedHashMap<>(block);
+        Object imageUrl = copy.get("image_url");
+        if (imageUrl instanceof Map<?, ?> inner) {
+            copy.put("image_url", new LinkedHashMap<>(inner));
+        }
+        return copy;
     }
 
     // ==================== 注入（纯函数，供两处调用点复用） ====================

@@ -7,8 +7,10 @@ import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
+import com.example.agentdeepseek.tool.desktop.DesktopElementDiff;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopWindow;
+import com.example.agentdeepseek.tool.desktop.DesktopWindowCapture;
 import com.example.agentdeepseek.tool.desktop.DesktopWindowRegistry;
 import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
 import com.example.agentdeepseek.tool.desktop.DetectedElement;
@@ -117,6 +119,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
     private final DesktopWindowRegistry windowRegistry;
     /** 看图识字兜底（UIA 认不出控件时用系统 OCR 识别文字锚点；可空=不启用兜底） */
     private final OcrTextDetector ocrDetector;
+    /** 逐窗口截图（PrintWindow：不含遮挡窗口与光标；可空=只能按屏幕矩形抓） */
+    private final DesktopWindowCapture windowCapture;
 
     public ScreenCaptureTool(DesktopConfig config,
                              FileAssetService fileAssetService,
@@ -126,7 +130,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                              DesktopElementDetector elementDetector,
                              DesktopElementRegistry elementRegistry,
                              DesktopWindowRegistry windowRegistry,
-                             OcrTextDetector ocrDetector) {
+                             OcrTextDetector ocrDetector,
+                             DesktopWindowCapture windowCapture) {
         this.config = config;
         this.fileAssetService = fileAssetService;
         this.captureContextRegistry = captureContextRegistry;
@@ -136,6 +141,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         this.elementRegistry = elementRegistry;
         this.windowRegistry = windowRegistry;
         this.ocrDetector = ocrDetector;
+        this.windowCapture = windowCapture;
     }
 
     @Override
@@ -281,12 +287,33 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 + "窗口已被拖动/改尺寸时系统会拒绝执行并提示重新截图。");
         properties.set("window", window);
 
+        // elements 参数（本次是否需要顺带识别界面元素）
+        ObjectNode elementsParam = objectMapper.createObjectNode();
+        elementsParam.put("type", "boolean");
+        elementsParam.put("description", "【可选，仅 capture】本次是否顺带识别界面元素、输出【元素清单】并在图上叠加 #编号徽标（默认 true）。"
+                + "设为 false 可省掉一次约 1 秒的 UIA 枚举（只想看图、不需要元素编号时用）；"
+                + "注意：不识别元素时，本会话的元素快照会被清空（旧编号作废）。");
+        properties.set("elements", elementsParam);
+
+        // showDiff 参数（增量读树）
+        ObjectNode showDiffParam = objectMapper.createObjectNode();
+        showDiffParam.put("type", "boolean");
+        showDiffParam.put("description", "【可选，capture / read_tree】传 true 时额外输出「【元素变化】与上一次清单的差量"
+                + "（+新增 / ~变化 / -消失；按 AutomationId→类型+名称对齐）」——只想确认界面有没有变、或只要变化时用；"
+                + "没有上一次清单时不给差量。");
+        properties.set("showDiff", showDiffParam);
+
         parameters.set("properties", properties);
         return parameters;
     }
 
     @Override
     public String execute(JsonNode arguments) {
+        // 只读元素树（不截图）：desktop(action=read_tree) 走这里
+        if ("read_tree".equals(arguments.path("action").asText("").trim())) {
+            return executeReadTree(arguments);
+        }
+
         // 1. 总开关
         if (!config.isEnabled()) {
             return "【错误类型】【功能未启用】桌面自动化功能已关闭（配置项 desktop.enabled=false）。"
@@ -377,15 +404,35 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             }
         }
 
-        // 6. 截屏（java.awt.Robot）
-        BufferedImage image;
-        try {
-            Robot robot = new Robot();
-            image = robot.createScreenCapture(target);
-        } catch (AWTException | SecurityException e) {
-            log.warn("桌面截图失败: {}", e.getMessage());
-            return "【错误类型】【截图失败】截屏失败：" + e.getMessage()
-                    + "。（macOS 需要'屏幕录制'权限；Linux Wayland 桌面截图受限）请检查系统权限后重试。";
+        // 6. 取图：窗口级截图优先「逐窗口抓取」（PrintWindow，不含遮挡窗口与光标），
+        //    不可用时回退到屏幕矩形抓取（此时可能含遮挡物，会在返回文本里说明）
+        BufferedImage image = null;
+        String captureSourceNote = "";
+        if (targetWindow != null && windowCapture != null && config.getCapture().isWindowCapture()) {
+            DesktopWindowCapture.Result windowShot = windowCapture.capture(targetWindow);
+            // 尺寸必须和目标区域（窗口部分移出屏幕时会被裁剪）一致，否则后续坐标换算会错位
+            if (windowShot.ok() && windowShot.image().getWidth() == target.width
+                    && windowShot.image().getHeight() == target.height) {
+                image = windowShot.image();
+            } else {
+                String detail = windowShot.ok()
+                        ? "逐窗图尺寸与截图区域不一致（窗口有部分在屏幕外）"
+                        : windowShot.detail();
+                log.debug("逐窗口抓取不可用（回退屏幕矩形抓取）: {}", detail);
+                captureSourceNote = "· 【截图来源】窗口逐窗抓取不可用（" + detail
+                        + "），本次按屏幕矩形抓取——若被其他窗口遮挡，画面上会出现遮挡物。"
+                        + "可先 desktop(action=focus_window, window=N) 把目标窗口切到前台再截图。\n";
+            }
+        }
+        if (image == null) {
+            try {
+                Robot robot = new Robot();
+                image = robot.createScreenCapture(target);
+            } catch (AWTException | SecurityException e) {
+                log.warn("桌面截图失败: {}", e.getMessage());
+                return "【错误类型】【截图失败】截屏失败：" + e.getMessage()
+                        + "。（macOS 需要'屏幕录制'权限；Linux Wayland 桌面截图受限）请检查系统权限后重试。";
+            }
         }
         if (image == null) {
             return "【错误类型】【截图失败】截屏返回空图像，请重试。";
@@ -421,7 +468,11 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         List<DetectedElement> elements = List.of();
         ElementDetectionResult detection = null;
         String ocrNote = "";
-        if (config.getCapture().isElementDetection()) {
+        // 增量读树：先把上一次的元素快照留住（后面 put 会把它覆盖掉）
+        List<DetectedElement> previousElements = previousElements(conversationId);
+        // elements=false：本次不做元素识别（省一次约 1 秒的 UIA 枚举；旧元素快照会被清空）
+        boolean elementsRequested = !arguments.has("elements") || arguments.path("elements").asBoolean(true);
+        if (config.getCapture().isElementDetection() && elementsRequested) {
             detection = elementDetector.detect(target);
             elements = detection.elements();
             // 看图识字兜底：UIA 一个控件都认不出来时（自绘界面 / 游戏 / 提权程序），
@@ -441,9 +492,13 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
             }
         }
         if (elementRegistry != null && conversationId != null) {
-            // 空清单也写入：表示"本次截图没识别到元素"，避免上一轮的旧编号被继续误用
-            elementRegistry.put(conversationId, elements);
+            // 空清单也写入：表示"本次截图没识别到元素"，避免上一轮的旧编号被继续误用。
+            // 带 snapshotId：UIA 枚举的快照标识，语义动作据此直引 worker 里保留的控件引用；
+            // OCR 兜底的文字块不在 UIA 快照里，标识留空（按名称走匹配路径）。
+            String elementSnapshotId = (detection == null || !ocrNote.isEmpty()) ? "" : detection.snapshotId();
+            elementRegistry.put(conversationId, elementSnapshotId, elements);
         }
+        String elementDiffNote = buildElementDiffNote(arguments, previousElements, elements);
 
         // 7.7 准星标记叠加（画在网格之上，坐标校验闭环；★ 多候选点按序标 A/B/C/D/E、五色轮转 + 画中画）
         String markNote = null;
@@ -520,7 +575,116 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 standardWidth, standardHeight, scaledDown, scaledUp,
                 markNorms.isEmpty() ? "-" : (multiMarkMode ? markNorms.size() + "个候选" : "单点"),
                 elements.size(), asset.getId(), asset.getFileId());
-        return buildSuccessText(asset, target, markNote, regionRange, detection, elements, ocrNote, targetWindow);
+        String successText = buildSuccessText(asset, target, markNote, regionRange, detection, elements, ocrNote, targetWindow);
+        return captureSourceNote + successText + elementDiffNote;
+    }
+
+    // ==================== 只读元素树（read_tree：不截图、不上传） ====================
+
+    /**
+     * 只读 UI 元素树（不截图）——把「看界面元素」与「截一张图」解耦。
+     *
+     * <p><b>为什么需要它</b>：capture 一次要付「截屏 + 编码 + 上传 + 注入图片上下文 + UIA 枚举」
+     * 的全部成本，而模型很多时候只是想确认「按钮出来了没有 / 现在有哪些控件」（例如刚点完一个
+     * 按钮，想确认弹窗是否出现）。read_tree 只跑 UIA 枚举：不截图、不上传、不消耗图片上下文，
+     * 并会刷新本会话的元素快照（#编号与 snapshotId 一起更新，旧编号作废）。</p>
+     *
+     * <p><b>读取范围</b>：给了 {@code window=N} 就读该窗口矩形；否则沿用最近一次截图的坐标基准
+     * 区域（这样清单里的归一化坐标与 desktop_control 的坐标语义一致）；都没有时读全虚拟屏。
+     * <b>它不建立坐标基准</b>（不写 captureContextRegistry）——要拿新坐标基准请调用 capture。</p>
+     */
+    private String executeReadTree(JsonNode arguments) {
+        if (!config.isEnabled()) {
+            return "【错误类型】【功能未启用】桌面自动化功能已关闭（配置项 desktop.enabled=false）。"
+                    + "请在应用配置中启用后重试。";
+        }
+        if (GraphicsEnvironment.isHeadless()) {
+            return "【错误类型】【环境不支持】当前运行环境为无图形界面（Headless）模式，无法读取桌面元素。";
+        }
+        if (!config.getCapture().isElementDetection()) {
+            return "【错误类型】【功能未开启】元素识别已关闭（desktop.capture.element-detection=false），"
+                    + "read_tree 不可用；请用 desktop(action=capture) 截图后按网格读数。";
+        }
+        Long conversationId = ToolContext.getConversationId();
+
+        Rectangle area = null;
+        DesktopWindow targetWindow = null;
+        boolean anchoredToCapture = false;
+        JsonNode windowNode = arguments.path("window");
+        if (windowNode.isNumber() || windowNode.isTextual()) {
+            try {
+                CaptureTarget windowTarget = resolveWindowTarget(arguments, conversationId);
+                area = windowTarget.area();
+                targetWindow = windowTarget.window();
+            } catch (IllegalArgumentException e) {
+                return e.getMessage();
+            }
+        }
+        if (area == null) {
+            CaptureContext ctx = conversationId == null ? null : captureContextRegistry.get(conversationId);
+            if (ctx != null && ctx.physicalWidth() > 0 && ctx.physicalHeight() > 0) {
+                area = new Rectangle(ctx.physicalX(), ctx.physicalY(), ctx.physicalWidth(), ctx.physicalHeight());
+                anchoredToCapture = true;
+            }
+        }
+        if (area == null) {
+            area = virtualScreenBounds();
+        }
+        if (area == null || area.isEmpty()) {
+            return "【错误类型】【读树失败】未能确定可读取的屏幕区域。";
+        }
+
+        List<DetectedElement> previousElements = previousElements(conversationId);
+        ElementDetectionResult detection = elementDetector.detect(area);
+        List<DetectedElement> elements = detection.elements();
+        if (elementRegistry != null && conversationId != null) {
+            // 与截图同一语义：本次快照覆盖旧快照（旧编号连同旧 snapshotId 一起作废）
+            elementRegistry.put(conversationId, detection.snapshotId(), elements);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("已读取界面元素树（未截图、未上传图片，不消耗图片上下文；坐标基准未变化）。");
+        if (targetWindow != null) {
+            sb.append("范围：窗口「").append(targetWindow.title()).append("」的窗口矩形。");
+        } else if (anchoredToCapture) {
+            sb.append("范围：最近一次截图的坐标基准区域（清单里的归一化坐标与 desktop_control 的坐标基准一致）。");
+        } else {
+            sb.append("范围：全虚拟屏（当前还没有截图基准，归一化坐标相对全屏；"
+                    + "如要按坐标点击，请先 desktop(action=capture) 建立基准）。");
+        }
+        sb.append(buildDetectionSection(detection, elements, area, ""));
+        sb.append(buildElementDiffNote(arguments, previousElements, elements));
+        return sb.toString();
+    }
+
+    /** 读取本会话上一次的元素快照（无快照 / 已过期 → 空列表） */
+    private List<DetectedElement> previousElements(Long conversationId) {
+        if (elementRegistry == null || conversationId == null) {
+            return List.of();
+        }
+        DesktopElementRegistry.ElementSnapshot snapshot = elementRegistry.get(conversationId);
+        return snapshot == null ? List.of() : snapshot.elements();
+    }
+
+    /**
+     * 增量读树：showDiff=true 且已有上一次清单时，输出「相对上一次的变化」段；否则空串。
+     * 没有基线（上一次清单为空）时给空串——那时全量清单本身就是第一次看到的东西。
+     */
+    private static String buildElementDiffNote(JsonNode arguments, List<DetectedElement> previous,
+                                               List<DetectedElement> current) {
+        if (!arguments.path("showDiff").asBoolean(false) || current == null || current.isEmpty()) {
+            return "";
+        }
+        return DesktopElementDiff.diff(previous, current).text();
+    }
+
+    /** 全虚拟屏合并矩形（所有显示器并集） */
+    private static Rectangle virtualScreenBounds() {
+        Rectangle union = null;
+        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            Rectangle bounds = device.getDefaultConfiguration().getBounds();
+            union = (union == null) ? bounds : union.union(bounds);
+        }
+        return union;
     }
 
     // ==================== 预检图渲染（M6 预检闸门复用） ====================
@@ -624,7 +788,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 standardWidth, standardHeight,
                 asset.getFileId(), System.currentTimeMillis(),
                 ctx.windowHwnd(), ctx.windowTitle(),
-                ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight()));
+                ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight(), ctx.dpi()));
         ToolContext.addInjectUserFileAssetId(asset.getId());
         log.info("预检校验图已生成: conversationId={}, marks={}, fileAssetId={}",
                 conversationId, normMarks.size(), asset.getId());
@@ -838,7 +1002,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         return new CaptureContext(target.x, target.y, target.width, target.height,
                 standardWidth, standardHeight, fileId, System.currentTimeMillis(),
                 window.hwnd(), window.title(),
-                window.x(), window.y(), window.width(), window.height());
+                window.x(), window.y(), window.width(), window.height(), window.dpi());
     }
 
     /**
@@ -1685,6 +1849,10 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                     sb.append("界面元素较多，本次只列出最靠前的 ")
                             .append(detection.elements().size()).append(" 个（共 ")
                             .append(detection.matched()).append(" 个可选），");
+                }
+                if (detection.unreadable() > 0) {
+                    sb.append("有 ").append(detection.unreadable())
+                            .append(" 个元素读不到（可能正在渲染或被遮挡）——这部分只能靠截图确认，不要假设清单是完整的；");
                 }
                 yield sb.toString();
             }

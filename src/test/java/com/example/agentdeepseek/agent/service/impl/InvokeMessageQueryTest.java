@@ -194,4 +194,50 @@ class InvokeMessageQueryTest {
 
         assertEquals("正在改文件", query.queryLatestToolAction(1L, 0L));
     }
+
+    // ==================== 连续无进展判定（2026-12-17） ====================
+
+    @Test
+    @DisplayName("buildRunningProgress：两次 poll 进度不变 → 提示无新进展；连续两次后给出 cancel + 重新委托建议")
+    void runningProgressDetectsNoProgress() {
+        InvokeRecord record = new InvokeRecord("call-np", 10L, 1L, null, null,
+                20L, "后端智能体", 100L, "create_session", List.of(), "调用方", 7L);
+        Map<String, Object> row = new HashMap<>();
+        row.put("id", 55L);
+        row.put("created_at", new Timestamp(System.currentTimeMillis() - 30_000));
+        row.put("event_count", 12);
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), any(Object[].class)))
+                .thenReturn(List.of("正在改文件"));
+
+        String first = query.buildRunningProgress(record, row, 0L);
+        assertFalse(first.contains("无任何新进展"), "首次查询只记录基准，不应判无进展: " + first);
+
+        String second = query.buildRunningProgress(record, row, 0L);
+        assertTrue(second.contains("与上次查询相比无任何新进展"), second);
+        assertFalse(second.contains("action=cancel"), "连续 1 次无进展先提示，不急着催取消: " + second);
+
+        String third = query.buildRunningProgress(record, row, 0L);
+        assertTrue(third.contains("连续 2 次"), third);
+        assertTrue(third.contains("action=cancel"), "连续 2 次无进展必须给出取消并重新委托的建议: " + third);
+    }
+
+    @Test
+    @DisplayName("buildRunningProgress：进度变化 → 计数归零并提示有新进展")
+    void runningProgressResetsWhenProgressMoves() {
+        InvokeRecord record = new InvokeRecord("call-mv", 10L, 1L, null, null,
+                20L, "后端智能体", 100L, "create_session", List.of(), "调用方", 7L);
+        Map<String, Object> row = new HashMap<>();
+        row.put("id", 55L);
+        row.put("created_at", new Timestamp(System.currentTimeMillis() - 30_000));
+        row.put("event_count", 12);
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), any(Object[].class)))
+                .thenReturn(List.of("正在改文件"));
+
+        query.buildRunningProgress(record, row, 0L);
+        query.buildRunningProgress(record, row, 0L); // 连续 1 次无进展
+        row.put("event_count", 150);                  // 进度前进
+        String moved = query.buildRunningProgress(record, row, 0L);
+        assertTrue(moved.contains("有新进展"), moved);
+        assertEquals(0, record.noProgressPolls, "进度变化后连续无进展计数必须归零");
+    }
 }
