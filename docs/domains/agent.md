@@ -2,7 +2,7 @@
 
 # agent 域 — 智能体（配置 · 跨智能体委托 · fork 子 Agent）
 
-> 版本：v5.1.2 ｜ 更新：2026-12-17
+> 版本：v5.1.3 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`agent` 行）
 
 ---
@@ -67,7 +67,7 @@ agent 域管三件事：**Agent 配置**（`agent_config` 的增删改查 / 默�
 
 ### 4.2 跨智能体委托（`AgentInvokeService` / `agent_invoke` 工具）
 
-链路：**resolveAgent（B 校验）→ 信任链校验（环 / 深度）→ 会话准备（`create_session` 新建 / `continue_session` 续跑）→ 记录基线消息 id → 注册 `callId` → 构造 `AgentDelegationCommand` 调 `DeepSeekService.streamAgentDelegation` 后台执行 → `await=true` 轮询 `agent_task` 到终态 → `InvokeResultPacker` 打包（状态 / 最终答复 / 工具轨迹摘要）**。
+链路：**resolveAgent（B 校验）→ 信任链校验（环 / 深度）→ 会话准备（`create_session` 新建 / `continue_session` 续跑）→ 记录基线消息 id → 注册 `callId` → 构造 `AgentDelegationCommand` 调 `DeepSeekService.streamAgentDelegation` 后台执行 → `await=true` 等终态（`TaskDoneSignals` 终态唤醒 + 数据库兜底轮询） → `InvokeResultPacker` 打包（状态 / 最终答复 / 工具轨迹摘要）**。
 
 | 约定 | 值 |
 |---|---|
@@ -77,6 +77,7 @@ agent 域管三件事：**Agent 配置**（`agent_config` 的增删改查 / 默�
 | 委托即授权 | `callerAgentConfigId` 非空 → 内部信任上下文，B 会话的工具循环按「委托即授权」跳过审批弹窗；HTTP 层只暴露 `streamChat`，外部无法伪造 |
 | 归属校验 | `poll` / `cancel` 传 `callerConversationId` 时，只能查询/取消本会话发起的委托 |
 | 进度心跳 | 等 `await` 期间每 5s 向 A 会话发 `delegate_progress` 事件（`AgentEventBus`） |
+| 等待唤醒 | `await` / `waitBatch` 先查库，未到终态则等 `util/TaskDoneSignals` 的终态信号（任务完成 / 失败 / 取消立刻唤醒，通知缺失时最多多等一个兜底周期） |
 | 注册表 | `InvokeRecordRegistry`：TTL 30 分钟、容量上限 5000（内存只管运行时） |
 | 结果粒度 | `scope = summary / full / final`；轨迹摘要单行 300 字符 × 20 行、全文 20000 字符封顶 |
 | 溯源三件套 | 内存注册表 + B 会话首条 user 消息注记「由智能体 A 委托」+ 审计日志 |
@@ -127,5 +128,6 @@ agent 域管三件事：**Agent 配置**（`agent_config` 的增删改查 / 默�
 - 改 `SubAgentApprovalWaiter` 前先读它类头的五条不变式（每条都对应过一次真实故障）。
 - 子 Agent 结束后不要再为它建流：`SubAgentStreamHub` 用 `terminated` 集合兜底，避免 map 只增不减。
 - 委托的查询 / 取消必须走归属校验（`callerConversationId`）；级联取消按 taskId 精确，不能用「会话下所有委托」一刀切。
+- 委托 / 子 Agent 的阻塞等待（`await`、`waitBatch`、`collectPendingAgents`）不得回到 boundedElastic 或 Netty event loop 上执行：工具执行走 `chat/support/ToolExecutionScheduler`，子 Agent 自动收集与任务收尾段也必须投到该池（v5.1.3 修复的依据）。
 - fork 的并发 20、默认 30 轮、评委累计 100 轮是硬边界，改动要同步 `AgentExecutorPolicyTest`。
 - 控制器不得直接依赖 mapper（`SubAgentController` 的查询已下沉到 `SubAgentQueryService`）。

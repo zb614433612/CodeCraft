@@ -2,7 +2,7 @@
 
 # agent domain — agents (config · cross-agent delegation · forked sub-agents)
 
-> Version: v5.1.2 ｜ Updated: 2026-12-17
+> Version: v5.1.3 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `agent` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -67,7 +67,7 @@ Fields: `name` / `description` / `avatar` / `system_prompt` (falls back to `code
 
 ### 4.2 Cross-agent delegation (`AgentInvokeService` / `agent_invoke` tool)
 
-Flow: **resolveAgent (validate B) → trust-chain check (loop / depth) → session setup (`create_session` or `continue_session`) → record baseline message id → register `callId` → build `AgentDelegationCommand` and call `DeepSeekService.streamAgentDelegation` in the background → when `await=true` poll `agent_task` to a terminal state → `InvokeResultPacker` packs status / final answer / tool trace**.
+Flow: **resolveAgent (validate B) → trust-chain check (loop / depth) → session setup (`create_session` or `continue_session`) → record baseline message id → register `callId` → build `AgentDelegationCommand` and call `DeepSeekService.streamAgentDelegation` in the background → when `await=true` wait for the terminal state (`TaskDoneSignals` wakeup plus a database fallback poll) → `InvokeResultPacker` packs status / final answer / tool trace**.
 
 | Rule | Value |
 |---|---|
@@ -77,6 +77,7 @@ Flow: **resolveAgent (validate B) → trust-chain check (loop / depth) → sessi
 | Delegation is authorization | non-null `callerAgentConfigId` → internal trust context; B's tool loop skips approval prompts; HTTP only exposes `streamChat`, so externals cannot forge trust |
 | Ownership | when `callerConversationId` is passed to `poll` / `cancel`, only delegations started by that conversation can be read/cancelled |
 | Heartbeat | while awaiting, a `delegate_progress` event goes to A every 5s (`AgentEventBus`) |
+| Wait wakeup | `await` / `waitBatch` check the database first and, if not terminal, wait on a `util/TaskDoneSignals` signal (completed / failed / cancelled wakes immediately; a lost notification costs at most one fallback period) |
 | Registry | `InvokeRecordRegistry`: 30-minute TTL, 5000-entry cap (in-memory, runtime only) |
 | Result scope | `scope = summary / full / final`; trace summary is 300 chars per line × 20 lines, full text capped at 20000 chars |
 | Provenance | in-memory registry + B's first user message annotated "delegated by agent A" + audit log |
@@ -127,5 +128,6 @@ Flow: **resolveAgent (validate B) → trust-chain check (loop / depth) → sessi
 - Before touching `SubAgentApprovalWaiter`, read the five invariants in its class header (each maps to a real incident).
 - Do not recreate a stream for a finished sub-agent: `SubAgentStreamHub` uses the `terminated` set so the map cannot grow unbounded.
 - Delegation queries/cancels must go through ownership checks (`callerConversationId`); cascade cancel is per taskId, never "all delegations under the conversation".
+- Blocking waits (delegation `await`, `waitBatch`, `collectPendingAgents`) must never run on boundedElastic or the Netty event loop: tool execution goes to `chat/support/ToolExecutionScheduler`, and sub-agent auto-collection as well as the main-task tail must dispatch to that pool too (the basis of the v5.1.3 fix).
 - The fork limits (20 concurrent, 30 default iterations, 100 cumulative judge grants) are hard boundaries; update `AgentExecutorPolicyTest` alongside changes.
 - Controllers must not depend on mappers directly (`SubAgentController`'s queries were moved into `SubAgentQueryService`).

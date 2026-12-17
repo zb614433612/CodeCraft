@@ -13,6 +13,7 @@ import com.example.agentdeepseek.agent.model.entity.AgentInvokeLog;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
+import com.example.agentdeepseek.util.TaskDoneSignals;
 import com.example.agentdeepseek.agent.model.vo.AgentInvokeVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -353,18 +355,39 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
         // 轮询等待：all=全部终态 / any=任一终态；到点返回最新状态快照
         long deadline = System.currentTimeMillis() + timeout * 1000L;
-        while (true) {
-            int terminal = 0;
-            for (InvokeRecord rec : batch) {
-                if (refreshTerminal(rec)) {
-                    terminal++;
+        /*
+          2026-12-17：事件驱动等待 —— 任一委托任务进终态立刻唤醒（TaskDoneSignals），
+          兜底仍每 1 秒查一次库（通知丢了最多多等一轮），不再靠 sleep 死等。
+         */
+        List<CompletableFuture<Void>> signals = new ArrayList<>();
+        for (InvokeRecord rec : batch) {
+            signals.add(TaskDoneSignals.register(rec.sessionId));
+        }
+        try {
+            while (true) {
+                int terminal = 0;
+                for (InvokeRecord rec : batch) {
+                    if (refreshTerminal(rec)) {
+                        terminal++;
+                    }
+                }
+                boolean satisfied = anyMode ? terminal >= 1 : terminal == batch.size();
+                if (satisfied || System.currentTimeMillis() >= deadline) {
+                    break;
+                }
+                TaskDoneSignals.awaitAny(signals, Math.min(1000, deadline - System.currentTimeMillis()));
+                // 被唤醒过的信号已 done，重新登记一个再继续等（否则下一轮立即返回造成空转）
+                for (int i = 0; i < signals.size(); i++) {
+                    if (signals.get(i).isDone()) {
+                        TaskDoneSignals.unregister(batch.get(i).sessionId, signals.get(i));
+                        signals.set(i, TaskDoneSignals.register(batch.get(i).sessionId));
+                    }
                 }
             }
-            boolean satisfied = anyMode ? terminal >= 1 : terminal == batch.size();
-            if (satisfied || System.currentTimeMillis() >= deadline) {
-                break;
+        } finally {
+            for (int i = 0; i < signals.size(); i++) {
+                TaskDoneSignals.unregister(batch.get(i).sessionId, signals.get(i));
             }
-            sleepQuietly(1000);
         }
         return buildBatchSummary(batch, errors, anyMode, timeout, effScope, start);
     }
@@ -597,53 +620,76 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         long baselineTaskId = record.baselineTaskId != null ? record.baselineTaskId : 0L;
         // 委托进度心跳（2026-09-21）：进入等待立即发一次（前端尽早拿到 B 会话信息），之后每 ~5s 一次
         long lastHeartbeat = emitDelegateProgress(record, (System.currentTimeMillis() - start) / 1000);
-        while (System.currentTimeMillis() < deadline) {
-            Map<String, Object> row = messageQuery.queryTaskRowAfter(record.sessionId, baselineTaskId);
-            if (row == null) {
-                if (emptyRetry-- > 0) {
-                    sleepQuietly(300);
+        /*
+          2026-12-17：把「每秒查库 + sleep」换成「兜底轮询 + 终态唤醒」——
+          B 的任务进终态（完成/失败/取消）时由 TaskDoneSignals 立刻唤醒，不再白等一个轮询周期；
+          通知丢失时最多多等一个兜底周期（intervalMs），语义与旧实现一致。
+         */
+        CompletableFuture<Void> signal = TaskDoneSignals.register(record.sessionId);
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                Map<String, Object> row = messageQuery.queryTaskRowAfter(record.sessionId, baselineTaskId);
+                if (row == null) {
+                    if (emptyRetry-- > 0) {
+                        signal = awaitSignal(record.sessionId, signal,
+                                Math.min(300, deadline - System.currentTimeMillis()));
+                        continue;
+                    }
+                    /*
+                      任务行始终没出现（2026-12-08 修复）：这条委托不可能再有终态了，
+                      必须落一次终态记录，否则历史里会永远停在 INVOKED（前端一直显示「调用中」）。
+                     */
+                    record.status = "FAILED";
+                    persistTerminal(record);
+                    return resultPacker.fail("ERROR", record.callId, record.sessionId,
+                            "❌ 等待超时：任务记录未创建（B 会话启动失败？或 B 无工具纯文本任务无 agent_task 记录），可查看 B 会话或重试", start);
+                }
+                String status = messageQuery.str(row.get("status"));
+                if ("running".equals(status)) {
+                    if (System.currentTimeMillis() - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
+                        lastHeartbeat = emitDelegateProgress(record, (System.currentTimeMillis() - start) / 1000);
+                    }
+                    signal = awaitSignal(record.sessionId, signal,
+                            Math.min(intervalMs, deadline - System.currentTimeMillis()));
+                    intervalMs = Math.min(intervalMs + 300, 2000);
                     continue;
                 }
-                /*
-                  任务行始终没出现（2026-12-08 修复）：这条委托不可能再有终态了，
-                  必须落一次终态记录，否则历史里会永远停在 INVOKED（前端一直显示「调用中」）。
-                 */
-                record.status = "FAILED";
-                persistTerminal(record);
-                return resultPacker.fail("ERROR", record.callId, record.sessionId,
-                        "❌ 等待超时：任务记录未创建（B 会话启动失败？或 B 无工具纯文本任务无 agent_task 记录），可查看 B 会话或重试", start);
+                record.status = status.toUpperCase();
+                // 先打包（packResult 会把错误信息写进 record），再打终态点/落库，保证 error_message 不丢
+                AgentInvokeResult packed = resultPacker.packResult(record, target, baselineMsgId, messageQuery.num(row.get("id")),
+                        messageQuery.str(row.get("error_message")), start, scope);
+                markFinishedIfTerminal(record);
+                // 审计：委托任务终态（completed/failed/cancelled）
+                log.info("[AgentInvoke] 委托任务终态: callId={}, callerConversationId={}, targetSessionId={}, "
+                                + "target={}, status={}, elapsedSec={}, code={}",
+                        record.callId, record.callerConversationId, record.sessionId,
+                        record.targetAgentName, record.status, packed.getElapsedSec(), packed.getCode());
+                return packed;
             }
-            String status = messageQuery.str(row.get("status"));
-            if ("running".equals(status)) {
-                if (System.currentTimeMillis() - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
-                    lastHeartbeat = emitDelegateProgress(record, (System.currentTimeMillis() - start) / 1000);
-                }
-                sleepQuietly(intervalMs);
-                intervalMs = Math.min(intervalMs + 300, 2000);
-                continue;
-            }
-            record.status = status.toUpperCase();
-            // 先打包（packResult 会把错误信息写进 record），再打终态点/落库，保证 error_message 不丢
-            AgentInvokeResult packed = resultPacker.packResult(record, target, baselineMsgId, messageQuery.num(row.get("id")),
-                    messageQuery.str(row.get("error_message")), start, scope);
-            markFinishedIfTerminal(record);
-            // 审计：委托任务终态（completed/failed/cancelled）
-            log.info("[AgentInvoke] 委托任务终态: callId={}, callerConversationId={}, targetSessionId={}, "
-                            + "target={}, status={}, elapsedSec={}, code={}",
-                    record.callId, record.callerConversationId, record.sessionId,
-                    record.targetAgentName, record.status, packed.getElapsedSec(), packed.getCode());
-            return packed;
+            // 超时：任务不销毁，后台继续跑；A 可 poll（可 wait_sec 短暂等待）/ cancel；超时 ≠ 失败，勿重复委托
+            record.status = "TIMEOUT";
+            // 超时不是终态（B 仍在跑），单独落库；后续 poll 到终态会再 UPDATE
+            persistTerminal(record);
+            AgentInvokeResult r = resultPacker.ok(record, target, null, null, start,
+                    "⏰ 等待超时（" + timeout + " 秒），B 的任务仍在后台执行（超时≠失败，请勿重复委托）。\n"
+                            + "【继续查】agent_invoke action=poll call_id=" + record.callId + " wait_sec=60（等待最多 60 秒，完成立即返回）\n"
+                            + "【取消】agent_invoke action=cancel call_id=" + record.callId);
+            r.setCode("TIMEOUT");
+            return r;
+        } finally {
+            TaskDoneSignals.unregister(record.sessionId, signal);
         }
-        // 超时：任务不销毁，后台继续跑；A 可 poll（可 wait_sec 短暂等待）/ cancel；超时 ≠ 失败，勿重复委托
-        record.status = "TIMEOUT";
-        // 超时不是终态（B 仍在跑），单独落库；后续 poll 到终态会再 UPDATE
-        persistTerminal(record);
-        AgentInvokeResult r = resultPacker.ok(record, target, null, null, start,
-                "⏰ 等待超时（" + timeout + " 秒），B 的任务仍在后台执行（超时≠失败，请勿重复委托）。\n"
-                        + "【继续查】agent_invoke action=poll call_id=" + record.callId + " wait_sec=60（等待最多 60 秒，完成立即返回）\n"
-                        + "【取消】agent_invoke action=cancel call_id=" + record.callId);
-        r.setCode("TIMEOUT");
-        return r;
+    }
+
+    /** 等终态信号（完成/失败/取消唤醒）或超时；返回下一轮要用的登记（已触发过的重新登记，避免空转） */
+    private CompletableFuture<Void> awaitSignal(Long conversationId, CompletableFuture<Void> current, long maxWaitMs) {
+        CompletableFuture<Void> signal = current != null ? current : TaskDoneSignals.register(conversationId);
+        TaskDoneSignals.awaitQuietly(signal, maxWaitMs);
+        if (signal.isDone()) {
+            TaskDoneSignals.unregister(conversationId, signal);
+            return TaskDoneSignals.register(conversationId);
+        }
+        return signal;
     }
 
     /**

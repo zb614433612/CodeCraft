@@ -2,7 +2,7 @@
 
 # chat domain — conversation engine
 
-> Version: v5.1.2 ｜ Updated: 2026-12-17
+> Version: v5.1.3 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `chat` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -19,7 +19,7 @@ chat is CodeCraft's **conversation engine and orchestrator**: it serves `/api/de
 | `service` | `DeepSeekService` (facade), `ToolLoopManager`, `AgentEventBus`, `PendingQuestionStore`, `SupplementStore`, `AttachmentStore`, `AttachmentReaderService`, `LatestReminderService`, `PromptOptimizeService` | facade, tool-loop helpers, task event bus, pending answer / supplement / attachment stores, latest_reminder |
 | `service/impl` | `DeepSeekServiceImpl`, `ContextBuilder`, `CompactionService`, `MessagePersister` | main flow & streaming, context building & trimming, context compaction, message persistence |
 | `model` | dto: `ChatRequest`, `PendingQuestion`; entity: `AgentTask`; vo: `ChatResponse` | request parameters (model / thinking mode / permission / iteration budget / attachments / timezone …) |
-| `support` | `AgentToolSetResolver`, `ChatPromptFragments`, `ChatRequestFields`, `ChatResultParsing`, `CharacterPromptUtil`, `LessonTracker`, `TaskEventEnvelope` | tool-set resolution, prompt fragments, request-field normalisation, result parsing, character profile, lesson tracking, task event envelope |
+| `support` | `AgentToolSetResolver`, `ChatPromptFragments`, `ChatRequestFields`, `ChatResultParsing`, `CharacterPromptUtil`, `LessonTracker`, `TaskEventEnvelope`, `ToolExecutionScheduler` | tool-set resolution, prompt fragments, request-field normalisation, result parsing, character profile, lesson tracking, task event envelope, dedicated tool-execution pool |
 
 > Note: chat has **no mappers of its own** — conversations, messages, compaction records and raw tool results all go through the conversation domain facade; `agent_task` is maintained by `ToolLoopManager` via `JdbcTemplate` (task state, event sequence).
 
@@ -59,6 +59,7 @@ chat is CodeCraft's **conversation engine and orchestrator**: it serves `/api/de
 - **Cancel**: set a cancel flag + unregister `TaskContext`; **never dispose the subscription** (keeps the completion cleanup chain intact).
 - **Event stream**: `AgentEventBus` publishes task events with a monotonically increasing `seq`; reconnects pass `cursor` to get increments only.
 - **Interactive bits**: `PendingQuestionStore` (approval wait, uuid → CompletableFuture), `SupplementStore` (supplement queue).
+- **Thread isolation (v5.1.3)**: tool execution (auto mode and the post-approval path) runs on a dedicated pool — `ToolExecutionScheduler` (thread prefix `agent-tool-`, max(8, 2 × cores), queue cap 2000); sub-agent auto-collection and the main-task tail also dispatch there; the `agent_task.event_count` write is now asynchronous on its own thread. The streaming path keeps its own threads (iteration entry subscription / Netty LLM stream reader / Spring SSE writer pool), so long-blocking tools (delegation waits, sub-agent collection, command wait) no longer stall streaming in other conversations.
 
 ### 4.3 Context compaction (`CompactionService`)
 

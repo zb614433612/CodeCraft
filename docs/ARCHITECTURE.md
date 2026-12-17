@@ -2,7 +2,7 @@
 
 # CodeCraft 架构全景
 
-> 版本：v5.1.2 ｜ 更新：2026-12-17
+> 版本：v5.1.3 ｜ 更新：2026-12-17
 > 本文是「架构总图 + 核心链路」的唯一入口；域间依赖矩阵的数据源是代码 `ModuleDependencyMatrix`（`src/test/java/.../architecture/`）；每个域的细节文档见 `docs/domains/<域>.md`（13 个域已全部补齐）。
 > 构建 / 运行见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；常见问题见 [FAQ.md](./FAQ.md)；发版见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 

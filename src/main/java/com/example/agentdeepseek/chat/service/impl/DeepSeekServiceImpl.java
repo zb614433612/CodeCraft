@@ -75,6 +75,8 @@ import com.example.agentdeepseek.util.ReasoningPassback;
 import com.example.agentdeepseek.util.TaskContext;
 import com.example.agentdeepseek.util.TaskContextRegistry;
 import com.example.agentdeepseek.util.ToolContext;
+import com.example.agentdeepseek.util.TaskDoneSignals;
+import com.example.agentdeepseek.chat.support.ToolExecutionScheduler;
 import com.example.agentdeepseek.agent.model.dto.AgentDelegationCommand;
 import com.example.agentdeepseek.agent.model.dto.SubAgentResult;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -1784,6 +1786,48 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 log.warn("级联取消智能体互调委托任务异常: conversationId={}, error={}", conversationId, e.getMessage());
             }
         }
+        // 2026-12-17：取消也是终态之一，唤醒正在等待该会话的调用方（agent_invoke 的 wait / await）
+        TaskDoneSignals.notifyDone(conversationId);
+    }
+
+    /**
+     * agent_task.event_count 的异步落库执行器（2026-12-17）。
+     *
+     * <p>单线程 + 有界队列 + 丢弃策略：event_count 纯属观测数据，宁可丢一次更新，
+     * 也不能把 DB 延迟反压回事件发射线程（那条线程是 Reactor Netty 的 event loop，
+     * 同一条 loop 上还挂着该会话以及其它连接的 SSE 派发）。</p>
+     */
+    private static final java.util.concurrent.ExecutorService EVENT_COUNT_WRITER =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(32),
+                    r -> {
+                        Thread t = new Thread(r, "agent-event-count");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
+    /**
+     * 异步更新任务事件计数（2026-12-17 从事件订阅回调里挪出来）。
+     *
+     * <p><b>为什么要挪</b>：这条 UPDATE 过去在「事件发射线程」上同步执行，
+     * 而流式 chunk 的发射线程是 Netty event loop —— 它同时承载本会话和其它落在同一 loop 上的
+     * SSE 派发。DB 一旦稍慢（或被别的会话的写锁拖住），整条 loop 停摆，
+     * 表现就是「B 的流式输出突然不动，随后一次性涌出来」，且与谁在等它无关。</p>
+     */
+    private void recordTaskEventCountAsync(Long taskId, int count) {
+        try {
+            EVENT_COUNT_WRITER.execute(() -> {
+                try {
+                    jdbcTemplate.update("UPDATE agent_task SET event_count = ?, updated_at = NOW() WHERE id = ?",
+                            count, taskId);
+                } catch (Exception ignored) {
+                    // 观测数据：写失败不影响任何业务判断
+                }
+            });
+        } catch (Exception ignored) {
+            // 执行器已关闭等极端情况：忽略
+        }
     }
 
     /**
@@ -1890,13 +1934,19 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             // 每 50 个事件更新一次任务状态（准确计数而非概率采样）
                             int count = eventCounter.incrementAndGet();
                             if (task.getId() != null && count % 50 == 0) {
-                                try {
-                                    jdbcTemplate.update("UPDATE agent_task SET event_count = ?, updated_at = NOW() WHERE id = ?", count, task.getId());
-                                } catch (Exception ignored) {}
+                                /*
+                                  2026-12-17：这条 UPDATE 原先在**事件发射线程**上同步执行 —— 流式 chunk 的
+                                  发射线程是 Reactor Netty 的 event loop，它同时承载该会话以及落在同一 loop 上的
+                                  其它连接的 SSE 派发。DB 一慢，整条 loop 停摆：表现为「B 的流式输出突然不动，
+                                  稍后一次性涌出来」。计数只是观测数据，改投专用单线程异步落库。
+                                 */
+                                recordTaskEventCountAsync(task.getId(), count);
                             }
                         },
                         error -> {
                             log.error("后台任务失败: {}", error.getMessage());
+                            // 2026-12-17：任务进终态立刻唤醒等待方（agent_invoke 的 wait / await 等待委托）
+                            TaskDoneSignals.notifyDone(conversationId);
                             // ★ 用户友好错误反馈（DeepSeek 官方错误码表适配）：把底层异常（HTTP 4xx/5xx、
                             //   网络类）转换为「标题 + 原因 + 解决建议」的中文提示，通过 task_error SSE 事件
                             //   下发前端——前端展示错误详情并在输入区提供「一键继续」入口。
@@ -1980,8 +2030,14 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             agentEventBus.unregisterIfSame(conversationId, sink);
                             taskSubscriptions.remove(conversationId);
                         },
-                        () -> {
+                        /*
+                          2026-12-17：收尾段（含「自动收集子Agent 结果」，最长阻塞 300 秒）投递到工具专用池执行。
+                          complete 回调跑在「完成上游流的那条线程」上（流式阶段最后一条事件来自 Netty event loop），
+                          在这里直接 collectPendingAgents 会把整条 event loop 连同它承载的其它会话 SSE 一起卡住。
+                         */
+                        () -> ToolExecutionScheduler.get().schedule(() -> {
                             log.info("后台任务完成: conversationId={}", conversationId);
+                            TaskDoneSignals.notifyDone(conversationId);
                             // 2026-09-21 双写修复（P0-2 配套）：上下文注销前置到回调入口——
                             // 「ctx 存在 = 工具循环活跃」；后续「等待子Agent结果收集」属善后阶段（最长 5 分钟），
                             // 不应计入活跃期（否则新任务准入等待与取消检查会将其误判为仍在运行）。
@@ -2040,7 +2096,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             // 2026-09-21 双写修复：条件注销（仅当总线仍为本任务的 sink），防迟到清理误拆新任务通道
                             agentEventBus.unregisterIfSame(conversationId, sink);
                             taskSubscriptions.remove(conversationId);
-                        }
+                        })
                 );
         taskSubscriptions.put(conversationId, sub);
 
@@ -2415,7 +2471,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     }
 
                     return Flux.empty();
-                }));
+                /*
+                  2026-12-17：这个 defer 体内含 collectPendingAgents（阻塞等待子Agent，最长 300 秒）。
+                  concatWith 的 defer 在「上一段流完成的那条线程」上执行——流式阶段完成在 Netty event loop，
+                  在那里阻塞会把整条 event loop 上所有会话的 SSE 派发一起卡住。改投工具专用池。
+                 */
+                }).subscribeOn(ToolExecutionScheduler.get()));
     }
 
     /**
@@ -4730,6 +4791,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             log.error("等待用户授权阶段出错: uuid={}", uuid, e);
                             return Mono.just("__AUTH_WAIT_ERROR__");
                         })
+                        /*
+                          2026-12-17：授权后的工具执行原本跑在「完成 future 的线程」上 —— 也就是
+                          /api/deepseek/answer 的 Tomcat 请求线程（整段 handleApprovalAnswer 同步执行，
+                          连 /answer 的响应都要等工具跑完才返回）。改为切到工具专用池。
+                         */
+                        .publishOn(ToolExecutionScheduler.get())
                         .flatMapMany(answer -> handleApprovalAnswer(answer, ctx, completeToolCalls,
                                 collectedContentStr, reasoning, uuid)));
     }
@@ -5020,7 +5087,13 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 ProjectRootContext.clear();
                 ToolContext.clear();
             }
-        }).subscribeOn(Schedulers.boundedElastic());
+            /*
+              2026-12-17：工具执行改投「工具专用池」（原为 Reactor 的 boundedElastic）。
+              工具里有长阻塞调用（agent_invoke 的等待委托最长 300~600 秒、command 的 wait 等），
+              与流式链路共用 boundedElastic 时，一个长时间阻塞的工具会把别处正在跑的流式环节拖住，
+              表现为「A 一进等待委托，B 的流式输出就停住，A 等待结束 B 一次性涌出来」。
+             */
+        }).subscribeOn(ToolExecutionScheduler.get());
 
         // postEvents：处理工具结果（含 askUser 检查、消息持久化、工具结果事件）
         Flux<String> postEvents = toolExecutionMono.flatMapMany(toolResults -> {

@@ -5,6 +5,37 @@
 
 ---
 
+## [5.1.3] - 2026-12-17
+
+> **多智能体并行流式输出修复：把「阻塞等待」与「流式链路」彻底拆池 —— A 委托 B 进入等待期间，B 自己的会话页恢复实时流式输出**：
+> 现象是「A 委托 B 进入阻塞等待（`agent_invoke` 的 `wait` / `invoke(await=true)`）时，B 自己会话页的流式输出停住，A 的等待一结束 B 一次性涌出来」；两个互不委托的智能体各自跑任务时一切正常。
+> 根因是长阻塞调用与流式链路共用线程：工具执行、等待类工具、子 Agent 自动收集、审批后同步执行的工具都落在「流式链路会用到的那几条线程」上（其中两处阻塞直接跑在 Netty event loop 上），任意一处长时间阻塞就会把同线程上其它会话的流式派发一起卡住。
+> 本次新增工具专用线程池把长阻塞统一隔离出去、委托等待改为「终态唤醒 + 兜底轮询」，并拔掉「任务事件计数在事件发射线程上同步写库」这颗雷；子 Agent（fork）的两处自动收集与工具收尾段属同类问题，一并纳入工具池。
+
+### 🧵 并发 / 流式（本次主修复）
+
+- **新增工具执行专用线程池**（`chat/support/ToolExecutionScheduler`，线程前缀 `agent-tool-`，容量取 8 与 2×核数的较大者、排队上限 2000）：自动模式与审批通过后的工具执行都改投这里；等待类工具（委托 wait/await、子 Agent collect/batch_collect、命令 wait 等）无论阻塞多久都只影响这个池，不再占用流式链路的线程。
+- **委托等待改事件驱动**（`util/TaskDoneSignals`）：任务进终态（完成 / 失败 / 取消）立刻唤醒等待方，数据库轮询降级为兜底（最多多等一个兜底周期）；`agent_invoke` 的 `invoke(await=true)` 与 `action=wait` 两处等待都已改。
+- **子 Agent 自动收集挪出网络线程**：主任务收尾回调与工具循环结尾的 `concatWith` defer 原本跑在「完成上游流的线程」（流式阶段即 Netty event loop）上，里面直接阻塞等 `collectPendingAgents`（最长 300 秒）；现改为投递到工具专用池执行。
+- **审批后的工具执行不再占用请求线程**：原本在 `/api/deepseek/answer` 的 Tomcat 线程上同步执行（连该接口的响应都要等工具跑完才返回），现切到工具专用池。
+- **事件计数写库异步化**：`agent_task.event_count` 的 UPDATE 原先在事件发射线程上同步执行（每 50 个事件一次），数据库稍慢就会卡住该 event loop 上的所有连接；改为单线程异步落库（纯观测数据，丢一次不影响任何判断）。
+
+### ✅ 测试
+
+- 新增 `TaskDoneSignalsTest`（5 个用例：立刻唤醒 / 超时不悬挂 / 重复登记唤醒旧等待者 / 注销后不再通知 / 批量任一完成即唤醒）。
+- 回归全过：`AgentInvokeServiceImplTest`、`AgentEventBusConcurrencyTest`、`DeepSeekServiceImplBehaviorTest`、`AgentForkManagerCancelTest`、`AgentToolCancelTest`、`ModuleBoundaryTest`（0 处未豁免违规）。
+
+### 🔢 版本号同步
+
+- 5.1.2 → 5.1.3：代码侧 6 文件 9 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.3.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`）+ 文档侧 36 文件 46 处（README 徽章、BUILD_AND_RUN、`docs/ARCHITECTURE`、`docs/FAQ`、`docs/RELEASE_CHECKLIST`、`docs/domains` 26 份，ops 域文档另含 1 处 `SERVER_VERSION` 示例）。全部用脚本按预期命中数断言替换，已排除依赖版本 / UA 字符串等巧合命中。
+
+### ⬆️ 升级说明
+
+- 无数据库变更、无新增配置项；重启后端即生效。
+- 行为变化：等待类工具的阻塞只占工具专用池线程（池满排队，不再抢占流式链路）；委托等待在任务结束时立即返回（不再多等一个轮询周期）。
+
+---
+
 ## [5.1.2] - 2026-12-17
 
 > **桌面自动化 P0–P2 对齐 deepseek-harness + 子 Agent 超时不再中断（改由主 Agent 自行取消）+ 流式空闲超时兜底 + 多智能体并行 SSE 队头阻塞修复**：

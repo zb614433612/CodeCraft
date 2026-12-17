@@ -2,7 +2,7 @@
 
 # chat 域 — 对话引擎
 
-> 版本：v5.1.2 ｜ 更新：2026-12-17
+> 版本：v5.1.3 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`chat` 行）
 
 ---
@@ -19,7 +19,7 @@ chat 是 CodeCraft 的**对话引擎与编排者**：承载 `/api/deepseek/**`�
 | `service` | `DeepSeekService`（门面）、`ToolLoopManager`、`AgentEventBus`、`PendingQuestionStore`、`SupplementStore`、`AttachmentStore`、`AttachmentReaderService`、`LatestReminderService`、`PromptOptimizeService` | 对外门面、工具循环辅助、任务事件总线、审批/补充/附件暂存、latest_reminder |
 | `service/impl` | `DeepSeekServiceImpl`、`ContextBuilder`、`CompactionService`、`MessagePersister` | 主流程与流式处理、上下文构建与裁剪、上下文压缩、消息落库 |
 | `model` | dto：`ChatRequest`、`PendingQuestion`；entity：`AgentTask`；vo：`ChatResponse` | 请求参数（模型 / 思考模式 / 权限 / 迭代预算 / 附件 / 时区等） |
-| `support` | `AgentToolSetResolver`、`ChatPromptFragments`、`ChatRequestFields`、`ChatResultParsing`、`CharacterPromptUtil`、`LessonTracker`、`TaskEventEnvelope` | 工具集解析、提示词片段、请求字段归一、结果解析、角色设定、经验追踪、任务事件封装 |
+| `support` | `AgentToolSetResolver`、`ChatPromptFragments`、`ChatRequestFields`、`ChatResultParsing`、`CharacterPromptUtil`、`LessonTracker`、`TaskEventEnvelope`、`ToolExecutionScheduler` | 工具集解析、提示词片段、请求字段归一、结果解析、角色设定、经验追踪、任务事件封装、工具执行专用线程池 |
 
 > 说明：chat 域**没有自己的 mapper**——会话 / 消息 / 压缩记录 / 工具原文一律经 conversation 域门面读写；`agent_task` 由 `ToolLoopManager` 用 `JdbcTemplate` 维护（任务状态、事件序号）。
 
@@ -59,6 +59,7 @@ chat 是 CodeCraft 的**对话引擎与编排者**：承载 `/api/deepseek/**`�
 - **取消**：置取消标志 + 注销 `TaskContext`，**不 dispose 订阅**（保证 complete 回调的清理链完整）。
 - **事件流**：`AgentEventBus` 发布任务事件（递增 seq），重连时按 `cursor` 只推增量。
 - **中途交互**：`PendingQuestionStore`（审批等待，uuid → CompletableFuture）、`SupplementStore`（补充需求队列）。
+- **线程隔离（v5.1.3）**：工具执行（自动模式 + 审批通过后）统一跑工具专用线程池 `ToolExecutionScheduler`（线程前缀 `agent-tool-`，max(8, 2×核数)、排队上限 2000）；子 Agent 自动收集与主任务收尾段也投到该池；`agent_task.event_count` 改单线程异步落库。流式链路只占各自线程（每轮入口订阅 / Netty 读 LLM 流 / Spring SSE 写出池）——长阻塞工具（委托等待、子 Agent 收集、命令 wait）不再把其它会话的流式输出卡住。
 
 ### 4.3 上下文压缩（`CompactionService`）
 

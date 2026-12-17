@@ -5,6 +5,37 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.3] - 2026-12-17
+
+> **Multi-agent streaming fix: blocking waits and the streaming path now live on separate thread pools — while A waits on B, B's own conversation page streams live again**:
+> Symptom: when A delegates to B and blocks waiting (`agent_invoke`'s `wait` / `invoke(await=true)`), B's own conversation page stops streaming, and the moment A's wait ends B's output bursts out at once; two independent agents running side by side behave normally.
+> Root cause: long-blocking calls shared threads with the streaming path — tool execution, waiting tools, automatic sub-agent collection and post-approval tool execution all ran on threads the streaming path uses (two of those blocks ran directly on the Netty event loop), so one long block froze streaming delivery for every other conversation on that thread.
+> This release adds a dedicated tool-execution pool, turns delegation waits into "terminal-signal wakeup plus fallback polling", and removes a synchronous event-count write that used to run on the event-emitting thread; fork sub-agent auto-collection and the tool-loop tail moved into the tool pool as well.
+
+### 🧵 Concurrency / streaming (main fix)
+
+- **New dedicated tool-execution pool** (`chat/support/ToolExecutionScheduler`, thread prefix `agent-tool-`, max(8, 2 × cores) threads, queue cap 2000): tool execution in both auto mode and the post-approval path moves here; waiting tools (delegation wait/await, sub-agent collect/batch_collect, command wait …) can block as long as they like without touching streaming threads.
+- **Event-driven delegation waits** (`util/TaskDoneSignals`): the waiter wakes the moment a task reaches a terminal state (completed / failed / cancelled); the database poll becomes a fallback (at most one extra poll period). Both `agent_invoke invoke(await=true)` and `action=wait` use it.
+- **Sub-agent auto-collection moved off the network thread**: the main-task completion callback and the tool-loop `concatWith` defer used to run on "the thread that completed the upstream stream" (the Netty event loop during streaming) and blocked inside `collectPendingAgents` (up to 300 s); both now dispatch to the tool pool.
+- **Post-approval tool execution no longer occupies the request thread**: it used to run synchronously on the `/api/deepseek/answer` Tomcat thread (even that response had to wait for the tool), and now runs on the tool pool.
+- **Event-count write made asynchronous**: the `agent_task.event_count` UPDATE used to run on the event-emitting thread (once per 50 events); a slow database stalled every connection on that event loop. It is now written by a single background thread (pure observability data).
+
+### ✅ Tests
+
+- New `TaskDoneSignalsTest` (5 cases: immediate wakeup / no hang on timeout / re-registration wakes the previous waiter / no notification after unregister / batch wakes on the first completion).
+- Regressions all green: `AgentInvokeServiceImplTest`, `AgentEventBusConcurrencyTest`, `DeepSeekServiceImplBehaviorTest`, `AgentForkManagerCancelTest`, `AgentToolCancelTest`, `ModuleBoundaryTest` (0 unexempted violations).
+
+### 🔢 Version sync
+
+- 5.1.2 → 5.1.3: code side, 6 files / 9 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.1.3.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`) plus docs side, 36 files / 46 places (README badge, BUILD_AND_RUN, `docs/ARCHITECTURE`, `docs/FAQ`, `docs/RELEASE_CHECKLIST`, the 26 files under `docs/domains`; the ops domain doc also carries a `SERVER_VERSION` example). All replaced by a script that asserts expected hit counts, avoiding dependency versions and UA strings.
+
+### ⬆️ Upgrade notes
+
+- No database changes, no new configuration keys; restarting the backend is enough.
+- Behaviour change: blocking waits only occupy the dedicated tool pool (queueing when full) instead of competing with the streaming path; delegation waits return immediately once the task finishes instead of waiting one more poll period.
+
+---
+
 ## [5.1.2] - 2026-12-17
 
 > **Desktop automation P0–P2 aligned with deepseek-harness + sub-agent timeouts no longer kill the task (the main agent cancels explicitly instead) + stream idle-timeout fallback + multi-agent SSE head-of-line blocking fixed**:

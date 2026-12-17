@@ -2,7 +2,7 @@
 
 # workspace domain — workspace (files · snapshots · search · build · completion)
 
-> Version: v5.1.2 ｜ Updated: 2026-12-17
+> Version: v5.1.3 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `workspace` row of `ModuleDependencyMatrix` (code)
 
 ---

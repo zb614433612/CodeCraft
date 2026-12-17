@@ -2,7 +2,7 @@
 
 # conversation domain — conversations & messages
 
-> Version: v5.1.2 ｜ Updated: 2026-12-17
+> Version: v5.1.3 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `conversation` row of `ModuleDependencyMatrix` (code)
 
 ---
