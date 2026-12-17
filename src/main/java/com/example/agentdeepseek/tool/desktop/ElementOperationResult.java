@@ -9,7 +9,7 @@ package com.example.agentdeepseek.tool.desktop;
  *
  * @param ok         是否成功
  * @param reason     失败原因短码：{@code not_found}（找不到控件）/ {@code no_pattern}（控件不支持该操作）/
- *                   {@code error}（脚本异常）；成功时为空字符串
+ *                   {@code stale_snapshot}（元素编号所属快照已失效）/ {@code error}（脚本异常）；成功时为空字符串
  * @param usedPattern 实际使用的控件能力（invoke / value / focus / select / expand / collapse / toggle）
  * @param matchedBy  定位方式（aid / name / nameIgnoreCase / nameContains）
  * @param element    脚本回填的实际命中元素（可能因界面刷新与截图时略有漂移；非空时可用于坐标兜底）
@@ -32,6 +32,9 @@ public record ElementOperationResult(
 
     /** 失败原因：执行异常/脚本失败 */
     public static final String REASON_ERROR = "error";
+
+    /** 失败原因：元素快照已失效（worker 重启 / 被新快照顶掉 / 控件已消失） */
+    public static final String REASON_STALE_SNAPSHOT = "stale_snapshot";
 
     public ElementOperationResult {
         reason = reason == null ? "" : reason;
@@ -58,5 +61,10 @@ public record ElementOperationResult(
     /** 控件不支持该操作（可用坐标点击兜底） */
     public boolean isNoPattern() {
         return REASON_NO_PATTERN.equals(reason);
+    }
+
+    /** 快照已失效（必须重新截图 / 读树拿新编号，不能盲重试） */
+    public boolean isStaleSnapshot() {
+        return REASON_STALE_SNAPSHOT.equals(reason);
     }
 }

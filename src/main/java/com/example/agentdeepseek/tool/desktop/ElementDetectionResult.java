@@ -19,6 +19,10 @@ import java.util.List;
  * @param capped   是否因单次上限被截断（true 时提示"清单不全，可能有更靠后的元素"）
  * @param status   检测状态
  * @param detail   失败/降级的具体原因（供日志与提示文案；成功时为空字符串）
+ * @param snapshotId UIA 快照标识（语义动作用它直引本次枚举保留下来的控件引用；
+ *                   OCR 兜底 / 失败 / 非 Windows 时为空字符串）
+ * @param unreadable 枚举到了但读不到属性的元素数（扫描中消失 / provider 拒读）。
+ *                   > 0 时文档里要明说，不能让调用方以为看到的树是完整的
  */
 public record ElementDetectionResult(
         List<DetectedElement> elements,
@@ -26,7 +30,9 @@ public record ElementDetectionResult(
         int matched,
         boolean capped,
         Status status,
-        String detail
+        String detail,
+        String snapshotId,
+        int unreadable
 ) {
 
     /** 检测状态 */
@@ -44,6 +50,7 @@ public record ElementDetectionResult(
     public ElementDetectionResult {
         elements = elements == null ? List.of() : List.copyOf(elements);
         detail = detail == null ? "" : detail;
+        snapshotId = snapshotId == null ? "" : snapshotId;
     }
 
     /** 是否识别到了元素 */
@@ -58,19 +65,31 @@ public record ElementDetectionResult(
 
     /** 平台不支持（非 Windows） */
     public static ElementDetectionResult unsupported(String detail) {
-        return new ElementDetectionResult(List.of(), 0, 0, false, Status.UNSUPPORTED, detail);
+        return new ElementDetectionResult(List.of(), 0, 0, false, Status.UNSUPPORTED, detail, "", 0);
     }
 
     /** 链路失败 */
     public static ElementDetectionResult failed(String detail) {
-        return new ElementDetectionResult(List.of(), 0, 0, false, Status.FAILED, detail);
+        return new ElementDetectionResult(List.of(), 0, 0, false, Status.FAILED, detail, "", 0);
     }
 
-    /** 成功（元素为空时自动判定为 EMPTY） */
+    /** 成功（元素为空时自动判定为 EMPTY；无快照标识） */
     public static ElementDetectionResult of(List<DetectedElement> elements, int total, int matched,
                                             boolean capped, String detail) {
+        return of(elements, total, matched, capped, detail, "", 0);
+    }
+
+    /** 成功（带 UIA 快照标识；元素为空时自动判定为 EMPTY） */
+    public static ElementDetectionResult of(List<DetectedElement> elements, int total, int matched,
+                                            boolean capped, String detail, String snapshotId) {
+        return of(elements, total, matched, capped, detail, snapshotId, 0);
+    }
+
+    /** 成功（带 UIA 快照标识 + 不可读元素计数；元素为空时自动判定为 EMPTY） */
+    public static ElementDetectionResult of(List<DetectedElement> elements, int total, int matched,
+                                            boolean capped, String detail, String snapshotId, int unreadable) {
         boolean hasAny = elements != null && !elements.isEmpty();
         return new ElementDetectionResult(elements, total, matched, capped,
-                hasAny ? Status.OK : Status.EMPTY, detail);
+                hasAny ? Status.OK : Status.EMPTY, detail, snapshotId, Math.max(0, unreadable));
     }
 }

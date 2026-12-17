@@ -2,7 +2,7 @@
 
 # tool domain — AI tools (executor · permissions · post-edit · built-in tools)
 
-> Version: v5.1.1 ｜ Updated: 2026-12-17
+> Version: v5.1.2 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `tool` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -142,12 +142,14 @@ Supporting pieces:
 | Command | `command` (`CommandTool`) |
 | Network | `web_search` (`SearchTool`), `web_fetch` (`WebFetchTool`), `check_network` (`NetworkCheckTool`), `http_request` (`HttpRequestTool`) |
 | Data | `execute_sql` (`ExecuteSqlTool`) |
-| Collaboration & process | `agent`, `agent_invoke`, `agent_config_manager`, `task_manager`, `ask_clarification`, `schedule_task`, `skill`, `lesson`, `mcp_server_manager`, `query_tool_history`, `chat_attachment` |
+| Collaboration & process | `agent`, `agent_invoke`, `agent_config_manager` (6 actions: `list` / `get` / `update_tools` / `update_prompt` / `create` / `delete`), `task_manager`, `ask_clarification`, `schedule_task`, `skill`, `lesson`, `mcp_server_manager`, `query_tool_history`, `chat_attachment` |
 | Git | `git` (`GitTool`, six-in-one) |
 | Desktop / browser | `desktop` (`DesktopTool`), `browser` (`BrowserTool`) |
 | Truncation paging | `read_tool_result` (`ReadToolResultTool`) |
 
 **9 `InternalTool` classes (no longer registered, compatibility layer)**: `GitQueryTool`, `GitSubmitTool`, `GitBranchTool`, `GitStashTool`, `GitTagTool`, `GitRemoteTool` (merged into `git`), `ScreenCaptureTool`, `DesktopControlTool` (also `VerifyPreviewRenderer`), `DesktopWindowTool` (merged into `desktop`).
+
+**Safety constraints of `agent_config_manager`**: `delete` uses two-step confirmation — call once without `confirm` to get the "what will be deleted" preview, restate it to the user and obtain explicit consent, then call again with `confirm=true` (only boolean `true` counts); the **seven gates** (five of them hard rejections) are checked in the order "missing `agent_config_id` → config not found → built-in → system-level → owned by someone else → in use by the current session → `confirm`", and **built-in must be checked before system-level**; `create` can only create an agent owned by the current user, non-default and non-built-in, where omitted or empty `tools` means "all tools" (never `"[]"`), and the current session is not switched.
 
 ### 4.8 Package deep dives
 
@@ -184,7 +186,7 @@ Supporting pieces:
 |---|---|
 | `tool/controller/ToolRegistryControllerTest` | registry endpoint |
 | `tool/impl/ReadToolResultToolTest`, `CommandNeverEndingTest`, `DeleteFlowTest`, `GrepMergeTest`, `OutsideNoticeTest` | paging raw results, long commands, deletion boundary & recycle bin, grep merging, outside-project notice |
-| `tool/impl/AgentConfigManagerToolTest`, `DesktopWindowToolTest`, `ScreenCaptureTextTest` | config-manager tool, window tool, screenshot coordinate text |
+| `tool/impl/AgentConfigManagerToolTest`, `DesktopWindowToolTest`, `ScreenCaptureTextTest` | config-manager tool (create / delete parameter validation + the seven delete gates), window tool, screenshot coordinate text |
 | `tool/impl/office/OfficeDocServiceTest`, `tool/impl/readfile/ReadFileEnhancementTest` | Office editing, file reading enhancements |
 | `tool/impl/webfetch/WebFetchCoreLogicTest`, `tool/impl/websearch/SearchCoreLogicTest` | fetch channels & quality gate, search routing & fusion |
 | `tool/permission/DeleteBoundaryTest` | deletion boundary |

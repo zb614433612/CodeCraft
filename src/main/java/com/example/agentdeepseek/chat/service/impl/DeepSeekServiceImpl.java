@@ -99,6 +99,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -224,6 +225,20 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * 用 {@code Flux.interval} 周期发一条 reasoning 事件，既保活又让用户看到进度。</p>
      */
     private static final Duration GUARD_HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
+
+    /**
+     * 流式响应空闲超时（2026-12-17 修复「任务永远卡在生成中」）。
+     *
+     * <p>WebClient 的 {@code responseTimeout(300s)} 只兜底「迟迟不给响应头」，
+     * 响应头到达后的流式 body 没有任何超时（LLMWebClientManager 那里的注释写着
+     * 「响应头到达后由业务层的流式超时接管」，但工具循环主路径压根没有这道超时）。
+     * Provider 在流中途因限流/网关挂起（连接不断、数据不来）时，Flux 既不 onNext
+     * 也不 onError/onComplete，agent_task 永远停在 running，前端永远显示「生成中」。
+     * 这里按「相邻两个响应帧之间的最大间隔」兜底，与 responseTimeout、
+     * AbstractLLMClient.DEFAULT_STREAM_TIMEOUT 对齐为 300 秒。</p>
+     */
+    private static final Duration STREAM_IDLE_TIMEOUT = Duration.ofSeconds(300);
+
     private static final double DEFAULT_TEMPERATURE = 0.3;
     private static final int SESSION_NAME_TRUNCATE_LENGTH = 6;
     private static final int MAX_JUDGE_GRANTED_ITERATIONS = 100; // 评委最多累计允许增加的迭代次数
@@ -1547,6 +1562,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
                     .retrieve()
                     .bodyToFlux(String.class)
+                    // ★ 2026-12-17 修复：流式空闲超时兜底（无工具路径，超时走下方 onErrorResume → task_error + [DONE]）
+                    .timeout(STREAM_IDLE_TIMEOUT)
                     .doOnNext(chunk -> {
                         // 采集 usage（Anthropic 跨帧合并 / Ollama 收尾行 / OpenAI 单帧）
                         try {
@@ -1981,20 +1998,21 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                     agentEventBus.emit(conversationId, "📋 主Agent已完成，正在等待 " + pendingCount + " 个子Agent结果...\n");
                                     List<SubAgentResult> subResults = agentForkManager.collectPendingAgents(conversationId, 300);
                                     int completedCount = 0;
-                                    int timeoutCount = 0;
+                                    int runningCount = 0;
                                     for (SubAgentResult subResult : subResults) {
                                         agentEventBus.emit(conversationId, "\n─────────────────────────────────────\n");
                                         agentEventBus.emit(conversationId, subResult.toResultString());
-                                        if ("TIMEOUT".equals(subResult.getStatus())) {
-                                            timeoutCount++;
+                                        // 2026-12-17：等待超时不再中断子Agent → 超时的结果状态是 running（仍在后台跑）
+                                        if ("running".equals(subResult.getStatus()) || "TIMEOUT".equals(subResult.getStatus())) {
+                                            runningCount++;
                                         } else {
                                             completedCount++;
                                         }
                                     }
                                     agentEventBus.emit(conversationId, "\n═══════════════════════════════════════\n");
-                                    if (timeoutCount > 0) {
-                                        agentEventBus.emit(conversationId, "⚠️ 注意: " + timeoutCount + " 个子Agent超时未完成，" + completedCount + " 个正常完成\n");
-                                        log.warn("子Agent结果收集完成，共 {} 个（{} 个超时）", subResults.size(), timeoutCount);
+                                    if (runningCount > 0) {
+                                        agentEventBus.emit(conversationId, "⏳ 注意: 还有 " + runningCount + " 个子Agent 仍在后台运行（未中断、进度保留），" + completedCount + " 个已完成\n");
+                                        log.warn("子Agent结果收集完成，共 {} 个（{} 个仍在运行）", subResults.size(), runningCount);
                                     } else {
                                         log.info("子Agent结果收集完成，共 {} 个", subResults.size());
                                     }
@@ -2346,6 +2364,15 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
                         // 将子Agent结果摘要注入为用户消息，让AI综合汇总
                         String summaryInput = buildSubAgentSummaryInput(subResults);
+                        /*
+                          2026-12-17：等待超时不再中断子Agent → 自动收集返回的结果里可能仍有「仍在运行」。
+                          此时不能写「已执行完毕/任务已完成」，否则模型会把仍在跑的当成完成来汇总（编造结果）。
+                         */
+                        boolean anyStillRunning = subResults.stream()
+                                .anyMatch(r -> "running".equals(r.getStatus()));
+                        String summaryLead = anyStillRunning
+                                ? "本轮工具执行已结束，但仍有子Agent 在后台运行（未中断、进度保留）。请如实汇总：已完成的按实际结果总结；仍在运行的必须明确标注「⏳ 仍在运行」并列出 agent_id 与继续方式（agent action=collect agent_id=...），禁止编造其结果。"
+                                : "所有子Agent任务已执行完毕。请综合以下各子Agent的结果输出最终汇总报告：";
                         Map<String, Object> summaryUserMsg = new HashMap<>();
                         summaryUserMsg.put("role", "user");
                         /*
@@ -2356,7 +2383,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                           出站前由 OutboundMessageNormalizer 统一剥除，不会发给模型。
                          */
                         summaryUserMsg.put("_messageType", MessagePersister.TYPE_INJECT_SUMMARY);
-                        summaryUserMsg.put("content", "所有子Agent任务已执行完毕。请综合以下各子Agent的结果输出最终汇总报告：\n\n" + summaryInput
+                        summaryUserMsg.put("content", summaryLead + "\n\n" + summaryInput
                                 + "\n\n请输出最终汇总报告，包括：总体完成情况、各子任务结果、所有文件变更清单、编译验证结果、使用说明或注意事项。");
                         /*
                          * 统一入口：add + 落库原子完成。
@@ -2378,7 +2405,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
                         // 发送系统提示事件告知前端正在汇总
                         Flux<String> notifyEvent = Flux.just(createReasoningSSEEvent(
-                                "所有子Agent任务已完成，正在生成最终汇总报告..."));
+                                anyStillRunning
+                                        ? "仍有子Agent在后台运行，正在生成阶段性汇总报告..."
+                                        : "所有子Agent任务已完成，正在生成最终汇总报告..."));
 
                         return notifyEvent.concatWith(handleToolCallIteration(
                                 conversationId, storageConversationId, initialApiRequest,
@@ -3979,6 +4008,38 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     }
 
     /**
+     * 给流式响应链加「空闲超时」兜底（2026-12-17）。
+     *
+     * <p>相邻两个响应帧之间超过 {@code timeout} 没有任何数据即视为流挂死：
+     *  - 工具调用参数已经收齐时（{@code toolsAlreadyComplete=true}）：模型所需内容已拿到，
+     *    尾部只是 usage / [DONE]，按正常完成收尾（不发错误，不影响已收齐的工具调用）；
+     *  - 否则向上返回 {@link java.util.concurrent.TimeoutException}，由任务级错误回调
+     *    把 agent_task 置 failed 并下发 task_error 事件（前端不会永远「生成中」）。</p>
+     *
+     * <p>独立成包级静态方法是为了让测试直接覆盖（整条 handleStreamingPhase 链路依赖过多，
+     * 无法在单元测试里完整装配）。</p>
+     */
+    static Flux<String> guardStreamIdleTimeout(Flux<String> upstream, Duration timeout,
+                                               java.util.function.BooleanSupplier toolsAlreadyComplete,
+                                               Runnable onTailTimeout,
+                                               java.util.function.Consumer<Throwable> onIdleTimeout) {
+        return upstream
+                .timeout(timeout)
+                .onErrorResume(java.util.concurrent.TimeoutException.class, e -> {
+                    if (toolsAlreadyComplete.getAsBoolean()) {
+                        if (onTailTimeout != null) {
+                            onTailTimeout.run();
+                        }
+                        return Flux.empty();
+                    }
+                    if (onIdleTimeout != null) {
+                        onIdleTimeout.accept(e);
+                    }
+                    return Flux.error(e);
+                });
+    }
+
+    /**
      * 处理流式阶段（第一阶段和第三阶段）
      */
     private Flux<String> handleStreamingPhase(Long conversationId, Long storageConversationId, Map<String, Object> apiRequest,
@@ -4132,6 +4193,13 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .retrieve()
                 .bodyToFlux(String.class)
+                // ★ 2026-12-17 修复：流式空闲超时兜底（详见 STREAM_IDLE_TIMEOUT / guardStreamIdleTimeout）
+                .transform(flux -> guardStreamIdleTimeout(flux, STREAM_IDLE_TIMEOUT,
+                        () -> !shouldContinue.get(),
+                        () -> log.info("流尾部空闲超时（工具调用已收齐，按正常结束处理）: conversationId={}, iteration={}",
+                                conversationId, iteration),
+                        e -> log.error("LLM 流式响应空闲超时（{}s 未收到任何数据），判定本次请求失败: conversationId={}, iteration={}",
+                                STREAM_IDLE_TIMEOUT.getSeconds(), conversationId, iteration)))
                 // ★ 订阅即开始发送：此后的耗时才是「网络 + 服务端」，之前的都是本地准备
                 .doOnSubscribe(s -> {
                     sendNanos.compareAndSet(0L, System.nanoTime());
@@ -5956,8 +6024,14 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             String noticeText = (anyBrowserShot && !anyDesktopShot)
                     ? ChatPromptFragments.browserInjectNotice()
                     : buildDesktopInjectNotice(storageConversationId);
-            List<Object> parts = new ArrayList<>();
-            Map<String, Object> textBlock = new HashMap<>();
+            List<Object> parts = new ArrayList<>(1 + blocksResult.blocks().size());
+            /*
+              必须用 LinkedHashMap（2026-12-17 前缀断裂修复）：
+              跨轮重建走 ContextBuilder.buildHistoryUserContent，那里的 text 块是 LinkedHashMap（type → text）；
+              这里若是 HashMap，序列化出来是 text → type，键顺序不同 → 从该条起整段前缀失效
+              （实测 12-16 / 12-17 在桌面截图注入消息处出现「改写型断裂」，一次丢 20~30 万字符的前缀）。
+             */
+            Map<String, Object> textBlock = new LinkedHashMap<>();
             textBlock.put("type", "text");
             textBlock.put("text", noticeText);
             parts.add(textBlock);

@@ -5,6 +5,84 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.2] - 2026-12-17
+
+> **Desktop automation P0–P2 aligned with deepseek-harness + sub-agent timeouts no longer kill the task (the main agent cancels explicitly instead) + stream idle-timeout fallback + multi-agent SSE head-of-line blocking fixed**:
+> the desktop tool gains window-level abstractions: per-window capture (PrintWindow, no more occluding windows in the shot), a resident UIA worker (saves the ~1.3 s cold start per call), snapshot-referenced semantic actions, background PostMessage delivery with frame-diff receipts, a user-idle gate plus safety switches (system-input kill switch / password-manager blocklist), a held-key ledger, in-batch conditions and waiting (when / onError / wait_for), incremental tree diffs (showDiff), an app catalog and launching (apps / launch);
+> `collect` / `batch_collect` waiting timeouts no longer end a sub-agent (they return "⏳ still running" while the task keeps running in the background), and the main agent decides with the new `agent action=cancel`;
+> `agent_config_manager` gains `create` / `delete` (delete uses two-step confirmation and seven gates);
+> streaming responses get a 300-second idle timeout so a hung provider no longer leaves tasks stuck in "generating" forever;
+> two prefix-cache breaks are fixed (image blocks being mutated in place, and a key-order mismatch in injected desktop screenshots) along with the SSE head-of-line blocking that froze every conversation when several agents ran in parallel; and the light theme is darkened one more pass (user feedback: still too bright).
+
+### 🖥 Desktop automation (P0–P2, aligned with deepseek-harness CUA)
+
+- **Per-window capture**: `desktop(action=capture, window=N)` now captures the window itself (`PrintWindow(PW_RENDERFULLCONTENT)`, no occluding windows and no cursor); a 16×16 black-frame sample plus a size check decide failure and fall back to screen-rect capture, explicitly telling the model the shot may contain occluders. New switch `desktop.capture.window-capture` (on by default).
+- **Steadier coordinate baselines**: window-level baselines now compare DPI as well as "handle + window rect" (`win-list.ps1` reads `GetDpiForWindow`), so a display-scale change is caught; an 8 px tolerance avoids shadow / jitter false positives and enumeration failure degrades to "no check"; normalized 1000 is always clamped into the region (it used to land one pixel outside).
+- **Resident UIA worker**: `uia-worker.ps1` + `UiaScriptRunner` (a Spring singleton shared by detector and operator) keep a PowerShell process alive — about 1.7 s for the first call and 0.85 s afterwards (was 2.1~2.2 s per call); a dedicated daemon thread drains stderr, because an unread pipe blocks the worker on write and makes whole desktop rounds time out.
+- **Semantic actions via snapshot references**: `uia-dump` keeps the elements it disclosed inside the worker and returns a `snapshotId`; `uia-act` takes `snapshotId + 1-based index` and triggers that reference (`matchedBy=snapshot`) instead of scanning and scoring everything (no more clicking the wrong twin control, and ~0.3 s of FindAll saved); a stale snapshot (worker restarted / superseded / control gone) reports `stale_snapshot` so the model re-reads; OCR-fallback elements never carry a snapshotId.
+- **Background delivery (PostMessage)**: `targetWindow` actions prefer background delivery (no pointer movement, no focus stealing); delivery success does not mean the action took effect, so failures always fall back to system-level input and successes still return a before/after frame-diff receipt; when the landing point is covered (`point_not_in_window` / `no_target_control`) the call is rejected outright with a hint to focus / uncover and re-capture — no silent fallback that would click whatever covers it.
+- **User-idle gate and safety switches**: before dispatching system-level input, `GetLastInputInfo` (`win-idle.ps1`, inside the resident worker) is read with `quiet 500 ms / maxWait 1000 ms`; if the user is not idle within the window nothing is dispatched (unreadable readings let it through); new `desktop.control.allow-system-input` (turning it off rejects all system-level Robot input, leaving background delivery and snapshot actions) and `desktop.control.blocked-apps` (1password / keepass / bitwarden and friends blocked by default).
+- **In-batch conditions (lightweight PTC)**: every action supports a `when={name, elementType, aid}` guard (run only on match) and `onError=continue` (keep going on failure, default stop); new `desktop(action=wait_for)` — `until=element` waits for a control and refreshes the snapshot, `until=change` compares a sampled grid for pixel change, default 3 s timeout / 250 ms polling — so "click button → wait for OK → click OK" runs in one batch.
+- **Held keys are tracked**: `key_down` / `key_up` / `release_held` plus `DesktopHeldInputRegistry` (case-normalized de-duplication); keys are auto-released on cancellation or failure (unless `onError=continue`), and a successful receipt warns when keys are still held (a stuck Ctrl turns every later click into Ctrl+click).
+- **Three round-trip savers**: `capture(elements=false)` skips UIA for one call; new `desktop(action=read_tree)` enumerates UIA only — no screenshot, no upload, no image context — reusing the latest capture's coordinate baseline without creating one; `capture` / `read_tree` accept `showDiff=true` and print 【element changes】(+ added / ~ changed / - gone; aligned by AutomationId when present, otherwise type+name, duplicates paired in order).
+- **App catalog and launching**: new `desktop(action=apps)` (Start Menu `shell:AppsFolder` enumeration with optional `query` filtering) and `desktop(action=launch)` (catalog lookup first; otherwise the argument is the target — drive paths start directly, everything else goes through `shell:AppsFolder\<target>`).
+- **Two key-code tables**: PostMessage needs Win32 virtual-key codes while `java.awt.Robot` needs `KeyEvent` constants (Enter 13 vs 10, Delete 46 vs 127) — they are not interchangeable, and the scripts now accept numeric codes only.
+- **Window-change reminder**: the `desktop_window` list compares against the previous one and reports title / position / size / foreground changes (new windows do not count, to avoid noise).
+
+### 🤖 Sub-agents / delegation: timeouts no longer end the task
+
+- **`collect` / `batch_collect` waiting timeouts no longer kill the sub-agent**: a timeout just returns `SubAgentResult.stillRunning` (status `running`, with "keep waiting / inspect / cancel" guidance) instead of `future.cancel` + stream disposal + interrupt + registry cleanup; the task keeps running in the background with all progress kept.
+- **New `agent action=cancel`**: the main agent can decide a sub-agent looks stuck (two `inspect` calls with no progress change, or repeated collect timeouts), cancel it and re-fork with a **new agent_id**; cancellation reuses the same interrupt chain as main-task cancellation (`future.cancel(true)` + stream disposal + thread interrupt + registry cleanup) with an ownership check.
+- **`inspect` returns a live progress header**: a running sub-agent's details start with "iteration N / snapshot messages M / last activity K seconds ago", plus a stuck warning past 2 minutes of inactivity.
+- **`agent_invoke` poll gains no-progress detection**: "event count + latest action" forms a progress signature; two polls without change hint that the target can be cancelled and re-delegated (`create_session` to redo, or `continue_session` to resume).
+- **Auto-collection and summary wording aligned**: the end-of-task auto-collection counts "still running" separately and reports "⏳ N sub-agents are still running in the background (not interrupted, progress kept)"; when any sub-agent is still running the summary prompt says to report honestly, mark running ones with ⏳ plus their agent_id, and never fabricate their results.
+- **Cleanup scope fixed**: `cancelByConversation` now targets "pending list ∪ running registry belonging to this conversation", so sub-agents already reported as "still running" no longer become orphan threads on main-task cancellation.
+
+### 🧩 `agent_config_manager`: create / delete
+
+- **Two new actions `create` / `delete`** (4 → 6): the model can create an agent owned by the current user inside the conversation (`name` required; `description` / `avatar` / `tools` / `system_prompt` optional; omitted or empty `tools` means "all tools" and never writes an empty list). Scheduling fields (model / temperature / execution mode / work dir) still cannot be set through the tool — they are ignored and named in the reply — and a newly created agent never switches the current session.
+- **`delete` uses two-step confirmation with seven gates**: five hard rejections (config not found / built-in / system-level / owned by someone else / in use by the current session) plus a missing `agent_config_id` and a missing `confirm=true`, evaluated in that order — **built-in is checked before system-level** (the seeded built-in agent is also system-level). Without `confirm` the tool only returns a "what will be deleted" preview (five cascade data classes, irreversibility warning, extra warning for the default agent); the real delete needs `confirm=true`, and only boolean `true` counts. The `delete` id must be passed explicitly — it never falls back to the current session's agent.
+- **`ToolExecutor` synced**: the action list includes `create` / `delete`; `buildCorrectExample` adds a create example and a delete example carrying `confirm: true`; `inferAgentConfigManagerAction` gains a `name` guard (a `name` without `agent_config_id` is never inferred as `update_tools`, which would otherwise overwrite the current session's tool list when the model forgets `action`). The required-argument pre-check table gains no entries (`confirm` never enters it).
+- **`ToolLoopManager` repeat-detection signature**: `create` adds a `name` dimension (otherwise it collapses to `agent_config_manager:create` and two differently named creations look like a loop) and `delete` adds a `confirm` dimension (so preview and real delete are no longer the same signature).
+
+### ⏱ Stream idle timeout and error wording
+
+- **300-second idle-timeout fallback**: both the no-tool path and the tool-loop path add a "max gap between two response frames = 300 s" timeout (aligned with `responseTimeout` and `AbstractLLMClient.DEFAULT_STREAM_TIMEOUT`); a provider hanging mid-stream (connection alive, no data) no longer leaves `agent_task` running forever with the UI stuck on "generating". When tool-call arguments are already complete the timeout ends the stream normally; otherwise the task-level error callback marks the task failed and emits `task_error`.
+- **Separate wording for timeouts**: an idle timeout is no longer reported as "cannot connect to the model service" but as "model response timed out" (`errorKey` stays `network_error`, so existing frontend classification is unaffected).
+
+### 🛠 Prefix-cache and concurrency fixes
+
+- **Image blocks mutated in place broke the prefix**: `FileVisionService` now hands out copies from its block cache (including the inner `image_url` map), so the in-place `stripImageDetail` at the adapter exit no longer pollutes the cache (otherwise the next rebuild lost 13 characters and invalidated the whole prefix).
+- **Key-order mismatch in injected desktop screenshots**: the text block in `DeepSeekServiceImpl.appendInjectedUserMessages` switches from `HashMap` to `LinkedHashMap`, matching `ContextBuilder.buildHistoryUserContent` (`type → text`) and removing a rewrite-type break that cost 200k–300k characters of prefix.
+- **SSE head-of-line blocking with parallel agents**: `spring.task.execution` grows from the Boot default core=8 to `core=32 / max=64 / queue=512` (all conversations' SSE streams shared those 8 threads, so one slow client starved everyone); `AgentEventBus` drops method-level `synchronized` (one global lock) in favour of per-channel locking while keeping seq allocation and cursor advancement inside the lock, so a channel stays strictly monotonic.
+
+### 🎨 Light theme: third darkening pass
+
+- **Backgrounds darkened one more step** (user feedback: still too bright): in `frontend-v3/assets/tokens.css` the default light block moves app background `#E4E7EE → #D6DAE4`, sub-surface `#DBDFE8 → #CBD0DC`, card `#F3F5F9 → #E4E8F0`, card-inner `#E9ECF3 → #D9DEE9`, user bubble `#E2DCFA → #D5CCF5`.
+- **Borders / shadows / overlay follow**: `--border #C9CEDB → #BCC3D2`, `--border-strong #B2B9C9 → #A2AAC0`, overlay `.38 → .42`, and the three shadow levels deepen one step (no pale edges on a darker base; hierarchy comes from contrast, not brightness).
+- **Text deepened one step**: primary / secondary / helper / placeholder `#12121C / #3C3C55 / #5D5D79 / #8888A0 → #0F0F18 / #31314A / #4F4F68 / #75758D`, keeping small text at AA on the darker base (text-3 ≈ 6.4:1).
+- Only the default light block changes: dark theme and skin blocks (which carry their own base) stay untouched.
+
+### 🧪 Tests
+
+- New: `DesktopP0Test` / `DesktopP1Test` / `DesktopP2Test`, `DesktopP1ToolTest` / `DesktopP2ToolTest`, `AgentForkManagerCancelTest`, `AgentEventBusConcurrencyTest`, `ToolLoopManagerToolKeyTest`, `ToolExecutorActionInferTest`, `FileVisionServiceBlockCopyTest`.
+- Extended: `AgentConfigManagerToolTest` (16 create + 15 delete + 4 metadata / regression guards; action enum assertion 4 → 6), `DeepSeekServiceImplBehaviorTest` (three idle-timeout branches), `InvokeMessageQueryTest` (no-progress detection), `LLMErrorFormatterTest` (timeout wording).
+
+### 🔢 Version sync
+
+- Code side, 6 files / 9 places: `pom.xml`, `electron/package.json` (version plus `code-craft-5.1.2.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`.
+- Docs side, 36 files / 46 places: `README.md` / `README_EN.md` badges (2 each), `BUILD_AND_RUN.md` / `_EN` (4 each), version headers in `docs/ARCHITECTURE.md` / `_EN`, `docs/FAQ.md` / `_EN`, `docs/RELEASE_CHECKLIST.md` / `_EN` (6 in total), the 26 `docs/domains/` headers plus the two `SERVER_VERSION` example lines in `ops.md` / `ops_EN.md`; header dates stay `2026-12-17`.
+- Deliberately excluded: lockfile dependency versions, the Safari UA strings in `NetworkToolConfig` / `application.yml` (`605.1.15` contains `5.1.1`), historical CHANGELOG entries and the UA constant in `WebFetchCoreLogicTest`.
+
+### ⬆️ Upgrade notes
+
+- No database changes (`schema.sql` untouched); backend changed — repackage or restart the backend.
+- All new `desktop.*` keys have defaults: `desktop.capture.window-capture`, `desktop.control.user-activity-check` / `user-activity-quiet-ms` / `user-activity-max-wait-ms`, `allow-system-input`, `blocked-apps` (password managers blocked by default).
+- The `spring.task.execution` pool is larger (32/64/512), so parallel agents no longer queue behind each other on SSE.
+- Frontend static assets changed (`tokens.css` light theme), so repackage or restart the desktop app; the packaged jar is now `code-craft-5.1.2.jar`.
+
+---
+
 ## [5.1.1] - 2026-12-17
 
 > **Patch release: context metering aligned with deepseek-harness + pure compaction cleanup + display-side tool clipping matched to the model side + four frontend UX fixes**:

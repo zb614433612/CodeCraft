@@ -2,7 +2,7 @@
 
 # p2p domain — peer-to-peer connectivity (direct link · auth · chat/files · remote agents)
 
-> Version: v5.1.1 ｜ Updated: 2026-12-17
+> Version: v5.1.2 ｜ Updated: 2026-12-17
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `p2p` row of `ModuleDependencyMatrix` (code)
 
 ---

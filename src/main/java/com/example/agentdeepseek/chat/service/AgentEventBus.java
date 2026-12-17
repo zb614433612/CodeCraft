@@ -44,7 +44,7 @@ public class AgentEventBus {
     /** 全局单调递增 seq（跨会话共享，跨任务代不重置——Low3 修复） */
     private final AtomicLong globalSeq = new AtomicLong(0);
 
-    /** 事件通道 holder：Sink + 该会话最后一次分配到的全局 seq */
+    /** 事件通道 holder：Sink + 该会话最后一次分配到的全局 seq（同时作为该通道的锁对象） */
     private static class EventChannel {
         final Sinks.Many<TaskEventEnvelope> sink;
         volatile long lastSeq;
@@ -113,9 +113,15 @@ public class AgentEventBus {
      * 成功后再推进则游标永远 ≤ 已入 buffer 的最大 seq，重连至多多推（幂等），不会丢。
      * </p>
      *
+     * <p>串行化保证（2026-12-17 改）：原先是对本对象整体 {@code synchronized}（全局一把锁，所有会话共用）——
+     * 多智能体并行时所有会话的事件发射会被串成一个队列，任一通道的下游（如慢客户端的 SSE 写出）
+     * 拖慢 {@code tryEmitNext}，其余会话也跟着卡住／一起涌出，表现为「全部会话同时顿一下」。
+     * 现在改为按 {@link EventChannel} 加锁：同一 sink 的 seq 仍严格单调、满足 Sinks.unsafe 的串行化要求，
+     * 不同会话互不阻塞。</p>
+     *
      * @return Sinks.EmitResult.OK 表示成功；无事件通道返回 FAIL_ZERO_SUBSCRIBER
      */
-    public synchronized Sinks.EmitResult emit(Long conversationId, String payload) {
+    public Sinks.EmitResult emit(Long conversationId, String payload) {
         EventChannel channel = conversationId != null ? channels.get(conversationId) : null;
         return emitToChannel(channel, payload);
     }
@@ -128,7 +134,7 @@ public class AgentEventBus {
      * 将来若出现「只需当下展示、不值得重放」的事件（如实时指标）可直接复用；
      * 若长期无人使用，可与 TaskEventEnvelope.ephemeral 一并删除。</p>
      */
-    public synchronized Sinks.EmitResult emitEphemeral(Long conversationId, String payload) {
+    public Sinks.EmitResult emitEphemeral(Long conversationId, String payload) {
         EventChannel channel = conversationId != null ? channels.get(conversationId) : null;
         return emitToChannel(channel, payload, true);
     }
@@ -141,7 +147,7 @@ public class AgentEventBus {
      * 误发到新任务的流上。语义与 {@link #unregisterIfSame} 对称。
      * </p>
      */
-    public synchronized Sinks.EmitResult emitIfSame(Long conversationId, Sinks.Many<TaskEventEnvelope> sink, String payload) {
+    public Sinks.EmitResult emitIfSame(Long conversationId, Sinks.Many<TaskEventEnvelope> sink, String payload) {
         EventChannel channel = conversationId != null ? channels.get(conversationId) : null;
         if (channel == null || channel.sink != sink) {
             return Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER;
@@ -164,13 +170,21 @@ public class AgentEventBus {
         if (channel == null) {
             return Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER;
         }
-        long seq = globalSeq.incrementAndGet();
-        Sinks.EmitResult result = channel.sink.tryEmitNext(new TaskEventEnvelope(seq, payload, ephemeral));
-        // M2：仅发射成功才推进游标（见类注释）
-        if (result == Sinks.EmitResult.OK) {
-            channel.lastSeq = seq;
+        /*
+          按通道加锁（2026-12-17）：旧实现是方法级 synchronized（本对象全局一把锁）——
+          多会话并行时所有事件发射串行化，任一通道的 tryEmitNext 被下游拖慢（Sinks.unsafe 在发射线程
+          同步派发给订阅方），其余会话也卡在锁外；现在锁粒度降到通道，不同会话互不阻塞。
+          seq 分配仍在锁内 —— 保证同一通道内「seq 分配 + 发射 + 游标推进」原子，seq 严格单调。
+         */
+        synchronized (channel) {
+            long seq = globalSeq.incrementAndGet();
+            Sinks.EmitResult result = channel.sink.tryEmitNext(new TaskEventEnvelope(seq, payload, ephemeral));
+            // M2：仅发射成功才推进游标（见类注释）
+            if (result == Sinks.EmitResult.OK) {
+                channel.lastSeq = seq;
+            }
+            return result;
         }
-        return result;
     }
 
     /**

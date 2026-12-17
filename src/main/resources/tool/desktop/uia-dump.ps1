@@ -7,8 +7,10 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File uia-dump.ps1 -Region "x,y,w,h" -OutFile <path>
 #
 # JSON shape:
-#   {"total":<enumerated>,"matched":<after filter>,"capped":<bool>,
+#   {"snapshotId":"<guid>","total":<enumerated>,"matched":<after filter>,"capped":<bool>,
 #    "elements":[{"name","type","x","y","w","h","enabled","aid","caps","val","focused","sel","exp","depth"}, ...]}
+#   snapshotId identifies the retained element references kept in the worker process: uia-act.ps1
+#   can dispatch through them directly instead of re-scanning and scoring the tree again.
 #   All coordinates are physical pixels. "caps" is a comma-separated capability list
 #   (invoke/value/select/expand/toggle) telling the Java side whether the element can be
 #   triggered semantically (no coordinates needed).
@@ -50,6 +52,10 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+
+# Snapshot identity. The Java side passes this id plus an element number back to uia-act.ps1 so
+# the retained AutomationElement can be used directly (no re-scan, no heuristic scoring).
+$snapshotId = [guid]::NewGuid().ToString('N')
 
 # ---- 1) Per-Monitor DPI awareness (best effort; failure ignored) ----
 try {
@@ -122,6 +128,9 @@ $namedOther = @()   # non-interactive but named (Text / Pane ... context + text 
 $seen = New-Object System.Collections.Generic.HashSet[string]
 $totalCount = 0
 $order = 0
+# Elements that were enumerated but failed to read (disappeared mid-scan, or the provider refused).
+# Reported so the caller can say "N elements could not be read" instead of pretending the tree is complete.
+$unreadable = 0
 
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 
@@ -189,7 +198,7 @@ try {
             if ($isWindow) { $windows += $item }
             elseif ($isInteractive) { $preferred += $item }
             else { $namedOther += $item }
-        } catch { }
+        } catch { $unreadable++ }
     }
 
     # ---- 4.5) Cap + per-row field probes (still inside the cache scope) ----
@@ -275,11 +284,35 @@ foreach ($it in $result) {
             elseif ($pn -like '*SelectionItemPattern*') { $list += 'select' }
             elseif ($pn -like '*ExpandCollapsePattern*') { $list += 'expand' }
             elseif ($pn -like '*TogglePattern*') { $list += 'toggle' }
+            elseif ($pn -like '*ScrollItemPattern*') { $list += 'scrollitem' }
         }
         if ($list.Count -gt 0) { $caps = ($list | Select-Object -Unique) -join ',' }
     } catch { }
     $it.caps = $caps
 }
+
+# ---- 6.5) Retain this snapshot's native element references in the worker process ----
+# The element objects live in the long-lived uia-worker.ps1 process. A later uia-act.ps1 call
+# carrying (snapshotId, elementId) dispatches through the retained object directly: no full
+# re-scan and no heuristic scoring, so a same-named control cannot be hit by mistake.
+# Only the most recent 8 snapshots are kept (each holds at most 80 elements).
+try {
+    if ($null -eq $global:CC_UIA_SNAPSHOTS) { $global:CC_UIA_SNAPSHOTS = @{} }
+    if ($null -eq $global:CC_UIA_SNAPSHOT_ORDER) { $global:CC_UIA_SNAPSHOT_ORDER = New-Object System.Collections.ArrayList }
+    $snapMap = @{}
+    $snapIndex = 0
+    foreach ($it in $result) {
+        $snapIndex++
+        if ($null -ne $it.elref) { $snapMap[[string]$snapIndex] = $it.elref }
+    }
+    $global:CC_UIA_SNAPSHOTS[$snapshotId] = $snapMap
+    [void]$global:CC_UIA_SNAPSHOT_ORDER.Add($snapshotId)
+    while ($global:CC_UIA_SNAPSHOT_ORDER.Count -gt 8) {
+        $oldId = $global:CC_UIA_SNAPSHOT_ORDER[0]
+        $global:CC_UIA_SNAPSHOT_ORDER.RemoveAt(0)
+        $global:CC_UIA_SNAPSHOTS.Remove($oldId)
+    }
+} catch { }
 
 # ---- 7) Strip internal refs, then write JSON (UTF-8 without BOM; file transport verified in POC) ----
 $outItems = @()
@@ -303,10 +336,12 @@ foreach ($it in $result) {
 }
 
 $payload = [PSCustomObject]@{
-    total    = $totalCount
-    matched  = $matchedCount
-    capped   = $capped
-    elements = @($outItems)
+    snapshotId = $snapshotId
+    total      = $totalCount
+    matched    = $matchedCount
+    capped     = $capped
+    unreadable = $unreadable
+    elements   = @($outItems)
 }
 $json = ConvertTo-Json -InputObject $payload -Depth 4 -Compress
 if ([string]::IsNullOrEmpty($json)) { $json = '{"total":0,"matched":0,"capped":false,"elements":[]}' }

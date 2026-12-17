@@ -2,7 +2,7 @@
 
 # agent 域 — 智能体（配置 · 跨智能体委托 · fork 子 Agent）
 
-> 版本：v5.1.1 ｜ 更新：2026-12-17
+> 版本：v5.1.2 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`agent` 行）
 
 ---
@@ -86,13 +86,14 @@ agent 域管三件事：**Agent 配置**（`agent_config` 的增删改查 / 默�
 ### 4.3 fork 子 Agent（`AgentForkManager` / `agent` 工具）
 
 - **并发上限 20**：独立线程池（`SynchronousQueue` + `AbortPolicy`），池满明确拒绝、不占用调用者线程；默认迭代 30 轮；评委可续轮（累计上限 100）。
+- **收集等待超时不再结束子Agent**（2026-12-17）：`collect` / `batch_collect` 等待超时（参数 `timeout`，默认 120 / 300s）只返回 `SubAgentResult.stillRunning`（status=`running`，附「继续等 / inspect 看进度 / cancel」指引），**不** `future.cancel`、不断流、不 interrupt、不清理注册表 —— 任务继续在后台跑、进度保留；是否结束由主 Agent 自己用 `agent action=cancel` 决定（链路：`future.cancel(true)` + 断流 + `worker.interrupt()` + 清理注册表，与 `cancelByConversation` 一致）。
 - **流式模型调用**：由 `SubAgentStreamAggregator` 收帧 / 合并 / 超时；实时增量经 `SubAgentStreamHub`（`replay().limit(200)`）推给 `/api/sub-agents/{agentId}/stream`，结束时 `complete` 并记入已结束集合（之后再订阅给一条「订阅即完成」空流，不重建 sink）。
 - **高危工具审批**：`SubAgentApprovalWaiter`（等待上限 120s）。五条不变式：① `InterruptedException` 必须复位中断标志；② 批准后按**原始参数重执行**被拒工具，并**替换**历史里那条「需要授权」的 tool 消息；③ 批准后设置会话级批准；④ 超时 / 异常按「跳过授权继续执行」处理；⑤ 无 SSE 通道（定时任务）直接跳过。
 - **完成判定**：最终报告以 `【任务完成】` 开头才算显式交差；否则交给完成评委（`SubAgentCompletionJudge`），并置 `completionSuspicious`。
 - **上下文继承**：`context_mode = inherit_summary / inherit_full / none`（默认 `inherit_summary`）；继承项目说明书（`ProjectContextProvider` 读 `AGENTS.md` / `CLAUDE.md`）；可指定 `tools` / `skills`。
 - **文件变更**：`SubAgentFileChangeExtractor` → `file_changes` JSON（created / modified / deleted）；`compile_result = passed / failed / not_run`。
 - **运行中快照**：`SubAgentContext.liveMessages` 保留最近 40 条（工具输出单条截断 4000 字符），`liveIteration` 展示当前轮次；写入用「构造副本后整体替换引用」。
-- **结果**：`SubAgentResult` = `status` / `summary` / `createdFiles` / `modifiedFiles` / `deletedFiles` / `compileResult` / `keyDecisions` / `iterationsUsed` / `errorMessage` / `completionSuspicious` / `trialRecords` / `unexpectedFindings` / `techDebts` / `fullMessagesJson` / `fullDiff` / `toolCallLog`。
+- **结果**：`SubAgentResult` = `status`（completed / failed / timeout / running）/ `summary` / `createdFiles` / `modifiedFiles` / `deletedFiles` / `compileResult` / `keyDecisions` / `iterationsUsed` / `errorMessage` / `completionSuspicious` / `trialRecords` / `unexpectedFindings` / `techDebts` / `fullMessagesJson` / `fullDiff` / `toolCallLog`。
 - **⚠️ 不发任何 SSE 事件**：fork 子 Agent 的产出是写进主 Agent 思考流的纯文本，详情页一律「读 `sub_agent_log` + 轮询 / 订阅 `/stream`」，不存在 `agent_event` 事件类型。
 
 ## 5. 数据表

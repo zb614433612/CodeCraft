@@ -56,15 +56,21 @@ public class DesktopTool implements Tool {
                 + "【标准流程】capture → 读网格/元素清单定坐标 → （可选）mark 校验 → 键鼠动作 → 再 capture 验结果。\n"
                 + "【action】\n"
                 + "  capture：截屏。可选 region={x,y,w,h} 局部放大、mark={x,y} / marks=[…] 准星校验、"
-                + "screen=显示器序号、window=N 只截某窗口。\n"
+                + "screen=显示器序号、window=N 只截某窗口、elements=false 跳过元素识别、showDiff=true 输出与上次清单的变化。\n"
                 + "  windows：列窗口清单（#1..#N，含标题/进程/矩形/是否前台/是否最小化）；"
                 + "focus_window(window=N)：还原并切到前台。\n"
+                + "  apps：列已安装应用（可选 query 过滤名称）；launch(app=\"名称或 target\")：启动应用。\n"
                 + "  mouse_move / mouse_click / mouse_drag / mouse_scroll / key / type / screen_size / hover：键鼠动作。\n"
-                + "  click_element / set_value / focus_element：免坐标语义动作（让控件自己响应，不移动鼠标）。\n"
+                + "  key_down(key) / key_up(key) / release_held：按住不放 / 释放 / 全部释放（按住不放会粘住后续输入，用完记得释放）。\n"
+                + "  click_element / set_value / focus_element / scroll_into_view：免坐标语义动作（让控件自己响应，不移动鼠标）。\n"
+                + "  read_tree：只读界面元素树（不截图、不上传图片、不消耗图片上下文）——只是想知道某控件/弹窗出了没、"
+                + "或想要最新【元素清单】时用它，比重新截图快得多（默认沿用最近一次截图的坐标基准区域，也可传 window=N 只读某窗口）。\n"
                 + "  任选多个动作可用 actions 数组一次批量执行（按序执行、减少往返，单次上限见 schema）。\n"
+                + "  批内条件：动作可带 when={name,elementType,aid}（命中才执行，否则跳过）与 onError=\"continue\"（失败也继续，默认 stop）；"
+                + "wait_for(until=\"element\", name=..., elementType=..., timeoutMs=3000) 等控件出现、wait_for(until=\"change\", timeoutMs=3000) 等画面变化。\n"
                 + "【窗口级（对话框/多窗口场景优先）】windows 拿编号 → capture(window=N)。坐标刻度变成窗口内坐标（不再换算出屏）；"
-                + "截图仍是按屏幕矩形抓的，若被其他窗口遮挡会截到遮挡物——先 focus_window 或最小化遮挡窗。"
-                + "窗口被挪动/改尺寸时系统会拒执行并提醒重截（不会点错位置）。\n"
+                + "窗口截图优先「逐窗口抓取」（PrintWindow，不含遮挡窗口与光标），不可用时才回退屏幕矩形抓取（会在返回里说明）。"
+                + "窗口被挪动/改尺寸/显示缩放变了时系统会拒执行并提醒重截（不会点错位置）。\n"
                 + "键鼠动作带 targetWindow=N 优先走后台投递（PostMessage，不挪鼠标不抢前台），失败自动回退系统级；"
                 + "若刚做过 window 截图，不写 targetWindow 也默认投给那个窗口。\n"
                 + "【预检】mouse_click / mouse_drag 未经准星校验时，系统先返回带准星的校验图（本批不执行）——"
@@ -86,11 +92,11 @@ public class DesktopTool implements Tool {
         // ===== 共用：action =====
         ObjectNode action = objectMapper.createObjectNode();
         action.put("type", "string");
-        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图；windows=列窗口清单；focus_window=窗口切前台(window=编号)；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸；hover=悬停探测；click_element/set_value/focus_element=免坐标语义动作。");
+        action.put("description", "【必填（或用 actions 数组）】动作类型：capture=截图（可加 elements=false 跳过元素识别）；read_tree=只读元素树不截图；windows=列窗口清单；focus_window=窗口切前台(window=编号)；mouse_move/mouse_click/mouse_drag/mouse_scroll=鼠标；key=按键；type=键入文本；screen_size=查屏幕尺寸；hover=悬停探测；click_element/set_value/focus_element/scroll_into_view=免坐标语义动作；wait_for=条件等待（等元素出现/等画面变化）。");
         ArrayNode actionEnum = action.putArray("enum");
-        for (String a : new String[]{"capture", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll",
+        for (String a : new String[]{"capture", "read_tree", "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll",
                 "key", "type", "screen_size", "hover", "click_element", "set_value", "focus_element",
-                "windows", "focus_window"}) {
+                "scroll_into_view", "windows", "focus_window", "apps", "launch"}) {
             actionEnum.add(a);
         }
         properties.set("action", action);
@@ -204,8 +210,14 @@ public class DesktopTool implements Tool {
             log.info("desktop action=capture（委托 screen_capture）");
             return screenCaptureTool.execute(arguments);
         }
-        // 窗口级动作（windows / focus_window）→ 窗口工具
-        if ("windows".equals(action) || "focus_window".equals(action)) {
+        // 只读元素树（不截图）：目标内容与 capture 同源（UIA + 元素清单）
+        if ("read_tree".equals(action)) {
+            log.info("desktop action=read_tree（委托 screen_capture）");
+            return screenCaptureTool.execute(arguments);
+        }
+        // 窗口与应用级动作（windows / focus_window / apps / launch）→ 窗口工具
+        if ("windows".equals(action) || "focus_window".equals(action)
+                || "apps".equals(action) || "launch".equals(action)) {
             log.info("desktop action={}（委托 desktop_window）", action);
             return desktopWindowTool.execute(arguments);
         }

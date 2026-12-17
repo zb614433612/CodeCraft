@@ -314,6 +314,11 @@ public class ToolLoopManager {
                   2026-12-15 新增：动作补齐体系（第 8 张表）同步。
                   签名口径：动作 + 关键参数。list / get 靠 agent_config_id 区分不同智能体，
                   update_tools 靠「被改的智能体 + 清单长度」区分（同智能体重复改同一份不算打转）。
+                  2026-12 补齐：create 靠 name 区分——create 时 agent_config_id 为空，不补维度会塌成
+                  agent_config_manager:create，连续建两个不同名智能体会被判原地打转；
+                  delete 追加 confirm 维度——两段式「预览 → 真删」是同 id 的两次调用，
+                  不补维度时模型只要多预览一轮就会命中 hasRepeatedCalls 阈值 3 而终止循环。
+                  同一 name 连续 create、同一 id 连续两次预览仍判打转，属预期行为，不豁免。
                  */
                 case "agent_config_manager" -> {
                     String action = args.path("action").asText("");
@@ -321,6 +326,11 @@ public class ToolLoopManager {
                     String detail = configId;
                     if ("update_tools".equals(action) && args.path("tools").isArray()) {
                         detail = configId + ":" + args.path("tools").size();
+                    } else if ("create".equals(action)) {
+                        detail = args.path("name").asText("").trim();
+                    } else if ("delete".equals(action)) {
+                        detail = configId + (args.path("confirm").isBoolean()
+                                && args.path("confirm").booleanValue() ? ":confirm" : "");
                     }
                     yield "agent_config_manager:" + action + (detail.isEmpty() ? "" : ":" + detail);
                 }

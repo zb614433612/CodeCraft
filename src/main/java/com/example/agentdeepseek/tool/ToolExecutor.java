@@ -967,8 +967,8 @@ public class ToolExecutor {
             "agent_invoke", "browser", "excel_edit", "lesson", "mcp_server_manager", "word_edit",
             /*
               2026-12-15 新增：模型自管理智能体。
-              写操作（update_tools / update_prompt）绝不猜——参数里带 tools / system_prompt 才自证，
-              其余靠 list / get 的读操作兜底（见 inferAgentConfigManagerAction）。
+              写操作（create / delete / update_tools / update_prompt）绝不猜——create / delete 不参与推断，
+              参数里带 tools / system_prompt 才自证 update_tools / update_prompt（见 inferAgentConfigManagerAction）。
              */
             "agent_config_manager"
     );
@@ -1581,9 +1581,20 @@ public class ToolExecutor {
      *   <li>带 {@code system_prompt} → {@code update_prompt}（写提示词，参数形态唯一）。</li>
      * </ul>
      * <p>其余一律不猜：{@code list} / {@code get} 都是只读，猜错的代价是白跑一轮；
-     * 而写操作猜错会真的改掉别人的智能体配置。</p>
+     * 而写操作猜错会真的改掉别人的智能体配置。<b>{@code create} / {@code delete} 永不参与推断</b>
+     * （新建 / 不可逆类操作必须由模型自己写 action）。</p>
+     * <p><b>护栏</b>：参数同时含 {@code name} 且不含 {@code agent_config_id} 时直接返回 null——
+     * 否则「想创建却忘传 action」会被带 {@code tools} 推断成 {@code update_tools}，
+     * 而 {@code update_tools} 缺 {@code agent_config_id} 会回退「当前会话智能体」（见 {@code resolveConfigId}），
+     * 等于把当前会话的工具清单覆盖掉，代价远大于新建失败。</p>
      */
     private String inferAgentConfigManagerAction(JsonNode args) {
+        boolean hasName = args.has("name") && !args.path("name").asText("").trim().isEmpty();
+        boolean hasConfigId = args.has("agent_config_id") && !args.path("agent_config_id").isNull();
+        // 护栏：带 name 却没有任何 agent_config_id → 语义是「要新建」，绝不推断成 update_tools
+        if (hasName && !hasConfigId) {
+            return null;
+        }
         if (args.has("tools") && args.path("tools").isArray()) {
             return "update_tools";
         }
@@ -1696,7 +1707,7 @@ public class ToolExecutor {
             case "lesson" -> "search / record / complete / feedback / list";
             case "mcp_server_manager" -> "list / create / update / delete / connect / disconnect / refresh / tools";
             case "word_edit" -> "read / replace_text / set_paragraph / set_table_cell";
-            case "agent_config_manager" -> "list / get / update_tools / update_prompt";
+            case "agent_config_manager" -> "list / get / update_tools / update_prompt / create / delete";
             default -> "（未知）";
         };
     }
@@ -1759,7 +1770,9 @@ public class ToolExecutor {
             case "word_edit" -> "{ \"action\": \"read\", \"file_path\": \"docs/报告.docx\" }";
             case "agent_config_manager" -> "{ \"action\": \"list\" }"
                     + " 或 { \"action\": \"get\", \"agent_config_id\": 1 }"
-                    + " 或 { \"action\": \"update_tools\", \"agent_config_id\": 1, \"tools\": [\"file_explorer\",\"command\"] }";
+                    + " 或 { \"action\": \"update_tools\", \"agent_config_id\": 1, \"tools\": [\"file_explorer\",\"command\"] }"
+                    + " 或 { \"action\": \"create\", \"name\": \"代码评审助手\", \"tools\": [\"file_explorer\",\"file_writer\"] }"
+                    + " 或 { \"action\": \"delete\", \"agent_config_id\": 57, \"confirm\": true }";
             default -> "{ \"action\": \"...\" }";
         };
     }

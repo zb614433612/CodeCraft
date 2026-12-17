@@ -70,12 +70,25 @@ public final class LLMErrorFormatter {
         if (wcre != null) {
             return formatHttpError(wcre);
         }
-        // 2) 网络类错误（DNS 解析失败/连接拒绝/连接超时/读响应头超时等，响应头到达前失败）
+        // 2) 网络类错误（DNS 解析失败/连接拒绝/连接超时/读响应头超时/流式响应空闲超时等，响应头到达前失败）
         if (findCause(error, WebClientRequestException.class) != null
                 || findCause(error, IOException.class) != null
                 || findCause(error, TimeoutException.class) != null
                 || findCause(error, io.netty.handler.timeout.TimeoutException.class) != null) {
             String raw = safeMessage(error);
+            /*
+              超时单独措辞（2026-12-17）：流式响应空闲超时（连接已建立、只是长时间没数据）
+              说成「无法连接到模型服务」会误导用户去查网络。errorKey 仍保持 network_error，
+              避免影响前端已有的分类展示。
+             */
+            if (findCause(error, TimeoutException.class) != null
+                    || findCause(error, io.netty.handler.timeout.TimeoutException.class) != null) {
+                return new FriendlyError(
+                        "模型响应超时",
+                        "模型服务长时间没有返回任何数据（可能是服务端限流、排队挂起或连接中断），本次请求已终止，请稍后重试。"
+                                + (raw != null && !raw.isBlank() ? "\n原始信息：" + truncate(raw) : ""),
+                        null, "network_error", true, truncate(raw));
+            }
             return new FriendlyError(
                     "网络连接失败",
                     "无法连接到模型服务，请检查本机网络或代理设置后重试。"

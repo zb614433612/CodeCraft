@@ -504,8 +504,9 @@ public class ContextBuilder {
                 return text;
             }
             List<Object> parts = new ArrayList<>(1 + blocksResult.blocks().size());
-            // 必须用 LinkedHashMap：发送侧 injectBlocksIntoLastUserMessage 也是 LinkedHashMap，
-            // 保持键顺序（type → text）与 JSON 序列化字节一致，否则同样会破坏前缀缓存。
+            // 必须用 LinkedHashMap：发送侧（injectBlocksIntoLastUserMessage 与桌面截图注入
+            // appendInjectedUserMessages）同样是 LinkedHashMap（type → text），
+            // 保持 JSON 序列化字节一致，否则会破坏前缀缓存（2026-12-17：桌面截图注入曾用 HashMap）。
             Map<String, Object> textBlock = new LinkedHashMap<>();
             textBlock.put("type", "text");
             textBlock.put("text", text);

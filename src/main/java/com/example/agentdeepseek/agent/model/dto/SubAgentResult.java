@@ -24,7 +24,7 @@ public class SubAgentResult {
     /** 子Agent ID */
     private String agentId;
 
-    /** 状态：completed / failed / timeout */
+    /** 状态：completed / failed / timeout / running（collect 等待超时但未中断，任务仍在跑）/ not_found */
     private String status;
 
     /** 执行摘要（2-3句话） */
@@ -127,6 +127,21 @@ public class SubAgentResult {
     }
 
     /**
+     * 创建「仍在运行」的结果（2026-12-17：collect 等待超时不再结束子Agent）。
+     *
+     * <p>语义：等待超时 ≠ 失败、也 ≠ 终止 —— 子Agent 仍在线程里跑，已产出的进度全部保留。
+     * 主Agent 可再次 collect 续等 / inspect 看进度 / 自行判断后用 agent action=cancel 结束。</p>
+     */
+    public static SubAgentResult stillRunning(String agentId, long waitedSec) {
+        SubAgentResult result = new SubAgentResult();
+        result.setAgentId(agentId);
+        result.setStatus("running");
+        result.setSummary("仍在运行（等待 " + waitedSec + " 秒尚未完成；未中断，进度保留）");
+        result.setCompileResult("not_run");
+        return result;
+    }
+
+    /**
      * 创建未找到的结果
      */
     public static SubAgentResult notFound(String agentId) {
@@ -146,6 +161,26 @@ public class SubAgentResult {
      * 第一层信息全部展示，第二层信息仅在非空时展示
      */
     public String toResultString() {
+        // 仍在运行：给明确的「继续等 / 看进度 / 自行取消」指引。
+        // ⚠️ 措辞保持中性：「仍在运行」既可能是 collect 等待超时（summary 里会写等待秒数），
+        //    也可能是 inspect 从 DB 读到的运行中状态——标题不能写死「本次等待超时」。
+        if ("running".equals(status)) {
+            StringBuilder runningText = new StringBuilder();
+            runningText.append("⏳ 子Agent「").append(agentId).append("」仍在运行（未中断，进度保留）\n");
+            runningText.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
+            if (summary != null && !summary.isEmpty()) {
+                runningText.append("【状态】").append(summary).append("\n");
+            }
+            runningText.append("【下一步】\n");
+            runningText.append("  · 继续等：agent action=collect agent_id=").append(agentId)
+                    .append(" timeout=300（可反复续等）\n");
+            runningText.append("  · 看进度：agent action=inspect agent_id=").append(agentId)
+                    .append("（看「第几轮 / 快照消息数 / 最近活动」；前后两次无变化 → 判定可能卡住）\n");
+            runningText.append("  · 决定结束：agent action=cancel agent_id=").append(agentId)
+                    .append(" 主动取消（是否结束由你自行判断）\n");
+            return runningText.toString();
+        }
+
         StringBuilder sb = new StringBuilder();
 
         // 状态行
@@ -154,6 +189,7 @@ public class SubAgentResult {
             case "completed": statusIcon = "✅"; break;
             case "failed":    statusIcon = "❌"; break;
             case "timeout":   statusIcon = "⏰"; break;
+            case "running":   statusIcon = "⏳"; break;
             default:          statusIcon = "❓";
         }
         sb.append(statusIcon).append(" 子Agent「").append(agentId).append("」").append(getStatusText()).append("\n");
@@ -245,6 +281,7 @@ public class SubAgentResult {
             case "completed": return "执行完毕";
             case "failed":    return "执行失败";
             case "timeout":   return "执行超时";
+            case "running":   return "仍在运行";
             case "not_found": return "不存在";
             default:          return "状态未知";
         }

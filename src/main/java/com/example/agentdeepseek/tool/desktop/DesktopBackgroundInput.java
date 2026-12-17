@@ -36,6 +36,20 @@ public class DesktopBackgroundInput {
     /** 投递脚本资源路径 */
     private static final String SCRIPT_RESOURCE = "/tool/desktop/win-post.ps1";
 
+    /** 失败短码：落点最上层窗口不是目标窗口（被遮挡，或坐标超出目标窗口范围） */
+    public static final String REASON_POINT_NOT_IN_WINDOW = "point_not_in_window";
+
+    /** 失败短码：落点处没有任何窗口 */
+    public static final String REASON_NO_TARGET_CONTROL = "no_target_control";
+
+    /**
+     * 落点遮挡判定：这两种失败说明“这个点现在不属于目标窗口”——
+     * 再回退系统级键鼠就是把点击甩到别的窗口上，调用方应拒执行而不是硬点。
+     */
+    public static boolean isOccluded(String reason) {
+        return REASON_POINT_NOT_IN_WINDOW.equals(reason) || REASON_NO_TARGET_CONTROL.equals(reason);
+    }
+
     /** 脚本超时（毫秒；PostMessage 很快，给余量） */
     private static final long TIMEOUT_MS = 6000L;
 

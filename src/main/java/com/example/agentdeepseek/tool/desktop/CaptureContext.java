@@ -43,6 +43,8 @@ package com.example.agentdeepseek.tool.desktop;
  * @param windowY          窗口截图时的窗口左上角 Y（失效校验用）
  * @param windowWidth      窗口截图时的窗口宽（失效校验用）
  * @param windowHeight     窗口截图时的窗口高（失效校验用）
+ * @param dpi              窗口截图时的窗口 DPI（GetDpiForWindow；0=未知/不做校验）。
+ *                         显示缩放变了但窗口矩形又凑巧没变时，坐标依然会偏，靠它兵住。
  */
 public record CaptureContext(
         int physicalX,
@@ -58,12 +60,24 @@ public record CaptureContext(
         int windowX,
         int windowY,
         int windowWidth,
-        int windowHeight
+        int windowHeight,
+        int dpi
 ) {
 
     /** 字段规范化：null → 空串 */
     public CaptureContext {
         windowTitle = windowTitle == null ? "" : windowTitle;
+    }
+
+    /**
+     * 兼容构造（无 DPI 记录）：窗口级字段照旧，DPI 记为 0（未知，不做 DPI 校验）。
+     */
+    public CaptureContext(int physicalX, int physicalY, int physicalWidth, int physicalHeight,
+                          int standardWidth, int standardHeight, String fileId, long capturedAtEpochMs,
+                          long windowHwnd, String windowTitle,
+                          int windowX, int windowY, int windowWidth, int windowHeight) {
+        this(physicalX, physicalY, physicalWidth, physicalHeight, standardWidth, standardHeight,
+                fileId, capturedAtEpochMs, windowHwnd, windowTitle, windowX, windowY, windowWidth, windowHeight, 0);
     }
 
     /**
@@ -105,22 +119,33 @@ public record CaptureContext(
     /**
      * 归一化坐标（0~1000）→ 物理屏幕 X 坐标（v2 协议：模型读网格刻度给出的横向坐标）
      *
-     * <p>normX=0 → 区域左边界（physicalX）；normX=1000 → 区域右边界
-     * （physicalX + physicalWidth，恰好为右边界外侧数学点）。输入合法性（0~1000）
+     * <p>normX=0 → 区域左边界（physicalX）；normX=1000 → 区域右边界内侧（physicalX + physicalWidth - 1）——
+     * 1000 不能真的落到右边界外侧（+width 是屏幕/窗口之外一个像素，点击会落空）。输入合法性（0~1000）
      * 由调用方校验。</p>
      */
     public int normToScreenX(int normX) {
-        return physicalX + (int) Math.round(normX * (double) physicalWidth / 1000.0);
+        return clampSpan(physicalX + (int) Math.round(normX * (double) physicalWidth / 1000.0),
+                physicalX, physicalWidth);
     }
 
     /**
      * 归一化坐标（0~1000）→ 物理屏幕 Y 坐标（v2 协议：模型读网格刻度给出的纵向坐标）
      *
-     * <p>normY=0 → 区域上边界（physicalY）；normY=1000 → 区域下边界
-     * （physicalY + physicalHeight）。输入合法性（0~1000）由调用方校验。</p>
+     * <p>normY=0 → 区域上边界（physicalY）；normY=1000 → 区域下边界内侧（physicalY + physicalHeight - 1）。
+     * 输入合法性（0~1000）由调用方校验。</p>
      */
     public int normToScreenY(int normY) {
-        return physicalY + (int) Math.round(normY * (double) physicalHeight / 1000.0);
+        return clampSpan(physicalY + (int) Math.round(normY * (double) physicalHeight / 1000.0),
+                physicalY, physicalHeight);
+    }
+
+    /** 把换算结果夹到区域内（区域宽/高非正时返回起点） */
+    private static int clampSpan(int value, int start, int length) {
+        if (length <= 0) {
+            return start;
+        }
+        int last = start + length - 1;
+        return Math.min(Math.max(value, start), last);
     }
 
     /**

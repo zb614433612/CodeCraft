@@ -60,14 +60,16 @@ public class AgentTool implements Tool {
                 + "  fork    — 创建子Agent在后台独立执行任务\n"
                 + "  collect — 阻塞等待并收集单个子Agent的执行结果\n"
                 + "  batch_collect — 一次性批量收集多个子Agent的结果（推荐：fork 完所有子Agent后一次性收集）\n"
-                + "  inspect — 查看子Agent的执行详情（diff/thinking/调用历史）\n"
+                + "  inspect — 查看子Agent的执行详情（diff/thinking/调用历史；运行中会先给出实时进度：第几轮/消息数/最近活动）\n"
+                + "  cancel  — 主动取消（结束）一个仍在运行的子Agent；不阻塞，立即生效（是否结束由你自行判断）\n"
                 + "【典型工作流】fork 创建多个子Agent → batch_collect 一次性收集所有结果 → 汇总输出\n"
                 + "【注意事项】\n"
                 + "  1) 创建子Agent后必须等待所有子Agent完成并收集结果，才能给出最终回答\n"
-                + "  2) collect 会阻塞等待，timeout 默认120秒（建议300秒）\n"
-                + "  3) batch_collect 一次性传入所有 agent_id 数组，默认超时300秒，省去逐轮 LLM 等待\n"
+                + "  2) collect 会阻塞等待，timeout 默认120秒（建议300秒）；**超时不会结束子Agent**——仅返回「仍在运行」，任务继续在后台跑、进度保留\n"
+                + "  3) batch_collect 一次性传入所有 agent_id 数组，默认超时300秒，省去逐轮 LLM 等待；同样超时不结束子Agent\n"
                 + "  4) 最多同时运行 20 个子Agent，batch_collect 完成后释放并发槽位\n"
                 + "  5) 收集结果出现 ⚠️「疑似未完成」标记时，必须先核验其目标物（对照任务清单检查产物是否齐全），禁止直接采信；必要时用 agent action=inspect 查看详情或 fork 续作补全\n"
+                + "  6) 卡住自救（你可以自行决定结束）：collect/batch_collect 返回「仍在运行」时可再次 collect 续等（或先 inspect 看「第几轮 / 快照消息数 / 最近活动」）；若前后两次 inspect 的进度完全没变化 → 判定可能卡住，先 agent action=cancel agent_id=... 主动取消，再用新的 agent_id 重新 fork；不要反复 collect 空等\n"
                 + "【fork 预算纪律（防止工具循环失控）】\n"
                 + "  · 单个子任务上限：文件 ≤5 个、检查项 ≤3 类；指令精确到文件路径+行号区间，禁止开放式探索（「全面看一下」「顺便检查」）\n"
                 + "  · 读大文件先 grep 定位，只读命中行 ±10 行，单次 ≤300 行；同一行段不重复读（工具输出有上限，反复重读会烧光循环）\n"
@@ -84,17 +86,18 @@ public class AgentTool implements Tool {
         // === action（公共必填） ===
         ObjectNode action = props.putObject("action");
         action.put("type", "string");
-        action.put("description", "【必填】操作类型。fork=创建子Agent；collect=收集单个结果；batch_collect=批量收集所有结果；inspect=查看详情。");
+        action.put("description", "【必填】操作类型。fork=创建子Agent；collect=收集单个结果；batch_collect=批量收集所有结果；inspect=查看详情；cancel=主动取消一个运行中的子Agent。");
         ArrayNode actionEnum = action.putArray("enum");
         actionEnum.add("fork");
         actionEnum.add("collect");
         actionEnum.add("batch_collect");
         actionEnum.add("inspect");
+        actionEnum.add("cancel");
 
         // === fork 参数 ===
         ObjectNode agentId = props.putObject("agent_id");
         agentId.put("type", "string");
-        agentId.put("description", "【fork/collect/inspect 时必填】子Agent唯一标识（fork 出的分身，不是 agent_config 智能体），如 sub-dal-1。后续通过此ID收集和查看。");
+        agentId.put("description", "【fork/collect/inspect/cancel 时必填】子Agent唯一标识（fork 出的分身，不是 agent_config 智能体），如 sub-dal-1。后续通过此ID收集、查看或取消。");
 
         // === batch_collect 参数 ===
         ObjectNode agentIds = props.putObject("agent_ids");
@@ -153,7 +156,7 @@ public class AgentTool implements Tool {
         // === collect 参数 ===
         ObjectNode timeout = props.putObject("timeout");
         timeout.put("type", "integer");
-        timeout.put("description", "【collect/batch_collect 可选，默认120/300】最大等待超时秒数。collect 默认120s；batch_collect 默认300s。");
+        timeout.put("description", "【collect/batch_collect 可选，默认120/300】本次阻塞等待的最大秒数。collect 默认120s；batch_collect 默认300s。**超时不会结束子Agent**（返回「仍在运行」，任务继续在后台跑，可再次 collect 续等 / inspect 看进度 / 自行 cancel）。");
 
         // === inspect 参数 ===
         ObjectNode scope = props.putObject("scope");
@@ -177,7 +180,7 @@ public class AgentTool implements Tool {
     public String execute(JsonNode arguments) {
         String action = arguments.path("action").asText("");
         if (action.isEmpty()) {
-            return "【参数缺失】'action' 参数缺失或为空。agent 的 action 必须设为 'fork' / 'collect' / 'batch_collect' / 'inspect' 之一。\n"
+            return "【参数缺失】'action' 参数缺失或为空。agent 的 action 必须设为 'fork' / 'collect' / 'batch_collect' / 'inspect' / 'cancel' 之一。\n"
                     + "正确示例：{ \"action\": \"fork\", \"agent_id\": \"sub-1\", \"name\": \"子任务\", \"instructions\": \"...\" }\n"
                     + "错误示例：{ \"agent_id\": \"sub-1\" } ← 缺少 action！";
         }
@@ -186,7 +189,8 @@ public class AgentTool implements Tool {
             case "collect"      -> doCollect(arguments);
             case "batch_collect" -> doBatchCollect(arguments);
             case "inspect"      -> doInspect(arguments);
-            default -> "❌ 错误：未知的 action '" + action + "'，仅支持 fork / collect / batch_collect / inspect 四种取值，请改为其中之一。";
+            case "cancel"       -> doCancel(arguments);
+            default -> "❌ 错误：未知的 action '" + action + "'，仅支持 fork / collect / batch_collect / inspect / cancel 五种取值，请改为其中之一。";
         };
     }
 
@@ -348,6 +352,36 @@ public class AgentTool implements Tool {
         }
     }
 
+    // ================================================================
+    //                      action=cancel（2026-12-17 新增）
+    // ================================================================
+
+    /**
+     * 主动取消（结束）一个运行中的子Agent。
+     *
+     * <p>是否结束由主 Agent 自行判断（如两次 inspect 无新进展 / collect 两次超时）；
+     * 取消后可换新 agent_id 重新 fork。归属校验在 AgentForkManager.cancelAgent 里做。</p>
+     */
+    private String doCancel(JsonNode args) {
+        try {
+            String agentId = args.path("agent_id").asText();
+            if (agentId.isEmpty()) {
+                return "【参数缺失】action=cancel 需要 agent_id 参数。\n"
+                        + "请回顾之前的 agent action=fork 操作确认 agent_id，然后重试。";
+            }
+            Long conversationId = ToolContext.getConversationId();
+            if (conversationId == null) {
+                return "【错误】无法获取当前会话ID，请在对话中调用此工具";
+            }
+            log.info("主Agent主动取消子Agent: agentId={}, conversationId={}", agentId, conversationId);
+            AgentForkManager.CancelOutcome outcome = agentForkManager.cancelAgent(agentId, conversationId);
+            return outcome.message();
+        } catch (Exception e) {
+            log.error("取消子Agent失败", e);
+            return "【取消失败】" + e.getMessage();
+        }
+    }
+
     // ==================== 工具方法 ====================
 
     private List<String> parseStringList(JsonNode args, String key) {
@@ -421,7 +455,7 @@ public class AgentTool implements Tool {
         sb.append("📊 批量收集子Agent结果（共 ").append(results.size()).append(" 个）\n");
         sb.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
 
-        int completed = 0, failed = 0, timeout = 0, suspicious = 0;
+        int completed = 0, failed = 0, timeout = 0, running = 0, suspicious = 0;
         List<String> allModified = new ArrayList<>();
         List<String> allCreated = new ArrayList<>();
         List<String> suspiciousIds = new ArrayList<>();
@@ -432,6 +466,7 @@ public class AgentTool implements Tool {
                 case "completed": icon = "✅"; completed++; break;
                 case "failed":    icon = "❌"; failed++; break;
                 case "timeout":   icon = "⏰"; timeout++; break;
+                case "running":   icon = "⏳"; running++; break;
                 default:          icon = "❓";
             }
             // 【第二档·保险丝】疑似未完成：改用 ⚠️ 角标并计入清单（不再显示为纯完成）
@@ -456,7 +491,11 @@ public class AgentTool implements Tool {
         sb.append("\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
         sb.append("【总体统计】✅ 完成 ").append(completed)
                 .append(" | ❌ 失败 ").append(failed)
-                .append(" | ⏰ 超时 ").append(timeout).append("\n");
+                .append(" | ⏳ 仍在运行 ").append(running);
+        if (timeout > 0) {
+            sb.append(" | ⏰ 超时 ").append(timeout);
+        }
+        sb.append("\n");
 
         if (!allModified.isEmpty()) {
             sb.append("【修改文件】").append(String.join(", ", allModified)).append("\n");
@@ -468,6 +507,11 @@ public class AgentTool implements Tool {
         if (failed > 0 || timeout > 0) {
             sb.append("\n⚠️ 存在失败/超时的子Agent，请检查上面标记 ❌/⏰ 的条目，"
                     + "必要时用 agent action=inspect 查看详情或重试。\n");
+        }
+        if (running > 0) {
+            sb.append("\n⏳ 有 ").append(running).append(" 个子Agent 仍在后台运行（等待超时，**未中断**，进度保留）：")
+                    .append("可再次 batch_collect 续等；或 agent action=inspect 看进度（两次无变化=可能卡住）；")
+                    .append("确定不需要了再 agent action=cancel agent_id=... 主动取消。\n");
         }
 
         // 【第二档·保险丝】疑似未完成清单：提示主Agent履行核验义务

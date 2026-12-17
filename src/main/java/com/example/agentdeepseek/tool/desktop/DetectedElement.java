@@ -77,6 +77,9 @@ public record DetectedElement(
     /** 能力：切换（TogglePattern） */
     public static final String CAP_TOGGLE = "toggle";
 
+    /** 能力：滚动到可见（ScrollItemPattern；用 scroll_into_view 动作） */
+    public static final String CAP_SCROLL_ITEM = "scrollitem";
+
     /** 展开态：已展开 */
     public static final String EXPANDED = "expanded";
 

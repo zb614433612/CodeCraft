@@ -4,6 +4,9 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 桌面自动化配置（screen_capture 桌面截图 / desktop_control 键鼠模拟）
  *
@@ -44,6 +47,10 @@ public class DesktopConfig {
         /** ★ 本次新增：看图识字兜底——UIA 一个控件都认不出时（自绘界面/游戏/提权程序），用系统 OCR
          *  识别界面文字作为可点的锚点。默认开；关闭后该场景降级为纯网格坐标估算，可省约 1~1.5 秒/次 */
         private boolean ocrFallback = true;
+
+        /** ★ 本次新增：窗口级截图优先逐窗口抓取（PrintWindow：不含遮挡窗口与光标）。
+         *  关掉后一律按屏幕矩形抓取（可能截到遮挡物），退回旧行为 */
+        private boolean windowCapture = true;
     }
 
     @Data
@@ -65,5 +72,24 @@ public class DesktopConfig {
 
         /** ★ 本次新增：点击回执等待时长（毫秒；点击后等待界面渲染再采集对比帧；0~3000 内 clamp） */
         private int clickFeedbackWaitMs = 400;
+
+        /** ★ 本次新增：用户空闲门禁——系统级键鼠（Robot）派发前检查用户是否刚在操作电脑
+         *  （读不到空闲时长时一律放行，不阻断主链） */
+        private boolean userActivityCheck = true;
+
+        /** ★ 本次新增：用户空闲门禁——要求的最小空闲间隔（毫秒；最近这么久内无用户键鼠输入才派发） */
+        private int userActivityQuietMs = 500;
+
+        /** ★ 本次新增：用户空闲门禁——最多等多久（毫秒；等到仍不空闲则不派发系统输入） */
+        private int userActivityMaxWaitMs = 1000;
+
+        /** ★ 本次新增：允许系统级键鼠（java.awt.Robot：会移动真实鼠标、抢前台）。
+         *  设为 false 后系统级输入一律拒绝，只能用后台投递（targetWindow）或免坐标语义动作 */
+        private boolean allowSystemInput = true;
+
+        /** ★ 本次新增：禁止操作的应用（窗口进程名，不区分大小写）——命中窗口的桌面操作一律拒绝。
+         *  默认拦下常见密码管理器（与 harness 「不碰密码管理器」规则一致） */
+        private List<String> blockedApps = new ArrayList<>(List.of(
+                "1password", "keepass", "keepassxc", "bitwarden", "lastpass", "dashlane", "protonpass"));
     }
 }

@@ -161,9 +161,10 @@ public class LLMErrorFormatterTest {
                     && "network_error".equals(fe.errorKey());
         });
 
-        test("网络类：TimeoutException → 网络连接失败（可重试）", () -> {
+        test("网络类：TimeoutException → 模型响应超时（可重试，errorKey 仍为 network_error）", () -> {
             FriendlyError fe = LLMErrorFormatter.format(new TimeoutException("request timeout"));
-            return fe.title().contains("网络连接失败") && fe.retryable();
+            return fe.title().contains("模型响应超时") && fe.retryable()
+                    && "network_error".equals(fe.errorKey());
         });
 
         test("未知业务异常：透传原始消息，可重试兜底", () -> {

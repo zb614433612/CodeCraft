@@ -2,7 +2,7 @@
 
 # git 域 — Git 操作接口
 
-> 版本：v5.1.1 ｜ 更新：2026-12-17
+> 版本：v5.1.2 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`git` 行）
 
 ---

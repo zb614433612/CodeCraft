@@ -51,4 +51,13 @@ public class SubAgentContext {
 
     /** 当前迭代轮次（运行中详情页展示；结束后以结果里的 iterationsUsed 为准） */
     private volatile int liveIteration;
+
+    /**
+     * 最近一次活动时间（毫秒时间戳，2026-12-17）。
+     *
+     * <p>流式收到增量或每个工具循环轮次刷新快照时更新；{@code inspect} 用它产出
+     * 「最近活动 N 秒前」，供主 Agent 通过两次 inspect 的对比判断子Agent 有没有新进展
+     * （长时间无变化 → 判定可能卡住 → agent action=cancel 取消后重新 fork）。</p>
+     */
+    private volatile long lastActivityAt = System.currentTimeMillis();
 }

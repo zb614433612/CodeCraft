@@ -2,7 +2,7 @@
 
 # tool 域 — AI 工具（执行器 · 权限 · 后处理 · 内置工具集）
 
-> 版本：v5.1.1 ｜ 更新：2026-12-17
+> 版本：v5.1.2 ｜ 更新：2026-12-17
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`tool` 行）
 
 ---
@@ -142,12 +142,14 @@ tool 域是 **AI 工具的统一执行与治理层**：工具接口与注册表�
 | 命令 | `command`（`CommandTool`） |
 | 网络 | `web_search`（`SearchTool`）、`web_fetch`（`WebFetchTool`）、`check_network`（`NetworkCheckTool`）、`http_request`（`HttpRequestTool`） |
 | 数据 | `execute_sql`（`ExecuteSqlTool`） |
-| 协作与过程 | `agent`、`agent_invoke`、`agent_config_manager`、`task_manager`、`ask_clarification`、`schedule_task`、`skill`、`lesson`、`mcp_server_manager`、`query_tool_history`、`chat_attachment` |
+| 协作与过程 | `agent`、`agent_invoke`、`agent_config_manager`（6 个 action：`list` / `get` / `update_tools` / `update_prompt` / `create` / `delete`）、`task_manager`、`ask_clarification`、`schedule_task`、`skill`、`lesson`、`mcp_server_manager`、`query_tool_history`、`chat_attachment` |
 | Git | `git`（`GitTool`，六合一） |
 | 桌面 / 浏览器 | `desktop`（`DesktopTool`）、`browser`（`BrowserTool`） |
 | 截断续读 | `read_tool_result`（`ReadToolResultTool`） |
 
 **9 个 `InternalTool`（不再注册，兼容层）**：`GitQueryTool`、`GitSubmitTool`、`GitBranchTool`、`GitStashTool`、`GitTagTool`、`GitRemoteTool`（已被 `git` 合并）、`ScreenCaptureTool`、`DesktopControlTool`（含 `VerifyPreviewRenderer`）、`DesktopWindowTool`（已被 `desktop` 合并）。
+
+**`agent_config_manager` 的安全约束**：`delete` 走两段式确认——先不带 `confirm` 调用拿到「将删除什么」的预览，向用户复述并取得明确同意后再带 `confirm=true` 才真删（`confirm` 只认布尔 `true`）；**七道闸门**（其中硬拒绝 5 条）按「缺 `agent_config_id` → 配置不存在 → 内置 → 系统级 → 非本人 → 当前会话在用 → `confirm`」判定，**内置必须早于系统级**；`create` 只能建归属当前用户、非默认、非内置的智能体，`tools` 不传或空数组 = 不限定工具（不写 `"[]"`），且不会切换当前会话。
 
 ### 4.8 子包专题
 
@@ -184,7 +186,7 @@ tool 域是 **AI 工具的统一执行与治理层**：工具接口与注册表�
 |---|---|
 | `tool/controller/ToolRegistryControllerTest` | 注册表接口 |
 | `tool/impl/ReadToolResultToolTest`、`CommandNeverEndingTest`、`DeleteFlowTest`、`GrepMergeTest`、`OutsideNoticeTest` | 截断续读、长命令、删除边界与回收站、grep 合并、项目外提示 |
-| `tool/impl/AgentConfigManagerToolTest`、`DesktopWindowToolTest`、`ScreenCaptureTextTest` | 配置管理工具、窗口工具、截图坐标文本 |
+| `tool/impl/AgentConfigManagerToolTest`、`DesktopWindowToolTest`、`ScreenCaptureTextTest` | 配置管理工具（含 `create` / `delete` 的参数校验与七道删除闸门）、窗口工具、截图坐标文本 |
 | `tool/impl/office/OfficeDocServiceTest`、`tool/impl/readfile/ReadFileEnhancementTest` | Office 编辑、文件读取增强 |
 | `tool/impl/webfetch/WebFetchCoreLogicTest`、`tool/impl/websearch/SearchCoreLogicTest` | 抓取通道与质量闸门、搜索路由与融合 |
 | `tool/permission/DeleteBoundaryTest` | 删除边界 |

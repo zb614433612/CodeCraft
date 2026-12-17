@@ -75,7 +75,7 @@ public class AgentInvokeTool implements Tool {
                 .append("  invoke — 发起调用。mode=create_session（为 B 新建会话）| continue_session（按 session_id 继续 B 既有会话）\n")
                 .append("  poll   — 查询进度/结果（任意时刻可用；wait_sec 可短暂等待，完成立即返回），scope=summary|full|final\n")
                 .append("  wait   — 批量等待多个委托（call_ids + wait_mode=all|any）——配合 await=false 派发实现并行委托\n")
-                .append("  cancel — 取消 B 侧任务\n")
+                .append("  cancel — 取消 B 侧任务（call_id 或 session_id 二选一）；取消后可重新委托\n")
                 .append("【典型工作流】短任务：invoke（await=true）同步拿结果；长任务/并行：invoke await=false 派发（记下 callId）")
                 .append("→ 继续其他工作或 wait/poll 查进度；超时后：poll（可 wait_sec=60）继续查，勿重复委托\n")
                 .append("【注意事项】\n")
@@ -86,6 +86,7 @@ public class AgentInvokeTool implements Tool {
                 .append("  5. 禁止调用自己；信任链最深 3 层（A→B→C），环调用会被拒绝\n")
                 .append("  6. 超时（TIMEOUT）≠失败：任务仍在后台执行，用 poll/wait 继续查，不要因超时重新发起相同委托\n")
                 .append("  7. B 因工具循环达到上限会自行停止并把进度回报给你；此时二选一：continue_session + max_iterations 追加预算，或把未完成部分拆小后重新委托\n")
+                .append("  8. 卡住自救（你可以自行决定结束）：poll 连续两次返回「无任何新进展」（事件数/最近动作都不变）或长时间无进展 → 判定可能卡住，先 agent_invoke action=cancel call_id=<ID>（或 session_id）结束 B 的任务，再重新委托：mode=create_session 开新会话重做，或 mode=continue_session 让 B 带着现状续跑；不要原地反复 poll 空等\n")
                 .append("【委托预算纪律（防止工具循环失控）】\n")
                 .append("  · 先判断值不值得委托：单文件/≤30 行/改文案/跑一条命令、≤2 个文件的小改、只读审查 ≤3 个文件 → 自己做，不要委托\n")
                 .append("  · 单个委托上限：文件 ≤5 个、检查项 ≤3 类（不要把编译/日志/数据库混在一个委托里）、指令写明最多 15~20 次工具调用、max_iterations 设 20~30（不要留默认 50）\n")
@@ -109,7 +110,7 @@ public class AgentInvokeTool implements Tool {
         // === action ===
         ObjectNode action = props.putObject("action");
         action.put("type", "string");
-        action.put("description", "【必填】invoke=发起调用；poll=查询进度/结果；wait=批量等待多个委托；cancel=取消 B 侧任务");
+        action.put("description", "【必填】invoke=发起调用；poll=查询进度/结果；wait=批量等待多个委托；cancel=取消 B 侧任务（判定卡住/不再需要结果时用，取消后可重新委托）");
         ArrayNode actionEnum = action.putArray("enum");
         actionEnum.add("invoke").add("poll").add("wait").add("cancel");
 
