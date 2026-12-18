@@ -2,7 +2,7 @@
 
 # chat domain — conversation engine
 
-> Version: v5.1.5 ｜ Updated: 2026-12-18
+> Version: v5.1.6 ｜ Updated: 2026-12-18
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `chat` row of `ModuleDependencyMatrix` (code)
 
 ---

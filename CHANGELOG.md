@@ -5,6 +5,69 @@
 
 ---
 
+## [5.1.6] - 2026-12-18
+
+> **引导页返工轮 v2（在原引导页上做加法）+ 定时任务权限档位修复**：
+> 上一版把引导页整页重做、原有效果与动画被改没了 —— 本版把前端引导页**回退到 v4.8.x 基准原样**（原 4 步效果与动画一字未改、`frontend-v3/assets/onboarding.css` 零删改），再在其上**做加法**：新增 A1 账号设置 / A1s 管理员登录（条件） / A2 LLM 模型配置 / O3 个性化里的背景图面板；
+> 触发口径回到「**重装必进引导页**」（本机安装标记 `installCompleted`）：账号 / 模型两步按真实配置状态跳过，其余步骤每次都在；未完成引导关闭软件后下次仍进（同一次安装内中断续引导）；
+> 后端收敛为**两个端点**（`GET /api/onboarding/status` 纯读 6 字段 + `POST /api/onboarding/bootstrap-account`），**删除 `POST /api/onboarding/complete`**；引导完成态改存**本机标记**（Electron 三个新 IPC + 浏览器 localStorage），`sys_config` 旧两键废弃不读不写（零 DDL）；
+> 另修掉定时任务「权限档位选『允许高危』保存无效」（列表映射漏字段 → 标签 / 编辑回填永远回到「工作区可写」）。
+
+### ✨ 引导页返工（在原有引导页上做加法）
+
+- **流程**：`O1 欢迎 → O2 功能速览（6 卡动画）→ A1 账号设置 → （A1s 管理员登录·条件）→ A2 LLM 配置 → O3 个性化（+ 背景图）→ O4 完成`。
+- **回退 + 加法**：`OnboardingView.vue` / `useOnboardingGuide.ts` 回到原实现基准后只做增量改动；原有欢迎幕布、功能速览拼图舞台、个性化过场 reel、完成页彩带等动画与原 4 步文案一字未改（`onboarding.css` 零删改）。
+- **去掉顶部步骤条**（唯一显式变更）：只删 `nav.ob-steps`，保留原「跳过引导」按钮与细进度线。
+- **新增 4 个组件**：`components/onboarding/{OnboardingAccountStep,OnboardingLoginStep,OnboardingModelStep,OnboardingBgPanel}.vue`（第一轮多余的 3 个组件已移除；`assets/onboarding-v2.css` 只补新状态样式）。
+- **A1 账号设置**（强制；已有可用管理员则跳过）：用户名 / 密码 / 确认密码 / 可选头像（本地选择、随建号请求提交），服务端强制 `role=admin`；建号成功后走现有两步登录（`/api/user/random-code` → `/api/user/login`）自动登录。
+- **A1s 管理员登录**（条件步）：会话失效 / 未登录时出现；就地登录后自动重放被打断的操作（ST-9 阻塞卡）。
+- **A2 LLM 模型配置**（强制；已配置则跳过）：平台模板按钮组（来自 `GET /api/llm-providers/templates`，共 11 个模板）+ API 地址 / API Key / 模型名 / 默认模型 + 右侧说明面板；`modelReady` 口径含 ollama 免 key。
+- **O3 背景图面板**：上传 / 更换 / 移除 / 不透明度 / 模糊 / 预览（复用 `/api/appearance/*`），旁挂在原个性化步骤上，不改变原 3 档主题 + 19 套皮肤 + 字体清单的展现。
+- **「跳过引导」不可跳过强制步骤**：点击时未就绪会跳到阻塞点（`!accountReady → A1`；`accountReady && !modelReady → A2`），都就绪才真正结束引导（不禁用按钮、不加常驻提示文字）。
+- **模板清单同源**：新增 `frontend-v3/src/utils/provider-templates.ts` 作唯一来源（「模型配置 → 新增 Provider」抽屉与引导页 A2 共用）：后端模板优先、离线兜底清单与后端 11 个逐条对齐（去掉旧别名 `qwen`）；A2 在**进入步骤时**拉取（未登录 401 不再走兜底后锁死）。
+
+### 🔁 触发口径与状态（本版核心）
+
+- **是否进引导页 = 本机安装标记**（`installCompleted`）：**重装必进**（安装器重写标记）；已完成且未重装 → 不进；未完成关闭软件 → 下次仍进，同一次安装内中断则续引导（`onboardingStarted` 二分支：全新 / 重装 / 重置落 O1，续引导落首个未满足强制步）。
+- **某步是否跳过**只看真实配置状态：`accountReady` 跳 A1、`modelReady` 跳 A2；`O1/O2/O3/O4` 每次都出现，不整页跳过。
+- **Electron 新增三个 IPC**：`onboarding:getState`（读 `installCompleted / started`）、`onboarding:markStarted`（进入引导页即置 started）、`onboarding:reset`（重置引导：重写标记，让「重置全部数据」能回到待引导）；`electron/preload.js` 同步暴露。
+- **「重置全部数据」**：后端清 `sys_config` + `TokenStore.invalidateAll()`，前端清本机两个标记并跳 `/welcome`。
+
+### 🛠 后端与接口收缩
+
+- `GET /api/onboarding/status` 改为**纯读**、只返 6 字段（`accountReady` / `accountUnavailableReason` / `modelReady` / `loggedIn` / `adminSession` / `sessionSteps`），不再写 `sys_config`。
+- **删除 `POST /api/onboarding/complete`**（连同 `OnboardingCompleteVO`、`OnboardingSteps`）；匿名白名单仍为两条**叶子路径**（`/api/onboarding/status`、`/api/onboarding/bootstrap-account`）。
+- 引导完成态改存**本机标记**；`sys_config` 的 `onboarding.status` / `onboarding.completed-at` 旧两键**已废弃**（不读不写；schema 零 DDL）。
+- 保留上一版成果：默认 `admin/123456` 凭据全链路清理、个人页改用户名（`PUT /api/user/profile` + `TokenStore.updateUsername`）等。
+
+### 🐛 修复
+
+- **定时任务权限档位保存无效**：`frontend-v3/src/composables/useSchedulePage.ts` 的列表转换漏掉 `permissionLevel` / `maxIterations` → 行标签永远显示「工作区可写」、编辑抽屉永远回填「工作区可写」，且编辑别的字段保存时会把库里的「允许高危」覆盖回「工作区可写」。已补映射（带默认兜底）。
+- 引导页（用户验收反馈）：**BUG-14**「跳过引导」不再能跳过账号 / 模型（点击跳到阻塞点 A1 / A2）；**BUG-15** A2 改用后端全部 11 个模板（原只硬编码 6 个、首访 401 走兜底含旧别名）；**BUG-16** A2 保存 Provider 时补 `modelList`（= `[默认模型]`）并刷新 Provider 列表 —— 修「引导配的模型在聊天页选不到、固定显示 `deepseek-v4-flash`」。
+
+### ✅ 测试
+
+- `mvn test` **754 例 0 失败**（含模块边界守卫 0 违规）；前端 `vue-tsc` 0 错、`vite build` 重建 `v3-static`。
+- 引导相关：`OnboardingServiceTest`(6)、`OnboardingBootstrapTest`(7)、`ResetDataOnboardingTest`(2)、`TokenAuthenticationFilterTest`(6)、`UsernameRenameTest`(5)、`TokenStoreTest`、`UserMapperOnboardingSqlTest`；删除 `OnboardingStepsTest`（随 `OnboardingSteps` 下线）。
+- 缺陷总账：16/16 全部关闭（返工轮 13 条 + 用户验收反馈 3 条 BUG-14/15/16）。
+
+### 📄 文档
+
+- 中英成对同步：`README` / `BUILD_AND_RUN` / `docs/FAQ` / `docs/ARCHITECTURE`（§4.1.1 引导时序改为本机标记 + 两端点）/ `docs/domains/ops` / `frontend-v3/README`（只加注记）；文档体系结构无变更。
+
+### ⬆️ 升级说明
+
+- **无数据库结构变更**（`schema.sql` 未改）——上一版写入的 `sys_config` 两键（`onboarding.status` / `onboarding.completed-at`）本版**已废弃**（不读不写，可留可清）。
+- **行为变化**：引导完成态改存**本机**；升级后**重装软件会再进一次引导页**；已配置好的账号 / 模型两步会自动跳过（其余步骤每次都在）。
+- 修复前已落库的旧 Provider（`model_list` 为空）需到「模型配置」编辑保存一次补齐（未做 DB 迁移）。
+- 需重新打包客户端（引导页与定时任务修复都在 `v3-static` 与 Electron 侧）。
+
+### 🔢 版本号同步
+
+- 5.1.5 → 5.1.6：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.6.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 42 行（46 个版本 token；版本头日期保持 2026-12-18）。
+
+---
+
 ## [5.1.5] - 2026-12-18
 
 > **双向 ACP 接入（方向 A + 方向 B 均已落地）+ 引导页升级为「首次使用初始化向导」（初始管理员账号 / LLM 模型配置 / 背景图 / 开放改用户名）+ 移除默认 admin/123456 凭据**：

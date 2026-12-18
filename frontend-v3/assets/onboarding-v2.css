@@ -1,89 +1,158 @@
 /*
- * 引导页新增样式（2026-12-17 · 引导页扩展职责）
+ * 引导页新增样式（返工轮 v5 · 只在 onboarding.css 之上做「加法」）
  * ----------------------------------------------------------------------------
- * 为什么不直接往 onboarding.css 里追加：老文件 46KB、是为旧版 4 步 DOM 驱动流程写的，
- * 整文件重写风险大；这里只放**新增元素**（S3 表单 / 阻塞卡 / 背景图面板 / 新按钮）的样式，
- * 类名一律 `ob-` 前缀并限 `.ob-root` 作用域。`tokens.css` 与 `app.css` 零改动（UI-25）。
+ * 硬约束（02 v4 §1.2 / 05 R1.5）：
+ *   · `assets/onboarding.css` **零删改**（AC15）—— 本文件**不得重定义**任何既有 `.ob-*` 类的既有属性，
+ *     只允许为既有元素**补新状态**（:disabled / pointer-events / 揭幕隐藏 / 新步骤的 .ob-anim 档位）；
+ *   · 只装 `ob-` 家族新控件（`cc-field / cc-input / cc-select / cc-btn / cc-form` 一律禁用）；
+ *   · 不写死颜色（全部 var(--…) / color-mix）；不引入新 --dur-* / --ease-*；
+ *   · 引入点：`OnboardingView.vue` 内 `import '../../assets/onboarding-v2.css'`（只在引导页作用域加载）。
  */
-.ob-root .ob-hidden {
-  display: none;
+
+/* ==================== 1. 既有元素的新状态（允许的「补新状态」） ==================== */
+
+/* 主按钮禁用视觉（BUG-06）：之前只有 DOM disabled，外观与可点态一模一样 */
+.ob-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: not-allowed;
 }
 
-/* ==================== 表单控件 ==================== */
+/* 「跳过引导」不加禁用样式（BUG-14 二次修订 · 用户反馈 1/2）：
+   按钮**始终可点、外观保持原样**；未就绪时点击 = 跳到阻塞点（A1 账号设置 / A2 模型配置）。
+   也不再有可见的原因提示行（#skipHint 已删），仅保留不可见的 title。 */
 
-.ob-root .ob-input {
+/* 顶部细进度线不可点击（保留细线，不是步骤条） */
+.ob-progress {
+  pointer-events: none;
+}
+
+/* 新步骤的入场动效：沿用 O3 档（0.8s + --i*120ms + 80ms），只在激活时播 */
+.ob-slide.is-active[data-step='a1'] .ob-anim,
+.ob-slide.is-active[data-step='a1s'] .ob-anim,
+.ob-slide.is-active[data-step='a2'] .ob-anim {
+  animation: ob-rise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 120ms + 80ms);
+}
+
+/* 面板内的序列项（ob-seq）作用域扩展：新步骤里的字段按 --d 依次浮现 */
+.ob-panel .ob-seq {
+  animation: ob-seq-in 0.55s ease both;
+  animation-delay: var(--d, 0s);
+}
+
+/* O3 背景图面板：随设置页一起揭幕（过场 reel 期间不显示） */
+.ob-slide[data-step='2']:not(.is-revealed) .ob-bgpanel {
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* ==================== 2. 新控件家族（ob- 前缀，样式对齐原面板语言） ==================== */
+
+.ob-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ob-field__label {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ob-field__label em {
+  color: var(--danger);
+  font-style: normal;
+}
+
+.ob-field__hint {
+  font-size: var(--fs-xs);
+  color: var(--text-4);
+  line-height: 1.6;
+}
+
+.ob-field__err {
+  font-size: var(--fs-xs);
+  color: var(--danger);
+  line-height: 1.6;
+}
+
+.ob-input,
+.ob-select {
   width: 100%;
   height: 44px;
   padding: 0 12px;
-  border: 1px solid var(--border-strong);
   border-radius: 12px;
-  background: var(--card);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--card-2) 55%, transparent);
   color: var(--text-1);
   font-size: 15px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--dur-2) var(--ease-1), box-shadow var(--dur-2) var(--ease-1);
 }
 
-.ob-root .ob-input:focus {
+.ob-input:focus,
+.ob-select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-.ob-root .ob-input:disabled {
+.ob-input:disabled,
+.ob-select:disabled {
   color: var(--text-4);
-  background: var(--card-2);
   cursor: not-allowed;
 }
 
-.ob-root .cc-field__error {
-  font-size: 12px;
-  color: var(--danger);
-  line-height: 1.5;
+.ob-input.is-err,
+.ob-select.is-err {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
-/* ==================== 提示条 / 说明行 ==================== */
-
-.ob-root .ob-note {
-  margin: 0 0 12px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-2);
-  background: var(--card-2);
+/* 密码框：右侧眼睛按钮 */
+.ob-passwrap {
+  position: relative;
+  display: flex;
+  align-items: center;
 }
 
-.ob-root .ob-note--warn {
-  color: var(--warn);
-  background: var(--warn-lt);
+.ob-passbtn {
+  position: absolute;
+  right: 6px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  border-radius: 8px;
 }
 
-.ob-root .ob-alert {
-  margin: 8px 0 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  font-size: 13px;
-  line-height: 1.6;
+.ob-passbtn:hover {
+  color: var(--text-1);
 }
 
-.ob-root .ob-alert--danger {
-  color: var(--danger);
-  background: var(--danger-lt);
-  border: 1px solid var(--danger);
+/* 两列字段栅格（与 O3 `.ob-prefs` 同量级的信息密度） */
+.ob-fgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
 }
 
-.ob-root .ob-alert--ok {
-  color: var(--ok);
-  background: var(--ok-lt);
-  border: 1px solid var(--ok);
+.ob-fgrid__full {
+  grid-column: 1 / -1;
 }
 
-/* ==================== S3 头像本地选择（不发任何 /api/avatar 请求） ==================== */
-
-.ob-root .ob-avatar-pick {
-  width: 72px;
-  height: 72px;
-  margin: 0 auto;
+/* 头像选择（本地预览，不发 /api/avatar） */
+.ob-avatar-pick {
+  width: 84px;
+  height: 84px;
   border-radius: 50%;
   border: 1px dashed var(--border-strong);
   background: var(--card-2);
@@ -92,219 +161,278 @@
   place-items: center;
   cursor: pointer;
   overflow: hidden;
-  transition: border-color 0.15s ease, color 0.15s ease;
+  transition: border-color var(--dur-2) var(--ease-1), color var(--dur-2) var(--ease-1);
 }
 
-.ob-root .ob-avatar-pick:hover {
+.ob-avatar-pick:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.ob-root .ob-avatar-pick__img {
+.ob-avatar-pick img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.ob-root .ob-avatar-pick__ph .ob-icon {
-  width: 26px;
-  height: 26px;
+.ob-avatar-pick__ph {
+  font-size: 22px;
+  font-weight: 700;
 }
 
-.ob-root .ob-avatar-pick__hint {
-  margin: 6px 0 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-4);
-}
-
-/* ==================== 选项胶囊（主题 / 字体） ==================== */
-
-.ob-root .ob-chip {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--card-2);
-  color: var(--text-2);
-  font-size: 13px;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.ob-root .ob-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.ob-root .ob-chip.is-on {
-  background: var(--accent-lt);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-/* ==================== ST-9 就地阻塞卡 ==================== */
-
-.ob-root .ob-blocker {
-  width: min(560px, 100%);
-  margin: 0 auto;
-  padding: 16px 18px;
-  border: 1px solid var(--warn);
-  border-left: 3px solid var(--warn);
-  border-radius: 12px;
-  background: var(--warn-lt);
-}
-
-.ob-root .ob-blocker__t {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 12px;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--text-1);
-}
-
-.ob-root .ob-replay {
-  margin: 10px 0 0;
-  text-align: center;
-  font-size: 13px;
+/* 提示条（原位，不用 toast / alert，SY-7） */
+.ob-lead--warn {
   color: var(--warn);
 }
 
-/* ==================== S5 背景图面板 ==================== */
+.ob-alert {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  border: 1px solid transparent;
+}
 
-.ob-root .ob-bgpanel {
+.ob-alert--danger {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: var(--danger);
+}
+
+.ob-alert--warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: var(--warn);
+}
+
+.ob-alert--ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+  border-color: var(--ok);
+}
+
+/* ST-9 就地阻塞块（不遮全屏；只包住被阻塞的内容） */
+.ob-blocker {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--warn);
+  border-left-width: 3px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ob-blocker__t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-1);
+  line-height: 1.6;
+}
+
+.is-blocked {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+/* ST-9 就地阻塞卡的浮层位置（BUG-11）：贴底但**不遮页脚主按钮、不禁用主题/字体等控件** */
+.ob-blocker-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  width: min(620px, calc(100vw - 32px));
+  max-height: 62vh;
+  overflow-y: auto;
+  z-index: 60;
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--card-2);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--text-1) 20%, transparent);
+}
+
+.ob-blocker-dock .ob-blocker {
+  margin-top: 0;
+}
+
+/* BUG-13：dock 在 `.ob-slide` 之外 —— 不能依赖 `.ob-slide.is-active .ob-anim` 复原，
+   否则 `onboarding.css:187` 的 `.ob-anim{opacity:0}` 会把卡主体整块藏掉（只剩标题）。
+   这里强制 dock 内所有进场元素可见、不再播进场动画（特异度 0,3,0 > `.ob-panel .ob-seq`） */
+.ob-blocker-dock .ob-anim,
+.ob-blocker-dock .ob-seq,
+.ob-blocker-dock .ob-panel .ob-seq {
+  opacity: 1;
+  animation: none;
+}
+
+/* 阻塞卡内的表单（blocker 变体不用 `ob-panel` 壳，避开双层卡片） */
+.ob-blocker__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 卡内**可见的**「登录并继续」主按钮（BUG-13 ②） */
+.ob-blocker .ob-btn--primary {
+  width: 100%;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.ob-spin {
+  animation: ob-spin 0.9s linear infinite;
+}
+
+@keyframes ob-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== 3. O3 背景图面板（--i:9，挂在 .ob-prefs 之后、#reel 之前） ==================== */
+
+.ob-bgpanel {
   margin-top: 16px;
 }
 
-.ob-root .ob-bgpanel__row {
+.ob-bgpanel__row {
   display: grid;
-  grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
-.ob-root .ob-bgpanel__preview {
-  position: relative;
+.ob-bgpanel__preview {
   aspect-ratio: 16 / 9;
   border-radius: 10px;
-  overflow: hidden;
   border: 1px solid var(--border);
   background: var(--card-2);
+  overflow: hidden;
   display: grid;
   place-items: center;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
-.ob-root .ob-bgpanel__preview.is-empty {
-  border-style: dashed;
-}
-
-.ob-root .ob-bgpanel__preview img {
+.ob-bgpanel__preview img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.ob-root .ob-bgpanel__btns {
+.ob-bgpanel__btns {
   display: flex;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 8px;
 }
 
-.ob-root .ob-bgpanel__hint {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: var(--text-4);
-}
-
-.ob-root .ob-slider {
+.ob-slider {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 
-.ob-root .ob-slider b {
-  color: var(--text-1);
-}
-
-.ob-root .ob-slider input[type='range'] {
+.ob-slider input[type='range'] {
   width: 100%;
   accent-color: var(--accent);
 }
 
-/* ==================== S6 汇总项（不在快照内 → 静态） ==================== */
+/* ==================== 3.5 无障碍隐藏（Enter 隐式提交按钮用） ==================== */
 
-.ob-root .ob-sum__item.is-static,
-.ob-root .ob-sum__item:disabled {
-  color: var(--text-3);
-  cursor: default;
-  opacity: 0.85;
+.ob-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-.ob-root .ob-done__ring--warn {
-  color: var(--warn);
+/* ==================== 3.6 模型配置：左表单 + 右说明面板（BUG-09） ==================== */
+
+.ob-model-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 248px);
+  gap: 16px;
+  align-items: start;
 }
 
-/* ==================== S5 皮肤 / 字体分组（PM D8 偏差 5 补做） ==================== */
-
-.ob-root .ob-skingroup,
-.ob-root .ob-fontgroup {
-  margin-top: 10px;
-}
-
-.ob-root .ob-skingroup .ob-basic,
-.ob-root .ob-fontgroup .ob-basic {
-  display: flex;
+/* 平台模板按钮组：沿用 .ob-basic / .ob-basic__btn，只补一个换行容器（导则：只补新状态/新容器） */
+.ob-tpls {
   flex-wrap: wrap;
-  gap: 6px;
 }
 
-.ob-root .ob-panel__note {
+.ob-note {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card-2) 45%, transparent);
+}
+
+.ob-note__t {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  color: var(--text-1);
+}
+
+.ob-note__p {
+  margin: 0 0 8px;
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.ob-note__list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: var(--fs-xs);
+  line-height: 1.8;
   color: var(--text-3);
 }
 
-/* ==================== 主按钮禁用视觉（BUG-06 / UI-AC26） ====================
- * 之前只有 DOM disabled、外观与可点态完全一致（用户看不出为何点不动）。
- * 与 /profile 页的 `.cc-btn:disabled` 同口径：降低不透明度 + 去阴影 + 不接收指针事件。 */
-
-.ob-root .ob-btn:disabled {
-  opacity: 0.45;
-  pointer-events: none;
-  cursor: not-allowed;
-  box-shadow: none;
-  filter: saturate(0.65);
+.ob-note__list b {
+  color: var(--text-1);
+  font-weight: 600;
+  word-break: break-all;
 }
 
-/* ==================== 登录提交入口（BUG-07 / ST-9 阻塞卡与 S4a 共用） ==================== */
+/* ==================== 4. 响应式（1100 / 720 两个断点，与 O3 一致） ==================== */
 
-.ob-root .ob-login-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.ob-root .ob-login-actions .ob-btn {
-  min-width: 132px;
-  justify-content: center;
-}
-
-/* 阻塞卡内的表单宽度与间距（卡本体已有 padding / 描边） */
-.ob-root .ob-blocker .ob-form {
-  margin-top: 4px;
-}
-
-@media (max-width: 760px) {
-  .ob-root .ob-bgpanel__row {
+@media (max-width: 1100px) {
+  .ob-fgrid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ob-bgpanel__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ob-model-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .ob-fgrid {
+    gap: 10px;
+  }
+
+  .ob-blocker-dock {
+    bottom: 76px;
+    width: calc(100vw - 16px);
+    max-height: 70vh;
   }
 }

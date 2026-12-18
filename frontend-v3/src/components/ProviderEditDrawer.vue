@@ -302,8 +302,8 @@
 <script setup lang="ts">
 import DrawerResizer from './DrawerResizer.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { getTemplateCapabilities } from '../api/provider-capability'
-import { capabilityHintOf, deriveCapabilities, primeCapabilities, searchHint, searchLabel, visionHint } from '../utils/provider-capability'
+import { capabilityHintOf, deriveCapabilities, searchHint, searchLabel, visionHint } from '../utils/provider-capability'
+import { getProviderTemplateOptions, loadProviderTemplateOptions, type ProviderTemplateOption } from '../utils/provider-templates'
 import type { ProviderItem } from './ProviderRow.vue'
 /* 在线拉取模型列表（2026-12-10）：支持用「表单里尚未保存」的配置试拉 */
 import { probeModelList } from '../api/llm-provider'
@@ -377,82 +377,27 @@ const emit = defineEmits<{
   (e: 'query-balance', code: string): void
 }>()
 
-/** 模板下拉选项（value = 后端 requestTemplate，label = 中文展示名） */
-interface TemplateOption {
-  value: string
-  label: string
-}
-
 /**
- * 请求模板下拉选项的<b>离线兜底</b>。
+ * 模板下拉选项（value = 后端 requestTemplate，label = 中文展示名）。
  *
- * <p>正常情况下从 {@code GET /llm-providers/templates} 拉取（见 {@link loadTemplateOptions}），
- * 后端 {@code ProviderRegistry} 是唯一真相源，新增适配器只需改后端一处。
- * 这份兜底仅在后端不可达（离线 / 旧后端 / 接口异常）时生效，
- * 保证用户至少还能选到既有模板，不至于因网络问题完全没法配 Provider。</p>
+ * <p>清单来自 `utils/provider-templates.ts` —— **与引导页 A2 的模板按钮组共用同一份数据**：
+ * 后端 `GET /llm-providers/templates` 优先（{@code ProviderRegistry} 是唯一真相源），
+ * 后端不可达 / 返回空时回落该文件里的离线兜底清单。</p>
  *
- * <p>⚠️ 兜底内容不再需要与后端逐条对齐 —— 它只是「降级清单」，
- * 少了一个新模板不影响正确性（用户升级后端后自然就能看到）。</p>
+ * <p>标签里保留模板值（如「火山方舟（volcengine）」），因为用户改 baseUrl 时需要知道
+ * 这个 Provider 到底走哪套协议；平台特性（图片 / 搜索 / 余额）已在下方的「能力预览」区展示。</p>
  */
-const TEMPLATE_OPTIONS_FALLBACK: TemplateOption[] = [
-  { value: 'deepseek', label: 'DeepSeek（deepseek）' },
-  { value: 'volcengine', label: '火山方舟（volcengine）' },
-  { value: 'bailian', label: '阿里百炼（bailian）' },
-  { value: 'qwen', label: '通义千问（qwen，旧模板名）' },
-  { value: 'gpt', label: 'GPT（gpt）' },
-  { value: 'openai', label: 'OpenAI 兼容（openai）' },
-  { value: 'anthropic', label: 'Anthropic（anthropic）' },
-  { value: 'minimax', label: 'MiniMax（minimax）' },
-  { value: 'mimo', label: 'MiMo（mimo）' },
-  { value: 'ollama', label: 'Ollama（ollama）' },
-  { value: 'custom', label: '自定义（custom）' }
-]
-
-/** 后端下发的模板选项（空数组时自动回落到兜底清单） */
-const templateOptionsRemote = ref<TemplateOption[]>([])
-/** 是否已成功拉取过（避免每次打开抽屉都重复请求） */
-const templateOptionsLoaded = ref(false)
+const templateOptions = ref<ProviderTemplateOption[]>(getProviderTemplateOptions())
 
 /**
- * 模板下拉实际数据：<b>后端优先，离线兜底</b>。
+ * 拉取模板清单（幂等；失败静默回落兜底清单，不影响保存流程）。
  *
- * <p>标签里保留模板值（如「火山方舟（volcengine）」），因为用户改 baseUrl 时
- * 需要知道这个 Provider 到底走哪套协议；平台特性（图片 / 搜索 / 余额）
- * 已在下方的「能力预览」区展示，不必挤进下拉。</p>
- */
-const templateOptions = computed<TemplateOption[]>(() =>
-  templateOptionsRemote.value.length ? templateOptionsRemote.value : TEMPLATE_OPTIONS_FALLBACK
-)
-
-/**
- * 拉取模板清单（幂等：成功后不再重复请求）。
- *
- * <p>失败静默：模板下拉回落兜底清单，不影响保存流程。</p>
- */
-/**
- * 拉取模板清单（幂等：成功后不再重复请求）。
- *
- * <p>失败静默：模板下拉回落兜底清单，不影响保存流程。</p>
- *
- * <p>顺手把结果喂给能力缓存：本抽屉可能先于 {@code App.vue} 的 Provider 列表加载被打开
- * （例如从概览页直接进来），此时若只依赖 App 的预热，预览区的 hint 会退化为本地兜底文案。
- * 模板级档案不含凭证判定，写入后不会影响实例级的结论。</p>
+ * <p>实现已搬进 `utils/provider-templates.ts`（引导页 A2 共用）：
+ * 成功时顺手把模板级档案喂给能力缓存（模板级不含凭证判定，不会影响实例级结论）；
+ * 本抽屉可能先于 {@code App.vue} 的 Provider 列表加载被打开，预热后预览区 hint 不会退化成兜底文案。</p>
  */
 async function loadTemplateOptions() {
-  if (templateOptionsLoaded.value) return
-  try {
-    const list = await getTemplateCapabilities()
-    if (Array.isArray(list) && list.length) {
-      primeCapabilities(list)
-      templateOptionsRemote.value = list.map(item => ({
-        value: item.template,
-        label: item.label ? `${item.label}（${item.template}）` : item.template
-      }))
-      templateOptionsLoaded.value = true
-    }
-  } catch {
-    // 后端不可达：保留兜底清单，下次打开抽屉时重试
-  }
+  templateOptions.value = await loadProviderTemplateOptions()
 }
 
 /** 抽屉打开时拉一次模板清单（新建场景需要它才能选到最新模板） */

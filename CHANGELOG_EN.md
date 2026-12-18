@@ -5,6 +5,69 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.6] - 2026-12-18
+
+> **Onboarding rework v2 (additive on top of the original onboarding page) + schedule-task permission level fix**:
+> The previous release rebuilt the onboarding page and dropped its original effects/animations — this release reverts the front-end onboarding page to the pre-5.1.5 baseline (original 4 steps' effects and animations untouched, `frontend-v3/assets/onboarding.css` unmodified) and only **adds** on top: A1 account setup / A1s admin sign-in (conditional) / A2 LLM model setup / a background-image panel in O3 personalization;
+> the trigger goes back to "**reinstall always enters onboarding**" (local install marker `installCompleted`): the account / model steps are skipped by real config state, all other steps always show; unfinished onboarding returns on the next launch (resume within the same installation);
+> the backend shrinks to **two endpoints** (`GET /api/onboarding/status` pure read, 6 fields + `POST /api/onboarding/bootstrap-account`), **`POST /api/onboarding/complete` removed**; completion lives in **local markers** (3 new Electron IPC handlers + browser localStorage); the two old `sys_config` keys are deprecated (no reads, no writes; zero DDL);
+> also fixes the schedule-task "permission level 'allow high-risk' does not stick" bug (the front-end list mapping dropped the field, so the row tag / edit form always fell back to "workspace writable").
+
+### ✨ Onboarding rework (additive on top of the original page)
+
+- **Flow**: `O1 welcome → O2 feature tour (6-card animation) → A1 account setup → (A1s admin sign-in · conditional) → A2 LLM setup → O3 personalization (+ background image) → O4 done`.
+- **Revert + add**: `OnboardingView.vue` / `useOnboardingGuide.ts` are back on the original baseline with incremental additions only; the original welcome curtain, feature-tour puzzle stage, personalization reel and completion confetti — plus the original 4 steps' copy — are untouched (`onboarding.css` unmodified).
+- **Top step bar removed** (the only explicit change): only `nav.ob-steps` is deleted; the original “跳过引导” button and the thin progress line stay.
+- **4 new components**: `components/onboarding/{OnboardingAccountStep,OnboardingLoginStep,OnboardingModelStep,OnboardingBgPanel}.vue` (3 redundant components from the first round removed; `assets/onboarding-v2.css` only adds styles for the new states).
+- **A1 account setup** (required; skipped when a usable admin exists): username / password / confirm password / optional avatar (picked locally, sent with the create request); `role=admin` enforced server-side; after creation the existing two-step login (`/api/user/random-code` → `/api/user/login`) signs in automatically.
+- **A1s admin sign-in** (conditional): shown when the session is invalid / not signed in; signing in in place replays the interrupted action automatically (ST-9 blocking card).
+- **A2 LLM model setup** (required; skipped when configured): platform template buttons (from `GET /api/llm-providers/templates`, 11 templates) + API base URL / API key / model name / default model + a side explanation panel; “model ready” includes the keyless ollama branch.
+- **O3 background-image panel**: upload / replace / remove / opacity / blur / preview (reusing `/api/appearance/*`), attached beside the original personalization step; the 3 theme modes + 19 skins + font list stay as they were.
+- **“Skip onboarding” cannot skip required steps**: when not ready it jumps to the blocking step (`!accountReady → A1`; `accountReady && !modelReady → A2`); only when both are ready does it really finish onboarding (button stays enabled, no extra hint text).
+- **Single template source**: new `frontend-v3/src/utils/provider-templates.ts` (shared by “模型配置 → 新增 Provider” drawer and onboarding A2): backend templates first, offline fallback list aligned with the backend's 11 (legacy alias `qwen` removed); A2 loads them **when entering the step** (a 401 while signed out no longer locks in the fallback).
+
+### 🔁 Trigger rules and state (the core of this release)
+
+- **Whether onboarding shows = local install marker** (`installCompleted`): **a reinstall always enters it** (the installer rewrites the marker); completed and not reinstalled → skipped; unfinished and the app is closed → shown again next launch, resuming within the same installation (`onboardingStarted` two-branch landing: fresh / reinstall / reset → O1, resume → first unsatisfied required step).
+- **Whether a step is skipped** depends only on real config state: `accountReady` skips A1, `modelReady` skips A2; `O1/O2/O3/O4` always appear — never skipped as a whole page.
+- **Three new Electron IPC handlers**: `onboarding:getState` (read `installCompleted / started`), `onboarding:markStarted` (mark started on entering onboarding), `onboarding:reset` (reset onboarding: rewrite the marker so “reset all data” returns to pending onboarding); exposed in `electron/preload.js` as well.
+- **“Reset all data”**: backend clears `sys_config` + `TokenStore.invalidateAll()`, frontend clears both local markers and navigates to `/welcome`.
+
+### 🛠 Backend and endpoint shrink
+
+- `GET /api/onboarding/status` is now a **pure read** returning 6 fields only (`accountReady` / `accountUnavailableReason` / `modelReady` / `loggedIn` / `adminSession` / `sessionSteps`) and no longer writes `sys_config`.
+- **`POST /api/onboarding/complete` removed** (together with `OnboardingCompleteVO` and `OnboardingSteps`); the anonymous allow-list keeps its two **leaf paths** (`/api/onboarding/status`, `/api/onboarding/bootstrap-account`).
+- Onboarding completion is stored in **local markers**; the old `sys_config` keys `onboarding.status` / `onboarding.completed-at` are **deprecated** (no reads, no writes; zero DDL).
+- Kept from the previous release: full removal of the default `admin/123456` credentials, username rename on the profile page (`PUT /api/user/profile` + `TokenStore.updateUsername`), etc.
+
+### 🐛 Fixes
+
+- **Schedule-task permission level not sticking**: `frontend-v3/src/composables/useSchedulePage.ts` dropped `permissionLevel` / `maxIterations` when mapping the list → the row tag always showed “工作区可写” and the edit drawer always refilled “工作区可写”, and saving any other field overwrote a stored “允许高危” back to “工作区可写”. Mapping added (with defaults).
+- Onboarding (user acceptance feedback): **BUG-14** “skip onboarding” can no longer skip account / model (it jumps to the blocking step A1 / A2); **BUG-15** A2 now uses all 11 backend templates (was hardcoded 6, first visit got a 401 and used a fallback with the legacy alias); **BUG-16** A2 now sends `modelList` (= `[defaultModel]`) when saving the provider and refreshes the provider list — fixes “the model configured in onboarding cannot be selected in chat and `deepseek-v4-flash` is shown instead”.
+
+### ✅ Tests
+
+- `mvn test` **754 cases, 0 failures** (module boundary guard 0 violations); frontend `vue-tsc` 0 errors, `vite build` rebuilds `v3-static`.
+- Onboarding-related: `OnboardingServiceTest`(6), `OnboardingBootstrapTest`(7), `ResetDataOnboardingTest`(2), `TokenAuthenticationFilterTest`(6), `UsernameRenameTest`(5), `TokenStoreTest`, `UserMapperOnboardingSqlTest`; `OnboardingStepsTest` removed (with `OnboardingSteps`).
+- Defect ledger: 16/16 closed (13 in the rework round + 3 from user acceptance feedback: BUG-14/15/16).
+
+### 📄 Docs
+
+- zh/en pairs updated: `README` / `BUILD_AND_RUN` / `docs/FAQ` / `docs/ARCHITECTURE` (§4.1.1 onboarding sequence now local markers + two endpoints) / `docs/domains/ops` / `frontend-v3/README` (notes only); no doc structure changes.
+
+### ⬆️ Upgrade notes
+
+- **No database schema changes** (`schema.sql` untouched) — the two `sys_config` keys written by the previous release (`onboarding.status` / `onboarding.completed-at`) are **deprecated** in this release (no reads, no writes; may be kept or cleared).
+- **Behaviour change**: onboarding completion now lives on the local machine; after upgrading, **reinstalling the app enters onboarding again**; the account / model steps auto-skip when already configured (all other steps always show).
+- Providers stored before the fix (empty `model_list`) need one edit-and-save in “模型配置” to fill it in (no DB migration was done).
+- Repackaging the client is required (both the onboarding rework and the schedule-task fix live in `v3-static` and Electron).
+
+### 🔢 Version sync
+
+- 5.1.5 → 5.1.6: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.1.6.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens; version header dates stay 2026-12-18).
+
+---
+
 ## [5.1.5] - 2026-12-18
 
 > **Two-way ACP integration (both direction A and direction B shipped) + onboarding upgraded to a first-run setup wizard (initial admin account / LLM model setup / background image / editable username) + the default `admin/123456` credentials removed**:

@@ -1,47 +1,29 @@
 package com.example.agentdeepseek.ops.service;
 
 import com.example.agentdeepseek.ops.model.vo.BootstrapAccountVO;
-import com.example.agentdeepseek.ops.model.vo.OnboardingCompleteVO;
 import com.example.agentdeepseek.ops.model.vo.OnboardingStatusVO;
-import com.example.agentdeepseek.ops.support.OnboardingSteps;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
 /**
- * 新手引导状态服务（ops 域）。
+ * 新手引导状态服务（ops 域）—— **只读**，不保存任何引导状态。
  *
- * <p>引导完成态唯一权威来源 = {@code sys_config} 的两个键：</p>
- * <ul>
- *   <li>{@code onboarding.status}：<b>键不存在（或空串）= 未写入</b> / {@code notCompleted} / {@code completed}</li>
- *   <li>{@code onboarding.completed-at}：完成时间（ISO 字符串，审计用）</li>
- * </ul>
- *
- * <p>三态硬约束（01 §5.1 IMP-4）：</p>
- * <ol>
- *   <li>{@code schema.sql} <b>禁止</b>给这两个键加 INSERT 初始行（会把「未写入」坍缩成 notCompleted）；</li>
- *   <li>判断必须三态显式分支（未写入 → 推断 / notCompleted → 原样 / completed → 原样）。</li>
- * </ol>
+ * <p>返工轮 v5（04 §16.2）：引导完成态落**本机安装标记**（Electron {@code onboarding-pending} /
+ * 浏览器 {@code cc-onboarding-seen}），后端不再读写 {@code sys_config} 的
+ * {@code onboarding.status} / {@code onboarding.completed-at}
+ * （两个键<b>已废弃：不读不写</b>；旧库残留键无副作用，{@code reset-data} 会整表清空）。</p>
  */
 public interface OnboardingService {
 
-    /** sys_config 键：引导状态（notCompleted / completed） */
-    String KEY_STATUS = "onboarding.status";
-
-    /** sys_config 键：引导完成时间（ISO 字符串，仅置 completed 时写） */
-    String KEY_COMPLETED_AT = "onboarding.completed-at";
-
-    /** 需要会话的步骤权威清单（与 {@link OnboardingSteps#SESSION_STEPS} 同源，前端不得硬编码） */
-    List<String> SESSION_STEPS = OnboardingSteps.SESSION_STEPS;
+    /** 需要会话的步骤权威清单（恒 ["A2","O3"]；O4 落本机，不是会话步骤），前端不得硬编码 */
+    List<String> SESSION_STEPS = List.of("A2", "O3");
 
     /**
-     * 聚合引导状态（{@code GET /api/onboarding/status}）。
-     *
-     * <p><b>副作用</b>：首次调用（键不存在）会幂等写一次 {@code sys_config}（ST-4 老库一次性推断），
-     * 写失败只记 warn，不影响本次判定。此后该键已存在 → 不再自动改写。</p>
+     * 聚合引导状态（{@code GET /api/onboarding/status}）—— **纯读，无任何写副作用**。
      *
      * @param token 请求带的 Bearer token（可为 null / 无效：匿名端点）
-     * @return 聚合状态（不含任何敏感字段）
+     * @return 聚合状态（6 字段，不含任何敏感字段）
      */
     OnboardingStatusVO getStatus(String token);
 
@@ -54,12 +36,4 @@ public interface OnboardingService {
      * @return 新建的管理员（<b>不含 token / password</b>）
      */
     BootstrapAccountVO bootstrapAccount(String username, String password, MultipartFile avatar);
-
-    /**
-     * 引导完成落盘（{@code POST /api/onboarding/complete}，需管理员会话）。
-     *
-     * @param userId 当前登录用户 id（来自过滤器注入的 request attribute）
-     * @return 完成态与完成时间；重复调用幂等成功
-     */
-    OnboardingCompleteVO complete(Long userId);
 }

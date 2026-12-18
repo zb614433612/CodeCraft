@@ -1,66 +1,116 @@
 <!--
-  S3 创建本机管理员账号（引导期建号，匿名接口）
+  A1 · 账号设置（`data-step="a1"` 的 slide 壳在 OnboardingView，本组件只放内容）
   ----------------------------------------------------------------------------
-  对接：POST /api/onboarding/bootstrap-account（multipart：username / password / avatar）
-  · 头像只做**本地选择 + 本地预览**（`URL.createObjectURL`），**不产生任何 `/api/avatar` 请求**；
-    真正随建号一起提交（字段名 `avatar`）。
-  · 主提交按钮在页脚（`#nextBtn`）——本组件不渲染提交按钮，由 OnboardingView 调 `submit()`。
-  · 规则与后端同一套（`utils/credentials.ts`）：`valid` 事件让页脚按钮能正确禁用（UI-AC26）。
--->
-<template>
+  · 用户名 / 密码 / 确认密码 + 头像**本地选择**（blob: 预览，**不发 `/api/avatar`**）+ 随建号提交（D4）
+  · 校验反馈**不依赖 touched 才显示**（BUG-06）：字段有内容且不合规 → 立即报；空值 → 失焦/提交后报
+  · **校验闸门（BUG-08）**：`setup` 期就能拿到桥（父组件在 setup 里就绪）→ 注册 `isValid / onNext`；
+    主按钮 disabled 由引导页按 `isValid()` 刷（BUG-10 → `.ob-btn:disabled`）
+  · **Enter 提交**：表单内放一个视觉隐藏的 `type="submit"` 按钮（多输入框表单必须有 submit 按钮才会隐式提交）
+  · 面板结构按 02 v4 §4 / §4.8 SY 表：`ob-panel` + `ob-panel__head` + `ob-ico-tile` + `ob-anim --i` + `ob-seq` + `ob-field__hint`
+--><template>
   <div class="ob-slide__in">
     <header class="ob-sec-head">
-      <h2>创建管理员账号</h2>
+      <h2>账号设置</h2>
+      <p class="ob-lead">这个账号是本机的管理员账号，请记住用户名和密码（不做密码找回）。</p>
+      <p v-if="reasonText" class="ob-lead ob-lead--warn">{{ reasonText }}</p>
     </header>
 
-    <p v-if="reasonText" class="ob-note ob-note--warn">{{ reasonText }}</p>
-
-    <form class="ob-form" novalidate @submit.prevent="submit">
-      <div class="ob-avatar-pick" role="button" tabindex="0" title="选择头像（可选）"
-           @click="pickFile" @keydown.enter.prevent="pickFile">
-        <img v-if="previewUrl" class="ob-avatar-pick__img" :src="previewUrl" alt="头像预览" />
-        <span v-else class="ob-avatar-pick__ph">
-          <svg class="ob-icon"><use href="#obi-image" /></svg>
-        </span>
-        <input ref="fileInput" class="ob-hidden" type="file"
-               accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" @change="onFileChange" />
+    <form class="ob-panel ob-anim" style="--i: 1" novalidate @submit.prevent="onSubmit">
+      <div class="ob-panel__head">
+        <div class="ob-panel__t">
+          <span class="ob-ico-tile"><svg class="ob-icon"><use href="#i-lock" /></svg></span>
+          <div>
+            <h3>本机管理员账号</h3>
+            <small>仅存本机数据库 · 密码以 MD5 存储</small>
+          </div>
+        </div>
       </div>
-      <p class="ob-avatar-pick__hint">可选 · 支持 png / jpg / gif / webp / bmp，≤5MB</p>
 
-      <label class="cc-field">
-        <span class="cc-field__label">用户名<em>*</em></span>
-        <input v-model="username" class="ob-input" type="text" autocomplete="username"
-               placeholder="3~32 位字母/数字/下划线/连字符" />
-        <span v-if="usernameError" class="cc-field__error" role="alert">{{ usernameError }}</span>
-        <span v-if="fieldError" class="cc-field__error" role="alert">{{ fieldError }}</span>
-      </label>
+      <div class="ob-fgrid">
+        <div class="ob-field ob-seq" style="--d: 0.15s">
+          <span class="ob-field__label">用户名<em>*</em></span>
+          <input
+            v-model="username"
+            class="ob-input"
+            :class="{ 'is-err': !!usernameError }"
+            type="text"
+            autocomplete="username"
+            placeholder="3~32 位字母/数字/下划线/连字符"
+            :disabled="submitting"
+            @blur="touchedUsername = true"
+          />
+          <span class="ob-field__hint">登录时用；创建后可在「个人资料」里再改一次</span>
+          <span v-if="usernameError" class="ob-field__err" role="alert">{{ usernameError }}</span>
+        </div>
 
-      <label class="cc-field">
-        <span class="cc-field__label">密码<em>*</em></span>
-        <input v-model="password" class="ob-input" type="password" autocomplete="new-password"
-               placeholder="8~64 位，需同时含字母与数字" />
-        <span v-if="passwordError" class="cc-field__error" role="alert">{{ passwordError }}</span>
-      </label>
+        <div class="ob-field ob-seq" style="--d: 0.25s">
+          <span class="ob-field__label">密码<em>*</em></span>
+          <input
+            v-model="password"
+            class="ob-input"
+            :class="{ 'is-err': !!passwordError }"
+            type="password"
+            autocomplete="new-password"
+            placeholder="8~64 位，需同时含字母与数字"
+            :disabled="submitting"
+          />
+          <span class="ob-field__hint">没有找回入口，请自行记住</span>
+          <span v-if="passwordError" class="ob-field__err" role="alert">{{ passwordError }}</span>
+        </div>
 
-      <label class="cc-field">
-        <span class="cc-field__label">确认密码<em>*</em></span>
-        <input v-model="confirm" class="ob-input" type="password" autocomplete="new-password"
-               placeholder="再输入一次密码" />
-        <span v-if="confirmError" class="cc-field__error" role="alert">{{ confirmError }}</span>
-      </label>
+        <div class="ob-field ob-seq" style="--d: 0.35s">
+          <span class="ob-field__label">确认密码<em>*</em></span>
+          <input
+            v-model="confirm"
+            class="ob-input"
+            :class="{ 'is-err': !!confirmError }"
+            type="password"
+            autocomplete="new-password"
+            placeholder="再输入一次密码"
+            :disabled="submitting"
+          />
+          <span v-if="confirmError" class="ob-field__err" role="alert">{{ confirmError }}</span>
+        </div>
 
-      <p v-if="formError" class="ob-alert ob-alert--danger" role="alert">{{ formError }}</p>
+        <div class="ob-field ob-seq" style="--d: 0.45s">
+          <span class="ob-field__label">头像（可选）</span>
+          <div
+            class="ob-avatar-pick"
+            role="button"
+            tabindex="0"
+            title="选择头像（可选）"
+            @click="pickFile"
+            @keydown.enter.prevent="pickFile"
+          >
+            <img v-if="previewUrl" :src="previewUrl" alt="头像预览" />
+            <span v-else class="ob-avatar-pick__ph">+</span>
+          </div>
+          <span class="ob-field__hint">png / jpg / gif / webp / bmp，≤ 5MB；不选则用默认头像</span>
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
+            style="display: none"
+            @change="onFileChange"
+          />
+        </div>
+      </div>
+
+      <p v-if="fieldError || formError" class="ob-alert ob-alert--danger ob-seq" style="--d: 0.5s" role="alert">{{ fieldError || formError }}</p>
+      <p v-if="submitting" class="ob-field__hint ob-seq" style="--d: 0.55s">正在创建账号…</p>
+
+      <!-- 隐式提交按钮：没有它，多输入框表单里按 Enter 不会提交 -->
+      <button class="ob-visually-hidden" type="submit" tabindex="-1" aria-hidden="true">创建账号</button>
     </form>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useOnboardingBootstrap } from '../../composables/useOnboardingBootstrap'
+import { getOnboardingBridge, requireOnboardingBridge } from '../../composables/useOnboardingGuide'
 import { getOnboardingStatus } from '../../utils/onboarding'
 import { validatePassword, validateUsername } from '../../utils/credentials'
-
-const emit = defineEmits<{ (e: 'valid', value: boolean): void }>()
 
 const { submitting, fieldError, formError, submitAccount } = useOnboardingBootstrap()
 
@@ -70,36 +120,22 @@ const confirm = ref('')
 const avatarFile = ref<File | null>(null)
 const previewUrl = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const touchedUsername = ref(false)
+const attempted = ref(false)
 
-/** 点过主按钮后空值也报「必填」（非空字段不等 touched，有内容且不合规则就立即报） */
-const touched = ref(false)
-
-/**
- * 首次提交（`touched`）之前**也要报错**：主按钮在非法状态下是 disabled，
- * 用户根本点不到「提交」，若等 `touched` 就永远不会出现行内文案（BUG-06）。
- * 口径：字段**有内容且不合规则**就立即报（与 /profile 一致）；空值只在 touched 后才提示「必填」。
- */
+/** 行内错误：有内容即校验（BUG-06）；空值只在失焦/提交后提示 */
 const usernameError = computed(() => {
-  if (!touched.value && !username.value) return ''
+  if (!username.value && !touchedUsername.value && !attempted.value) return ''
   return validateUsername(username.value)
 })
 const passwordError = computed(() => {
-  if (!touched.value && !password.value) return ''
+  if (!password.value && !attempted.value) return ''
   return validatePassword(password.value, username.value)
 })
 const confirmError = computed(() => {
-  if (!touched.value && !confirm.value) return ''
+  if (!confirm.value && !attempted.value) return ''
   if (!confirm.value) return '请再输入一次密码'
   return confirm.value === password.value ? '' : '两次输入的密码不一致'
-})
-
-/** 本机已有账号但不可用时的原因说明（`accountUnavailableReason`，01 §3.4 S3 行） */
-const reasonText = computed(() => {
-  const reason = getOnboardingStatus()?.accountUnavailableReason
-  if (reason === 'ADMIN_DISABLED') return '本机已有的管理员账号已被禁用，请新建一个管理员账号继续'
-  if (reason === 'ADMIN_PASSWORD_EMPTY') return '本机已有的管理员账号未设置密码，请新建一个管理员账号继续'
-  if (reason === 'NO_ADMIN_ROLE') return '本机只有普通账号，请新建一个管理员账号继续'
-  return ''
 })
 
 const valid = computed(
@@ -109,8 +145,16 @@ const valid = computed(
     !!confirm.value &&
     confirm.value === password.value
 )
+/** 闸门：能不能前进（同时驱动主按钮 disabled 视觉） */
+const canAdvance = computed(() => valid.value && !submitting.value)
 
-watchEffect(() => emit('valid', valid.value))
+const reasonText = computed(() => {
+  const reason = getOnboardingStatus()?.accountUnavailableReason
+  if (reason === 'ADMIN_DISABLED') return '本机已有的管理员账号已被禁用，请新建一个管理员账号继续'
+  if (reason === 'ADMIN_PASSWORD_EMPTY') return '本机已有的管理员账号未设置密码，请新建一个管理员账号继续'
+  if (reason === 'NO_ADMIN_ROLE') return '本机只有普通账号，请新建一个管理员账号继续'
+  return ''
+})
 
 function pickFile(): void {
   fileInput.value?.click()
@@ -131,17 +175,34 @@ function onFileChange(event: Event): void {
   previewUrl.value = URL.createObjectURL(file)
 }
 
-/** 页脚主按钮触发：校验 → 建号 → 自动登录 → 同一次重算（落点由快照决定） */
-async function submit(): Promise<void> {
-  touched.value = true
-  fieldError.value = ''
-  if (!valid.value || submitting.value) return
-  await submitAccount(username.value.trim(), password.value, avatarFile.value)
+function doSubmit(): void {
+  if (!canAdvance.value) return
+  void submitAccount(username.value.trim(), password.value, avatarFile.value)
 }
 
-onBeforeUnmount(() => {
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+/** 表单提交（Enter / 隐藏 submit 按钮） */
+function onSubmit(): void {
+  attempted.value = true
+  doSubmit()
+}
+
+/** 校验状态变化 → 让引导页刷新主按钮的 disabled 视觉 */
+watch(canAdvance, () => getOnboardingBridge()?.notifyValidity())
+
+onMounted(() => {
+  // 桥已 ok（父组件在 setup 期就绪）；拿不到会抛错，绝不静默放行（BUG-08）
+  requireOnboardingBridge().registerStep('A1', {
+    isValid: () => canAdvance.value,
+    onNext: () => {
+      attempted.value = true
+      doSubmit() // 建号成功 → 桥的 recompute() 重新落点（→ A2 / A1s）
+      return false // 永不在这里直接前进
+    }
+  })
 })
 
-defineExpose({ submit })
+onBeforeUnmount(() => {
+  getOnboardingBridge()?.unregisterStep('A1')
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+})
 </script>

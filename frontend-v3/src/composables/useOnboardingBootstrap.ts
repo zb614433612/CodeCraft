@@ -1,18 +1,17 @@
 /**
- * S3 引导期建号 + 自动登录 + 同一次重算（P-01 两分支的唯一落点）。
+ * A1 引导期建号 + 自动两步登录 + 触发重算（ST-8 时机①）。
  * ----------------------------------------------------------------------------
- * 建号成功后：
- *  1. **不返回 token**（方案 A′）→ 立即用用户刚输入的用户名 + 密码走现有两步登录链路；
- *  2. 自动登录**失败也不报「创建失败」**（用户已经建号成功）→ 落 S4a（EX-66）；
- *  3. 无论自动登录成败，**只调一次** `refreshOnboardingStatus()` 并整体采用快照：
- *       · 登录成功 → `adminSession=true` → `steps=[S4,S5,S6]`、落点 S4；
- *       · 登录失败 → `adminSession=false` → `steps=[S4a,S4,S5,S6]`（默认 `modelReady=false`）、落点 S4a。
+ * 建号成功后：立即用用户刚输入的用户名/密码走现有两步登录（**不回 token**，方案 A′）；
+ * 自动登录失败也不报「创建失败」（用户已经建号成功）。
+ * 无论自动登录成败，**只重算一次**快照：`refreshOnboardingStatus()` + 桥 `recompute()`
+ * （落点由 `computeLandingStep` 算出：成功 → A2；失败 → A1s）。
  */
 import { ref } from 'vue'
 import { bootstrapAccount } from '@/api/onboarding'
 import { ApiError, performLogin } from '../utils/http-client'
 import { useUserStore } from '@/store/user'
-import { adoptSnapshot, reloadSnapshot } from './useOnboardingGuide'
+import { refreshOnboardingStatus } from '../utils/onboarding'
+import { getOnboardingBridge } from './useOnboardingGuide'
 
 export function useOnboardingBootstrap() {
   const submitting = ref(false)
@@ -34,9 +33,10 @@ export function useOnboardingBootstrap() {
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.code === 40901) {
-          // 本机已存在管理员账号 → 重算快照（ST-8 时机②），S3 会从步骤里消失
+          // 本机已存在管理员账号 → 重算快照（ST-8 时机②）
           formError.value = '本机已存在管理员账号，正在重新检测引导步骤'
-          await reloadSnapshot()
+          await refreshOnboardingStatus()
+          getOnboardingBridge()?.recompute()
         } else if (error.code === 40902) {
           fieldError.value = '该用户名已被占用'
         } else if (error.code === 40001) {
@@ -53,17 +53,17 @@ export function useOnboardingBootstrap() {
       return false
     }
 
-    // 建号成功 → 自动两步登录（失败静默：落 S4a，不提示「创建失败」）
+    // 建号成功 → 自动两步登录（失败静默：落点会算成 A1s，不提示「创建失败」）
     try {
       const result = await performLogin(username, password)
       useUserStore().saveLoginResponse({ code: 200, data: { ...result } })
     } catch {
-      // 自动登录失败/超时 → 交给下面的同一次重算决定落点（S4a）
+      // 自动登录失败/超时 → 交给下面这一次重算决定落点
     }
 
-    // ST-8 时机①：建号成功即重算（无论自动登录成败），整体采用快照
-    const vo = await reloadSnapshot()
-    adoptSnapshot(vo)
+    // ST-8 时机①：建号成功即重算（无论自动登录成败），只重算一次
+    await refreshOnboardingStatus()
+    getOnboardingBridge()?.recompute()
     submitting.value = false
     return true
   }

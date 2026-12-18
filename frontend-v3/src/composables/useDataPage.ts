@@ -102,7 +102,7 @@ export function useDataPage() {
       clearSession()
       // ② 清引导本地缓存
       clearOnboardingCache()
-      // ③ 重拉引导状态：此刻匿名可调，后端会返回 notCompleted / needOnboarding=true / steps=[S1..S6]
+      // ③ 重拉引导状态（匿名可调，纯读）：重置后应为 accountReady=false / modelReady=false；引导完成态存本机标记
       await refreshOnboardingStatus()
       toast.success('已重置全部数据并恢复出厂状态，请重新设置管理员账号', {
         description: cleaned?.removed?.length ? `同时清理本机：${cleaned.removed.join('、')}` : undefined

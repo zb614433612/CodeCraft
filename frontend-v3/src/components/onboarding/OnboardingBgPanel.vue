@@ -1,16 +1,15 @@
 <!--
-  S5 · 背景图面板（唯一「需要会话」的 S5 区块）—— 02 §5.5
+  O3 · 背景图面板（**旁挂**，挂在 `.ob-prefs` 之后、`#reel` 之前；`.ob-anim[--i:9]`）
   ----------------------------------------------------------------------------
-  上传走**现有**接口 `POST /api/appearance/background`（需 token），
-  成功后写 `settingsStore.bgImageUrl`；移除走 `DELETE /api/appearance/background?url=…`（best-effort）。
-  · 只影响**预览框**与设置，不改引导页整页背景（UI-AC14）。
-  · 上传被 401 接管时就地阻塞 → 登录后自动重放这一次上传。
--->
-<template>
-  <section class="ob-panel ob-bgpanel" :class="{ 'is-blocked': uploading }">
+  · 不改原主题 / 皮肤 / 字体选择器，**不进 `#reel`**、不打断过场时序（SY-13）
+  · 未揭幕时由 CSS `[data-step="2"]:not(.is-revealed) .ob-bgpanel { opacity:0 }` 隐藏
+  · 上传走**现有** `POST /api/appearance/background`（需会话）→ 401 走 ST-9 就地阻塞 + 自动重放
+  · 引导页不铺整页背景（U1）：只影响预览框与 settings store
+--><template>
+  <section class="ob-panel ob-bgpanel ob-anim" style="--i: 9">
     <div class="ob-panel__head">
       <div class="ob-panel__t">
-        <span class="ob-ico-tile"><svg class="ob-icon"><use href="#obi-image" /></svg></span>
+        <span class="ob-ico-tile"><svg class="ob-icon"><use href="#i-image" /></svg></span>
         <div>
           <h3>背景图</h3>
           <small>可选 · 进入主界面后生效</small>
@@ -18,20 +17,24 @@
       </div>
     </div>
 
-    <div class="ob-bgpanel__row">
-      <div class="ob-bgpanel__preview" :class="{ 'is-empty': !bgImageUrl }">
-        <img v-if="bgImageUrl" :src="bgImageUrl" alt="背景图预览"
-             :style="{ opacity: settings.bgOpacity, filter: `blur(${settings.bgBlur}px)` }" />
+    <div class="ob-bgpanel__row ob-seq" style="--d: 0.2s">
+      <div class="ob-bgpanel__preview">
+        <img
+          v-if="settings.bgImageUrl"
+          :src="settings.bgImageUrl"
+          alt="背景图预览"
+          :style="{ opacity: settings.bgOpacity, filter: `blur(${settings.bgBlur}px)` }"
+        />
         <span v-else>尚未设置背景图</span>
       </div>
 
-      <div class="ob-bgpanel__side">
+      <div>
         <div class="ob-bgpanel__btns">
-          <button class="ob-btn ob-btn--ghost" type="button" :disabled="uploading" @click="pickFile">
-            {{ bgImageUrl ? '更换背景图' : '上传背景图' }}
+          <button class="ob-btn ob-btn--sm" type="button" :disabled="uploading" @click="pickFile">
+            {{ settings.bgImageUrl ? '更换背景图' : '上传背景图' }}
           </button>
-          <button class="ob-btn ob-btn--ghost" type="button" :disabled="uploading || !bgImageUrl" @click="remove">
-            <svg class="ob-icon"><use href="#obi-trash" /></svg>
+          <button class="ob-btn ob-btn--sm" type="button" :disabled="uploading || !settings.bgImageUrl" @click="remove">
+            <svg class="ob-icon"><use href="#i-trash" /></svg>
             移除
           </button>
         </div>
@@ -47,14 +50,13 @@
       </div>
     </div>
 
-    <input ref="fileInput" class="ob-hidden" type="file" accept="image/*" @change="onFileChange" />
+    <input ref="fileInput" type="file" accept="image/*" style="display: none" @change="onFileChange" />
     <p v-if="error" class="ob-alert ob-alert--danger" role="alert">{{ error }}</p>
-    <p class="ob-bgpanel__hint">背景图进入主界面后生效；引导页始终保持清爽的纯色底。</p>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { deleteBackground, uploadBackground } from '@/api/appearance'
 import { OnboardingBlockedError } from '@/utils/http-client'
 import { useSettingsStore } from '@/store/settings'
@@ -66,8 +68,6 @@ const session = useOnboardingSession()
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
 const error = ref('')
-
-const bgImageUrl = computed(() => settings.bgImageUrl)
 
 function pickFile(): void {
   fileInput.value?.click()
@@ -83,12 +83,10 @@ async function upload(file: File): Promise<void> {
   error.value = ''
   try {
     const res = await uploadBackground(file, settings.bgImageUrl || undefined)
-    if (res.data?.url) {
-      settings.bgImageUrl = res.data.url
-    }
+    if (res.data?.url) settings.bgImageUrl = res.data.url
   } catch (err) {
     if (err instanceof OnboardingBlockedError) {
-      // 被 401 接管：登录成功后自动重放这次上传
+      // 被 401 接管：登录成功后自动重放这次上传（只重放一次）
       session.markBlocked(() => upload(file))
       return
     }

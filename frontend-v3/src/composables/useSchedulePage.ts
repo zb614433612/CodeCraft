@@ -58,7 +58,11 @@ export function useSchedulePage(options: UseSchedulePageOptions) {
       enabled: task.status === 'ENABLED' ? 1 : 0,
       lastExecuteTime: normalizeTimeText(task.lastExecuteTime) ?? '',
       lastConversationId: task.lastConversationId ?? undefined,
-      reuseConversation: Boolean(task.reuseConversation)
+      reuseConversation: Boolean(task.reuseConversation),
+      // 2026-12-18 修复：这两个字段以前没映射，列表标签永远显示「工作区可写」、
+      // 编辑抽屉也永远回填成 workspace（保存 full 后一刷新就打回原形，看着像保存无效）。
+      permissionLevel: ((task.permissionLevel as 'read' | 'workspace' | 'full') || 'workspace'),
+      maxIterations: Number(task.maxIterations ?? 100) || 100
     }
   }
 

@@ -2,7 +2,7 @@
 
 # ops domain — operations & platform integration (users · config · scheduling · MCP · backup · logs)
 
-> Version: v5.1.5 ｜ Updated: 2026-12-18
+> Version: v5.1.6 ｜ Updated: 2026-12-18
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `ops` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -59,10 +59,9 @@ ops is the **system administration and platform integration domain**: login & to
 - logout invalidates the token; changing password / disabling a user invalidates all tokens of that user via `userId → token set`;
 - on first start `UserInitializer` (`CommandLineRunner`) **only** calls `userService.ensureTable()`; **no default admin is created any more** (`createDefaultAdminIfNotExists` was removed on 2026-12-17) — the initial account is created by the onboarding guide.
 - Onboarding (`OnboardingController`, `/api/onboarding`):
-  - `GET /api/onboarding/status` — **anonymous** (leaf path in the whitelist); **the first call idempotently writes `sys_config` once** (legacy-DB one-shot inference, write failure only logs a warning); no username / password / apiKey / baseUrl in the response. Fields: `needOnboarding`, `steps` (snapshot `S1..S6` / `S4a`), `firstStep`, `accountReady`, `accountUnavailableReason`, `modelReady`, `onboardingStatus` (`NOT_COMPLETED` / `COMPLETED` — only two states externally), `loggedIn`, `adminSession`, `sessionSteps` (always `["S4","S5","S6"]`).
+  - `GET /api/onboarding/status` — **anonymous** (leaf path in the whitelist), **pure read** (no longer writes `sys_config`); no username / password / apiKey / baseUrl in the response. **Only 6 fields**: `accountReady`, `accountUnavailableReason`, `modelReady`, `loggedIn`, `adminSession`, `sessionSteps` (always `["A2","O3"]`). Removed fields: `needOnboarding`, `onboardingStatus`, `steps`, `firstStep` (entering the guide and the landing step are computed by the front end).
   - `POST /api/onboarding/bootstrap-account` — **anonymous**, `multipart/form-data` (`username` / `password` plaintext / optional `avatar`); returns `userId/username/nickname/role/avatar` (**no token**); business codes `40901` admin already exists, `40902` username taken, `40001` invalid input, `40002` invalid avatar.
-  - `POST /api/onboarding/complete` — **admin session required** (re-checks `role=admin && status=1` in DB); **idempotent**; non-admin gets `40301`.
-- Onboarding state lives in `sys_config`: `onboarding.status` (**missing key = not written** / `notCompleted` / `completed`) and `onboarding.completed-at` (ISO string, audit); **never seed these keys in `schema.sql`** (it would collapse "not written" into `notCompleted`). `reset-data` clears the whole `sys_config` table (back to "not written") and calls `TokenStore.invalidateAll()` in stage 3 so old tokens die immediately.
+- Onboarding completion is **no longer stored on the server** (rework round v5 / 04 §16.2): `POST /api/onboarding/complete` is **removed**; completion and landing state live in **local install markers** — Electron `onboarding-pending` marker file (existence = installCompleted, content contains `started=1` = onboardingStarted), browser `cc-onboarding-seen` / `cc-onboarding-started`. The old keys `sys_config['onboarding.status']` and `onboarding.completed-at` are **deprecated: never read, never written** (leftovers are harmless; `reset-data` clears the table so they disappear; optional ops SQL, **not executed automatically**: `DELETE FROM sys_config WHERE config_key IN ('onboarding.status','onboarding.completed-at');`). `reset-data` stage 3 still calls `TokenStore.invalidateAll()`; the front end resets both local markers on reset (Electron `onboarding.reset()`).
 
 ### 4.2 Permission model
 
@@ -102,7 +101,7 @@ Tables `sys_user` / `sys_role` / `sys_role_menu` / `sys_menu`; `/api/menu/user-m
 - `CodeCraftMcpServer` implements `ServletContextInitializer`: registers `HttpServletStreamableServerTransportProvider` into embedded Tomcat during context init, **reusing the existing port** (endpoint `/mcp`, disabled by default);
 - `registration.setAsyncSupported(true)` is mandatory — Streamable HTTP depends on async SSE streams, otherwise `tools/list` fails with "A filter or servlet of the current chain does not support asynchronous operations";
 - tool whitelist `exposed-tools`: empty = default read-only set, `"*"` = everything (dangerous); `McpAuthFilter` checks `X-API-Key`; without `auth-token` only loopback requests are accepted (with a warning);
-- `SERVER_VERSION = "5.1.5"` must be kept in sync manually at release time (see `docs/RELEASE_CHECKLIST.md`).
+- `SERVER_VERSION = "5.1.6"` must be kept in sync manually at release time (see `docs/RELEASE_CHECKLIST.md`).
 
 ### 4.9 Data backup and reset (`DataTransferService` / `SystemController`)
 

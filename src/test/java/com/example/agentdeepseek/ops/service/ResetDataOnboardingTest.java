@@ -25,21 +25,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 重置全部数据后的引导状态联动（05 §7.1，评审 P-06）。
+ * 重置全部数据后与引导状态的联动（返工轮 v5）。
  *
- * <p><b>断言顺序必须写死</b>：`getStatus()` 首次调用会**幂等写一次** `sys_config`（S-05 的推断写）。
- * 所以「重置后 sys_config 只剩 deepseek_api_key」这条断言必须在**调用 getStatus() 之前**做，
- * 调过之后再断言行数就会变成 2 —— 顺序一乱用例就会莫名变红。这里拆成两个用例，各建各的状态。</p>
- *
- * <p>本用例用桩模拟 reset-data 的 DB 效果（`sys_config` 整表清空后只回填 `deepseek_api_key`，
- * `sys_user` 清空）；真实 `SystemController.resetData` 的端到端验证留 08（E-14）。</p>
+ * <p>v5 起 {@code status} 是**纯读**：不再有 ST-4 推断、不再写 {@code sys_config}，
+ * 因此 {@code onboarding.status} / {@code onboarding.completed-at} 两键被删除也不影响任何断言 ——
+ * 本类只验证「重置后状态如实反映库实况」+「旧 token 立即失效」。</p>
  */
 class ResetDataOnboardingTest {
 
     @SuppressWarnings("unchecked")
     private static <T> T proxy(Class<T> type, BiFunction<String, Object[], Object> handler) {
-        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (p, method, args) -> {
-            String name = method.getName();
+        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (p, m, args) -> {
+            String name = m.getName();
             if ("toString".equals(name)) {
                 return type.getSimpleName() + "$Stub";
             }
@@ -49,11 +46,11 @@ class ResetDataOnboardingTest {
             if ("equals".equals(name)) {
                 return p == args[0];
             }
-            Object result = handler.apply(name, args == null ? new Object[0] : args);
-            if (result != null) {
-                return result;
+            Object r = handler.apply(name, args == null ? new Object[0] : args);
+            if (r != null) {
+                return r;
             }
-            Class<?> rt = method.getReturnType();
+            Class<?> rt = m.getReturnType();
             if (rt == int.class) {
                 return 0;
             }
@@ -67,22 +64,7 @@ class ResetDataOnboardingTest {
         });
     }
 
-    private static final class FakeConfig implements ConfigService {
-        final Map<String, String> values = new HashMap<>();
-
-        @Override
-        public String getValue(String key) {
-            return values.get(key);
-        }
-
-        @Override
-        public void setValue(String key, String value) {
-            values.put(key, value);
-        }
-    }
-
-    /** 重置后的库状态：sys_user 空 → accountReady=false；sys_config 只有 deepseek_api_key */
-    private OnboardingServiceImpl serviceAfterReset(FakeConfig config) {
+    private OnboardingServiceImpl serviceAfterReset() {
         AccountStatsVO empty = new AccountStatsVO();
         empty.setReadyAdmins(0);
         empty.setDisabledAdmins(0);
@@ -100,20 +82,29 @@ class ResetDataOnboardingTest {
         AvatarStore avatarStore = new AvatarStore("target/test-avatars-reset");
         PlatformTransactionManager tx = proxy(PlatformTransactionManager.class,
                 (name, args) -> "getTransaction".equals(name) ? new SimpleTransactionStatus() : null);
-        return new OnboardingServiceImpl(mapper, config, providers, avatarStore, authenticator, tx);
+        return new OnboardingServiceImpl(mapper, providers, avatarStore, authenticator, tx);
     }
 
     @Test
-    @DisplayName("用例①（**不得先调 getStatus**）：重置后 sys_config 只剩 deepseek_api_key 一行，旧 token 已失效")
-    void afterReset_configHasOnlyFactoryRowAndTokensAreGone() {
-        FakeConfig config = new FakeConfig();
-        // 模拟 reset-data：sys_config 整表清空 → 只回填出厂那一行
-        config.values.put("deepseek_api_key", "");
-        assertEquals(1, config.values.size(), "重置后 sys_config 应只剩 deepseek_api_key 一行");
-        assertTrue(config.values.containsKey("deepseek_api_key"));
-        assertFalse(config.values.containsKey(OnboardingService.KEY_STATUS), "onboarding.status 键必须消失（= 未写入）");
+    @DisplayName("重置后 status 如实反映：accountReady=false / NO_ACCOUNT / modelReady=false / [A2,O3]（纯读，可重复调）")
+    void statusAfterReset() {
+        OnboardingServiceImpl service = serviceAfterReset();
+        OnboardingStatusVO first = service.getStatus(null);
+        assertFalse(first.isAccountReady());
+        assertEquals("NO_ACCOUNT", first.getAccountUnavailableReason());
+        assertFalse(first.isModelReady());
+        assertFalse(first.isLoggedIn());
+        assertFalse(first.isAdminSession());
+        assertEquals(List.of("A2", "O3"), first.getSessionSteps());
 
-        // 重置第 3 段会调用 TokenStore.invalidateAll()：旧 token 立刻失效
+        OnboardingStatusVO second = service.getStatus(null);
+        assertEquals(first.getAccountUnavailableReason(), second.getAccountUnavailableReason());
+        assertFalse(second.isAccountReady());
+    }
+
+    @Test
+    @DisplayName("重置第 3 段的 TokenStore.invalidateAll()：旧 token 立即失效")
+    void tokensInvalidAfterReset() {
         TokenStore store = new TokenStore();
         Map<String, String> info = new HashMap<>();
         info.put("id", "1");
@@ -123,31 +114,5 @@ class ResetDataOnboardingTest {
         assertTrue(store.hasToken("old-token"));
         store.invalidateAll();
         assertFalse(store.hasToken("old-token"), "重置后旧 token 不得再有效");
-    }
-
-    @Test
-    @DisplayName("用例②：getStatus() 之后 sys_config 变成两行（写入 notCompleted），steps 为真值表第 9 行")
-    void statusAfterResetInfersNotCompleted() {
-        FakeConfig config = new FakeConfig();
-        config.values.put("deepseek_api_key", "");
-        OnboardingServiceImpl service = serviceAfterReset(config);
-
-        OnboardingStatusVO vo = service.getStatus(null);
-
-        assertEquals("NOT_COMPLETED", vo.getOnboardingStatus());
-        assertTrue(vo.isNeedOnboarding());
-        assertFalse(vo.isAccountReady());
-        assertEquals("NO_ACCOUNT", vo.getAccountUnavailableReason());
-        assertEquals("S1,S2,S3,S4,S5,S6", String.join(",", vo.getSteps()));
-        assertEquals("S1", vo.getFirstStep());
-
-        // 断言顺序：调用过 getStatus() 之后行数 = 2（deepseek_api_key + 推断写入的 onboarding.status）
-        assertEquals(2, config.values.size(), "getStatus() 之后 sys_config 应为 2 行");
-        assertEquals("notCompleted", config.values.get(OnboardingService.KEY_STATUS));
-        assertEquals(null, config.values.get(OnboardingService.KEY_COMPLETED_AT), "未完成时不写 completed-at");
-
-        // 再调一次仍为 2 行（写一次即固定，不会重复堆键）
-        service.getStatus(null);
-        assertEquals(2, config.values.size());
     }
 }

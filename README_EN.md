@@ -6,7 +6,7 @@
   <p>Drive it in natural language: read code, edit files, run commands, manage Git, search the web, operate browsers and the desktop</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.5-7C5CFC" alt="v5.1.5">
+    <img src="https://img.shields.io/badge/version-5.1.6-7C5CFC" alt="v5.1.6">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -28,6 +28,7 @@
 3. After signing in, open the "Providers" page and add an LLM provider with its API key (stored in local H2, never in config files) — then start chatting.
 
 > There is **no pre-seeded account**: the first launch opens an onboarding guide where you create the local admin account (and configure a model).
+> **Reinstalling still shows the guide** (the account/model steps are skipped automatically when already configured); the completion state lives in a local install marker, not on the server.
 
 ---
 

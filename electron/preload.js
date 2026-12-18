@@ -43,11 +43,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ==================== 新手引导（安装完成后引导一次） ====================
   // 「待引导」标记由安装器每次安装时写入（electron/installer.nsh）
+  // 返工轮 v5（W-R1）：两个本机布尔同源存在这个标记文件里；reset() 不可省
   onboarding: {
     /** 当前是否待引导（只读不删） */
     isPending: () => ipcRenderer.invoke('onboarding:isPending'),
     /** 引导已看完 / 已跳过：让主进程删掉标记，之后启动不再引导 */
-    complete: () => ipcRenderer.invoke('onboarding:complete')
+    complete: () => ipcRenderer.invoke('onboarding:complete'),
+    /** 读本机两个布尔：{ installCompleted, started } */
+    getState: () => ipcRenderer.invoke('onboarding:getState'),
+    /** 已进入引导页并渲染首帧：只置 started（installCompleted 仍为 false） */
+    markStarted: () => ipcRenderer.invoke('onboarding:markStarted'),
+    /** 重置引导：**重写**标记文件（installCompleted=false, started=false） */
+    reset: () => ipcRenderer.invoke('onboarding:reset')
   },
 
   // ==================== 自动更新（实现见 electron/update-manager.js） ====================

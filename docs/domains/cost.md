@@ -2,7 +2,7 @@
 
 # cost 域 — 用量与成本统计
 
-> 版本：v5.1.5 ｜ 更新：2026-12-18
+> 版本：v5.1.6 ｜ 更新：2026-12-18
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`cost` 行）
 
 ---

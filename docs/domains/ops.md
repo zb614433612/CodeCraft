@@ -2,7 +2,7 @@
 
 # ops 域 — 运维与平台接入（用户 · 配置 · 定时任务 · MCP · 备份 · 日志）
 
-> 版本：v5.1.5 ｜ 更新：2026-12-18
+> 版本：v5.1.6 ｜ 更新：2026-12-18
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`ops` 行）
 
 ---
@@ -59,10 +59,9 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 - 注销使 token 失效；修改密码 / 禁用用户时按 `userId → token 集合` 批量失效；
 - 首次启动由 `UserInitializer`（`CommandLineRunner`）**只调** `userService.ensureTable()`；**不再创建默认管理员**（`createDefaultAdminIfNotExists` 已于 2026-12-17 删除），初始账号由引导页创建。
 - 新手引导（`OnboardingController`，`/api/onboarding`）：
-  - `GET /api/onboarding/status` —— **匿名**（白名单叶子路径）；**首次调用会幂等写一次** `sys_config`（ST-4 老库一次性推断，写失败只记 warn）；响应不含 username / password / apiKey / baseUrl。字段：`needOnboarding`、`steps`（步骤快照 `S1..S6` / `S4a`）、`firstStep`、`accountReady`、`accountUnavailableReason`、`modelReady`、`onboardingStatus`（`NOT_COMPLETED` / `COMPLETED`，对外两态）、`loggedIn`、`adminSession`、`sessionSteps`（恒 `["S4","S5","S6"]`）。
+  - `GET /api/onboarding/status` —— **匿名**（白名单叶子路径）、**纯读**（不再写 `sys_config`）；响应不含 username / password / apiKey / baseUrl。**只返 6 字段**：`accountReady`、`accountUnavailableReason`、`modelReady`、`loggedIn`、`adminSession`、`sessionSteps`（恒 `["A2","O3"]`）。已删除的字段：`needOnboarding` / `onboardingStatus` / `steps` / `firstStep`（进不进引导页与落点改前端算）。
   - `POST /api/onboarding/bootstrap-account` —— **匿名**、`multipart/form-data`（`username` / `password` 明文入参 / `avatar` 可选）；响应 `userId/username/nickname/role/avatar`（**不含 token**）；业务码 `40901` 已存在管理员、`40902` 用户名被占用、`40001` 规则不符、`40002` 头像不合规。
-  - `POST /api/onboarding/complete` —— **需管理员会话**（服务内再查 DB 复核 `role=admin && status=1`）；**幂等**；非管理员 `40301`。
-- 引导状态存 `sys_config`：`onboarding.status`（**键不存在 = 未写入** / `notCompleted` / `completed`）与 `onboarding.completed-at`（ISO 字符串，审计用）；**禁止在 `schema.sql` 给这两个键加初始行**（会把「未写入」坡缩成 notCompleted）。`reset-data` 清 `sys_config` 整表即回到「未写入」，并在第 3 段调 `TokenStore.invalidateAll()` 让旧 token 立即失效。
+- 引导完成态**不再存后端**（返工轮 v5 / 04 §16.2）：`POST /api/onboarding/complete` **已下线**；完成/落点状态在**本机安装标记** —— Electron `onboarding-pending` 标记文件（存在性=installCompleted，内容含 `started=1`=onboardingStarted）、浏览器 `cc-onboarding-seen` / `cc-onboarding-started`。旧键 `sys_config['onboarding.status']` 与 `onboarding.completed-at` **已废弃：不读不写**（旧库残留无副作用，`reset-data` 整表清空后自然消失；可选运维 SQL、**不自动执行**：`DELETE FROM sys_config WHERE config_key IN ('onboarding.status','onboarding.completed-at');`）。`reset-data` 第 3 段仍调 `TokenStore.invalidateAll()` 让旧 token 立即失效；前端重置时同时清本机两个标记（Electron `onboarding.reset()`）。
 
 ### 4.2 权限模型
 
@@ -102,7 +101,7 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 - `CodeCraftMcpServer` 实现 `ServletContextInitializer`：在 `ServletContext` 初始化阶段把 `HttpServletStreamableServerTransportProvider` 注册进内嵌 Tomcat，**复用现有端口**（端点默认 `/mcp`，默认关闭）；
 - 必须 `registration.setAsyncSupported(true)`——Streamable HTTP 依赖 SSE 异步流，否则 `tools/list` 报 "A filter or servlet of the current chain does not support asynchronous operations"；
 - 工具白名单 `exposed-tools`：空 = 默认只读工具集，`"*"` = 暴露全部（危险）；`McpAuthFilter` 校验 `X-API-Key`，未配置 `auth-token` 时仅允许回环地址访问（并打告警）；
-- `SERVER_VERSION = "5.1.5"` 需随发版手工同步（见 `docs/RELEASE_CHECKLIST.md`）。
+- `SERVER_VERSION = "5.1.6"` 需随发版手工同步（见 `docs/RELEASE_CHECKLIST.md`）。
 
 ### 4.9 数据备份与重置（`DataTransferService` / `SystemController`）
 

@@ -6,7 +6,7 @@
   <p>用自然语言对话驱动：读代码、改文件、跑命令、管 Git、联网检索、操作浏览器与桌面</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.5-7C5CFC" alt="v5.1.5">
+    <img src="https://img.shields.io/badge/version-5.1.6-7C5CFC" alt="v5.1.6">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -28,6 +28,7 @@
 3. 登录后到「配置」页面添加一个 LLM Provider 并填 API Key（密钥存本地 H2，不写配置文件），即可开始对话。
 
 > 首次启动**没有任何默认账号**：会先进入引导页，由你设置本机管理员账号与密码（并顺便配置模型）。
+> **重装软件后仍会进入引导页**（已配置好的账号/模型两步会自动跳过）；引导完成态存在本机安装标记，不在后端。
 
 ---
 

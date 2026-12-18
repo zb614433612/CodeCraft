@@ -7,14 +7,11 @@ import com.example.agentdeepseek.ops.mapper.UserMapper;
 import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.ops.model.vo.AccountStatsVO;
 import com.example.agentdeepseek.ops.model.vo.BootstrapAccountVO;
-import com.example.agentdeepseek.ops.model.vo.OnboardingCompleteVO;
 import com.example.agentdeepseek.ops.model.vo.OnboardingStatusVO;
-import com.example.agentdeepseek.ops.service.ConfigService;
 import com.example.agentdeepseek.ops.service.OnboardingService;
 import com.example.agentdeepseek.ops.support.AvatarStore;
 import com.example.agentdeepseek.ops.support.BizException;
 import com.example.agentdeepseek.ops.support.OnboardingCredentials;
-import com.example.agentdeepseek.ops.support.OnboardingSteps;
 import com.example.agentdeepseek.util.Md5Util;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,7 +26,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 引导状态服务实现（判定 / ST-4 推断 / 建号 / 完成落盘）。
+ * 引导状态服务实现（只读状态判定 + 引导期建号）。
+ *
+ * <p><b>返工轮 v5（04 §16.2）</b>：{@code status} 变成<b>纯读</b> —— 不再读写 {@code sys_config}
+ * （ST-4 一次性推断与 {@code onboarding.status/onboarding.completed-at} 两个键已废弃），
+ * 因此也<b>不再需要 {@code ConfigService} 与状态串行锁</b>；{@code complete} 端点已删除。</p>
  *
  * <p><b>并发约定</b>：本系统是单实例进程（{@code TokenStore} 本身是进程内 Caffeine），
  * 因此进程内 {@link ReentrantLock} 等价于全局互斥。若将来多实例，需改为
@@ -42,103 +43,47 @@ import java.util.concurrent.locks.ReentrantLock;
 @Slf4j
 public class OnboardingServiceImpl implements OnboardingService {
 
-    private static final String STATUS_COMPLETED = "completed";
-    private static final String STATUS_NOT_COMPLETED = "notCompleted";
     private static final String TEMPLATE_OLLAMA = "ollama";
     private static final String MASKED_KEY = "****";
 
     private final UserMapper userMapper;
-    private final ConfigService configService;
     private final ProviderConfigService providerConfigService;
     private final AvatarStore avatarStore;
     private final TokenAuthenticator tokenAuthenticator;
     private final TransactionTemplate txTemplate;
 
-    /** 状态「读-判-写」的串行锁（ST-4 推断与 complete 共用） */
-    private final ReentrantLock statusLock = new ReentrantLock();
-
     /** 建号互斥锁（包在事务外层） */
     private final ReentrantLock bootstrapLock = new ReentrantLock();
 
     public OnboardingServiceImpl(UserMapper userMapper,
-                                 ConfigService configService,
                                  ProviderConfigService providerConfigService,
                                  AvatarStore avatarStore,
                                  TokenAuthenticator tokenAuthenticator,
                                  PlatformTransactionManager transactionManager) {
         this.userMapper = userMapper;
-        this.configService = configService;
         this.providerConfigService = providerConfigService;
         this.avatarStore = avatarStore;
         this.tokenAuthenticator = tokenAuthenticator;
         this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
-    // ==================== 聚合状态 ====================
+    // ==================== 聚合状态（纯读，6 字段） ====================
 
     @Override
     public OnboardingStatusVO getStatus(String token) {
         AccountStatsVO stats = userMapper.selectAccountStats();
         boolean accountReady = intOf(stats == null ? null : stats.getReadyAdmins()) > 0;
         boolean modelReady = computeModelReady();
-        String status = resolveStatus(accountReady, modelReady);
         Session session = resolveSession(token);
 
-        List<String> steps = OnboardingSteps.plan(accountReady, modelReady, session.admin);
-
         OnboardingStatusVO vo = new OnboardingStatusVO();
-        vo.setNeedOnboarding(!STATUS_COMPLETED.equalsIgnoreCase(status) || !accountReady);
-        vo.setSteps(steps);
-        vo.setFirstStep(OnboardingSteps.firstStep(steps));
         vo.setAccountReady(accountReady);
         vo.setAccountUnavailableReason(resolveUnavailableReason(stats, accountReady));
         vo.setModelReady(modelReady);
-        vo.setOnboardingStatus(STATUS_COMPLETED.equalsIgnoreCase(status) ? "COMPLETED" : "NOT_COMPLETED");
         vo.setLoggedIn(session.loggedIn);
         vo.setAdminSession(session.admin);
         vo.setSessionSteps(OnboardingService.SESSION_STEPS);
         return vo;
-    }
-
-    /**
-     * 三态判定 + ST-4 一次性推断（写一次即固定）。
-     *
-     * <p>两个键<b>分开关</b> try/catch：{@code onboarding.completed-at} 写失败不得影响
-     * {@code onboarding.status} 落盘；status 写失败也不得让 status 接口 500（只记 warn）。</p>
-     */
-    private String resolveStatus(boolean accountReady, boolean modelReady) {
-        statusLock.lock();
-        try {
-            String raw = configService.getValue(KEY_STATUS);
-            if (raw != null && !raw.isBlank()) {
-                String v = raw.trim();
-                if (STATUS_COMPLETED.equalsIgnoreCase(v)) {
-                    return STATUS_COMPLETED;
-                }
-                if (STATUS_NOT_COMPLETED.equalsIgnoreCase(v)) {
-                    return STATUS_NOT_COMPLETED;
-                }
-                log.warn("[onboarding] sys_config['{}'] 值无法识别: {}，按未写入处理并覆盖", KEY_STATUS, raw);
-            }
-            // 未写入（老库 / 全新库 / 重置后）→ 一次性推断
-            boolean completed = accountReady && modelReady;
-            String inferred = completed ? STATUS_COMPLETED : STATUS_NOT_COMPLETED;
-            try {
-                configService.setValue(KEY_STATUS, inferred);
-            } catch (Exception e) {
-                log.warn("[onboarding] 引导状态推断写库失败（不影响本次判定）: {}", e.getMessage());
-            }
-            if (completed) {
-                try {
-                    configService.setValue(KEY_COMPLETED_AT, LocalDateTime.now().toString());
-                } catch (Exception e) {
-                    log.warn("[onboarding] completed-at 写入失败（不影响 status 落盘）: {}", e.getMessage());
-                }
-            }
-            return inferred;
-        } finally {
-            statusLock.unlock();
-        }
     }
 
     /**
@@ -302,32 +247,6 @@ public class OnboardingServiceImpl implements OnboardingService {
         vo.setNickname(uname);
         vo.setRole("admin");
         vo.setAvatar(avatarUrl);
-        return vo;
-    }
-
-    // ==================== 引导完成落盘 ====================
-
-    @Override
-    public OnboardingCompleteVO complete(Long userId) {
-        User user = (userId == null) ? null : userMapper.selectById(userId).orElse(null);
-        if (user == null || user.getStatus() == null || user.getStatus() != 1 || !"admin".equals(user.getRole())) {
-            throw new BizException(40301, "管理员会话已失效，请重新登录");
-        }
-        statusLock.lock();
-        try {
-            configService.setValue(KEY_STATUS, STATUS_COMPLETED);
-        } finally {
-            statusLock.unlock();
-        }
-        String at = LocalDateTime.now().toString();
-        try {
-            configService.setValue(KEY_COMPLETED_AT, at);
-        } catch (Exception e) {
-            log.warn("[onboarding] completed-at 写入失败（不影响完成态）: {}", e.getMessage());
-        }
-        OnboardingCompleteVO vo = new OnboardingCompleteVO();
-        vo.setOnboardingStatus("COMPLETED");
-        vo.setCompletedAt(at);
         return vo;
     }
 

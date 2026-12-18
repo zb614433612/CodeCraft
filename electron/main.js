@@ -1553,6 +1553,55 @@ ipcMain.handle('onboarding:complete', () => {
   }
 })
 
+/* ---------- 返工轮 v5（04 §16.1.3）：本机两个布尔同源存储在这个标记文件里 ----------
+ * 文件存在 => installCompleted=false；内容含 started=1 => onboardingStarted=true。
+ * 重装时安装器会重写标记（内容不带 started）→ 两个布尔一起清，落点回 O1（AC13）。
+ */
+
+/** IPC：读本机两个布尔（installCompleted / started） */
+ipcMain.handle('onboarding:getState', () => {
+  try {
+    const file = onboardingMarkerPath()
+    if (!fs.existsSync(file)) {
+      return { installCompleted: true, started: false }
+    }
+    const raw = String(fs.readFileSync(file, 'utf8') || '')
+    return { installCompleted: false, started: raw.includes('started=1') }
+  } catch (err) {
+    console.warn('[onboarding] 读取引导状态失败：', err && err.message)
+    return { installCompleted: false, started: false }
+  }
+})
+
+/** IPC：已进入引导页并渲染首帧（只置 started，installCompleted 仍为 false） */
+ipcMain.handle('onboarding:markStarted', () => {
+  try {
+    const file = onboardingMarkerPath()
+    const raw = fs.existsSync(file) ? String(fs.readFileSync(file, 'utf8') || '') : ''
+    if (!raw.includes('started=1')) {
+      fs.writeFileSync(file, raw.includes('\n') ? raw.trimEnd() + '\nstarted=1\n' : 'started=1\n', 'utf8')
+    }
+    return true
+  } catch (err) {
+    console.warn('[onboarding] 写入 started 失败：', err && err.message)
+    return false
+  }
+})
+
+/**
+ * IPC：重置引导（**重写**标记文件，内容不带 started）。
+ * 「重置全部数据」必须能回到待引导（AC3④⑤）——没有这个 IPC，重置后 installCompleted 仍为 true。
+ */
+ipcMain.handle('onboarding:reset', () => {
+  try {
+    fs.writeFileSync(onboardingMarkerPath(), 'pending\n', 'utf8')
+    return true
+  } catch (err) {
+    console.warn('[onboarding] 重置引导标记失败：', err && err.message)
+    return false
+  }
+})
+
 /**
  * IPC handler：用系统默认浏览器打开外部链接
  * 由渲染进程在「网页标签页」点击「在浏览器中打开」时调用

@@ -105,22 +105,8 @@ class OnboardingBootstrapTest {
                     (name, args) -> "listEnabled".equals(name) ? List.of() : null);
             TokenAuthenticator authenticator = proxy(TokenAuthenticator.class, (name, args) -> null);
             AvatarStore avatarStore = new AvatarStore("target/test-avatars-bootstrap");
-            return new OnboardingServiceImpl(mapper, new FakeConfig(), providers, avatarStore, authenticator,
+            return new OnboardingServiceImpl(mapper, providers, avatarStore, authenticator,
                     noopTxManager());
-        }
-    }
-
-    private static final class FakeConfig implements ConfigService {
-        final Map<String, String> values = new HashMap<>();
-
-        @Override
-        public String getValue(String key) {
-            return values.get(key);
-        }
-
-        @Override
-        public void setValue(String key, String value) {
-            values.put(key, value);
         }
     }
 
@@ -240,7 +226,7 @@ class OnboardingBootstrapTest {
                 (name, args) -> "listEnabled".equals(name) ? List.of() : null);
         TokenAuthenticator authenticator = proxy(TokenAuthenticator.class, (name, args) -> null);
         AvatarStore avatarStore = new AvatarStore("target/test-avatars-bootstrap");
-        OnboardingServiceImpl service = new OnboardingServiceImpl(mapper, new FakeConfig(), providers,
+        OnboardingServiceImpl service = new OnboardingServiceImpl(mapper, providers,
                 avatarStore, authenticator, noopTxManager());
 
         CountDownLatch start = new CountDownLatch(1);

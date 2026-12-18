@@ -2,7 +2,7 @@
 
 # Frequently Asked Questions (FAQ)
 
-> Written against the current code (v5.1.5).
+> Written against the current code (v5.1.6).
 > Full build / run / test / packaging steps: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md). Release process: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
 ---
@@ -31,6 +31,9 @@ If you really need LAN access (phone debugging / cross-machine use), switch it b
 ### Q3: What is the default account? How do I change it?
 
 No account is pre-created any more: the first launch opens the onboarding guide where you set the local admin username and password (stored as MD5). There is no password recovery — use "Reset all data" to return to the guide and set a new one.
+
+**Q: Why does the onboarding guide show up again after reinstalling? Why does it keep appearing?**
+A: The completion state is kept in a **local install marker** (not on the server), so reinstalling or resetting all data brings the guide back; the account/model steps are skipped automatically when already configured (landing step O1, A1/A2 are dropped from the snapshot). If you quit the guide halfway (neither "Enter CodeCraft" nor "Skip"), the next launch resumes from the first unmet mandatory step.
 
 ### Q4: Operations return 401 / "session expired"
 

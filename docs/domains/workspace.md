@@ -2,7 +2,7 @@
 
 # workspace 域 — 工作区（文件 · 快照 · 检索 · 构建 · 补全）
 
-> 版本：v5.1.5 ｜ 更新：2026-12-18
+> 版本：v5.1.6 ｜ 更新：2026-12-18
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`workspace` 行）
 
 ---

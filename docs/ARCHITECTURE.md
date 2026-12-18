@@ -2,7 +2,7 @@
 
 # CodeCraft 架构全景
 
-> 版本：v5.1.5 ｜ 更新：2026-12-18
+> 版本：v5.1.6 ｜ 更新：2026-12-18
 > 本文是「架构总图 + 核心链路」的唯一入口；域间依赖矩阵的数据源是代码 `ModuleDependencyMatrix`（`src/test/java/.../architecture/`）；每个域的细节文档见 `docs/domains/<域>.md`（13 个域已全部补齐）。
 > 构建 / 运行见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；常见问题见 [FAQ.md](./FAQ.md)；发版见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
@@ -101,17 +101,17 @@ CodeCraft 是桌面端 AI 编程 Agent：Electron 壳里跑一个本机 Spring B
 
 ```
 前端 main.ts（在 app.use(router) 之前）── GET /api/onboarding/status（匿名）
-    → 后端读 sys_config['onboarding.status']：**键不存在 = 未写入** → 一次性推断（ST-4）并写回
+    → 进不进引导页由**本机安装标记**决定（installCompleted）；落点 = 本机 started + 后端三量
     → 响应 steps 快照（S1..S6 / S4a）+ firstStep；需要会话的步骤恒为 S4/S5/S6
     → S3  POST /api/onboarding/bootstrap-account（匿名 multipart，含可选头像；**不回 token**）
              → 前端立刻用刚输入的用户名/密码走现有两步登录（/api/user/random-code → /api/user/login）
     → S4  复用现有 /api/llm-providers（管理员会话）；S5 背景图复用 /api/appearance/background
-    → S6  POST /api/onboarding/complete（需管理员会话，**幂等**）→ sys_config['onboarding.status']=completed
+    → S6  O4 完成不再调后端：只写**本机** `installCompleted=true`（Electron `onboarding.complete()` / 浏览器 localStorage）→ 跳 `/chat`
 ```
 
-- `GET /api/onboarding/status` 首次调用有**幂等写副作用**（此后只读）；响应不含 username / password / apiKey / baseUrl。
-- 匿名白名单只加两条**叶子路径**：`/api/onboarding/status`、`/api/onboarding/bootstrap-account`；**禁止加 `/api/onboarding` 前缀**（路径段前缀规则会连 `complete` 一起放行）。
-- 引导状态存在 `sys_config`（`onboarding.status` 三态 / `onboarding.completed-at` 审计），**零 DDL**；重置全部数据时 `sys_config` 整表清空 + `TokenStore.invalidateAll()`（旧 token 立即失效）。
+- `GET /api/onboarding/status` 是**纯读**（不写 `sys_config`），**只返 6 字段**：`accountReady` / `accountUnavailableReason` / `modelReady` / `loggedIn` / `adminSession` / `sessionSteps`；响应不含 username / password / apiKey / baseUrl。
+- 匿名白名单只加两条**叶子路径**：`/api/onboarding/status`、`/api/onboarding/bootstrap-account`；**禁止加 `/api/onboarding` 前缀**（路径段前缀规则会连已下线的 `complete` 一起放行）。**`POST /api/onboarding/complete` 已删除**（只有两个端点）。
+- 引导完成/落点状态在**本机安装标记**（Electron `onboarding-pending` 存在性+内容、浏览器 `cc-onboarding-seen` / `cc-onboarding-started`），**零 DDL**；`sys_config` 旧两键**已废弃不读不写**；重置全部数据时 `sys_config` 整表清空 + `TokenStore.invalidateAll()`（旧 token 立即失效）+ 前端清本机两个标记（Electron `onboarding.reset()`）。
 
 ### 4.2 工具调用流水线
 

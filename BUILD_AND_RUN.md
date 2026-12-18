@@ -56,7 +56,7 @@
 - **前端挂在 Maven 构建里**：`frontend-maven-plugin` 在 `generate-resources` 阶段依次执行「安装 node/npm → `npm install` → `npm run typecheck` → `npm run build`」，产物直接落 `src/main/resources/v3-static/`。跳过开关是 `-DskipFrontend=true`（4 个 execution 一起跳过）。CI 只跑 `mvn clean package`，所以前端必须在这里构建，否则发布包 `/v3/` 会 404。
 - **资源过滤**：`application.yml` 里的 `@project.version@`、`@maven.build.timestamp@` 由 `spring-boot-starter-parent` 的资源过滤（分隔符 `@…@`）注入；IDE 直接跑时未替换的字面量由后端兜底。
 - **surefire**：`forkedProcessTimeoutInSeconds=900`（自检子进程挂死兜底）；并把 `module.boundary.strict`（默认 `true`）传给测试 JVM。
-- **产物**：`target/code-craft-<version>.jar`（当前 `5.1.5` → `target/code-craft-5.1.5.jar`）。
+- **产物**：`target/code-craft-<version>.jar`（当前 `5.1.6` → `target/code-craft-5.1.6.jar`）。
 
 ---
 
@@ -66,13 +66,13 @@
 
 ```bash
 mvn clean package -DskipTests            # 首次构建（含前端）
-java -jar target/code-craft-5.1.5.jar
+java -jar target/code-craft-5.1.6.jar
 ```
 
 - 端口 `127.0.0.1:8084`（`server.address` 固定回环，不要改成 0.0.0.0 以免暴露到局域网）。
 - 访问 `http://127.0.0.1:8084/` → 302 到 `/v3/`；REST 前缀 `/api`；接口文档 `/swagger-ui.html`、`/api-docs`。未构建前端时 `/v3/` 会 404。
 - 数据库：H2 文件库 `./data/codecraft.mv.db`（相对 java 进程 cwd）；首次启动执行 `schema.sql` 建表，`spring.sql.init.mode=always`、编码强制 UTF-8。
-- 管理员账号：**无默认账号** —— 首次启动后按引导页创建本机管理员（`POST /api/onboarding/bootstrap-account`）。
+- 管理员账号：**无默认账号** —— 首次启动后按引导页创建本机管理员（`POST /api/onboarding/bootstrap-account`）；引导完成态存**本机安装标记**（Electron `onboarding-pending` / 浏览器 `cc-onboarding-seen`），所以**重装后仍会进引导页**（已配的账号/模型两步自动跳过）；重置全部数据后也会回到引导页。
 - 日志：`logs/app.log`（50MB 滚动、保留 7 天、总量 200MB；`LOG_PATH` 环境变量可覆盖）。
 - 也可用 `mvn spring-boot:run`（会触发前端构建；一般直接用 `java -jar` 更省事）。
 
@@ -80,7 +80,7 @@ java -jar target/code-craft-5.1.5.jar
 
 ```bash
 # 终端 1：起后端（8084）
-java -jar target/code-craft-5.1.5.jar
+java -jar target/code-craft-5.1.6.jar
 
 # 终端 2：起 Vite
 cd frontend-v3
