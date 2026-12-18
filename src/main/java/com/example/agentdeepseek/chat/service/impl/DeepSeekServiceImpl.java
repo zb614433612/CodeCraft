@@ -4723,6 +4723,21 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             needsApproval = false;
             log.debug("内部委托调用（智能体互调）跳过权限审批: conversationId={}", conversationId);
         }
+
+        /*
+          定时任务（无人值守，2026-12-18 修复）：定时任务档位是用户创建时显式选定的，且执行时
+          没有人能回答这个弹窗（等满 5 分钟超时只会让任务停摆）。
+            full          → 建上下文时已 setApproved，工具执行层全部放行
+            read/workspace → 不弹窗，越界 / 高危由工具执行层的阶段 1.0 直接拒绝
+          ⚠️ 原缺陷：这里只看会话级「全部同意」与内部委托，没看无人值守标记 ——
+            定时任务新建的会话本就没批准过，而浏览器自动化这类 highRisk 工具在 auto 模式下
+            会被这一层拦下来弹授权框（“允许高危”档照样弹）。
+         */
+        if (Boolean.TRUE.equals(apiRequest.get("_unattended"))) {
+            needsApproval = false;
+            log.debug("定时任务（无人值守，档位={}）跳过权限审批弹窗: conversationId={}",
+                    apiRequest.get("_permissionLevel"), conversationId);
+        }
         return needsApproval;
     }
 
