@@ -558,7 +558,7 @@ export function useOnboardingGuide(rootRef: Ref<HTMLElement | null>) {
   let leaving = false
 
   /** 收尾：停掉所有定时器、恢复用户选择的主题、销掉「待引导」标记、跳走 */
-  function finishGuide() {
+  async function finishGuide() {
     if (leaving) return
     // 双保险（BUG-14）：未就绪时绝不销本机标记、不跳走 —— 带到缺失的强制步
     const ready = skipReadiness()
@@ -572,7 +572,15 @@ export function useOnboardingGuide(rootRef: Ref<HTMLElement | null>) {
     stopSeq()
     clearReel()
     applyTheme(false)
-    completeOnboarding()
+    // ⚠️（2026-12-18 修复）必须 await：completeOnboarding 在 Electron 里要等自己的 IPC 回来
+    //   才把 installCompletedCache 置 true；不 await 就直接 router.replace，路由守卫读到的
+    //   还是「待引导」（isOnboardingPending），会把 /chat 又弹回 /welcome。
+    //   表现：桌面端点「进入 CodeCraft」没反应，且 leaving 已置 true 后再点也没用。
+    //   （浏览器端写 localStorage 是同步的，所以当时没暴露。）
+    const ok = await completeOnboarding()
+    // 复位：写入失败（如存储被禁用）时留在 O4 允许重试；成功则马上跳走
+    leaving = false
+    if (!ok) return
     void router.replace(hasToken() ? '/chat' : '/login')
   }
 
