@@ -1,7 +1,6 @@
 package com.example.agentdeepseek.ops.acp.bridge;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -11,11 +10,11 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 桥进程的一次性握手令牌（5 分钟 TTL）。
  *
- * <p>只在内存里；token <b>永不进日志</b>（AC-X1）。{@code bridge-enabled=false} 时本 bean 不创建。</p>
+ * <p>只在内存里；token <b>永不进日志</b>（AC-X1）。令牌只由握手接口在「对外提供」开关（ACP 管理页）
+ * 开启时发放；开关关闭不发新令牌，桥端点过滤器也按开关直接拒绝请求。</p>
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(name = "codecraft.acp.bridge-enabled", havingValue = "true")
 public class AcpBridgeTokenStore {
 
     /** 令牌有效期：5 分钟（桥进程握手后立即使用） */

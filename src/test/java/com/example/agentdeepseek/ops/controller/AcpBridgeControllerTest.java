@@ -70,7 +70,6 @@ class AcpBridgeControllerTest {
     @BeforeEach
     void setUp() {
         properties = new AcpProperties();
-        properties.setBridgeEnabled(true);
         properties.setMaxActiveSessions(3);
         tokenStore = new AcpBridgeTokenStore();
         serverConfigService = mock(AcpServerConfigService.class);
@@ -167,10 +166,10 @@ class AcpBridgeControllerTest {
                 "协议里不得出现 allow_always（那等于会话级免检）");
     }
 
-    // ==================== C-0 握手：两道闸门 ====================
+    // ==================== C-0 握手：唯一闸门 = ACP 管理页「对外提供」开关 ====================
 
     @Test
-    @DisplayName("C-0：运行时开关为关 → enabled=false 且不发 token（桥进程据此可读退出）")
+    @DisplayName("C-0：页面开关为关 → enabled=false 且不发 token（桥进程据此可读退出）")
     void handshakeReportsDisabledWhenRuntimeSwitchOff() {
         when(serverConfigService.isEnabled()).thenReturn(false);
 

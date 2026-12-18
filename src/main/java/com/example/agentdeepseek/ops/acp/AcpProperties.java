@@ -10,15 +10,13 @@ import org.springframework.stereotype.Component;
  * <p><b>仅后端侧使用</b>：桥进程（{@code --acp-stdio}，不启容器）不加载本类，
  * 它需要的限额 / 超时全部由 {@code POST /api/acp/bridge/handshake} 的响应下发。</p>
  *
- * <p>本类只做配置绑定：<b>不建线程池、不注册过滤器、不启监听</b>（未启用零影响）。</p>
+ * <p>本类只做配置绑定：<b>不建线程池、不注册过滤器、不启监听</b>。是否对外提供 ACP 接入由
+ * ACP 管理页的「对外提供」开关（{@code sys_config.acp.server.enabled}）决定，不在本类里。</p>
  */
 @Data
 @Component
 @ConfigurationProperties(prefix = "codecraft.acp")
 public class AcpProperties {
-
-    /** 进程级总闸：是否允许桥进程接入（页面上的「对外提供」开关是运行时闸，两者都为开才可用） */
-    private boolean bridgeEnabled = false;
 
     /** 方向 A 同时活跃会话上限（RA-7 = 3） */
     private int maxActiveSessions = 3;

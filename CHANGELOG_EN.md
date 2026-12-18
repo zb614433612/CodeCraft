@@ -19,14 +19,14 @@ This document records all important version changes of the CodeCraft project.
 - **Permissions reuse the existing `PendingQuestion` mechanism**: `PendingQuestionService` is now the **single implementation** behind both `/api/deepseek/answer` and `POST /api/acp/bridge/permission/{uuid}/answer` (the controller logic moved down; the `{success,error}` contract is unchanged). ACP permission requests offer **only “allow once” / “reject”** (`allow_once` / `reject_once`); the bridge endpoint allow-list rejects `approve_all`. Permission modes are `manual` (default) / `readonly` — no `auto`.
 - **Session record table `acp_session_record`**: counts and terminal reason only (no prompts, no raw tool output); on startup leftover `RUNNING` rows become `FAILED` (“应用已重启，会话未正常结束”) and records are trimmed to 200 rows / 30 days (`AcpStartupMaintenance`).
 - **Data export / import / reset**: a new 8th category `acp` (`acp_session_record` only in phase 1); `reset-data` clears that table and, by clearing `sys_config`, turns the direction-A switch off automatically.
-- **Double gate**: `codecraft.acp.bridge-enabled` (default `false`) + `sys_config.acp.server.enabled` (default `false`) — either off ⇒ refused (the bridge beans / filter are not even created when disabled).
+- **Switch (single gate)**: `sys_config.acp.server.enabled` (default `false`), toggled from the “对外提供” switch on the ACP management page and effective immediately — when off the handshake issues no token and every bridge endpoint except the handshake returns 403 (no config-file switch is needed any more).
 
 ### 🗂️ Data and configuration
 
 - New table `acp_session_record` (plus `uk_acp_session_key` / `idx_acp_session_started` indexes); new menu id=20 “ACP 管理” (`menu_type=AI`, admin only, with an old-DB migration fallback and the admin grant).
 - New table `acp_agent_config` (plus `uk_acp_agent_name` / `idx_acp_agent_enabled` indexes; the `env` column never echoes secrets).
 - `agent_invoke_log` gains `target_kind` (default `'AGENT'`) and `target_acp_config_id`; existing rows are backfilled as `'AGENT'` (H2 + MySQL/MariaDB fallback statements in pairs).
-- New configuration `codecraft.acp.*` (11 keys): `bridge-enabled` (default `false`) / `max-active-sessions` (3) / `permission-timeout-sec` (120) / `heartbeat-timeout-sec` (30) / `max-connections` (8) / `client-io-threads` (8) / `client-write-queue` (256) / `reverse-request-timeout-sec` (120), etc.
+- New configuration `codecraft.acp.*` (7 keys, infrastructure constants): `max-active-sessions` (3) / `permission-timeout-sec` (120) / `heartbeat-timeout-sec` (30) / `max-connections` (8) / `client-io-threads` (8) / `client-write-queue` (256) / `reverse-request-timeout-sec` (120). The on/off switch is not here — it lives in `sys_config` (editable in the UI).
 - New `sys_config` runtime keys: `acp.server.enabled` / `acp.server.tool-whitelist-mode` / `acp.server.tool-whitelist` / `acp.server.allowed-dirs` / `acp.server.permission-mode` / `acp.server.agent-config-id` / `acp.session.retention-max` / `acp.session.retention-days`.
 - Onboarding side: zero DDL. Completion lives in the `sys_config` runtime keys `onboarding.status` (**key absent = not written** / `notCompleted` / `completed`) and `onboarding.completed-at`; the schema **must not** pre-seed rows for these two keys (doing so would drag old installations back to the wizard).
 
@@ -39,7 +39,7 @@ This document records all important version changes of the CodeCraft project.
 
 ### ⬆️ Upgrade notes
 
-- ACP is **off by default** after upgrading. To use it: set `codecraft.acp.bridge-enabled=true` (restart the backend), then turn on “对外提供” on the ACP management page.
+- ACP is **off by default** after upgrading. To use it: sign in, open the ACP management page and turn on the “对外提供” switch — effective immediately, no config file edit and no restart needed.
 - No breaking changes: `/api/deepseek/answer` contract and behaviour are unchanged; the `conversation` list SQL only adds one exclusion (`agent_type <> 'acp_session'`); the `agent_config` list excludes the built-in ACP agent by id (the row exists only if ACP has been enabled).
 
 ### 🤝 Phase 2 (direction B: CodeCraft as an ACP client calling external ACP agents)
@@ -87,7 +87,7 @@ This document records all important version changes of the CodeCraft project.
 ### ⬆️ Upgrade notes for this release (summary)
 
 - **Database changes**: new tables `acp_session_record` and `acp_agent_config` (+ 4 indexes); `agent_invoke_log` gains `target_kind` / `target_acp_config_id` with `'AGENT'` backfill; new menu id=20 “ACP 管理” granted to admin; onboarding needs zero DDL (only `sys_config` runtime keys).
-- **ACP is off by default**: `codecraft.acp.bridge-enabled=false` + `sys_config.acp.server.enabled=false` — both must be on; external ACP agents are disabled by default.
+- **ACP is off by default**: there is a single switch — the “对外提供” switch on the ACP management page (`sys_config.acp.server.enabled`, default `false`); once on it takes effect immediately, no config file edit needed. External ACP agents are disabled by default.
 - **Default credentials removed**: a fresh database has no default admin — create one in the onboarding wizard; existing data is untouched, the default password is simply no longer advertised.
 - **First launch after upgrade**: an existing usable admin skips the create-account step; missing model setup goes to the wizard's model step; unfinished onboarding returns to the wizard on every launch (and lands on `/chat` once completed).
 - **No breaking changes**: existing `/api/deepseek/answer`, internal delegation and old `delegate_progress` field semantics are unchanged.

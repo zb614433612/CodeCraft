@@ -20,7 +20,6 @@ import com.example.agentdeepseek.ops.model.entity.User;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
@@ -52,7 +51,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 @RestController
 @RequestMapping("/api/acp/bridge")
-@ConditionalOnProperty(name = "codecraft.acp.bridge-enabled", havingValue = "true")
 @Tag(name = "ACP 桥端点", description = "仅桥进程调用：方向 A 的会话 / prompt / 权限回答 / 取消 / 关闭")
 public class AcpBridgeController {
 
@@ -110,7 +108,8 @@ public class AcpBridgeController {
     @PostMapping("/handshake")
     @Operation(summary = "C-0 握手：开关关闭时返回 enabled=false（桥进程据此可读退出）")
     public ApiResponse<Map<String, Object>> handshake() {
-        boolean enabled = properties.isBridgeEnabled() && serverConfigService.isEnabled();
+        // 开关唯一真源 = ACP 管理页的「对外提供」（sys_config.acp.server.enabled），不再有进程级配置闸门
+        boolean enabled = serverConfigService.isEnabled();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("enabled", enabled);
         data.put("protocolVersion", AcpProtocolVersion.CURRENT);

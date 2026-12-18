@@ -154,7 +154,7 @@ ToolExecutor
 - **后端侧**：`AcpConfigController`（`/api/acp/server/**` + `/api/acp/tools`，管理员）、`AcpBridgeController`（`/api/acp/bridge/**`，仅桥进程，回环 + `X-Acp-Bridge-Token`）、`AcpServerConfigService`（`sys_config` 的 `acp.*` 键 + 内置 `agent_config` 行 + `launchCommand`）、`AcpSessionRecordService`（`acp_session_record`，启动修复 RUNNING + 保留期裁剪 `AcpStartupMaintenance`）、`AcpBridgeAuthFilter`、`AcpBridgeTokenStore`；
 - **权限**：复用既有 `PendingQuestion` 机制（`PendingQuestionService` 是 `/api/deepseek/answer` 与 `POST /api/acp/bridge/permission/{uuid}/answer` 的**同一实现**）；`session/request_permission` **只提供 `allow_once` / `reject_once`**，`approve_all` 被桥端点白名单拒绝（会话级放行会拆掉「越界必确认」）；权限档位只有 `manual`（默认）/ `readonly`（无 auto）；
 - **工具白名单** = 内置 `agent_config` 行的 `tool_names`（该行 `is_builtin=1`，在智能体列表 / 设为默认候选 / 定时任务目标 / 技能作用域 / `agent_invoke` 委托目标五处选择器均按 `sys_config.acp.server.agent-config-id` 排除）；
-- **开关（双闸门）**：进程级 `codecraft.acp.bridge-enabled`（默认 `false`）+ 运行时 `sys_config.acp.server.enabled`（默认 `false`）；任一为关即拒（握手返回可读原因，桥进程退出码 1）；
+- **开关（单一闸门）**：`sys_config.acp.server.enabled`（默认 `false`，ACP 管理页「对外提供」开关，即时生效）；关闭时握手发回可读原因（桥进程退出码 1），除握手外的桥端点一律 403；
 - **方向 B**（CodeCraft 作为 ACP Client 调外部 ACP Agent，**二期已实现**）：`ops/acp/client/**`（`AcpClientManager` 六态状态机 / `AcpConnection` / `AcpClientHandshake` / `AcpClientSession` / `AcpPermissionGate` / `AcpFsHandler` / `AcpTerminalHandler` / `AcpProcessGuard` / `AcpClientExecutors` 专用有界池）+ `AcpAgentConfigService` / `AcpAgentController`（`/api/acp/agents/**`，管理员）+ 表 `acp_agent_config`；子进程永不经 shell，读循环**永不阻塞等审批**，每任务同配置串行（FB13）；反向请求：目录内只读两档自动通过、其余一律人工确认（写文件与 terminal 无「始终允许」）；委托入口复用 `agent_invoke`（`agent_invoke_log` 加 `target_kind` / `target_acp_config_id`），进度只走 `delegate_progress`（`SubAgentProgressService` 为唯一发射点）。
 
 ## 5. 数据与持久化

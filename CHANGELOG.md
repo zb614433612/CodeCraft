@@ -19,14 +19,14 @@
 - **权限复用既有 `PendingQuestion` 机制**：`PendingQuestionService` 成为 `/api/deepseek/answer` 与 `POST /api/acp/bridge/permission/{uuid}/answer` 的**同一实现**（原 controller 逻辑下沉，`{success,error}` 契约不变）；ACP 的权限请求**只提供「允许一次 / 拒绝」**（`allow_once` / `reject_once`），桥端点白名单拒绝 `approve_all`；权限档位只有 `manual`（默认）/ `readonly`（无 auto）。
 - **会话记录表 `acp_session_record`**：只留计数与终态原因（不落提示词与工具输出原文）；启动时把遗留 `RUNNING` 置 `FAILED`（「应用已重启，会话未正常结束」）并按 200 条 / 30 天裁剪（`AcpStartupMaintenance`）。
 - **数据导出 / 导入 / 重置**：新增第 8 类 `acp`（一期只含 `acp_session_record`）；`reset-data` 清理范围含该表，并随 `sys_config` 清空把方向 A 开关自动回关。
-- **双闸门**：`codecraft.acp.bridge-enabled`（默认 `false`）+ `sys_config.acp.server.enabled`（默认 `false`），任一为关即拒（关闭时桥相关的 bean / 过滤器都不创建）。
+- **开关（唯一闸门）**：`sys_config.acp.server.enabled`（默认 `false`），在「ACP 管理」页的「对外提供」开关里改、即时生效 —— 关闭时握手不发令牌、除握手外的桥端点一律 403（不需要任何配置文件开关）。
 
 ### 🗂️ 数据与配置
 
 - 新增表 `acp_session_record`（+ `uk_acp_session_key` / `idx_acp_session_started` 两个索引）；新增菜单 id=20「ACP 管理」（`menu_type=AI`，仅管理员，含老库迁移兜底与 admin 授权）。
 - 新增表 `acp_agent_config`（+ `uk_acp_agent_name` / `idx_acp_agent_enabled` 两个索引；`env` 列密钥永不回显）。
 - `agent_invoke_log` 新增 `target_kind`（默认 `'AGENT'`）与 `target_acp_config_id` 两列，老数据回填 `'AGENT'`（H2 + MySQL/MariaDB 兜底句成对）。
-- 新增配置 `codecraft.acp.*`（11 键）：`bridge-enabled`（默认 `false`）/ `max-active-sessions`（3）/ `permission-timeout-sec`（120）/ `heartbeat-timeout-sec`（30）/ `max-connections`（8）/ `client-io-threads`（8）/ `client-write-queue`（256）/ `reverse-request-timeout-sec`（120）等。
+- 新增配置 `codecraft.acp.*`（7 键，基础设施常量）：`max-active-sessions`（3）/ `permission-timeout-sec`（120）/ `heartbeat-timeout-sec`（30）/ `max-connections`（8）/ `client-io-threads`（8）/ `client-write-queue`（256）/ `reverse-request-timeout-sec`（120）。对外提供开关不在这里，走 `sys_config`（页面可改）。
 - 新增 `sys_config` 运行时键：`acp.server.enabled` / `acp.server.tool-whitelist-mode` / `acp.server.tool-whitelist` / `acp.server.allowed-dirs` / `acp.server.permission-mode` / `acp.server.agent-config-id` / `acp.session.retention-max` / `acp.session.retention-days`。
 - 引导侧零 DDL：完成态落 `sys_config` 运行时键 `onboarding.status`（**键不存在 = 未写入** / `notCompleted` / `completed`）与 `onboarding.completed-at`；schema 中**禁止**预置这两个键的初始行（否则会把老库用户拉回引导页）。
 
@@ -39,7 +39,7 @@
 
 ### ⬆️ 升级说明
 
-- 升级后 ACP **默认关闭**：如需使用，先设 `codecraft.acp.bridge-enabled=true`（重启后端），再到「ACP 管理」打开「对外提供」。
+- 升级后 ACP **默认关闭**：如需使用，登录后在「ACP 管理」页打开「对外提供」开关即可（即时生效，无需改配置文件、无需重启）。
 - 无破坏性变更：`/api/deepseek/answer` 契约与行为未变；`conversation` 列表 SQL 只多了一条排除条件（`agent_type <> 'acp_session'`）；`agent_config` 列表多一条「内置 ACP 智能体」的按 id 排除（仅当 ACP 曾开启过才存在该行）。
 
 ### 🤝 二期（方向 B：CodeCraft 作为 ACP Client 调外部 ACP Agent）
@@ -87,7 +87,7 @@
 ### ⬆️ 本版升级说明（汇总）
 
 - **数据库变更**：新增 `acp_session_record`、`acp_agent_config` 两张表（+ 4 个索引）；`agent_invoke_log` 新增 `target_kind` / `target_acp_config_id` 两列并回填 `'AGENT'`；新增菜单 id=20「ACP 管理」并授权给 admin；引导侧零 DDL（仅 `sys_config` 运行时键）。
-- **ACP 默认关闭**：`codecraft.acp.bridge-enabled=false` + `sys_config.acp.server.enabled=false`，两者都开才可用；外部 ACP Agent 默认停用。
+- **ACP 默认关闭**：开关只有一处 —— 「ACP 管理」页的「对外提供」（`sys_config.acp.server.enabled`，默认 `false`），打开后即时生效、无需改配置文件；外部 ACP Agent 默认停用。
 - **默认凭据移除**：新库首启无默认管理员，需在引导页创建；老库存量数据不动，只是不再宣传默认密码。
 - **升级后首次启动**：老库已有可用管理员 → 自动跳过建号步；未配置模型 → 进引导补模型；未完成引导 → 每次启动都回引导页（完成后回 `/chat`）。
 - **无破坏性变更**：既有 `/api/deepseek/answer`、内部委托链路与 `delegate_progress` 旧字段语义均不变。

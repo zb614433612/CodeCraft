@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.ops.acp.bridge;
 
+import com.example.agentdeepseek.ops.acp.service.AcpServerConfigService;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -8,7 +9,6 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.Ordered;
@@ -21,12 +21,13 @@ import java.util.List;
  * 桥端点（{@code /api/acp/bridge/**}）的双重限制：① 只接受<b>回环来源</b>；② 除 {@code handshake}
  * 外必须带 {@code X-Acp-Bridge-Token}（一次性握手令牌）。
  *
- * <p>形态照 {@code McpAuthFilter}（同为 {@code ops} 域的平台入口过滤器）。{@code bridge-enabled=false}
- * 时本 bean 不创建 ⇒ 过滤器不注册、{@code AcpBridgeController} 也不注册（未启用零影响）。</p>
+ * <p>形态照 {@code McpAuthFilter}（同为 {@code ops} 域的平台入口过滤器）。本过滤器与
+ * {@code AcpBridgeController} <b>常驻注册</b>（是否启用不再由配置文件决定）；是否对外提供接入
+ * 由 ACP 管理页的「对外提供」开关（{@code sys_config.acp.server.enabled}）决定：开关关闭时
+ * 握手不发令牌，除握手外的桥端点一律 403 / 401 —— 关闭态等同「不对外」。</p>
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(name = "codecraft.acp.bridge-enabled", havingValue = "true")
 public class AcpBridgeAuthFilter implements Filter {
 
     /** 与桥进程（AcpBridgeClient）约定的请求头 */
@@ -36,9 +37,11 @@ public class AcpBridgeAuthFilter implements Filter {
     private static final String HANDSHAKE_SUFFIX = "/api/acp/bridge/handshake";
 
     private final AcpBridgeTokenStore tokenStore;
+    private final AcpServerConfigService serverConfigService;
 
-    public AcpBridgeAuthFilter(AcpBridgeTokenStore tokenStore) {
+    public AcpBridgeAuthFilter(AcpBridgeTokenStore tokenStore, AcpServerConfigService serverConfigService) {
         this.tokenStore = tokenStore;
+        this.serverConfigService = serverConfigService;
     }
 
     @Override
@@ -56,6 +59,14 @@ public class AcpBridgeAuthFilter implements Filter {
         String uri = request.getRequestURI();
         if (uri != null && uri.endsWith(HANDSHAKE_SUFFIX)) {
             chain.doFilter(servletRequest, servletResponse);
+            return;
+        }
+        // 开关唯一真源 = ACP 管理页的「对外提供」（sys_config.acp.server.enabled）：
+        // 关闭态下即使手里还有未过期的握手令牌（关开关前 5 分钟内发出的），除握手外一律拒绝。
+        if (!serverConfigService.isEnabled()) {
+            log.warn("[ACP] 「对外提供」开关未开启，拒绝桥端点请求: path={}", uri);
+            reject(response, HttpServletResponse.SC_FORBIDDEN,
+                    "Forbidden: ACP「对外提供」未开启（请在 ACP 管理页打开开关）");
             return;
         }
         if (!tokenStore.validate(request.getHeader(TOKEN_HEADER))) {

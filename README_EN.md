@@ -58,7 +58,7 @@ Two CodeCraft machines call each other's agents over an encrypted channel (self-
 ### 🤝 ACP integration (phase 1: CodeCraft as an ACP agent)
 - External editors and other ACP-compatible clients launch a lightweight bridge process with `java -jar <codecraft.jar> --acp-stdio` (no container, no extra port); all business goes back to the desktop backend over loopback;
 - Page “More → Capability → ACP 管理” (admin only): master switch, three-state tool whitelist, allowed directories, permission mode (manual / readonly), recent session records;
-- Permission requests offer **only “allow once” / “reject”** (no session-wide “always allow”); off by default (double gate: `codecraft.acp.bridge-enabled` + the page switch);
+- Permission requests offer **only “allow once” / “reject”** (no session-wide “always allow”); off by default — turn on the “对外提供” switch on the ACP management page (effective immediately, no config file edit);
 - The reverse direction (delegating to external ACP agents) is designed only, not implemented yet.
 
 ### 🌱 Growth system

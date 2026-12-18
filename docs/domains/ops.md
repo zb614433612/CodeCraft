@@ -23,7 +23,7 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 | `mcp/server` | `CodeCraftMcpServer`、`McpAuthFilter`、`McpServerProperties`、`McpToolHandler` | 把内置工具以 Streamable HTTP 暴露给 MCP 客户端 |
 | `acp/protocol` | `AcpCodec`、`AcpMethods`、`AcpErrorCodes`、`AcpProtocolVersion`、`AcpRedactor`、`JsonRpcMessage`、`JsonRpcError` | ACP 协议层（JSON-RPC 2.0 换行分帧；**两个进程共用、无容器依赖**，`NoSpringImportTest` 守住） |
 | `acp/server` | `AcpBridgeMain`、`AcpAgentEndpoint`、`AcpServerSessionRegistry`、`AcpServerSession`、`AcpServerEventTranslator`、`AcpServerPermissionBridge`、`AcpBridgeClient` | 桥进程侧（`--acp-stdio`）：stdin/stdout 协议循环 + 回环 HTTP 调后端 |
-| `acp/bridge` | `AcpBridgeAuthFilter`、`AcpBridgeTokenStore` | `/api/acp/bridge/**` 的回环 + 一次性握手令牌校验（`bridge-enabled=false` 时 bean 不创建） |
+| `acp/bridge` | `AcpBridgeAuthFilter`、`AcpBridgeTokenStore` | `/api/acp/bridge/**` 的回环 + 一次性握手令牌校验；「对外提供」开关关闭时除握手外一律 403 |
 | `acp/service` | `AcpServerConfigService`、`AcpSessionRecordService`（+ impl） | 方向 A 配置（`sys_config` 的 `acp.*` 键 + 内置 `agent_config` 行）与会话记录 |
 | `acp/support` | `AcpPermissionLevels`、`AcpToolWhitelistResolver`、`AcpStartupMaintenance` | 权限档位映射（仅 manual/readonly）、白名单三态解析、启动维护（RUNNING 修复 + 保留期裁剪） |
 | `acp/model` | entity：`AcpSessionRecord`、**`AcpAgentConfig`（二期）**；dto：`AcpServerConfigUpdateRequest`、`AcpBridgeDtos`、**`AcpAgentDtos`**；vo：`AcpServerConfigVO`、`AcpToolVO`、`AcpSessionRecordVO` | — |
@@ -122,7 +122,7 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 - **工具白名单**：`AcpServerConfigService` 维护一条内置 `agent_config` 行（名称 `ACP 会话（内置）`、`is_builtin=1`），`tool_names` 就是白名单；`agent` 域在 `listByUser` / `listAllEnabled` / `AgentInvokeServiceImpl#resolveAgent` 按 `sys_config['acp.server.agent-config-id']` **按 id 排除**（它不得出现在智能体列表 / 默认候选 / 定时任务 / 技能作用域 / 委托目标五处选择器）。
 - **权限（零改造复用）**：复用既有 `PendingQuestion` 机制 —— `chat/service/PendingQuestionService` 是 `/api/deepseek/answer` 与 `POST /api/acp/bridge/permission/{uuid}/answer` 的**同一实现**；`session/request_permission` **只提供 `allow_once` / `reject_once`**，桥端点的 `action` 白名单只接受 `approve` / `reject`，`approve_all` 直接 400（会话级放行会拆掉「越界必确认」）；权限档位只有 `manual`（默认）/ `readonly`（无 auto），映射函数 `AcpPermissionLevels.toChatPermissionLevel`（`readonly → "read"`，未知档位抛异常）；`executionMode` 固定 `manual`。
 - **启动维护**：`AcpStartupMaintenance`（`ApplicationRunner`，`LOWEST_PRECEDENCE`）启动时把遗留 `RUNNING` 记录置 `FAILED`（「应用已重启，会话未正常结束」）并按 `acp.session.retention-max`（200）/ `retention-days`（30）裁剪。
-- **闸门**：进程级 `codecraft.acp.bridge-enabled`（默认 `false`，`false` 时 `AcpBridgeController` / `AcpBridgeAuthFilter` / `AcpBridgeTokenStore` 三个 bean 都不创建）+ 运行时 `sys_config.acp.server.enabled`（默认 `false`）——任一是关就拒，且错误信息可读。
+- **闸门（唯一）**：`sys_config.acp.server.enabled`（默认 `false`，ACP 管理页「对外提供」开关，即时生效）——关闭时握手不发令牌并返回可读原因，除握手外的桥端点一律 403（已发出的旧令牌也不作数）；三个桥相关 bean 常驻注册，不再由配置开关决定是否创建。
 - **方向 B（CodeCraft 作为 ACP Client 调外部 ACP Agent）**：**已实现（二期，2026-12-17）**。
   - 配置表 `acp_agent_config`（启动命令 / 参数 / 环境变量（密钥永不回显）/ 工作目录 / 权限档位 MANUAL·AUTO / 连接与单任务超时 / 启停 / 自动连接 / `last_child_pid`）；
   - 连接：`AcpClientManager`（六态 `AcpConnectionState`：DISABLED / IDLE / CONNECTING / CONNECTED / FAILED / DISCONNECTING，状态机唯一判定）+ 6 类失败 `AcpFailureKind`（`AcpClientHandshake.classify` 是唯一产出方）；子进程 `ProcessBuilder(List)` 永不经 shell；**专用有界线程池** `AcpClientExecutors`（`acp-client-io` 定长 / `acp-client-writer` 1 + 队列 256 / `acp-client-timer` 1，**惰性创建**）；读循环**永不阻塞等审批**（反向请求挂起，回调线程再写回）；孤儿进程三段兜底（PID 落库 + `AcpProcessGuard.sweep()` 启动扫描 + 关闭回收）；
@@ -150,13 +150,12 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 | `codecraft.mcp.server.path` | 端点路径（默认 `/mcp`） |
 | `codecraft.mcp.server.auth-token` | 非空时校验 `X-API-Key`；空 = 仅回环可访问 |
 | `codecraft.mcp.server.exposed-tools` | 工具白名单（空 = 默认只读集，`"*"` = 全部） |
-| `codecraft.acp.bridge-enabled` | 是否允许桥进程接入（**默认 `false`**；进程级总闸，重启生效） |
 | `codecraft.acp.max-active-sessions` | 方向 A 同时活跃会话上限（默认 **3**；handshake 下发给桥进程） |
 | `codecraft.acp.permission-timeout-sec` | 等外部客户端回答权限请求的超时（默认 120） |
 | `codecraft.acp.heartbeat-timeout-sec` | 桥进程与后端 SSE 断连判定（默认 30） |
 | （方向 B，二期已使用）`codecraft.acp.max-connections` / `client-io-threads`（默认 8）/ `client-write-queue`（默认 256）/ `reverse-request-timeout-sec`（默认 120，反向请求等审批超时） | 方向 B 的连接与线程池参数 |
 
-`sys_config` 运行时键（页面可改、即时生效）：`acp.server.enabled`（默认 false）、`acp.server.tool-whitelist-mode`（`READONLY_SET` / `SPECIFIED` / `ALL`）、`acp.server.tool-whitelist`（JSON 数组）、`acp.server.allowed-dirs`（JSON 数组）、`acp.server.permission-mode`（`manual` / `readonly`）、`acp.server.agent-config-id`（内置 ACP 智能体 id）、`acp.session.retention-max`（200）、`acp.session.retention-days`（30）。外部 ACP Agent 的配置则全部落在 `acp_agent_config` 表（不走 sys_config）。
+`sys_config` 运行时键（页面可改、即时生效）：`acp.server.enabled`（默认 false，即 ACP 管理页「对外提供」开关 —— 方向 A 的唯一闸门）、`acp.server.tool-whitelist-mode`（`READONLY_SET` / `SPECIFIED` / `ALL`）、`acp.server.tool-whitelist`（JSON 数组）、`acp.server.allowed-dirs`（JSON 数组）、`acp.server.permission-mode`（`manual` / `readonly`）、`acp.server.agent-config-id`（内置 ACP 智能体 id）、`acp.session.retention-max`（200）、`acp.session.retention-days`（30）。外部 ACP Agent 的配置则全部落在 `acp_agent_config` 表（不走 sys_config）。
 
 ## 7. 依赖与协作
 
