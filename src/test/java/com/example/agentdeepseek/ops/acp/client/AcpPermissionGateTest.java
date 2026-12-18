@@ -4,6 +4,8 @@ import com.example.agentdeepseek.ops.acp.protocol.AcpMethods;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.File;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,8 +46,17 @@ class AcpPermissionGateTest {
         assertEquals(AcpPermissionGate.Decision.NEED_APPROVAL,
                 AcpPermissionGate.decide("MANUAL", WORK_DIR, AcpMethods.FS_READ_TEXT_FILE,
                         WORK_DIR + "/../../other/secret.txt"));
+        // 兄弟目录（同级前缀不同）：两平台都必定落在工作目录之外
+        // ⚠️ 不能拿 "C:/Windows/win.ini" 当跨平台样本：Linux 上它是「相对路径」
+        //    → 会相对工作目录解析、落回目录内 → 被判为 AUTO_APPROVED（Windows 风格盘符绝对路径只在 Windows 上才有绝对语义）
         assertEquals(AcpPermissionGate.Decision.NEED_APPROVAL,
-                AcpPermissionGate.decide("AUTO", WORK_DIR, AcpMethods.FS_READ_TEXT_FILE, "C:/Windows/win.ini"));
+                AcpPermissionGate.decide("AUTO", WORK_DIR, AcpMethods.FS_READ_TEXT_FILE,
+                        WORK_DIR + "-outside/secret.txt"));
+        // Windows 风格绝对路径（仅 Windows 上有「绝对」语义，单独断言）
+        if (File.separatorChar == '\\') {
+            assertEquals(AcpPermissionGate.Decision.NEED_APPROVAL,
+                    AcpPermissionGate.decide("AUTO", WORK_DIR, AcpMethods.FS_READ_TEXT_FILE, "C:/Windows/win.ini"));
+        }
     }
 
     @Test
