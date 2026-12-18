@@ -1159,7 +1159,13 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         apiRequest.put("_llmClient", llmClient);
 
         // 保存项目根目录到 API 请求中（不在发送给 API 的字段中，仅内部使用）
-        String projectRoot = request.getProjectRoot();
+        //
+        // ★ 修复（2026-12-18）：用「最终解析出的工作目录 workDir」，不能只认 request.getProjectRoot()。
+        //   Agent 配置里的 work_dir 不在请求里（例：小团子在 Agent 配置里把工作目录设成桌面上的「团子日记」），
+        //   只看 request 的话工具层拿不到这个目录，会退回进程启动目录 user.dir ——
+        //   实测日记被写进 AppData\Roaming\codecraft-desktop\runtime\.codecraft\pet\，而不是配置的工作目录。
+        //   workDir 已按「Agent 配置 → 请求 projectRoot → 兜底」解析过，直接用它即可。
+        String projectRoot = (workDir != null && !workDir.isEmpty()) ? workDir : request.getProjectRoot();
         if (projectRoot != null && !projectRoot.isEmpty()) {
             apiRequest.put("_projectRoot", projectRoot);
         }

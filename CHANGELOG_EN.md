@@ -8,6 +8,8 @@ This document records all important version changes of the CodeCraft project.
 ## [5.1.6] - 2026-12-18
 
 > **Onboarding rework v2 (additive on top of the original onboarding page) + schedule-task permission level fix**:
+> ⚠️ **This version was republished** (same version number v5.1.6): a small issue — “the Agent-configured working directory was not passed to the tool layer” — was fixed after the first publish, and the same version number was released again.
+>
 > The previous release rebuilt the onboarding page and dropped its original effects/animations — this release reverts the front-end onboarding page to the pre-5.1.5 baseline (original 4 steps' effects and animations untouched, `frontend-v3/assets/onboarding.css` unmodified) and only **adds** on top: A1 account setup / A1s admin sign-in (conditional) / A2 LLM model setup / a background-image panel in O3 personalization;
 > the trigger goes back to "**reinstall always enters onboarding**" (local install marker `installCompleted`): the account / model steps are skipped by real config state, all other steps always show; unfinished onboarding returns on the next launch (resume within the same installation);
 > the backend shrinks to **two endpoints** (`GET /api/onboarding/status` pure read, 6 fields + `POST /api/onboarding/bootstrap-account`), **`POST /api/onboarding/complete` removed**; completion lives in **local markers** (3 new Electron IPC handlers + browser localStorage); the two old `sys_config` keys are deprecated (no reads, no writes; zero DDL);
@@ -42,6 +44,7 @@ This document records all important version changes of the CodeCraft project.
 
 ### 🐛 Fixes
 
+- **The Agent-configured working directory was not passed to the tool layer**: the internal request's `_projectRoot` only trusted the request's own `projectRoot`, so a working directory configured on an Agent (e.g. an agent whose work dir points to a folder on the desktop) was ignored → the tool layer fell back to the process launch directory and wrote files under the app runtime directory. Now the **final resolved working directory** (Agent config → request projectRoot → fallback) is used.
 - **Schedule-task permission level not sticking**: `frontend-v3/src/composables/useSchedulePage.ts` dropped `permissionLevel` / `maxIterations` when mapping the list → the row tag always showed “工作区可写” and the edit drawer always refilled “工作区可写”, and saving any other field overwrote a stored “允许高危” back to “工作区可写”. Mapping added (with defaults).
 - Onboarding (user acceptance feedback): **BUG-14** “skip onboarding” can no longer skip account / model (it jumps to the blocking step A1 / A2); **BUG-15** A2 now uses all 11 backend templates (was hardcoded 6, first visit got a 401 and used a fallback with the legacy alias); **BUG-16** A2 now sends `modelList` (= `[defaultModel]`) when saving the provider and refreshes the provider list — fixes “the model configured in onboarding cannot be selected in chat and `deepseek-v4-flash` is shown instead”.
 
