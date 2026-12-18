@@ -188,6 +188,10 @@ CREATE TABLE IF NOT EXISTS sys_config (
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 引导状态（onboarding.status / onboarding.completed-at）**由运行时写入**（OnboardingServiceImpl 的 getStatus / complete）：
+--   · onboarding.status      ：键不存在 = 未写入；notCompleted；completed
+--   · onboarding.completed-at：完成时间（ISO 字符串，审计用）
+-- ⚠️ 禁止在此处 INSERT 这两个键的初始行 —— 那会把「未写入」坡缩成 notCompleted，把老库用户拉回引导页。
 INSERT INTO sys_config (config_key, config_value) VALUES ('deepseek_api_key', '');
 
 -- ============================================================
@@ -911,6 +915,8 @@ CREATE TABLE IF NOT EXISTS agent_invoke_log (
   caller_turn_id VARCHAR(50) COMMENT '发起该委托的轮次ID，用于消息级固定入口',
   caller_agent_config_id BIGINT COMMENT '发起方 A 的智能体ID',
   target_agent_config_id BIGINT COMMENT '目标智能体 B 的配置ID',
+  target_kind VARCHAR(20) DEFAULT 'AGENT' COMMENT '目标类型：AGENT / ACP_AGENT（2026-12-17 二期）',
+  target_acp_config_id BIGINT COMMENT '目标外部 ACP 配置ID（target_kind=ACP_AGENT 时）',
   target_agent_name VARCHAR(200) COMMENT '目标智能体名称（列表展示用）',
   target_session_id BIGINT COMMENT 'B 的会话ID（查看聊天记录的入口）',
   baseline_message_id BIGINT COMMENT '本次委托开始前的最后一条消息ID（用于截取本次产出）',
@@ -1069,6 +1075,13 @@ ALTER TABLE p2p_known_peer ADD COLUMN trusted INT DEFAULT 0;
 ALTER TABLE p2p_known_peer ADD COLUMN IF NOT EXISTS permissions VARCHAR(100) DEFAULT 'chat,file,agent';
 ALTER TABLE p2p_known_peer ADD COLUMN permissions VARCHAR(100) DEFAULT 'chat,file,agent';
 
+-- ---- agent_invoke_log（ACP 二期：外部 ACP Agent 也作为委托目标，复用同一张调用记录表）----
+ALTER TABLE agent_invoke_log ADD COLUMN IF NOT EXISTS target_kind VARCHAR(20) DEFAULT 'AGENT';
+ALTER TABLE agent_invoke_log ADD COLUMN target_kind VARCHAR(20) DEFAULT 'AGENT';
+ALTER TABLE agent_invoke_log ADD COLUMN IF NOT EXISTS target_acp_config_id BIGINT;
+ALTER TABLE agent_invoke_log ADD COLUMN target_acp_config_id BIGINT;
+UPDATE agent_invoke_log SET target_kind = 'AGENT' WHERE target_kind IS NULL;
+
 -- ============================================================
 -- 2026-12-17：工具结果原文表（统一截断的原文存档，供 read_tool_result 分页读取）
 --   上下文里只放截断后的内容（去尾 + 剩余字符数提示），被截断的工具结果原文整份存这里。
@@ -1085,3 +1098,70 @@ CREATE TABLE IF NOT EXISTS tool_result_raw (
   FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_tool_result_raw_conv_tc ON tool_result_raw (conversation_id, tool_call_id);
+
+-- ============================================================
+-- 2026-12-17：ACP 双向接入（一期：方向 A 会话记录 + ACP 管理菜单）
+--   约定：H2 写法在前、MySQL/MariaDB 兜底句在后（失败句由 spring.sql.init.continue-on-error 容忍）
+--   ⚠️ 不写内联 INDEX/KEY（H2 不支持该 MySQL 语法）；索引一律 CREATE INDEX IF NOT EXISTS 单句
+--   ⚠️ 菜单 id：17/18 已被「数据库连接 / 文件管理」占用 → 本表用 20；
+--      menu_type 必须为 AI（写 SETTING 在既有 Layout 分组下不可见，见本文件 L805 注释的教训）
+--   ⚠️ conversation_id 故意不建外键：会话被清理时记录要保留（会话记录是审计视图，
+--      不随会话删除消失）；清理顺序由 reset-data / 保留期裁剪显式控制。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS acp_session_record (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+  session_key VARCHAR(64) NOT NULL COMMENT 'ACP 会话标识（session/new 返回的 sessionId）',
+  client_name VARCHAR(100) COMMENT '客户端名称（握手 clientInfo.name）',
+  client_version VARCHAR(50) COMMENT '客户端版本',
+  protocol_version VARCHAR(20) COMMENT '协商的协议版本',
+  work_dir VARCHAR(500) COMMENT '客户端传入的工作目录',
+  message_count INT DEFAULT 0 COMMENT '消息条数（提示数 + 助手回合数）',
+  tool_call_count INT DEFAULT 0 COMMENT '工具调用次数',
+  result_status VARCHAR(20) DEFAULT 'RUNNING' COMMENT 'RUNNING / COMPLETED / DISCONNECTED / FAILED / CANCELLED',
+  result_reason VARCHAR(500) COMMENT '结果原因（人话；不落提示词全文与工具输出原文）',
+  conversation_id BIGINT COMMENT '内部会话 ID（agent_type=acp_session）',
+  started_at DATETIME NOT NULL COMMENT '开始时间',
+  ended_at DATETIME COMMENT '结束时间'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_acp_session_key ON acp_session_record (session_key);
+CREATE INDEX IF NOT EXISTS idx_acp_session_started ON acp_session_record (started_at);
+
+-- 新增 AI 菜单：ACP 管理（仅管理员）。排序取 6：AI 组 1~5 已被
+-- 智能体(11)/技能(12)/MCP 服务器(15)/定时任务(9)/踩坑经验(16) 占满，新项排在「踩坑经验」之后。
+INSERT INTO sys_menu (id, name, path, icon, parent_id, sort_order, menu_type) VALUES
+(20, 'ACP 管理', '/acp', 'LinkOutlined', NULL, 6, 'AI');
+
+-- 老库迁移兜底（照 id=19 的同形写法）：早期若被写成 SETTING，这里改回 AI（只在名字对得上时改，
+-- 避免 id 被复用时误伤；重复执行无副作用）
+UPDATE sys_menu SET menu_type = 'AI', sort_order = 6
+WHERE id = 20 AND name = 'ACP 管理' AND menu_type <> 'AI';
+
+-- 管理员分配 ACP 管理菜单
+INSERT INTO sys_role_menu (role_id, menu_id)
+SELECT r.id, m.id FROM sys_role r, sys_menu m WHERE r.code = 'admin' AND m.id = 20;
+
+-- ============================================================
+-- 2026-12-17：ACP 双向接入（二期：方向 B —— 外部 ACP Agent 配置）
+--   约定：H2 写法在前、MySQL/MariaDB 兑底句在后（失败句由 spring.sql.init.continue-on-error 容忍）
+--   敏感值：env 列永不复显（VO 只给 hasEnv / envCount / secretCount / envKeys），更新时 null 保住原值
+-- ============================================================
+CREATE TABLE IF NOT EXISTS acp_agent_config (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+  name VARCHAR(100) NOT NULL COMMENT '名称（全局唯一）',
+  description TEXT COMMENT '说明',
+  command VARCHAR(500) NOT NULL COMMENT '启动命令（绝对路径或 PATH 上的可执行名，不经 shell）',
+  args TEXT COMMENT '参数（JSON 数组，不做 shell 展开）',
+  env TEXT COMMENT '环境变量（JSON 数组 [{key,value,secret}]；value 永不复显/不打日志）',
+  work_dir VARCHAR(500) NOT NULL COMMENT '工作目录（必需、保存时须存在）',
+  permission_level VARCHAR(20) DEFAULT 'MANUAL' COMMENT '权限档位：MANUAL / AUTO',
+  connect_timeout_sec INT DEFAULT 30 COMMENT '连接超时（秒，5~300）',
+  task_timeout_sec INT DEFAULT 600 COMMENT '单任务超时（秒，30~3600）',
+  enabled BOOLEAN DEFAULT 0 COMMENT '是否启用',
+  auto_connect BOOLEAN DEFAULT 1 COMMENT '应用启动时是否自动连接（失败不阻塞启动）',
+  last_status VARCHAR(20) DEFAULT 'DISABLED' COMMENT '上次运行态（展示用）：DISABLED / IDLE / FAILED',
+  last_child_pid BIGINT DEFAULT NULL COMMENT '最近一次拉起的子进程 PID（孤儿清理用）',
+  created_at DATETIME NOT NULL COMMENT '创建时间',
+  updated_at DATETIME NOT NULL COMMENT '更新时间'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_acp_agent_name ON acp_agent_config (name);
+CREATE INDEX IF NOT EXISTS idx_acp_agent_enabled ON acp_agent_config (enabled);

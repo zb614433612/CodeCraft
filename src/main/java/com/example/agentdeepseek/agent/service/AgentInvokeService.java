@@ -117,4 +117,18 @@ public interface AgentInvokeService {
 
     /** 级联删除某个会话下的全部委托记录（删除会话时调用；2026-12-08 审查补漏） */
     int deleteByCallerConversationId(Long conversationId);
+
+    /**
+     * 回写**外部 ACP Agent** 委托的终态（2026-12-17 二期 T11）。
+     *
+     * <p>外部委托由 {@code ops} 域驱动（没有 B 会话、没有 agent_task），终态由它回调本方法落库；
+     * 内部委托仍走既有 {@code persistTerminal} 链路，不受影响。</p>
+     *
+     * @param callId       委托 callId
+     * @param status       COMPLETED / FAILED / TIMEOUT / CANCELLED
+     * @param errorMessage 失败原因（成功传 null）
+     * @param elapsedSec   耗时（秒）
+     * @return true = 命中并更新；false = 该 callId 不在表里
+     */
+    boolean completeExternalInvoke(String callId, String status, String errorMessage, int elapsedSec);
 }

@@ -36,6 +36,26 @@ export interface ToolCallStartData {
 }
 
 /**
+ * 工具参数生成进度（后端 tool_call_progress JSON 事件，2026-12-18 新增）。
+ *
+ * <p>模型把大段内容（写大文件时的正文等）当工具参数一帧帧吐出来的期间，后端发的
+ * 节流瞬时心跳：只推当下、不落库、重连不重放。前端据此先立一张「准备中」占位卡，
+ * 等正式的工具调用开始事件到达时原地升级成常规卡片。</p>
+ */
+export interface ToolCallProgressData {
+  /** 工具调用编号（Provider 给了才有） */
+  callId?: string
+  /** 参数序号（没有 callId 时做归并键） */
+  index?: number
+  name?: string
+  action?: string
+  /** 参数里能提前抠出来的目标（文件路径 / 命令 / URL） */
+  target?: string
+  /** 已生成的参数字符数 */
+  chars?: number
+}
+
+/**
  * 结构化工具结果（tool_result 事件，2026-12-07）。
  *
  * <p>status 由后端 {@code ToolCallResult.isError()} 等权威判据给出，
@@ -73,6 +93,11 @@ export interface DelegateProgressData {
   targetAgent?: string
   status?: string
   elapsedSec?: number
+  /** 2026-12-17 二期：可选增量字段（外部 ACP 任务用；旧字段语义不变） */
+  phase?: string
+  textDelta?: string
+  /** AGENT（内部智能体）/ ACP_AGENT（外部 ACP Agent，2026-12-17 二期） */
+  targetKind?: string
 }
 
 /**
@@ -128,6 +153,10 @@ export type StreamChatEvent = {
 } | {
   type: 'tool_call_start'
   data: ToolCallStartData
+  sessionId?: number
+} | {
+  type: 'tool_call_progress'
+  data: ToolCallProgressData
   sessionId?: number
 } | {
   type: 'tool_result'
@@ -209,6 +238,21 @@ export class SseParser {
             tools: parsed.tools || [],
             summaries: parsed.summaries || [],
             calls: Array.isArray(parsed.calls) ? parsed.calls : undefined
+          },
+          sessionId: this.sessionId
+        }
+      }
+      // 处理工具参数生成进度事件（tool_call_progress：大参数期间的节流心跳）
+      if (parsed.event === 'tool_call_progress') {
+        return {
+          type: 'tool_call_progress',
+          data: {
+            callId: typeof parsed.callId === 'string' && parsed.callId ? parsed.callId : undefined,
+            index: typeof parsed.index === 'number' ? parsed.index : undefined,
+            name: typeof parsed.name === 'string' ? parsed.name : '',
+            action: typeof parsed.action === 'string' ? parsed.action : undefined,
+            target: typeof parsed.target === 'string' ? parsed.target : undefined,
+            chars: typeof parsed.chars === 'number' ? parsed.chars : 0
           },
           sessionId: this.sessionId
         }

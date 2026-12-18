@@ -4,7 +4,7 @@ import com.example.agentdeepseek.common.response.ApiResponse;
 import com.example.agentdeepseek.ops.mcp.client.McpClientManager;
 import com.example.agentdeepseek.ops.service.DataTransferService;
 import com.example.agentdeepseek.knowledge.service.skill.SkillAssetService;
-import com.example.agentdeepseek.ops.service.UserService;
+import com.example.agentdeepseek.util.TokenStore;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -62,7 +62,8 @@ public class SystemController {
     /** 显式事务模板：resetData 分多段执行，只有「清表 + 重建出厂数据」这一段是事务的（见该方法注释） */
     private final TransactionTemplate resetTransactionTemplate;
 
-    private final UserService userService;
+    /** 重置后需失效全部会话（旧 token 仍在进程内缓存里 → 过滤器会继续放行） */
+    private final TokenStore tokenStore;
     private final LLMClientManager llmClientManager;
     private final McpClientManager mcpClientManager;
     private final SkillAssetService skillAssetService;
@@ -71,20 +72,20 @@ public class SystemController {
 
     public SystemController(JdbcTemplate jdbcTemplate,
                             PlatformTransactionManager transactionManager,
-                            UserService userService,
                             LLMClientManager llmClientManager,
                             McpClientManager mcpClientManager,
                             SkillAssetService skillAssetService,
                             DataTransferService dataTransferService,
-                            ObjectMapper objectMapper) {
+                            ObjectMapper objectMapper,
+                            TokenStore tokenStore) {
         this.jdbcTemplate = jdbcTemplate;
         this.resetTransactionTemplate = new TransactionTemplate(transactionManager);
-        this.userService = userService;
         this.llmClientManager = llmClientManager;
         this.mcpClientManager = mcpClientManager;
         this.skillAssetService = skillAssetService;
         this.dataTransferService = dataTransferService;
         this.objectMapper = objectMapper;
+        this.tokenStore = tokenStore;
     }
 
     /** 应用名（取自 spring.application.name，与前端品牌一致） */
@@ -153,6 +154,9 @@ public class SystemController {
             "llm_provider",
             "agent_config",
             "mcp_server",
+            // 2026-12-17（第 2 轮补齐）：ACP 方向 A 的会话记录（reset-data 一并清；
+            // 开关 / 白名单 / 校验档位都在 sys_config 里，随本表清空自动回到默认关闭）
+            "acp_session_record",
             "db_connection",
             "sys_config",
             "sys_user",
@@ -178,9 +182,8 @@ public class SystemController {
      * <p>
      * <b>原子性边界（2026-12-06 修正）</b>：整个流程分三段，只有第一段在事务里。
      * <ol>
-     *   <li><b>事务内</b>：清空业务表 + 重建出厂基础数据（默认管理员、内置 AI 助手）。
-     *       这一段必须原子——任何一步失败就整体回滚，杜绝「表已清空但管理员没重建 → 登录不了」
-     *       这种只能改库或重装才能恢复的死状态。</li>
+     *   <li><b>事务内</b>：清空业务表 + 重建出厂基础数据（内置 AI 助手；2026-12-17 起不再重建默认管理员）。
+     *       这一段必须原子——任何一步失败就整体回滚，杜绝「表已清空但出厂数据没重建」这种半成品状态。</li>
      *   <li><b>事务外</b>：重置各表自增起点。{@code ALTER TABLE} 是 DDL，H2/MySQL 都会隐式提交，
      *       塞进事务会把上一段的原子性一起破坏（原实现正是如此：每张表清完立即提交，
      *       注释却承诺「整体回滚」）。失败只告警：自增没重置不影响可用性，只是新数据 ID 不从 1 开始。</li>
@@ -201,7 +204,7 @@ public class SystemController {
             }
 
             // 重建出厂基础数据（与 schema.sql 的 INSERT IGNORE 初始化保持一致）
-            userService.createDefaultAdminIfNotExists();
+            // 2026-12-17：不再重建默认管理员（admin/123456）——重置后回引导页由用户重建初始账号
             // 内置默认 AI 助手（schema.sql 同款：id=1 内置不可删改，provider_id=1 由用户创建 Provider 后绑定）
             jdbcTemplate.execute("INSERT INTO agent_config (id, name, description, avatar, system_prompt, tool_names, model_name, thinking_mode, execution_mode, temperature, work_dir, sort_order, enabled, is_default, is_builtin, provider_id, provider_code, character_profile, created_at, updated_at) "
                     + "VALUES (1, 'AI 助手', '默认的AI编程助手，拥有全部工具', '🤖', NULL, NULL, 'deepseek-v4-flash', 'non-thinking', 'manual', 0.3, NULL, 1, 1, 1, 1, 1, NULL, NULL, NOW(), NOW())");
@@ -228,6 +231,9 @@ public class SystemController {
         } catch (Exception e) {
             log.warn("重置后刷新 LLM Provider 缓存失败: {}", e.getMessage());
         }
+
+        // 会话缓存：sys_user 已清空 → 旧 token 必须全部失效（否则旧 token 仍可调管理员接口）
+        try { tokenStore.invalidateAll(); } catch (Exception e) { log.warn("重置后失效全部 token 失败: {}", e.getMessage()); }
 
         // MCP 外部连接：表清了但内存里的客户端与已注册工具还在，必须一起断，
         // 否则模型仍然能调用那些「已被删除」的 MCP 工具

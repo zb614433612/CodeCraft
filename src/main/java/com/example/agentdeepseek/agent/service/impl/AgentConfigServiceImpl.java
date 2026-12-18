@@ -5,12 +5,15 @@ import com.example.agentdeepseek.llm.service.ProviderConfigService;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.agent.service.AgentConfigService;
+import com.example.agentdeepseek.ops.acp.service.AcpServerConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -23,17 +26,49 @@ public class AgentConfigServiceImpl implements AgentConfigService {
     private final AgentConfigMapper agentConfigMapper;
     private final ProviderConfigService providerConfigService;
     private final JdbcTemplate jdbcTemplate;
+    /** 读 sys_config：仅用于取内置 ACP 智能体 id（做可见性排除），不引入 ops 的实现类 */
+    private final ConfigService configService;
 
     public AgentConfigServiceImpl(AgentConfigMapper agentConfigMapper, ProviderConfigService providerConfigService,
-                                  JdbcTemplate jdbcTemplate) {
+                                  JdbcTemplate jdbcTemplate, ConfigService configService) {
         this.agentConfigMapper = agentConfigMapper;
         this.providerConfigService = providerConfigService;
         this.jdbcTemplate = jdbcTemplate;
+        this.configService = configService;
+    }
+
+    /**
+     * 内置 ACP 智能体不可见（A-07）：它只服务方向 A 的内部会话，不得出现在智能体列表 /
+     * 设为默认候选 / 定时任务目标 / 技能作用域 / 委托目标五处选择器里。
+     *
+     * <p>判据 = {@code sys_config['acp.server.agent-config-id']} 的 id（**不是** {@code is_builtin}：
+     * 既有的内置「AI 助手」也是 is_builtin=1 且必须可见）。</p>
+     */
+    public boolean isAcpBuiltinAgent(Long id) {
+        if (id == null || configService == null) {
+            return false;
+        }
+        String raw = configService.getValue(AcpServerConfigService.KEY_AGENT_CONFIG_ID);
+        return raw != null && raw.trim().equals(String.valueOf(id));
+    }
+
+    /** 统一的可见性过滤（新增列举入口时必须复用本方法，不要在调用方各自 if） */
+    private List<AgentConfig> visibleOnly(List<AgentConfig> list) {
+        if (list == null || list.isEmpty()) {
+            return list == null ? new ArrayList<>() : list;
+        }
+        List<AgentConfig> out = new ArrayList<>(list.size());
+        for (AgentConfig a : list) {
+            if (a != null && !isAcpBuiltinAgent(a.getId())) {
+                out.add(a);
+            }
+        }
+        return out;
     }
 
     @Override
     public List<AgentConfig> listByUser(Long userId) {
-        List<AgentConfig> list = agentConfigMapper.selectByUser(userId);
+        List<AgentConfig> list = visibleOnly(agentConfigMapper.selectByUser(userId));
         log.info("AgentConfigService.listByUser: userId={}, total={}", userId, list.size());
         for (AgentConfig a : list) {
             log.info("  Agent id={}, name={}, enabled={}, userId={}, isBuiltin={}",
@@ -52,7 +87,7 @@ public class AgentConfigServiceImpl implements AgentConfigService {
 
     @Override
     public List<AgentConfig> listAllEnabled() {
-        return agentConfigMapper.selectAllEnabled();
+        return visibleOnly(agentConfigMapper.selectAllEnabled());
     }
 
     @Override

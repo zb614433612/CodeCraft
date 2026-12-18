@@ -102,10 +102,6 @@
           {{ loading ? '登录中…' : '登 录' }}
         </button>
       </form>
-
-      <div class="cc-login__tip">
-        初始账号 <b>admin</b> / 初始密码 <b>123456</b>，登录后可在「个人信息」中修改
-      </div>
     </div>
 
     <div class="cc-login__foot">CodeCraft v3 · 本地运行的 AI 编程助手</div>

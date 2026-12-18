@@ -38,6 +38,12 @@ public class InvokeRecord {
     Long baselineTaskId;
     /** 降级记录标记（2026-09-21）：内存注册表缺失时按 session_id 直查 DB 构建，结果中附加提示 */
     boolean degraded = false;
+    /**
+     * 外部 ACP Agent 委托标记（2026-12-17，BUG-08）：
+     * true = callId 为 {@code acp-} 前缀的外部任务（无 B 会话、无 agent_task 行）；
+     * poll/cancel 见到它就转走外部分支（读 AcpExternalTaskRegistry）而不是读库里的会话任务。
+     */
+    boolean acpExternal = false;
     volatile String status = "INVOKED";
     /** 终态错误信息（落库用；成功时为 null） */
     volatile String errorMessage;

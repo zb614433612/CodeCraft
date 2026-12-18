@@ -11067,16 +11067,6 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
 }
 .cc-login__submit:disabled { opacity: 0.6; cursor: not-allowed; }
 .cc-login__spin { animation: cc-spin 0.9s linear infinite; }
-
-.cc-login__tip {
-  margin-top: var(--sp-5);
-  padding-top: var(--sp-4);
-  border-top: 1px dashed var(--border);
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  line-height: 1.7;
-}
-.cc-login__tip b { color: var(--text-2); font-weight: 600; font-family: var(--mono); }
 .cc-login__foot { font-size: var(--fs-xs); color: var(--text-4); }
 
 /* ============================ 53. 页面：个人信息 ============================ */
@@ -12474,3 +12464,56 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
   .cc-wtabs__ops { padding-right: 2px; gap: 0; }
   .cc-wtabs__sep { margin: 0 2px; }
 }
+
+/* ============================================================================
+ * 57. ACP 管理页（REQ-20261217-001，一期只含方向 A · PG-1 区块 A）
+ *    全部为新增类，不改既有定义（对应的 .cc-btn / .cc-tag / .cc-seg / .cc-page-head 沿用既有）。
+ * ============================================================================ */
+.cc-acp-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-1); }
+.cc-acp-sec__title {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; font-weight: 600; color: var(--text-1); margin: 4px 0 8px;
+}
+.cc-acp-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.cc-acp-row__hint { font-size: 12px; color: var(--text-3); }
+.cc-acp-block { margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
+.cc-acp-dirs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.cc-acp-dirs__item { padding: 2px 6px; border-radius: 6px; background: var(--bg-2); font-size: 12px; }
+.cc-acp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cc-acp-table th, .cc-acp-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.cc-acp-table__sub { color: var(--text-3); }
+.cc-acp-table__reason { color: var(--text-3); font-size: 11px; margin-top: 2px; }
+.cc-acp-toast-inline {
+  margin: 6px 0; padding: 6px 10px; border-radius: 6px;
+  background: var(--bg-2); color: var(--text-2); font-size: 12px;
+}
+.cc-sep-h { height: 1px; background: var(--border); margin: 16px 0; }
+.cc-notice--danger { color: var(--danger, #d33); font-size: 12px; }
+.cc-notice--warn { color: var(--warn, #c80); font-size: 12px; }
+.cc-form__group-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 10px 0 4px; }
+.cc-field__error { font-size: 12px; color: var(--danger, #d33); }
+.cc-input--mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.cc-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.cc-kv-row { display: flex; align-items: center; gap: 8px; }
+.cc-kv-row input { flex: 1; min-width: 0; }
+.cc-seg__danger { color: var(--danger, #d33); }
+.cc-skel-row { padding: 18px; color: var(--text-3); font-size: 12px; }
+.cc-pulse { animation: cc-acp-pulse 1.4s ease-in-out infinite; }
+@keyframes cc-acp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+.cc-dot-spin { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--text-2); animation: cc-acp-spin .8s linear infinite; }
+@keyframes cc-acp-spin { to { transform: rotate(360deg); } }
+.cc-status--idle { color: var(--text-3); }
+.cc-status--info { color: var(--info, #2a7); }
+.cc-status--busy { color: var(--warn, #c80); }
+.cc-tag--ok { color: var(--info, #2a7); }
+.cc-tag--warn { color: var(--warn, #c80); }
+.cc-tag--danger { color: var(--danger, #d33); }
+
+/* ---- 57.1 二期（方向 B）：子Agent面板的外部条目增量行 + 外部标签 + 终态 ---- */
+.cc-tag--acp-external { color: var(--info, #2a7); border: 1px solid currentColor; border-radius: 6px; padding: 0 4px; font-size: 11px; }
+.cc-sa__delta {
+  margin: 2px 0 4px 26px; padding: 4px 8px; border-radius: 6px;
+  background: var(--bg-2); color: var(--text-2); font-size: 12px;
+  white-space: pre-wrap; word-break: break-word; max-height: 88px; overflow: auto;
+}
+.cc-sa__status.is-done { color: var(--info, #2a7); }

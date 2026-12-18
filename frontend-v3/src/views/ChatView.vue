@@ -2195,10 +2195,25 @@ const streamStatusText = computed(() => {
   if (!props.isStreaming) return ''
   const last = props.messages[props.messages.length - 1]
   if (!last || last.role !== 'assistant') return '正在提交…'
+  // 工具参数还在生成（写大文件等长参数）：给真实进度，别显示成「思考分析中」
+  const preparing = (last.tools ?? []).filter(t => t.preparing)
+  if (preparing.length) {
+    const p = preparing[preparing.length - 1]!
+    const where = p.target ? ` ${p.target}` : ''
+    const size = p.progressChars ? ` · 已 ${formatProgressChars(p.progressChars)}` : ''
+    return `正在生成工具参数${where}${size}…`
+  }
   if ((last.content || '').trim()) return '正在输出…'
   if ((last.tools ?? []).length > 0) return '工具执行中…'
   return '思考分析中…'
 })
+
+/** 参数生成进度文案（字符数；上万走「万字符」口径，避免长数字抖动） */
+function formatProgressChars(chars?: number): string {
+  const n = chars || 0
+  if (n >= 10000) return `${(n / 10000).toFixed(1)} 万字符`
+  return `${n} 字符`
+}
 
 /**
  * 任务看板统计（完成数 / 总数 / 阻塞数）。

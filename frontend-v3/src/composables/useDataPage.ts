@@ -1,5 +1,8 @@
 import { ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchDataStats, exportSystemData, importSystemData, resetAllData } from '../api/system'
+import { clearSession } from '../utils/session'
+import { clearOnboardingCache, refreshOnboardingStatus } from '../utils/onboarding'
 import { clearLocalAppData } from '../utils/update'
 import type { DataImportResult } from '../utils/data-transfer'
 import { readErrorMessage } from '../utils/api-error'
@@ -12,6 +15,7 @@ import { toast } from '../utils/toast'
  * 重置时同步清理本机升级备份（桌面端）并清空导入结果，全部与拆前一致。</p>
  */
 export function useDataPage() {
+  const router = useRouter()
   const stats = ref<Record<string, number>>({})
   const exporting = ref(false)
   const importing = ref(false)
@@ -94,10 +98,18 @@ export function useDataPage() {
       const cleaned = await clearLocalAppData()
       importResult.value = null
       lastExportAt.value = ''
-      await load()
-      toast.success('已重置全部数据并恢复出厂状态', {
+      // ① 清登录态（token + 判废标记 + pinia user；保留 rememberedUsername）
+      clearSession()
+      // ② 清引导本地缓存
+      clearOnboardingCache()
+      // ③ 重拉引导状态：此刻匿名可调，后端会返回 notCompleted / needOnboarding=true / steps=[S1..S6]
+      await refreshOnboardingStatus()
+      toast.success('已重置全部数据并恢复出厂状态，请重新设置管理员账号', {
         description: cleaned?.removed?.length ? `同时清理本机：${cleaned.removed.join('、')}` : undefined
       })
+      // ④ 跳引导页（replace，避免回退键回到数据管理页）
+      // 注意：不在这里再调 load() —— 统计接口需管理员会话，会 401 与引导页打架（页面马上就离开了）
+      await router.replace('/welcome')
     } catch (err) {
       toast.error(readErrorMessage(err, '重置数据失败'))
     } finally {

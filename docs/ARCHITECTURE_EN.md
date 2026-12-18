@@ -2,7 +2,7 @@
 
 # CodeCraft Architecture Panorama
 
-> Version: v5.1.3 ｜ Updated: 2026-12-17
+> Version: v5.1.5 ｜ Updated: 2026-12-18
 > This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
 > Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
@@ -38,6 +38,7 @@ Two more external channels:
 
 - **MCP client**: `ops/mcp/client` connects external MCP servers and wraps their tools as `Tool` beans in the registry;
 - **MCP server**: `ops/mcp/server` exposes CodeCraft tools on `/mcp` to other clients (off by default).
+- **ACP bridge process**: `java -jar <codecraft.jar> --acp-stdio` starts a lightweight, container-free bridge process (JSON-RPC 2.0 over stdio); all business goes through loopback HTTP/SSE to the desktop backend. `/api/acp/bridge/**` accepts loopback + one-time handshake token only (off by default — see §4.6).
 
 ## 3. Code organisation
 
@@ -64,7 +65,7 @@ Two more external channels:
 | asset | File assets: local upload, cloud file APIs, vision capabilities | `FileAssetController`, `FileAssetServiceImpl`, `FileVisionService` |
 | datasource | External DB connections and `execute_sql` | `DbConnectionController`, `DbConnectionManager`, `SqlExecutor` |
 | knowledge | Growth system (lesson / skill) + project context (instruction doc injection / task ledger) | `LessonController`, `SkillController`, `AgentsDocService`, `TaskLedgerService` |
-| ops | Users / roles / menus, system config, logs, scheduled tasks, MCP management, appearance, avatars | `UserController`, `SystemController`, `ScheduleTaskController`, `McpServerController`, `ops/mcp/*` |
+| ops | Users / roles / menus, system config, logs, scheduled tasks, MCP management, **ACP two-way integration (phase 1: direction A only)**, appearance, avatars | `UserController`, `SystemController`, `ScheduleTaskController`, `McpServerController`, `ops/mcp/*`, `AcpConfigController`, `AcpBridgeController`, `ops/acp/*` |
 | p2p | Peer-to-peer: connection pool, message router, auth, signalling, file transfer | `P2pController`, `P2pConnectionManager`, `MessageRouter`, `P2pChatService` |
 
 ### 3.3 Module boundary guard (R1~R6)
@@ -128,12 +129,23 @@ ToolExecutor
 - Client: `ops/mcp/client` (`McpClientManager` / `McpToolAdapter`) connects external servers and registers their tools in `ToolRegistry`;
 - Server: `ops/mcp/server` (`CodeCraftMcpServer`, endpoint `/mcp`) exposes whitelisted tools, optionally guarded by `X-API-Key`.
 
+### 4.6 ACP (phase 1: direction A; phase 2: direction B — both implemented, 2026-12-17)
+
+- **Shape**: an external ACP client launches a **bridge process** with `java -jar <codecraft.jar> --acp-stdio [--port=8084]` (no Spring context, no Tomcat, no H2 file lock). The bridge only translates protocol; all business goes through loopback HTTP/SSE to the desktop backend (`/api/acp/bridge/**`). The branch sits at the very top of `AgentDeepseekApplication.main` (`--acp-stdio` ⇒ `System.exit(AcpBridgeMain.run(args))`);
+- **Protocol layer (shared by both processes, container-free)**: `ops/acp/protocol` (`AcpCodec` / `AcpMethods` / `AcpErrorCodes` / `AcpProtocolVersion` / `AcpRedactor`) — the single registry for method names, error codes and protocol version (`NoSpringImportTest` guards that the bridge side never imports a container framework);
+- **Bridge side**: `ops/acp/server` (`AcpBridgeMain` / `AcpAgentEndpoint` / `AcpServerSessionRegistry` / `AcpServerSession` / `AcpServerEventTranslator` / `AcpServerPermissionBridge` / `AcpBridgeClient`); active-session cap `codecraft.acp.max-active-sessions` (default 3, delivered by the handshake response — the bridge never reads yml);
+- **Backend side**: `AcpConfigController` (`/api/acp/server/**` + `/api/acp/tools`, admin only), `AcpBridgeController` (`/api/acp/bridge/**`, bridge process only, loopback + `X-Acp-Bridge-Token`), `AcpServerConfigService` (`sys_config` keys under `acp.*` + a built-in `agent_config` row + `launchCommand`), `AcpSessionRecordService` (`acp_session_record`, RUNNING repair on startup + retention trim via `AcpStartupMaintenance`), `AcpBridgeAuthFilter`, `AcpBridgeTokenStore`;
+- **Permissions**: reuses the existing `PendingQuestion` mechanism (`PendingQuestionService` is the single implementation behind both `/api/deepseek/answer` and `POST /api/acp/bridge/permission/{uuid}/answer`). `session/request_permission` offers **only `allow_once` / `reject_once`**; `approve_all` is rejected by the bridge endpoint's allow-list (a session-wide grant would remove the "out-of-boundary must confirm" rule). Permission modes are `manual` (default) / `readonly` only — no `auto`;
+- **Tool whitelist** = the `tool_names` of the built-in `agent_config` row (`is_builtin=1`, excluded by `sys_config.acp.server.agent-config-id` in all five pickers: agent list, default-agent candidates, scheduled-task targets, skill scope, `agent_invoke` targets);
+- **Switches (double gate)**: process-level `codecraft.acp.bridge-enabled` (default `false`) + runtime `sys_config.acp.server.enabled` (default `false`); either off ⇒ refused with a readable reason and exit code 1;
+- **Direction B** (CodeCraft as an ACP client calling external ACP agents, **implemented in phase 2**): `ops/acp/client/**` (`AcpClientManager` six-state machine / `AcpConnection` / `AcpClientHandshake` / `AcpClientSession` / `AcpPermissionGate` / `AcpFsHandler` / `AcpTerminalHandler` / `AcpProcessGuard` / `AcpClientExecutors` dedicated bounded pools) + `AcpAgentConfigService` / `AcpAgentController` (`/api/acp/agents/**`, admin only) + table `acp_agent_config`; child processes never go through a shell, the reader loop **never blocks waiting for approval**, one task per config at a time (FB13); reverse requests: in-work-dir reads are auto-approved for both levels, everything else needs manual confirmation (file writes and terminals have no "always allow"); delegation reuses `agent_invoke` (`agent_invoke_log` gains `target_kind` / `target_acp_config_id`), progress goes only through `delegate_progress` (`SubAgentProgressService` is the single emitter).
+
 ## 5. Data and persistence
 
 - Engine: H2 file DB `jdbc:h2:file:./data/codecraft` (MySQL compatibility mode); `schema.sql` runs on every startup (`mode: always`) and holds all DDL;
 - Access: MyBatis with all SQL externalised to `src/main/resources/mapper/<domain>/`; no SQL annotations on mapper interfaces;
 - Cache: Caffeine (token cache, config caches, …);
-- Main tables (by domain): conversations (`conversation`, `conversation_message`, `compaction_record`, `tool_result_raw`), agents (`agent_config`, `sub_agent_log`, `agent_invoke_log`), models (`provider_config`, `llm_token_usage`), growth (`lesson`, `lesson_rule`, `skill`), ops (`sys_config`, `sys_user`, `sys_role`, `sys_menu`, `schedule_task`, `mcp_server_config`), assets (`file_asset`, `file_reference`), P2P (`p2p_*`), datasources (`db_connection`), etc.;
+- Main tables (by domain): conversations (`conversation`, `conversation_message`, `compaction_record`, `tool_result_raw`), agents (`agent_config`, `sub_agent_log`, `agent_invoke_log`), models (`provider_config`, `llm_token_usage`), growth (`lesson`, `lesson_rule`, `skill`), ops (`sys_config`, `sys_user`, `sys_role`, `sys_menu`, `schedule_task`, `mcp_server_config`, `acp_session_record`), assets (`file_asset`, `file_reference`), P2P (`p2p_*`), datasources (`db_connection`), etc.;
 - Runtime dirs: `data/` (DB, certs), `logs/`, `snapshots/`, `runtime/` — relative to the java process cwd (project root in dev, `<userData>/runtime` when packaged).
 
 ## 6. Frontend (frontend-v3)

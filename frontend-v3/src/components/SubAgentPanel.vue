@@ -141,9 +141,14 @@
           <div class="cc-sa__head is-static">
             <span class="cc-sa__avatar is-tone-delegate">↗</span>
             <span class="cc-sa__name">{{ call.targetAgent || '另一个智能体' }}</span>
-            <span class="cc-sa__status" :class="stale(call) ? 'is-warn' : 'is-running'">
-              <span v-if="!stale(call)" class="cc-sa__pulse" />
-              {{ stale(call) ? '已结束' : '委托中' }}
+            <!-- 外部 ACP Agent 条目（二期）：没有 B 会话，因此不渲染「前往会话」 -->
+            <span v-if="isExternalDelegate(call)" class="cc-tag cc-tag--acp-external">外部</span>
+            <span
+              class="cc-sa__status"
+              :class="isDelegateTerminal(call) ? 'is-done' : (stale(call) ? 'is-warn' : 'is-running')"
+            >
+              <span v-if="!stale(call) && !isDelegateTerminal(call)" class="cc-sa__pulse" />
+              {{ delegateStatusLabel(call, stale(call)) }}
             </span>
             <span class="cc-sa__meta">
               <span class="cc-sa__elapsed">已等待 {{ call.elapsedSec }}s</span>
@@ -158,6 +163,10 @@
               前往会话
             </button>
           </div>
+          <!-- 外部 ACP 任务的文本 / 工具增量（delegate_progress.textDelta，已累计） -->
+          <div v-if="call.textDelta" class="cc-sa__delta" :title="call.phase ? `阶段：${call.phase}` : ''">
+            {{ call.textDelta }}
+          </div>
         </div>
       </template>
     </div>
@@ -168,9 +177,12 @@
 import { computed, ref, watch } from 'vue'
 import {
   SUB_AGENT_STATUS_META,
+  delegateStatusLabel,
   describeContextMode,
   formatDuration,
   isDelegateStale,
+  isDelegateTerminal,
+  isExternalDelegate,
   subAgentFileStats,
   subAgentStats,
   type DelegateCall,

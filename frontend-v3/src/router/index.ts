@@ -36,6 +36,8 @@ const ROUTE_COMPONENTS: Record<string, () => Promise<unknown>> = {
   '/agents': () => import('../views/AgentListView.vue'),
   '/skills': () => import('../views/SkillListView.vue'),
   '/mcp': () => import('../views/McpListView.vue'),
+  // ACP 管理（REQ-20261217-001，一期只含方向 A 的 PG-1 区块 A）；adminOnly 由 menu.config 推导
+  '/acp': () => import('../views/AcpListView.vue'),
   '/tasks/schedule': () => import('../views/ScheduleTaskListView.vue'),
   '/lessons': () => import('../views/LessonListView.vue'),
   '/databases': () => import('../views/DbConnectionListView.vue'),
@@ -228,7 +230,8 @@ router.afterEach((to) => {
   document.title = title ? `${title} · ${APP_NAME}` : APP_NAME
 
   // 漏网校验：token 已判废却仍停在业务页 → 直接改 hash 回登录页（不依赖导航队列，避免再被打断）
-  if (to.path !== LOGIN_PATH && isTokenRevoked()) {
+  // 引导页例外（BUG-05）：引导期内 401 走 ST-9「就地阻塞 + 登录后重放」，地址必须一直留在 /welcome
+  if (to.path !== LOGIN_PATH && to.path !== ONBOARDING_PATH && isTokenRevoked()) {
     const redirect = to.fullPath && to.fullPath !== '/' ? to.fullPath : ''
     const query = redirect ? `?redirect=${encodeURIComponent(redirect)}` : ''
     window.location.hash = `#${LOGIN_PATH}${query}`

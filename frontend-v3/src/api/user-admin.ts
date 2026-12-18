@@ -55,7 +55,11 @@ export interface ChangePasswordParams {
 }
 
 // 用户管理 - 更新个人信息参数
+//
+// 关于 `username`：**字段缺席 = 不改名**（后端只认「与库不一样的用户名」）。
+// 前端只在用户真的编辑过用户名时才带这个字段（profile 页由 useProfileForm 控制）。
 export interface UpdateProfileParams {
+  username?: string
   nickname?: string
   email?: string
   phone?: string

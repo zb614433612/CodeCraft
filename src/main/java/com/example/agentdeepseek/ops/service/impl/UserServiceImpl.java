@@ -11,9 +11,14 @@ import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.ops.service.UserService;
 import com.example.agentdeepseek.util.Md5Util;
 import com.example.agentdeepseek.util.RandomCodeUtil;
+import com.example.agentdeepseek.ops.support.BizException;
+import com.example.agentdeepseek.ops.support.ProfileRenamer;
 import com.example.agentdeepseek.util.TokenStore;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -35,10 +40,15 @@ public class UserServiceImpl implements UserService, TokenAuthenticator {
     private final RoleMapper roleMapper;
     private final TokenStore tokenStore;
 
-    public UserServiceImpl(UserMapper userMapper, RoleMapper roleMapper, TokenStore tokenStore) {
+    /** 个人信息更新（含改名）需显式事务：用户名与昵称/邮箱/头像同批提交，失败整体回滚 */
+    private final TransactionTemplate txTemplate;
+
+    public UserServiceImpl(UserMapper userMapper, RoleMapper roleMapper, TokenStore tokenStore,
+                           PlatformTransactionManager transactionManager) {
         this.userMapper = userMapper;
         this.roleMapper = roleMapper;
         this.tokenStore = tokenStore;
+        this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -188,23 +198,7 @@ public class UserServiceImpl implements UserService, TokenAuthenticator {
         userMapper.createTable();
     }
 
-    @Override
-    public void createDefaultAdminIfNotExists() {
-        if (userMapper.selectByUsername("admin").isEmpty()) {
-            User admin = new User();
-            admin.setUsername("admin");
-            // 默认密码：123456，MD5加密存储
-            // MD5("123456") = e10adc3949ba59abbe56e057f20f883e
-            admin.setPassword("e10adc3949ba59abbe56e057f20f883e");
-            admin.setNickname("管理员");
-            admin.setRole(getRoleCode("admin", "admin"));
-            admin.setStatus(1);
-            admin.setCreateTime(LocalDateTime.now());
-            admin.setUpdateTime(LocalDateTime.now());
-            userMapper.insert(admin);
-            log.info("创建默认管理员用户: admin, role={}", admin.getRole());
-        }
-    }
+    // 2026-12-17：已删除 createDefaultAdminIfNotExists（默认凭据清理；初始账号由引导页创建）
 
     // ========== 用户管理接口实现 ==========
 
@@ -343,7 +337,10 @@ public class UserServiceImpl implements UserService, TokenAuthenticator {
         User existing = userMapper.selectById(userId)
                 .orElseThrow(() -> new RuntimeException("用户不存在"));
 
-        // 只允许更新特定字段
+        // 改名意图只来自 payload 里的 username：字段缺席 / 空白 / 与库一致 → 不改名
+        String newUsername = ProfileRenamer.prepareRename(existing, user, userMapper);
+        final boolean usernameChanged = newUsername != null;
+
         if (user.getNickname() != null) {
             existing.setNickname(user.getNickname());
         }
@@ -358,8 +355,26 @@ public class UserServiceImpl implements UserService, TokenAuthenticator {
         }
         existing.setUpdateTime(LocalDateTime.now());
 
-        userMapper.update(existing);
-        log.info("更新个人信息: userId={}", userId);
+        try {   // 昵称/邮箱/手机/头像与用户名同批事务（失败整体回滚）
+            txTemplate.executeWithoutResult(status -> {
+                userMapper.update(existing);
+                if (usernameChanged) {
+                    userMapper.updateUsername(userId, newUsername);
+                }
+            });
+        } catch (DuplicateKeyException dup) {
+            throw new BizException(40902, "该用户名已被占用");   // DB UNIQUE 兜底（只挡精确同名）
+        }
+
+        // 内存副作用不可回滚 → 事务提交之后才能改会话里的 username 副本
+        if (usernameChanged) {
+            try {
+                tokenStore.updateUsername(userId, newUsername);
+            } catch (Exception e) {
+                log.warn("同步会话中的用户名失败（不影响改名结果）: userId={}, err={}", userId, e.getMessage());
+            }
+        }
+        log.info("更新个人信息: userId={}, usernameChanged={}", userId, usernameChanged);
     }
 
     @Override

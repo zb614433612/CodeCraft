@@ -274,9 +274,13 @@ public class AgentInvokeTool implements Tool {
             if (result == null) {
                 return "❌ 智能体互调服务返回空结果（内部异常）。";
             }
-            if (result.isSuccess()) {
-                log.info("[AgentInvokeTool] 委托成功: caller={}, target={}, sessionId={}, callId={}, elapsed={}s",
-                        callerAgentConfigId, targetAgent, result.getSessionId(), result.getCallId(), result.getElapsedSec());
+            // INVOKED / RUNNING / PENDING 都是「已成功受理的异步态」（外部 ACP 任务固定回 INVOKED），
+            // 不是失败 —— 否则日志会出现「委托未成功: code=INVOKED」这种误导文案
+            boolean accepted = result.isSuccess() || "INVOKED".equals(result.getCode())
+                    || "RUNNING".equals(result.getCode()) || "PENDING".equals(result.getCode());
+            if (accepted) {
+                log.info("[AgentInvokeTool] 委托已受理: code={}, caller={}, target={}, sessionId={}, callId={}, elapsed={}s",
+                        result.getCode(), callerAgentConfigId, targetAgent, result.getSessionId(), result.getCallId(), result.getElapsedSec());
             } else {
                 log.info("[AgentInvokeTool] 委托未成功: code={}, caller={}, target={}, sessionId={}",
                         result.getCode(), callerAgentConfigId, targetAgent, result.getSessionId());

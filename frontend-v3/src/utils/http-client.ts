@@ -81,9 +81,25 @@ const LEGACY_USER_KEY = 'user'
 let memoryToken = ''
 
 
-/** 登录相关路径：不参与 401 自动重登（避免死循环） */
-function isAuthPath(url: string): boolean {
-  return url.includes('/user/login') || url.includes('/user/random-code')
+/**
+ * 匿名路径（免 token 前置校验、免 401 重定向）。
+ *
+ * ⚠️ 只允许放**叶子路径**：严禁放 '/api/onboarding' 这类通用前缀 —— 与后端
+ * TokenAuthenticationFilter.EXCLUDE_PATHS 同一套约束（加了前缀会把 /api/onboarding/complete 一并放行）。
+ * 匹配规则也与后端一致：精确命中 或 路径段前缀（旧实现是 includes 子串匹配，会把
+ * /api/user/login-logs 误判成匿名）。入参必须是 toFullUrl() 之后的完整路径（以 /api 开头）。
+ */
+const ANON_PATHS = [
+  '/api/user/login',
+  '/api/user/random-code',
+  '/api/onboarding/status',
+  '/api/onboarding/bootstrap-account'
+]
+
+/** 登录 / 引导匿名接口：不参与 401 自动重登，也不做「未登录先拦」*/ 
+function isAnonymousPath(fullUrl: string): boolean {
+  const path = fullUrl.split('?')[0]
+  return ANON_PATHS.some(p => path === p || path.startsWith(p + '/'))
 }
 
 /** 拼接完整地址（允许调用方传入已带 /api 的地址） */
@@ -353,6 +369,43 @@ async function extractErrorMessage(response: Response): Promise<string> {
 
 // ==================== 登录 / 登出 ====================
 
+// ==================== 引导期接管（ONBOARDING_GUARD） ====================
+
+/** 业务错误（携带后端 body.code）：40901/40902/40001/40002/40301 靠它分支 */
+export class ApiError extends Error {
+  constructor(public code: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+/** 引导期被接管的请求：调用方**必须**把它当作没成功（不得走成功分支） */
+export class OnboardingBlockedError extends Error {
+  code = 401
+  constructor() {
+    super('引导期会话失效，已交引导页接管')
+    this.name = 'OnboardingBlockedError'
+  }
+}
+
+/** 引导页接管开关（唯一归属本文件；引导页 setup 顶层注册、onBeforeUnmount 置 null） */
+let onboardingGuard: (() => void) | null = null
+
+export function registerOnboardingGuard(handler: (() => void) | null): void {
+  onboardingGuard = handler
+}
+
+/** 当前是否由引导页接管（40301 等分支据此决定能否就地阻塞） */
+export function hasOnboardingGuard(): boolean {
+  return onboardingGuard !== null
+}
+
+/** 接管：登记被阻塞动作 + 让本次请求 reject（绝不得 resolve 成成功） */
+function handleOnboardingBlocked(): never {
+  onboardingGuard!()
+  throw new OnboardingBlockedError()
+}
+
 /** 未授权回调（由 router 注册，负责跳转登录页） */
 let unauthorizedHandler: ((reason: string) => void) | null = null
 
@@ -581,11 +634,13 @@ export async function request<T>(
   timeout: number = DEFAULT_TIMEOUT
 ): Promise<ApiResponse<T>> {
   const fullUrl = toFullUrl(url)
-  const isAuth = isAuthPath(fullUrl)
+  const isAnonymous = isAnonymousPath(fullUrl)
 
   try {
     // 未登录：直接判定，不再打出这次必然 401 的请求
-    if (!isAuth && !getStoredToken()) {
+    if (!isAnonymous && !getStoredToken()) {
+      // 引导页内不跳登录页：交引导页就地接管（ST-9），本次请求 reject
+      if (onboardingGuard) handleOnboardingBlocked()
       fireUnauthorized('未登录')
       throw new Error('未登录，请先登录')
     }
@@ -593,7 +648,8 @@ export async function request<T>(
     const response = await rawFetch(fullUrl, options, timeout)
 
     // 401：token 失效（多因后端重启：TokenStore 是内存缓存，不是 Redis）
-    if (response.status === 401 && !isAuth) {
+    if (response.status === 401 && !isAnonymous) {
+      if (onboardingGuard) handleOnboardingBlocked()
       clearAuthToken()
       fireUnauthorized('登录已过期')
       throw new Error('登录已过期，请重新登录')
@@ -629,14 +685,16 @@ export async function request<T>(
     }
 
     // 业务码 401：HTTP 200 但 code=401（部分 Controller 内部自行校验登录态）
-    if (body.code === 401 && !isAuth) {
+    if (body.code === 401 && !isAnonymous) {
+      if (onboardingGuard) handleOnboardingBlocked()
       clearAuthToken()
       fireUnauthorized(body.message || '登录已过期')
       throw new Error(body.message || '登录已过期，请重新登录')
     }
 
     if (body.code !== 200) {
-      throw new Error(body.message || '请求失败')
+      // 抛 ApiError（带 code）—— 前端靠 code 分支（40901 重算快照 / 40902 就地改用户名）
+      throw new ApiError(body.code, body.message || '请求失败')
     }
 
     return body
@@ -657,15 +715,17 @@ export async function authFetch(
   timeout: number = DEFAULT_TIMEOUT
 ): Promise<Response> {
   const fullUrl = toFullUrl(url)
-  const isAuth = isAuthPath(fullUrl)
+  const isAnonymous = isAnonymousPath(fullUrl)
 
-  if (!isAuth && !getStoredToken()) {
+  if (!isAnonymous && !getStoredToken()) {
+    if (onboardingGuard) handleOnboardingBlocked()
     fireUnauthorized('未登录')
     throw new Error('未登录，请先登录')
   }
 
   const response = await rawFetch(fullUrl, options, timeout)
-  if (response.status === 401 && !isAuth) {
+  if (response.status === 401 && !isAnonymous) {
+    if (onboardingGuard) handleOnboardingBlocked()
     clearAuthToken()
     fireUnauthorized('登录已过期')
   }

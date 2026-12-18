@@ -55,14 +55,13 @@ public interface UserService {
      * 确保用户表存在（启动初始化用）。
      *
      * <p>启动器 {@code ops.support.UserInitializer} 属于 ops 域；用户表由 schema.sql 建好，
-     * 这里的 {@code ensureTable} 仅做启动连接探活，默认管理员初始化经本接口转发，不直连数据访问层（不直接调用 mapper）。</p>
+     * 这里的 {@code ensureTable} 仅做启动连接探活。初始管理员账号由引导页创建
+     * （{@code POST /api/onboarding/bootstrap-account}），启动期不再创建任何默认账号。</p>
      */
     void ensureTable();
 
-    /**
-     * 创建默认管理员用户（如果不存在）
-     */
-    void createDefaultAdminIfNotExists();
+    // 2026-12-17：删除 createDefaultAdminIfNotExists（默认凭据 admin/123456 已清理）。
+    // 初始管理员账号由引导页创建：POST /api/onboarding/bootstrap-account。
 
     // ========== 用户管理接口 ==========
 

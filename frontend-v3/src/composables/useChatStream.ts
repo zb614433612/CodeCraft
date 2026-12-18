@@ -319,6 +319,43 @@ export function useChatStream(deps: ChatStreamDeps) {
           continue
         }
 
+        /*
+         * 工具参数生成进度（tool_call_progress，2026-12-18 新增）：
+         *
+         * 模型把大段内容（写大文件的正文等）当工具参数吐出来的那段时间，后端原本一个事件都不发，
+         * 界面上「上一个工具完成」之后就是一整段沉默。现在按节流发瞬时进度事件：
+         * 先按 callId（没有则 index）立一张「准备中」占位卡并刷新已生成字数；
+         * 正式的工具调用开始事件到达时原地升级成常规卡片（不新增第二张）。
+         */
+        if (event.type === 'tool_call_progress') {
+          const p = event.data
+          const progressKey = p.callId ? p.callId : `prep:${p.index ?? 0}`
+          let progressEntry = tools.find(t => t.key === progressKey || (!!p.callId && t.callId === p.callId))
+          if (!progressEntry) {
+            tools.push({
+              key: progressKey,
+              callId: p.callId || undefined,
+              name: p.name || '工具',
+              action: p.action || undefined,
+              summary: '',
+              state: 'running',
+              preparing: true,
+              progressChars: p.chars || 0,
+              target: p.target || undefined
+            })
+            // push 进去的是原始对象：取回响应式代理再后续修改，否则视图不更新
+            progressEntry = tools.find(t => t.key === progressKey)
+          }
+          if (progressEntry) {
+            if (p.name) progressEntry.name = p.name
+            if (p.action) progressEntry.action = p.action
+            if (p.target) progressEntry.target = p.target
+            progressEntry.progressChars = p.chars || progressEntry.progressChars || 0
+          }
+          refreshLabel()
+          continue
+        }
+
         if (event.type === 'tool_call_start') {
           const payload = event.data as {
             tools?: string[]
@@ -331,14 +368,24 @@ export function useChatStream(deps: ChatStreamDeps) {
             /*
               calls[] 是权威数据：按 callId 归并（同名工具连续调用不会错配），
               并带上 action（前端据此选渲染策略——结果文本里通常没有动作名）。
+              进度心跳先立的「准备中」占位卡也在这里原地升级，不另建新卡。
             */
             for (const call of calls) {
               names.push(call.name)
               const entryKey = call.callId || `${call.name}#${tools.length}`
-              const existing = tools.find(t => t.key === entryKey)
+              let existing = tools.find(t => t.key === entryKey || (!!call.callId && t.callId === call.callId))
+              if (!existing) {
+                // Provider 没给 callId 时按工具名认领正在准备中的占位卡
+                existing = tools.find(t => t.preparing && t.name === call.name)
+              }
               if (existing) {
+                existing.key = entryKey
+                existing.callId = call.callId || existing.callId
+                existing.name = call.name || existing.name
                 existing.action = call.action || existing.action
                 if (call.summary) existing.summary = call.summary
+                existing.preparing = false
+                existing.progressChars = undefined
                 continue
               }
               tools.push({
@@ -349,6 +396,10 @@ export function useChatStream(deps: ChatStreamDeps) {
                 summary: call.summary || '',
                 state: 'running'
               })
+            }
+            // 仍未升级的占位卡（编号/名称对不上）：收掉，避免永久挂在「准备中」
+            for (let i = tools.length - 1; i >= 0; i -= 1) {
+              if (tools[i].preparing) tools.splice(i, 1)
             }
           } else {
             // 旧后端兼容：只有 tools / summaries（按 index 取，仍可能错位，仅作降级）
@@ -433,6 +484,9 @@ export function useChatStream(deps: ChatStreamDeps) {
           }
           entry.callId = result.callId || entry.callId
           entry.action = result.action || entry.action
+          // 结果已到：若还挂着「准备中」占位态，一并收掉
+          entry.preparing = false
+          entry.progressChars = undefined
           // 后端展示元数据（target / method …）必须落到条目上，否则卡片拿不到路径/URL
           if (result.meta) entry.meta = result.meta
           if (result.summary) entry.summary = result.summary
@@ -559,6 +613,18 @@ export function useChatStream(deps: ChatStreamDeps) {
       }
     } finally {
       assistant.streaming = false
+      /*
+        准备中的占位卡（参数没生成完任务就结束 / 被中止）：收掉转圈并标成未返回，
+        否则卡片会永久停在「准备中」。
+      */
+      for (const t of tools) {
+        if (!t.preparing) continue
+        t.preparing = false
+        if (t.state === 'running') {
+          t.state = 'unknown'
+          if (!t.summary) t.summary = '参数未生成完（任务已结束）'
+        }
+      }
       /*
         完成时间（2026-12-08）：这条回复「跑完」的时刻。
         只在首次收尾时写 —— 续流场景下 finally 可能进两次，每次都写会让时间越刷越晚。

@@ -6,7 +6,7 @@
   <p>Drive it in natural language: read code, edit files, run commands, manage Git, search the web, operate browsers and the desktop</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.3-7C5CFC" alt="v5.1.3">
+    <img src="https://img.shields.io/badge/version-5.1.5-7C5CFC" alt="v5.1.5">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -27,7 +27,7 @@
 2. On first launch it starts the local backend (`127.0.0.1:8084`) and walks you through setup;
 3. After signing in, open the "Providers" page and add an LLM provider with its API key (stored in local H2, never in config files) — then start chatting.
 
-> Default admin on first launch: `admin` / `123456` — please change it after signing in.
+> There is **no pre-seeded account**: the first launch opens an onboarding guide where you create the local admin account (and configure a model).
 
 ---
 
@@ -54,6 +54,12 @@ Two CodeCraft machines call each other's agents over an encrypted channel (self-
 ### 🔌 MCP both ways
 - As an MCP client: connect external MCP servers and register their tools for the model;
 - As an MCP server: expose CodeCraft tools on `/mcp` for other clients (off by default).
+
+### 🤝 ACP integration (phase 1: CodeCraft as an ACP agent)
+- External editors and other ACP-compatible clients launch a lightweight bridge process with `java -jar <codecraft.jar> --acp-stdio` (no container, no extra port); all business goes back to the desktop backend over loopback;
+- Page “More → Capability → ACP 管理” (admin only): master switch, three-state tool whitelist, allowed directories, permission mode (manual / readonly), recent session records;
+- Permission requests offer **only “allow once” / “reject”** (no session-wide “always allow”); off by default (double gate: `codecraft.acp.bridge-enabled` + the page switch);
+- The reverse direction (delegating to external ACP agents) is designed only, not implemented yet.
 
 ### 🌱 Growth system
 Pitfall-lesson library (`lesson`: error-code normalization, ranked retrieval, detour channel, feedback loop), skills (`skill`), project instruction files (`AGENTS.md` / `CLAUDE.md` injection) and the task ledger (`.codecraft/tasks/`).

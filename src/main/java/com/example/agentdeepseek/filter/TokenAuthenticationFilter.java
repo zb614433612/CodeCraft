@@ -33,7 +33,12 @@ public class TokenAuthenticationFilter implements Filter {
             //    的统一封装，后端也无内部 HTTP 调用，技能接口恢复鉴权（含删除/导入/导出）。
             "/api/p2p/file/",  // 文件/图片获取通过 transferId 鉴权，无需 token
             "/api/avatar/file/",  // 头像图片读取免鉴权，供 <img> 标签直接引用（上传端点 /api/avatar 仍需 token）
-            "/api/appearance/file/"  // 背景图读取免鉴权，供 CSS/img 引用（上传端点 /api/appearance/background 仍需 token）
+            "/api/appearance/file/",  // 背景图读取免鉴权，供 CSS/img 引用（上传端点 /api/appearance/background 仍需 token）
+            // 2026-12-17 新增：新手引导的两个匿名端点，**只允许加叶子路径**。
+            // 切勿加 "/api/onboarding" 前缀 —— 本类按「精确命中 或 路径段前缀」匹配（见 isExcludedPath），
+            // 加了前缀会把 /api/onboarding/complete（需管理员会话）一并放行。
+            "/api/onboarding/status",
+            "/api/onboarding/bootstrap-account"
     );
 
 

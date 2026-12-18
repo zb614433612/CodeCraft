@@ -76,6 +76,28 @@ public class AgentEventBus {
     }
 
     /**
+     * 终止会话的 SSE 事件通道：摘掉通道并让已订阅的流立即收尾（2026-12-18 修复）。
+     *
+     * <p><b>为什么不能只用 {@link #unregister(Long)}</b>：取消任务不是「正常完成」，
+     * 不会走任务完成回调里的 {@code sink.tryEmitComplete()}；只摘通道而不 complete，
+     * 已订阅这条通道的 SSE 连接就永远收不到结束信号 —— 而 {@code SseBatchUtil} 的 15s 心跳
+     * 还会让它一直有数据、前端的空闲超时也永远不触发，页面永久停在「执行中」。
+     * （典型场景：A 用 agent_invoke 取消 B 的任务，用户正看着 B 的会话。）</p>
+     *
+     * <p>先摘通道再 complete：旧任务的迟到事件因此经总线打不进新任务的通道
+     * （新任务会另行 register 一条新 sink）；complete 对已完成的 sink 是幂等的。</p>
+     */
+    public void terminate(Long conversationId) {
+        if (conversationId == null) {
+            return;
+        }
+        EventChannel channel = channels.remove(conversationId);
+        if (channel != null) {
+            channel.sink.tryEmitComplete();
+        }
+    }
+
+    /**
      * 条件注销：仅当会话当前通道仍是给定 sink 时才移除（2026-09-21 双写修复配套）
      * <p>
      * 任务终态回调清理自身通道时使用：旧任务的清理回调可能晚于新任务注册
@@ -129,10 +151,9 @@ public class AgentEventBus {
     /**
      * 发射「瞬时事件」：实时推给前端，重连时不重放。
      *
-     * <p><b>当前没有调用方</b>：命令执行进度（tool_progress）已按「可见价值过低」整体移除。
-     * 方法保留是因为 {@link TaskEventEnvelope} 的瞬时标记与前端重连过滤是一套完整能力，
-     * 将来若出现「只需当下展示、不值得重放」的事件（如实时指标）可直接复用；
-     * 若长期无人使用，可与 TaskEventEnvelope.ephemeral 一并删除。</p>
+     * <p>当前生产者：工具参数生成进度（tool_call_progress，见 {@link ToolCallProgressEmitter}，
+     * 2026-12-18 方案 A）——模型吐大段工具参数期间给前端一个看得见的进度。
+     * 这类事件不落库、不进上下文，重连时由 {@code subscribeToTask} 按 isEphemeral 过滤。</p>
      */
     public Sinks.EmitResult emitEphemeral(Long conversationId, String payload) {
         EventChannel channel = conversationId != null ? channels.get(conversationId) : null;

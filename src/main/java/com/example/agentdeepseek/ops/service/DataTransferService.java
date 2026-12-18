@@ -32,7 +32,10 @@ public interface DataTransferService {
             new CategoryDef("chat", "聊天记录", List.of("conversation", "conversation_message", "conversation_compaction")),
             new CategoryDef("lesson", "踩坑经验", List.of("lesson", "lesson_rule")),
             new CategoryDef("mcp", "MCP 服务器", List.of("mcp_server")),
-            new CategoryDef("dbConnection", "数据库连接", List.of("db_connection"))
+            new CategoryDef("dbConnection", "数据库连接", List.of("db_connection")),
+            // 2026-12-17：ACP 双向接入。二期起「acp」类别包含外部 ACP Agent 配置（父表在前）+
+            // 方向 A 会话记录。导入后**不自动连接**（外部子进程不会随导入被拉起）。
+            new CategoryDef("acp", "ACP 接入", List.of("acp_agent_config", "acp_session_record"))
     );
 
     /**

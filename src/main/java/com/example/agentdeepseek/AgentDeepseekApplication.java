@@ -1,5 +1,6 @@
 package com.example.agentdeepseek;
 
+import com.example.agentdeepseek.ops.acp.server.AcpBridgeMain;
 import org.apache.ibatis.annotations.Mapper;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -36,6 +37,17 @@ public class AgentDeepseekApplication {
      * @param args 命令行参数
      */
     public static void main(String[] args) {
+        /*
+         * ACP 桥进程分支（2026-12-17，REQ-20261217-001 方向 A）：
+         *   java -jar <codecraft.jar> --acp-stdio [--port=8084]
+         * 必须在 SpringApplicationBuilder.run **之前**判：命中则只跑 stdio JSON-RPC 桥并退出 ——
+         * 不建 Spring 上下文、不建 Tomcat、不碰 H2 文件锁（否则会与桌面端抢锁 / 占 8084）。
+         * 不带该参数时行为与之前逐字一致。
+         */
+        if (AcpBridgeMain.isBridgeInvocation(args)) {
+            System.exit(AcpBridgeMain.run(args));
+        }
+
         ConfigurableApplicationContext context =
                 new SpringApplicationBuilder(AgentDeepseekApplication.class)
                         .headless(false)

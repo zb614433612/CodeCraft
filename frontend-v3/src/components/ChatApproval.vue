@@ -103,7 +103,25 @@
       </div>
     </template>
 
-    <!-- permission：工具授权 -->
+    <!-- 外部 ACP Agent 的反向请求（二期，askType = acp_*）：**默认闭锁** ——
+         按钮集合完全由 utils/acpApproval.resolveApprovalButtons 决定：
+         写文件 / 终端 / 目录外读 恒无「本次任务内始终允许」；不渲染任何会话级放行。 -->
+    <template v-else-if="externalAck">
+      <div v-if="externalNote" class="cc-approval__hint">{{ externalNote }}</div>
+      <div class="cc-approval__actions">
+        <button
+          v-for="b in buttons"
+          :key="b.key"
+          class="cc-btn"
+          :class="{ 'cc-btn--primary': b.key === 'approve', 'cc-btn--ghost': b.key === 'reject' }"
+          @click="onExternalButton(b.key)"
+        >
+          {{ b.label }}
+        </button>
+      </div>
+    </template>
+
+    <!-- permission：工具授权（既有内部场景，行为不变） -->
     <template v-else>
       <textarea
         v-model="text"
@@ -126,6 +144,7 @@
 import { computed, ref } from 'vue'
 import { renderMarkdown } from '../utils/markdown'
 import { parseAskOptions, type AskOption } from '../utils/ask-options'
+import { resolveApprovalButtons, type ApprovalButton, type ExternalAckContext } from '../utils/acpApproval'
 
 /** 迭代确认的扩容档位（与后端「迭代上限 + N」语义对齐） */
 const ITERATION_STEPS = [10, 20, 50] as const
@@ -165,6 +184,37 @@ const emit = defineEmits<{
 const isQuestion = computed(() => props.askType === 'clarification')
 /** 任务迭代确认（结束 / 继续 +N 次，没有「全部同意」语义） */
 const isIteration = computed(() => props.askType === 'iteration_confirm')
+
+/**
+ * 外部 ACP Agent 的审批上下文（二期）：后端 SubAgentApprovalServiceImpl 发的 askType 带 `acp_` 前缀
+ * （acp_permission / acp_file / acp_terminal）。
+ *
+ * <p>**默认闭锁的关键**：没有 `acp_` 前缀就是既有内部场景 → 返回 undefined，原来的三按钮行为不变；
+ * 只有显式声明外部，才走 resolveApprovalButtons 的单向规则（写文件/终端/目录外读恒无“始终允许”）。</p>
+ */
+const externalAck = computed<ExternalAckContext | undefined>(() => {
+  const t = (props.askType || '').toLowerCase()
+  if (!t.startsWith('acp_')) return undefined
+  const kind = t.slice(4)
+  return { kind, source: 'acp-external', taskScoped: kind === 'permission' }
+})
+
+/** 外部场景的按钮集合（由 resolveApprovalButtons 唯一决定，不接受额外的“放开”开关） */
+const buttons = computed<ApprovalButton[]>(() => resolveApprovalButtons(externalAck.value ?? null))
+
+const externalNote = computed(() => {
+  const ack = externalAck.value
+  if (!ack) return ''
+  if (ack.kind === 'file') return '写入与删除文件不提供「本次任务内始终允许」'
+  if (ack.kind === 'terminal') return '终端命令每次都需要你确认（展示完整命令行与工作目录）'
+  return '来自外部 ACP Agent 的请求（不适用「委托即授权」豁免）'
+})
+
+function onExternalButton(key: ApprovalButton['key']) {
+  if (key === 'reject') emit('reject')
+  else if (key === 'approve_all') emit('approve-all')
+  else emit('approve')
+}
 
 const text = ref('')
 /**

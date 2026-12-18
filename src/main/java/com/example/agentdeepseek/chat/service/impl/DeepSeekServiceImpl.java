@@ -2,6 +2,7 @@ package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.chat.service.ToolLoopManager;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
+import com.example.agentdeepseek.chat.service.ToolCallProgressEmitter;
 import com.example.agentdeepseek.chat.support.CharacterPromptUtil;
 import com.example.agentdeepseek.chat.support.AgentToolSetResolver;
 import com.example.agentdeepseek.tool.ToolSetMerge;
@@ -1927,7 +1928,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         Disposable sub = executeSemiStreamingToolCycle(conversationId, storageConversationId, apiRequest)
                 .subscribe(
                         event -> {
-                            Sinks.EmitResult result = agentEventBus.emit(conversationId, event);
+                            Sinks.EmitResult result = agentEventBus.emitIfSame(conversationId, sink, event);
                             if (result != Sinks.EmitResult.OK) {
                                 log.trace("事件发送结果: {} (SSE 断开时正常)", result);
                             }
@@ -2050,14 +2051,14 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                 if (agentForkManager != null && agentForkManager.getPendingAgentCount(conversationId) > 0) {
                                     int pendingCount = agentForkManager.getPendingAgentCount(conversationId);
                                     log.info("主Agent任务完成，自动收集 {} 个子Agent结果", pendingCount);
-                                    agentEventBus.emit(conversationId, "\n═══════════════════════════════════════\n");
-                                    agentEventBus.emit(conversationId, "📋 主Agent已完成，正在等待 " + pendingCount + " 个子Agent结果...\n");
+                                    agentEventBus.emitIfSame(conversationId, sink, "\n═══════════════════════════════════════\n");
+                                    agentEventBus.emitIfSame(conversationId, sink, "📋 主Agent已完成，正在等待 " + pendingCount + " 个子Agent结果...\n");
                                     List<SubAgentResult> subResults = agentForkManager.collectPendingAgents(conversationId, 300);
                                     int completedCount = 0;
                                     int runningCount = 0;
                                     for (SubAgentResult subResult : subResults) {
-                                        agentEventBus.emit(conversationId, "\n─────────────────────────────────────\n");
-                                        agentEventBus.emit(conversationId, subResult.toResultString());
+                                        agentEventBus.emitIfSame(conversationId, sink, "\n─────────────────────────────────────\n");
+                                        agentEventBus.emitIfSame(conversationId, sink, subResult.toResultString());
                                         // 2026-12-17：等待超时不再中断子Agent → 超时的结果状态是 running（仍在后台跑）
                                         if ("running".equals(subResult.getStatus()) || "TIMEOUT".equals(subResult.getStatus())) {
                                             runningCount++;
@@ -2065,9 +2066,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                             completedCount++;
                                         }
                                     }
-                                    agentEventBus.emit(conversationId, "\n═══════════════════════════════════════\n");
+                                    agentEventBus.emitIfSame(conversationId, sink, "\n═══════════════════════════════════════\n");
                                     if (runningCount > 0) {
-                                        agentEventBus.emit(conversationId, "⏳ 注意: 还有 " + runningCount + " 个子Agent 仍在后台运行（未中断、进度保留），" + completedCount + " 个已完成\n");
+                                        agentEventBus.emitIfSame(conversationId, sink, "⏳ 注意: 还有 " + runningCount + " 个子Agent 仍在后台运行（未中断、进度保留），" + completedCount + " 个已完成\n");
                                         log.warn("子Agent结果收集完成，共 {} 个（{} 个仍在运行）", subResults.size(), runningCount);
                                     } else {
                                         log.info("子Agent结果收集完成，共 {} 个", subResults.size());
@@ -2075,11 +2076,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                 }
                             } catch (Exception e) {
                                 log.warn("自动收集子Agent结果异常: {}", e.getMessage());
-                                agentEventBus.emit(conversationId, "\n⚠️ 自动收集子Agent结果异常: " + e.getMessage() + "\n");
+                                agentEventBus.emitIfSame(conversationId, sink, "\n⚠️ 自动收集子Agent结果异常: " + e.getMessage() + "\n");
                             }
 
                             // emit [DONE] so frontend gets complete event with sessionId
-                            agentEventBus.emit(conversationId, "[DONE]");
+                            agentEventBus.emitIfSame(conversationId, sink, "[DONE]");
                             sink.tryEmitComplete();
                             if (task.getId() != null) {
                                 try {
@@ -2195,6 +2196,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // 历史内容由前端 fetchMessages(force=true) 从数据库兜底，根治重放导致的重复弹窗/重复追加
             return Flux.concat(Flux.just(head), sink.asFlux()
                     .skipWhile(env -> env.getSeq() <= cursor)
+                    .filter(env -> !env.isEphemeral())
                     .map(TaskEventEnvelope::getPayload)
                     .doOnCancel(() -> log.info("重连客户端断开: conversationId={}, cursor={}", conversationId, cursor)));
         }
@@ -2248,6 +2250,25 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 permissionLevel != null && !permissionLevel.isBlank() ? permissionLevel : "workspace");
         if (maxIterations != null && maxIterations > 0) {
             request.setMaxIterations(maxIterations);
+        }
+
+        /*
+          ★ 修复（2026-12-17）：定时任务链路补齐 userId。
+          定时任务由调度器触发，没有前端带来的用户身份，ChatRequest.userId 一直为 null，
+          于是 ToolContext.getUserId() 为空 —— 凡是要「用户上下文」的工具直接失败
+          （实测：桌面截图报「【上下文缺失】无法获取当前用户ID，桌面截图需要用户上下文以关联文件资产」）。
+          会话本身就存着 userId（建会话时由任务写入），从会话反查补回即可。
+        */
+        if (conversationId != null) {
+            try {
+                Conversation conv = conversationService.getById(conversationId);
+                if (conv != null && conv.getUserId() != null) {
+                    request.setUserId(conv.getUserId());
+                }
+            } catch (Exception e) {
+                log.warn("定时任务回填用户ID失败（保持无用户上下文）: conversationId={}, err={}",
+                        conversationId, e.getMessage());
+            }
         }
 
         log.info("定时任务触发 AI 处理: conversationId={}, agentType={}", conversationId, agentType);
@@ -4169,6 +4190,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         AtomicReference<String> finishReasonRef = new AtomicReference<>();
         // 使用 ConcurrentHashMap：flatMap 默认并发处理多个 chunk，普通 HashMap 并发写有死循环风险
         Map<Integer, ObjectNode> accumulatedToolCalls = new ConcurrentHashMap<>();
+        // 工具参数生成期间的节流进度心跳（瞬时事件；前端据此先立「准备中」占位卡）
+        ToolCallProgressEmitter progressEmitter = new ToolCallProgressEmitter(agentEventBus, objectMapper);
 
         // 执行模式、目录知识库、工具失败经验提示均已落库，按数据库 id 顺序固定，不再每次请求前重排。
         phaseNanos[0] = System.nanoTime();
@@ -4401,21 +4424,17 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             // 检查是否有tool_calls
                             JsonNode toolCalls = delta.path("tool_calls");
                             if (!toolCalls.isMissingNode() && toolCalls.isArray() && toolCalls.size() > 0) {
-                                log.debug("检测到工具调用，tool_calls内容: {}", toolCalls.toString());
-                                // 开始累积工具调用数据
+                                // 开始累积工具调用数据（逐帧 debug 日志已移除：大参数场景下每帧打一条纯噪音）
                                 accumulatingToolCalls.set(true);
                                 mergeToolCalls(accumulatedToolCalls, toolCalls);
-                                log.debug("累积工具调用数据，当前累积数量: {}", accumulatedToolCalls.size());
 
                                 // 检查是否完整
                                 if (isToolCallsComplete(accumulatedToolCalls)) {
-                                    log.debug("工具调用数据接收完整，执行工具调用");
                                     shouldContinue.set(false);  // 停止处理后续事件
                                     accumulatingToolCalls.set(false);
 
                                     // 将累积的工具调用转换为JsonNode数组
                                     JsonNode completeToolCalls = convertAccumulatedToolCallsToArray(accumulatedToolCalls);
-                                    log.debug("完整tool_calls内容: {}", completeToolCalls.toString());
 
                                     // 保存当前的assistant消息（包含思考过程和内容）
                                     String fullResponseSoFar = responseBuilder.toString();
@@ -4491,8 +4510,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                     return executeToolsInAutoMode(phaseCtx, completeToolCalls, collectedContentStr, reasoning,
                                             toolCallStartEvent, operationSummaryEvents);
                                 } else {
-                                    // 数据还不完整，继续累积，不转发事件
-                                    log.debug("工具调用数据还不完整，继续累积");
+                                    // 数据还不完整：不转发模型事件，只发一条节流的进度心跳（瞬时事件，不重放/不落库/不进上下文）
+                                    progressEmitter.emitIfDue(conversationId, accumulatedToolCalls);
                                     return Flux.empty();
                                 }
                             }

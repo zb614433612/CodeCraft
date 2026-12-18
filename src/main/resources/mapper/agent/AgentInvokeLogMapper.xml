@@ -18,6 +18,8 @@
         <result property="callerTurnId" column="caller_turn_id"/>
         <result property="callerAgentConfigId" column="caller_agent_config_id"/>
         <result property="targetAgentConfigId" column="target_agent_config_id"/>
+        <result property="targetKind" column="target_kind"/>
+        <result property="targetAcpConfigId" column="target_acp_config_id"/>
         <result property="targetAgentName" column="target_agent_name"/>
         <result property="targetSessionId" column="target_session_id"/>
         <result property="baselineMessageId" column="baseline_message_id"/>
@@ -31,16 +33,18 @@
 
     <sql id="Base_Columns">
         id, call_id, caller_conversation_id, caller_turn_id, caller_agent_config_id,
-        target_agent_config_id, target_agent_name, target_session_id, baseline_message_id, mode,
-        status, error_message, elapsed_sec, created_at, updated_at
+        target_agent_config_id, target_kind, target_acp_config_id, target_agent_name, target_session_id,
+        baseline_message_id, mode, status, error_message, elapsed_sec, created_at, updated_at
     </sql>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO agent_invoke_log (call_id, caller_conversation_id, caller_turn_id,
-        caller_agent_config_id, target_agent_config_id, target_agent_name, target_session_id,
+        caller_agent_config_id, target_agent_config_id, target_kind, target_acp_config_id,
+        target_agent_name, target_session_id,
         baseline_message_id, mode, status, error_message, elapsed_sec, created_at, updated_at)
         VALUES (#{callId}, #{callerConversationId}, #{callerTurnId}, #{callerAgentConfigId},
-        #{targetAgentConfigId}, #{targetAgentName}, #{targetSessionId}, #{baselineMessageId},
+        #{targetAgentConfigId}, #{targetKind}, #{targetAcpConfigId},
+        #{targetAgentName}, #{targetSessionId}, #{baselineMessageId},
         #{mode}, #{status}, #{errorMessage}, #{elapsedSec}, #{createdAt}, #{updatedAt})
     </insert>
 

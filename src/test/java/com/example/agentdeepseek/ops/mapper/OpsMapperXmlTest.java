@@ -56,6 +56,10 @@ class OpsMapperXmlTest {
             "mapper/ops/SysConfigMapper.xml",
             "mapper/ops/ScheduleTaskMapper.xml",
             "mapper/ops/McpServerMapper.xml",
+            // 2026-12-17：ACP 双向接入（一期）新增；真跑 CRUD 的用例在 AcpMapperSqlTest
+            "mapper/ops/AcpSessionRecordMapper.xml",
+            // 2026-12-17 二期：方向 B 的外部 ACP Agent 配置；真跑用例在 AcpAgentConfigMapperSqlTest
+            "mapper/ops/AcpAgentConfigMapper.xml",
     };
 
     private SqlSessionFactory factory;

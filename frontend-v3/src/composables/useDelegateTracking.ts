@@ -85,10 +85,19 @@ export function useDelegateTracking(options: UseDelegateTrackingOptions) {
     return list.filter(call => !isDelegateStale(call, now))
   })
 
-  /** 记录一条委托进度心跳（同一 callId 只保留最新一条） */
+  /** 记录一条委托进度心跳（同一 callId 只保留最新一条；外部 ACP 任务额外带 phase / textDelta / targetKind） */
   function noteDelegateProgress(
     key: string,
-    data: { callId?: string; targetSessionId?: number; targetAgent?: string; status?: string; elapsedSec?: number }
+    data: {
+      callId?: string
+      targetSessionId?: number
+      targetAgent?: string
+      status?: string
+      elapsedSec?: number
+      phase?: string
+      textDelta?: string
+      targetKind?: string
+    }
   ) {
     if (!key) return
     const call = toDelegateCall(data)

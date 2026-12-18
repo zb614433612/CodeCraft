@@ -5,6 +5,99 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.5] - 2026-12-18
+
+> **Two-way ACP integration (both direction A and direction B shipped) + onboarding upgraded to a first-run setup wizard (initial admin account / LLM model setup / background image / editable username) + the default `admin/123456` credentials removed**:
+> Two big capabilities since v5.1.3: (1) CodeCraft works both as an ACP agent launched by external editors / ACP-compatible clients (`java -jar <codecraft.jar> --acp-stdio`, direction A) and as an ACP client delegating to external ACP agents (direction B) — verified end to end against a real local Claude Code adapter (`claude-agent-acp`): connect → delegate → stream → approve → terminal state;
+> (2) the onboarding page became a first-run setup wizard: the initial admin account and LLM model are required, personalization (incl. background image) is skippable, and unfinished onboarding returns to the wizard on every launch; completion is authoritatively persisted in `sys_config.onboarding.status` (three states); the default `admin/123456` credentials are gone and the profile page now allows renaming.
+
+### ✨ New (phase 1: direction A — CodeCraft as an ACP agent)
+
+- **ACP management page** (`/acp`, admin only; in “More → Capability”, right after “MCP config”): master switch, three-state tool whitelist (read-only set / specific tools / all — the latter two require a second confirmation), allowed directories, permission mode (**manual / readonly only**), copyable launch command, and a 6-column session record table (empty state + clear confirmation).
+- **Bridge process** (`java -jar <codecraft.jar> --acp-stdio [--port=8084]`): a lightweight stdio JSON-RPC 2.0 bridge that **starts no container** (no Tomcat, no H2 file lock). All business goes through loopback HTTP/SSE to the desktop backend (`/api/acp/bridge/**`, loopback source + one-time handshake token). The `--acp-stdio` branch is the very first thing in `AgentDeepseekApplication.main`; when the desktop app is not running or the switch is off, it prints a readable reason and exits with code 1.
+- **Single protocol registry**: `ops/acp/protocol` (`AcpCodec` / `AcpMethods` / `AcpErrorCodes` / `AcpProtocolVersion` / `AcpRedactor`) — method names, error codes and protocol version live in one place and business code carries no literals; `NoSpringImportTest` guards that the bridge side never imports a container framework.
+- **Permissions reuse the existing `PendingQuestion` mechanism**: `PendingQuestionService` is now the **single implementation** behind both `/api/deepseek/answer` and `POST /api/acp/bridge/permission/{uuid}/answer` (the controller logic moved down; the `{success,error}` contract is unchanged). ACP permission requests offer **only “allow once” / “reject”** (`allow_once` / `reject_once`); the bridge endpoint allow-list rejects `approve_all`. Permission modes are `manual` (default) / `readonly` — no `auto`.
+- **Session record table `acp_session_record`**: counts and terminal reason only (no prompts, no raw tool output); on startup leftover `RUNNING` rows become `FAILED` (“应用已重启，会话未正常结束”) and records are trimmed to 200 rows / 30 days (`AcpStartupMaintenance`).
+- **Data export / import / reset**: a new 8th category `acp` (`acp_session_record` only in phase 1); `reset-data` clears that table and, by clearing `sys_config`, turns the direction-A switch off automatically.
+- **Double gate**: `codecraft.acp.bridge-enabled` (default `false`) + `sys_config.acp.server.enabled` (default `false`) — either off ⇒ refused (the bridge beans / filter are not even created when disabled).
+
+### 🗂️ Data and configuration
+
+- New table `acp_session_record` (plus `uk_acp_session_key` / `idx_acp_session_started` indexes); new menu id=20 “ACP 管理” (`menu_type=AI`, admin only, with an old-DB migration fallback and the admin grant).
+- New table `acp_agent_config` (plus `uk_acp_agent_name` / `idx_acp_agent_enabled` indexes; the `env` column never echoes secrets).
+- `agent_invoke_log` gains `target_kind` (default `'AGENT'`) and `target_acp_config_id`; existing rows are backfilled as `'AGENT'` (H2 + MySQL/MariaDB fallback statements in pairs).
+- New configuration `codecraft.acp.*` (11 keys): `bridge-enabled` (default `false`) / `max-active-sessions` (3) / `permission-timeout-sec` (120) / `heartbeat-timeout-sec` (30) / `max-connections` (8) / `client-io-threads` (8) / `client-write-queue` (256) / `reverse-request-timeout-sec` (120), etc.
+- New `sys_config` runtime keys: `acp.server.enabled` / `acp.server.tool-whitelist-mode` / `acp.server.tool-whitelist` / `acp.server.allowed-dirs` / `acp.server.permission-mode` / `acp.server.agent-config-id` / `acp.session.retention-max` / `acp.session.retention-days`.
+- Onboarding side: zero DDL. Completion lives in the `sys_config` runtime keys `onboarding.status` (**key absent = not written** / `notCompleted` / `completed`) and `onboarding.completed-at`; the schema **must not** pre-seed rows for these two keys (doing so would drag old installations back to the wizard).
+
+### ✅ Tests
+
+- New `@Test` classes: `AcpCodecTest`(10), `AcpServerSessionRegistryTest`(6), `NoSpringImportTest`(2), `AcpBridgeControllerTest`(10), `AcpServerConfigServiceTest`(7), `AcpMapperSqlTest`(3), `AcpStartupMaintenanceTest`(2); no new `main()` self-checks.
+- Phase 2 added: `AcpConnectionStateTest`(6), `AcpPermissionGateTest`(7), `AcpProcessLifecycleTest`(4, spawning a real `node mock-agent` child process), `SubAgentProgressServiceTest`(4), `AcpAgentConfigServiceTest`(7), `AcpAgentControllerTest`(14), `AcpAgentConfigMapperSqlTest`(4); `AcpRealAgentPromptIT` (real adapter, skipped by default, runs with `-Dacp.real.agent=<path>`).
+- Existing tests synced: `OpsMapperXmlTest` (+1 XML), `SchemaMenuMigrationTest` (id=20 / AI group 6 / 17 menus), `DataTransferLogicTest` (export categories 7→8), `AgentConfigServiceImplTest`, `AgentInvokeServiceImplTest` (new “built-in ACP agent must not be a delegation target” assertion).
+- Full `mvn -DskipFrontend=true test` passes with 0 failures (main suite 642 + `SelfCheckSuiteTest` 71); `--acp-stdio` verified end-to-end with `scripts/acp-mock-client.cjs` (+ mock backend): `initialize → session/new → session/prompt`; module boundary guard reports 0 unapproved violations.
+
+### ⬆️ Upgrade notes
+
+- ACP is **off by default** after upgrading. To use it: set `codecraft.acp.bridge-enabled=true` (restart the backend), then turn on “对外提供” on the ACP management page.
+- No breaking changes: `/api/deepseek/answer` contract and behaviour are unchanged; the `conversation` list SQL only adds one exclusion (`agent_type <> 'acp_session'`); the `agent_config` list excludes the built-in ACP agent by id (the row exists only if ACP has been enabled).
+
+### 🤝 Phase 2 (direction B: CodeCraft as an ACP client calling external ACP agents)
+
+- **External ACP agent config** (ACP page block B, admin only): new table `acp_agent_config` (command / args / env (secrets never echoed) / work dir / permission level MANUAL·AUTO / connect & task timeouts / enabled / auto-connect); APIs B-1~B-9: list, detail, create, update, delete, enable/disable, connect/disconnect/reconnect, **test connection** (a real connection attempt that changes no state and writes no record), delegatable list.
+- **Six connection states** (DISABLED / IDLE / CONNECTING / CONNECTED / FAILED / DISCONNECTING; validated by one state machine, illegal transitions rejected) + **6 failure kinds** (command not found / invalid work dir / connect timeout / process exited / invalid output / other).
+- **Processes and threads**: child processes via `ProcessBuilder(List)`, never through a shell; dedicated `acp-client-io` (fixed) / `acp-client-writer` (1 + bounded queue) / `acp-client-timer` pools (created **lazily** — no threads when no external agent is configured); the reader thread never blocks waiting for approval (deadlock-free); exit, timeout and invalid output all converge to a terminal state with **no leftover processes** (PID persisted + startup sweep + shutdown cleanup).
+- **Reverse requests**: `fs/read_text_file` (inside work dir and not a protected dir ⇒ auto-approved for both permission levels with an audit line; outside / protected ⇒ manual confirm), `fs/write_text_file` (**always manual**, 2 MB cap), `terminal/*` (**manual every time**; the card shows the full command line + working dir). "Always allow within this task" is offered **only for permission-kind requests**, scoped to the callId and cleared when the task ends; file writes and terminals never have it.
+- **Delegation entry reused**: when `agent_invoke` misses internal agents it tries external ACP targets (same entry point); `agent_invoke_log` gains `target_kind` (AGENT / ACP_AGENT) and `target_acp_config_id`; external delegations **never get the "delegation grants permission" exemption**.
+- **Progress channel**: new `SubAgentProgressService` is the **single emitter** for the SSE `delegate_progress` event (the existing internal heartbeat now goes through it); external tasks add optional `phase` / `textDelta` fields while the event name and existing field semantics stay unchanged (**no** `SubAgentStreamHub` channel was introduced).
+- **Data**: the `acp` export/import category now contains `acp_agent_config` + `acp_session_record` (parent first; importing does not auto-connect).
+
+### ⬆️ Phase 2 upgrade notes
+
+- Existing `agent_invoke_log` rows get `target_kind = 'AGENT'`; external ACP agents are disabled by default — configure and connect them under "ACP 管理 → 外部 ACP Agent".
+- No breaking changes (existing `/api/deepseek/answer`, internal delegation and old `delegate_progress` fields are unchanged).
+
+### 🔧 ACP real-agent integration and bug fixes (phases 3 & 4)
+
+- **Real Claude Code integration** (`@agentclientprotocol/claude-agent-acp`): `enable → CONNECTING → CONNECTED` (~1.8s); `test` is rejected while connected (“disconnect first”), and succeeds when disconnected; `disconnect → IDLE`; `reconnect → CONNECTED`; `delegatable` follows the enable state. The prompt-level test gets a `sessionId`, `agent_message_chunk` text deltas accumulating to `PONG`, 4 progress events and a `COMPLETED` terminal state.
+- **End-to-end loop**: the main model delegates via `agent_invoke` → SSE `delegate_progress` × 5 (`INVOKED → RUNNING → RUNNING(textDelta "P") → COMPLETED(textDelta "ONG") → COMPLETED`, accumulating to `PONG`) → `agent_invoke poll` returns the result → persisted with `targetKind=ACP_AGENT`, `status=COMPLETED`; external delegations never enter `sub_agent_log`; `cancel` really sends `session/cancel`.
+- **ACP official schema check (Q-1)**: method names, protocol version and `stopReason` literals were checked against the official ACP SDK `schema.json` shipped locally. Two custom error codes collided with official semantics → moved to the dedicated range `-32050..-32055` (ENTRY_DISABLED / SESSION_BUSY / SESSION_LIMIT / SESSION_NOT_FOUND / PERMISSION_DENIED / TOOL_NOT_EXPOSED); official codes `-32800 / -32000 / -32002 / -32022` registered.
+- **Bugs fixed in this round (10/10 closed in total)**:
+  - after disabling, the connection state did not converge to `DISABLED` and `connect` still returned 200 (BUG-05);
+  - after re-enabling, the `enable` response snapshot briefly reported `state=DISABLED` (BUG-06);
+  - `delegate_progress` `textDelta` was dropped by the 1-second throttle (accumulated text was just `P`) (BUG-07);
+  - (major) the external delegation `callId` could not be located by `agent_invoke poll/cancel` (not registered and the `acp-` prefix had no DB fallback) → the main agent could not get results or cancel (BUG-08);
+  - `GET /api/agent-invokes` always returned `targetKind = null` (`toVO` missed the assignment) (BUG-09);
+  - two custom error codes conflicted with official semantics (BUG-10, fixed with the Q-1 check).
+
+### ✨ Onboarding upgrade (first-run setup wizard)
+
+- **Onboarding page became a 6-step setup wizard**: S1 welcome → S2 feature tour → S3 create admin account → S4a sign in (conditional) → S4 LLM model setup → S5 personalization → S6 done. Account and model are required, personalization is skippable; the step bar and “skip onboarding” are gone (only a non-clickable thin progress line remains).
+- **New initial admin account** (`role=admin` enforced server-side): username / password / confirm password / optional avatar (picked locally, sent with the create-account request); when a usable admin already exists (`role=admin && status=1 && password non-empty`) S3 is skipped automatically.
+- **Default `admin/123456` credentials removed**: `createDefaultAdminIfNotExists` and its 4 references deleted; the login page hint block removed; 6 pairs of zh/en docs synced.
+- **New LLM model setup step**: platform templates / API base URL / API key / model name / default model; “model configured” means ≥1 enabled provider with complete credentials (including the keyless ollama branch).
+- **Background image panel in the personalization step**: upload / replace / remove / opacity / blur / preview (reusing `/api/appearance/*`), plus the restored 3 theme modes + 19 skins + full font list.
+- **Onboarding state is driven by the backend**: new `GET /api/onboarding/status` (anonymous; aggregates `accountReady / modelReady / onboardingStatus / loggedIn / adminSession / steps / firstStep`), `POST /api/onboarding/bootstrap-account` (anonymous multipart), `POST /api/onboarding/complete` (admin session required); completion is stored in `sys_config` (`onboarding.status` three states: key absent = not written / `notCompleted` / `completed`; one-time inference for old databases); `localStorage` is only a start-up cache.
+- **Unfinished onboarding returns to the wizard on every launch**: `needOnboarding = onboardingStatus != completed || !accountReady`; resuming after an interruption continues from the first missing step (welcome / feature tour are not repeated).
+- **Username can be changed on the profile page**: `PUT /api/user/profile` accepts `username` (3–32 chars, `[A-Za-z0-9_-]`, first char alphanumeric, case-insensitive unique); duplicate → 40902, invalid → 40001 (inline field errors); the `username` copy inside the token and `rememberedUsername` are synced after renaming, no re-login needed; all user data is bound by `user_id`, so conversations / skills / agents / scheduled tasks / file assets all remain after renaming.
+- **Frontend**: new `api/onboarding.ts`, `utils/credentials.ts`, `useOnboardingSession.ts`, `useOnboardingBootstrap.ts`, `useProfileForm.ts`; `utils/onboarding.ts` rewritten to backend state + a single `refreshOnboardingStatus` entry; `http-client` anonymous paths now use **segment-boundary matching** and adds `OnboardingBlockedError` (401/40301 takeover); `OnboardingView` split into 7 sub-components + `onboarding-v2.css`; `ProfileView` 504 → 363 lines.
+- **Hardening**: `TokenStore` gains `invalidateAll()` wired into the reset flow (fixes “old tokens could still call admin APIs after reset”) and `updateUsername`; after a data reset the frontend clears login state and navigates to onboarding.
+- **Tests**: 58 new cases across `OnboardingStepsTest`, `OnboardingServiceTest`, `OnboardingBootstrapTest`, `UserMapperOnboardingSqlTest`, `TokenStoreTest`, `TokenAuthenticationFilterTest`, `ResetDataOnboardingTest`, `UsernameRenameTest`; full `mvn test` **772 cases, 0 failures**; frontend `vue-tsc` 0 errors.
+
+### ⬆️ Upgrade notes for this release (summary)
+
+- **Database changes**: new tables `acp_session_record` and `acp_agent_config` (+ 4 indexes); `agent_invoke_log` gains `target_kind` / `target_acp_config_id` with `'AGENT'` backfill; new menu id=20 “ACP 管理” granted to admin; onboarding needs zero DDL (only `sys_config` runtime keys).
+- **ACP is off by default**: `codecraft.acp.bridge-enabled=false` + `sys_config.acp.server.enabled=false` — both must be on; external ACP agents are disabled by default.
+- **Default credentials removed**: a fresh database has no default admin — create one in the onboarding wizard; existing data is untouched, the default password is simply no longer advertised.
+- **First launch after upgrade**: an existing usable admin skips the create-account step; missing model setup goes to the wizard's model step; unfinished onboarding returns to the wizard on every launch (and lands on `/chat` once completed).
+- **No breaking changes**: existing `/api/deepseek/answer`, internal delegation and old `delegate_progress` field semantics are unchanged.
+
+### 🔢 Version sync
+
+- 5.1.3 → 5.1.5 (there is no v5.1.4 tag; this release jumps straight to 5.1.5): code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.1.5.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, and `AcpClientHandshake`'s `clientInfo.version` — a hardcoded literal in the new code, synced at release time) plus docs side, 36 files / 42 lines (46 version tokens: README badges in both languages, BUILD_AND_RUN in both languages, the `docs/ARCHITECTURE` / `docs/FAQ` / `docs/RELEASE_CHECKLIST` headers, and the 26 `docs/domains` headers, with one extra `SERVER_VERSION` example in the ops domain doc). Every version header date was updated to 2026-12-18.
+
+---
+
 ## [5.1.3] - 2026-12-17
 
 > **Multi-agent streaming fix: blocking waits and the streaming path now live on separate thread pools — while A waits on B, B's own conversation page streams live again**:

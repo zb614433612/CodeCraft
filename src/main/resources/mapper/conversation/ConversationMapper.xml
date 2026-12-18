@@ -45,7 +45,10 @@
     </select>
 
     <select id="selectByUserId" resultMap="conversationResultMap">
-        SELECT <include refid="columns"/> FROM conversation WHERE user_id = #{userId} ORDER BY updated_at DESC
+        SELECT <include refid="columns"/> FROM conversation
+        WHERE user_id = #{userId}
+          AND (agent_type IS NULL OR agent_type &lt;&gt; 'acp_session')
+        ORDER BY updated_at DESC
     </select>
 
     <select id="selectByUserIdAndAgentType" resultMap="conversationResultMap">

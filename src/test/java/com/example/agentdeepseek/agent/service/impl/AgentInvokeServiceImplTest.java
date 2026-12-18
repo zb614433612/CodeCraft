@@ -2,13 +2,17 @@ package com.example.agentdeepseek.agent.service.impl;
 
 import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.agent.mapper.AgentInvokeLogMapper;
+import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
+import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.agent.model.entity.AgentInvokeLog;
 import com.example.agentdeepseek.agent.model.vo.AgentInvokeVO;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
+import com.example.agentdeepseek.ops.acp.service.AcpServerConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -57,6 +61,7 @@ class AgentInvokeServiceImplTest {
     private InvokeRecordRegistry registry;
     private InvokeMessageQuery messageQuery;
     private InvokeResultPacker resultPacker;
+    private ConfigService configService;
     private AgentInvokeServiceImpl service;
 
     private static final Long OWNER = 7L;
@@ -76,9 +81,41 @@ class AgentInvokeServiceImplTest {
         registry = new InvokeRecordRegistry();
         messageQuery = new InvokeMessageQuery(jdbcTemplate);
         resultPacker = new InvokeResultPacker(messageQuery);
+        // 2026-12-17（第 2 轮补齐）：构造函数新增 ConfigService —— 只用于「内置 ACP 智能体不得成为委托目标」(A-07)
+        configService = mock(ConfigService.class);
+        // 2026-12-17 二期：构造器新增「外部 ACP 目标 / 委托门面 / 进度发射点」三项；
+        // 本类只测内部委托路径，三者传 null（实现里都有 null 保护，不影响既有断言）
         service = new AgentInvokeServiceImpl(agentConfigMapper, conversationService, deepSeekService,
                 jdbcTemplate, agentEventBus, new ObjectMapper(), agentInvokeLogMapper, registry, messageQuery,
-                resultPacker);
+                resultPacker, configService, null, null, null);
+    }
+
+    // ==================== resolveAgent：内置 ACP 智能体不是委托目标（A-07） ====================
+
+    @Test
+    @DisplayName("resolveAgent：名称与数字 id 都不得解析到内置 ACP 智能体（A-07 的委托入口收口）")
+    void resolveAgentExcludesAcpBuiltinAgent() {
+        AgentConfig acp = new AgentConfig();
+        acp.setId(900L);
+        acp.setName(AcpServerConfigService.ACP_AGENT_NAME);
+        acp.setEnabled(1);
+        when(agentConfigMapper.selectAllSystem()).thenReturn(List.of(acp));
+        when(agentConfigMapper.selectById(900L)).thenReturn(Optional.of(acp));
+        when(configService.getValue(AcpServerConfigService.KEY_AGENT_CONFIG_ID)).thenReturn("900");
+
+        AgentInvokeRequest byName = new AgentInvokeRequest();
+        byName.setTargetAgent(AcpServerConfigService.ACP_AGENT_NAME);
+        byName.setInstructions("做点什么");
+        assertEquals("AGENT_NOT_FOUND", service.invoke(byName).getCode(),
+                "按名称不得命中内置 ACP 智能体（否则模型能绕过「外部 ACP 不进 agent 体系」）");
+
+        AgentInvokeRequest byId = new AgentInvokeRequest();
+        byId.setTargetAgent("900");
+        byId.setInstructions("做点什么");
+        assertEquals("AGENT_NOT_FOUND", service.invoke(byId).getCode(),
+                "按数字 id 也不得命中内置 ACP 智能体");
+
+        verifyNoInteractions(deepSeekService);
     }
 
     // ==================== poll ====================

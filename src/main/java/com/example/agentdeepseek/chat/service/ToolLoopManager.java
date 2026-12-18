@@ -76,7 +76,7 @@ public class ToolLoopManager {
         // 不再 dispose：让取消检查点自然终止循环（见类注释）
         // taskSubscriptions.remove 仅清理引用（complete 回调里也会 remove，幂等）
         taskSubscriptions.remove(conversationId);
-        agentEventBus.unregister(conversationId);
+        agentEventBus.terminate(conversationId);
         judgeGrantedIterations.remove(conversationId);
         try {
             // 2026-09-21 双写修复（P0-2 兜底·僵尸清场）：将该会话【全部】running 记录标记为 cancelled——

@@ -37,6 +37,10 @@
         <li>LLM Provider 内存缓存（清空后需重新配置）</li>
       </ul>
 
+      <p class="cc-data-hint" style="color: var(--text-3); margin-bottom: var(--sp-4)">
+        重置后本机将不再有任何账号，需要重新在引导页设置初始管理员。
+      </p>
+
       <div class="cc-data-confirm">
         <label class="cc-data-confirm__label" for="dataResetConfirmInput">请输入 <b>重置</b> 以确认：</label>
         <input

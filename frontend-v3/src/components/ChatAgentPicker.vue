@@ -102,12 +102,38 @@
         >●{{ a.runningCount }}</span>
       </button>
       <div v-if="!agents.length" class="cc-agentpick__empty">还没有可用的智能体</div>
+
+      <!-- 外部 ACP Agent（二期）：**只在有可委托外部 Agent 时出现**，不影响上面的内部智能体入口。
+           它们不是「当前智能体」候选（切换会带走会话上下文），所以点击不切换，只给提示。 -->
+      <template v-if="externalAgents.length">
+        <div class="cc-agentpick__pop-title">外部 ACP Agent（可作为委托目标）</div>
+        <button
+          v-for="a in externalAgents"
+          :key="`acp-${a.id}`"
+          type="button"
+          class="cc-agentpick__item is-external"
+          :disabled="!a.selectable"
+          :title="a.selectable ? '已连接 —— 在对话里让它干活即可（agent_invoke 选它）' : (a.reason || '不可选')"
+          @click="onExternalClick(a)"
+        >
+          <span class="cc-agentpick__avatar is-sm">↗</span>
+          <span class="cc-agentpick__item-text">
+            <span class="cc-agentpick__item-name">
+              {{ a.name }}
+              <span class="cc-agentpick__tag">外部</span>
+              <span v-if="a.busy" class="cc-agentpick__badge is-run" title="该外部智能体正在执行任务">●执行中</span>
+            </span>
+            <span class="cc-agentpick__item-model">{{ a.selectable ? '可委托' : (a.reason || '不可用') }}</span>
+          </span>
+        </button>
+      </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { listAcpDelegatable, type AcpDelegatableVO } from '../api/acp'
 import { isImageAvatar } from '../utils/avatar'
 import { sortAgentsByActivity, type AgentActivityState, type AgentActivitySummary } from '../utils/agent-activity'
 
@@ -153,7 +179,33 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'switch', id: number | string): void }>()
 
+/**
+ * 外部 ACP Agent（可委托目标，二期）：**弹层打开时才拉一次**，拉不到就静默隐藏分组
+ * （外部 Agent 是可选增强，不影响内部智能体切换）。
+ */
+const externalAgents = ref<AcpDelegatableVO[]>([])
+
+async function loadExternalAgents() {
+  try {
+    const res = await listAcpDelegatable()
+    externalAgents.value = res.data || []
+  } catch {
+    externalAgents.value = []
+  }
+}
+
+function onExternalClick(a: AcpDelegatableVO) {
+  if (!a.selectable) return
+  open.value = false
+  // 不切换当前智能体：外部 ACP Agent 只能作为委托目标（切换会把当前会话上下文带走）
+}
+
 const open = ref(false)
+
+/** 弹层一打开就拉一次「可委托的外部 ACP Agent」（失败静默 → 不显示分组） */
+watch(open, (v) => {
+  if (v) void loadExternalAgents()
+})
 const rootEl = ref<HTMLElement | null>(null)
 
 /** 有活动的排前面（活跃数 > 5 时保持原序，见 sortAgentsByActivity） */

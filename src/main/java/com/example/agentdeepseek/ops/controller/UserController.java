@@ -7,6 +7,7 @@ import com.example.agentdeepseek.ops.model.dto.LoginRequest;
 import com.example.agentdeepseek.ops.model.dto.LoginResponse;
 import com.example.agentdeepseek.ops.model.entity.User;
 import com.example.agentdeepseek.ops.service.UserService;
+import com.example.agentdeepseek.ops.support.BizException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -173,8 +174,13 @@ public class UserController {
             return ApiResponse.error(401, "未登录");
         }
         log.info("更新个人信息: userId={}", userId);
-        userService.updateProfile(userId, user);
-        return ApiResponse.success(null);
+        try {
+            userService.updateProfile(userId, user);
+            return ApiResponse.success(null);
+        } catch (BizException e) {
+            // 40902 用户名已被占用 / 40001 用户名或密码不符合规则（业务码随异常携带）
+            return ApiResponse.error(e.getCode(), e.getMessage());
+        }
     }
 
     /**

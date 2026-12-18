@@ -1052,6 +1052,7 @@ function dropConversationState(key: string) {
   // 真实上下文大小（2026-11-25）：会话 id 被复用时会继承旧会话的数字，必须一起清
 
   streamAborts.delete(key)
+  streamTaskIds.delete(key)
   pendingUuidMap.delete(key)
   // 会话都没了，针对它的子Agent轮询也必须停（否则定时器会一直空转）
   stopSubAgentPolling(key)
@@ -1168,6 +1169,11 @@ function migrateConversationKey(from: string, to: string) {
   if (abort) {
     streamAborts.delete(from)
     streamAborts.set(to, abort)
+  }
+  const resumedTaskId = streamTaskIds.get(from)
+  if (resumedTaskId !== undefined) {
+    streamTaskIds.delete(from)
+    streamTaskIds.set(to, resumedTaskId)
   }
   const uuid = pendingUuidMap.get(from)
   if (uuid) {
@@ -1365,6 +1371,14 @@ const pendingMap = ref<Record<string, boolean>>({})
  * 深度代理导致 `abort()` 内部 this 指向代理对象。</p>
  */
 const streamAborts = new Map<string, AbortController>()
+/**
+ * 会话 key → 本地这条流「接的是哪个后端任务」（taskId）。
+ *
+ * <p>只有恢复流（checkChatActiveTask 订阅 taskStream）会写：用户自己发消息那条流由后端新建任务，
+ * 前端此刻拿不到 taskId。切回会话时用它识别「被外部取消 / 已被新任务顶替」的断头流，
+ * 见 reconcileStaleStream。</p>
+ */
+const streamTaskIds = new Map<string, number>()
 
 const chatLoading = ref(false)
 const chatError = ref('')
@@ -2309,7 +2323,14 @@ async function onSelectConversation(id: string) {
     用户看到的就是「点了会话没加载」，而且连重试入口都没有。
   */
   const hasCachedMessages = (messagesMap.value[id]?.length ?? 0) > 0
-  if (hasCachedMessages && (streamingMap.value[id] || streamAborts.has(id))) return
+  const locallyStreaming = streamingMap.value[id] || streamAborts.has(id)
+  /*
+    本地还挂着这条会话的流（后台流 / 恢复流）：先与后端对一次账，掐掉「后端已不认」的断头流。
+    只对「恢复流」对账（streamTaskIds 有记录）：用户刚发出的流在后台建任务之前（压缩前置流
+    可能持续几十秒）checkActiveTask 会返回无活跃任务，误判会把一条正常在跑的流掐掉。
+  */
+  if (locallyStreaming && streamTaskIds.has(id)) void reconcileStaleStream(id)
+  if (hasCachedMessages && locallyStreaming) return
   /*
     消息加载与活跃任务检查并行：checkChatActiveTask 内部复用同一个 messagesReady，
     避免原先「先 await load → 再发起 check → check 里又 load 一次」的三段串行。
@@ -3501,6 +3522,56 @@ async function onChatReload() {
 }
 
 /**
+ * 本地流与后端任务对账：切回一个「本地还在 streaming」的会话时调用。
+ *
+ * <p><b>为什么需要</b>（2026-12-18 用户反馈：A 用 agent_invoke 取消 B 的任务后，B 的会话
+ * 永远停在「执行中」，切会话也没用，直到在 B 里点一次「停止」才渲染出之后的内容）：</p>
+ * <ol>
+ *   <li>取消任务不走任务完成回调，旧实现取消时只把事件通道从总线摘掉、不 complete sink，
+ *       B 的恢复流永远收不到结束信号；后端 15s 心跳又让它一直有数据，前端 120s 空闲超时
+ *       也永远不触发，streamingMap 于是永久为 true；</li>
+ *   <li>切回该会话时 onSelectConversation 看到「本地有缓存消息 + 正在流式」直接 return，
+ *       连库里新落的内容都不再拉，于是 A 重新委托出来的第二轮永远不显示。</li>
+ * </ol>
+ *
+ * <p>这里向后端确认一次：任务已结束（外部取消 / 已跑完）或已换成另一个任务（taskId 不同），
+ * 就掐掉旧流、清状态并按最新落库内容重载；后端确有新任务时重新接流。
+ * 探测本身失败（网络抖动）时维持现状，交给下一次切换再对账。</p>
+ */
+async function reconcileStaleStream(key: string) {
+  const convId = keyToSessionId(key)
+  if (!convId) return
+  try {
+    const task = await checkActiveTask(convId)
+    if (task?.probeFailed) return
+    const attachedTaskId = streamTaskIds.get(key)
+    const replacedByNewTask =
+      task?.active === true &&
+      task.taskId !== undefined &&
+      attachedTaskId !== undefined &&
+      task.taskId !== attachedTaskId
+    // 后端还有同一个任务在跑：本地这条流是活的，不干预
+    if (task?.active === true && !replacedByNewTask) return
+    const abort = streamAborts.get(key)
+    if (abort) {
+      abort.abort()
+      streamAborts.delete(key)
+    }
+    streamTaskIds.delete(key)
+    setStreaming(key, false)
+    if (activeConversationId.value === key) {
+      await loadConversationMessages(key)
+    }
+    // 旧流是被新任务顶替的（任务仍在跑）：按新任务重新接流
+    if (task?.active === true) {
+      void checkChatActiveTask(convId)
+    }
+  } catch {
+    // 探测失败：维持现状，下一次切回再对账
+  }
+}
+
+/**
  * 进入会话时检查后台任务：
  *  - 运行中 → 订阅增量事件流继续渲染（cursor = 已消费序号，避免历史重放）
  *  - 有待审批问题 → 恢复审批卡片（页面刷新后不丢授权入口）
@@ -3626,19 +3697,31 @@ async function checkChatActiveTask(conversationId: number, waitForMessages?: Pro
       runStartedAtMap.value = { ...runStartedAtMap.value, [key]: resumedStart }
     }
     setStreaming(key, true)
+    // 记住这条流接的是哪个后端任务：切回会话时据此识别「已被外部取消 / 已被新任务顶替」的断头流
+    if (task.taskId !== undefined) streamTaskIds.set(key, task.taskId)
     // 僵尸探测放后台（不阻塞流恢复，也不中断流）：只提示，避免误杀长工具调用
     probeStaleTask(key, conversationId, firstSeq, firstEvents)
     let finalKey = key
     try {
       finalKey = await consumeChatStream(taskStream(conversationId, abort, task.seq ?? 0), key, assistant)
     } finally {
-      setStreaming(finalKey, false)
-      streamAborts.delete(finalKey)
-      streamAborts.delete(key)
-      // 任务收尾后再对齐一次 DB：让分段落库的思考/工具/正文合并成完整的一轮，
-      // 避免内存态与持久化内容不一致（下次进来又「看起来少了一段」）
-      if (activeConversationId.value === finalKey) {
-        await loadConversationMessages(finalKey).catch(() => {})
+      /*
+        只有「本条流仍是这个会话的当前流」才允许收尾：被 reconcileStaleStream / 新流顶替后，
+        旧流的 finally 迟到不得清掉新流的状态（否则新流会被判成已完成、输入框提前解锁）。
+        流已被 onStop 摘掉（表里查不到）时仍按原语义收尾：清状态 + 回读 DB。
+      */
+      const ownerAbort = streamAborts.get(finalKey) ?? streamAborts.get(key)
+      if (ownerAbort === undefined || ownerAbort === abort) {
+        if (streamAborts.get(finalKey) === abort) streamAborts.delete(finalKey)
+        if (streamAborts.get(key) === abort) streamAborts.delete(key)
+        streamTaskIds.delete(finalKey)
+        streamTaskIds.delete(key)
+        setStreaming(finalKey, false)
+        // 任务收尾后再对齐一次 DB：让分段落库的思考/工具/正文合并成完整的一轮，
+        // 避免内存态与持久化内容不一致（下次进来又「看起来少了一段」）
+        if (activeConversationId.value === finalKey) {
+          await loadConversationMessages(finalKey).catch(() => {})
+        }
       }
     }
   } catch {

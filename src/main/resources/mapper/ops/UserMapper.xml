@@ -80,4 +80,48 @@
         <include refid="Search_Where"/>
     </select>
 
+    <!-- ========== 2026-12-17 新增（引导页 / 改用户名）========== -->
+
+    <!-- 账号快照四计数：别名用 snake_case + 显式 resultMap，不依赖 mapUnderscoreToCamelCase 配置 -->
+    <resultMap id="accountStatsMap" type="com.example.agentdeepseek.ops.model.vo.AccountStatsVO">
+        <result property="readyAdmins" column="ready_admins"/>
+        <result property="disabledAdmins" column="disabled_admins"/>
+        <result property="passwordEmptyAdmins" column="password_empty_admins"/>
+        <result property="totalUsers" column="total_users"/>
+    </resultMap>
+
+    <!-- 可用管理员计数（accountReady 的唯一判据；建号唯一拒绍条件） -->
+    <select id="countReadyAdmins" resultType="int">
+        SELECT COUNT(*) FROM sys_user
+        WHERE role = 'admin' AND status = 1
+          AND password IS NOT NULL AND TRIM(password) &lt;&gt; ''
+    </select>
+
+    <!-- 账号快照：一次查完 ready / disabled / passwordEmpty / total（空表时 SUM 返回 NULL） -->
+    <select id="selectAccountStats" resultMap="accountStatsMap">
+        SELECT
+            SUM(CASE WHEN role = 'admin' AND status = 1
+                          AND password IS NOT NULL AND TRIM(password) &lt;&gt; '' THEN 1 ELSE 0 END) AS ready_admins,
+            SUM(CASE WHEN role = 'admin' AND status = 0 THEN 1 ELSE 0 END)                    AS disabled_admins,
+            SUM(CASE WHEN role = 'admin'
+                          AND (password IS NULL OR TRIM(password) = '') THEN 1 ELSE 0 END)  AS password_empty_admins,
+            COUNT(*)                                                                          AS total_users
+        FROM sys_user
+    </select>
+
+    <!-- 大小写不敏感查重（H2 未开 IGNORECASE：UNIQUE 只挡精确同名，只能应用层查） -->
+    <select id="countByUsernameIgnoreCase" resultType="int">
+        SELECT COUNT(*) FROM sys_user
+        WHERE LOWER(username) = LOWER(#{username})
+        <if test="excludeId != null">
+            AND id &lt;&gt; #{excludeId}
+        </if>
+    </select>
+
+    <!-- 只改用户名（共享的 update 不写 username，避免影响管理员改用户等其它路径） -->
+    <update id="updateUsername">
+        UPDATE sys_user SET username = #{username}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
 </mapper>

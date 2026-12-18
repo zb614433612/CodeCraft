@@ -202,36 +202,90 @@ export function mayForkSubAgent(toolNames: string[]): boolean {
 /** 委托调用（A 委托 B 智能体执行任务）的归一模型 */
 export interface DelegateCall {
   callId: string
-  /** 目标（B）会话 id —— 「前往 B 会话」用 */
+  /** 目标（B）会话 id —— 「前往 B 会话」用（外部 ACP 任务没有 B 会话 → 为空） */
   targetSessionId?: number
   targetAgent?: string
-  /** 后端仅发 RUNNING（终态由 A 的工具结果体现） */
+  /** 后端发 RUNNING 心跳；外部 ACP 任务还会发终态（COMPLETED / FAILED / TIMEOUT / CANCELLED） */
   status?: string
   /** 已等待秒数（后端每约 5s 刷新一次） */
   elapsedSec: number
   /** 最近一次收到心跳的本地时间戳（判断心跳是否已停） */
   updatedAt: number
+  /** AGENT（内部智能体）/ ACP_AGENT（外部 ACP Agent，2026-12-17 二期） */
+  targetKind?: string
+  /** 外部 ACP 任务的阶段（如 tool）；无则 undefined */
+  phase?: string
+  /** 外部 ACP 任务的文本/工具增量（已累计，封顶 4000 字） */
+  textDelta?: string
+}
+
+/** 终态集合（外部 ACP 任务会发；内部委托不发终态，靠心跳过期判定） */
+export const DELEGATE_TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED'] as const
+
+export function isDelegateTerminal(call: Pick<DelegateCall, 'status'>): boolean {
+  const s = (call.status || '').toUpperCase()
+  return (DELEGATE_TERMINAL_STATUSES as readonly string[]).includes(s)
+}
+
+/** 是否外部 ACP 任务（外部没有 B 会话，不看 targetSessionId 去渲染「前往会话」） */
+export function isExternalDelegate(call: Pick<DelegateCall, 'targetKind' | 'targetSessionId'>): boolean {
+  if (call.targetKind) return call.targetKind === 'ACP_AGENT'
+  return call.targetSessionId == null
+}
+
+/** 委托状态 → 展示文案（内部委托只会有 INVOKED/RUNNING 或心跳过期） */
+export function delegateStatusLabel(call: DelegateCall, stale: boolean): string {
+  const s = (call.status || '').toUpperCase()
+  switch (s) {
+    case 'INVOKED':
+      return '已委托'
+    case 'RUNNING':
+      return stale ? '已结束' : '委托中'
+    case 'COMPLETED':
+      return '已完成'
+    case 'FAILED':
+      return '失败'
+    case 'TIMEOUT':
+      return '超时'
+    case 'CANCELLED':
+      return '已取消'
+    default:
+      return stale ? '已结束' : '委托中'
+  }
 }
 
 /** `delegate_progress` 事件数据 → 归一模型（callId 缺失时返回 null，无法去重） */
 export function toDelegateCall(data: DelegateProgressData | null | undefined, now: number = Date.now()): DelegateCall | null {
   if (!data || !data.callId) return null
+  // targetKind 缺省时按「有没有 B 会话」推断（外部 ACP 任务没有 targetSessionId）
+  const targetKind = data.targetKind || (data.targetSessionId == null ? 'ACP_AGENT' : 'AGENT')
   return {
     callId: data.callId,
     targetSessionId: data.targetSessionId,
     targetAgent: data.targetAgent,
     status: data.status,
     elapsedSec: data.elapsedSec ?? 0,
-    updatedAt: now
+    updatedAt: now,
+    targetKind,
+    phase: data.phase,
+    textDelta: data.textDelta
   }
 }
 
-/** 按 callId 合并（同一委托多次心跳只保留最新一条） */
+/** 文本增量累计上限（避免长任务把内存吃满） */
+export const DELEGATE_TEXT_CAP = 4000
+
+/** 按 callId 合并（同一委托多次心跳只保留最新一条；textDelta 累加） */
 export function mergeDelegateCall(list: DelegateCall[], next: DelegateCall): DelegateCall[] {
   const index = list.findIndex(item => item.callId === next.callId)
   if (index === -1) return [...list, next]
+  const prev = list[index]
+  const merged: DelegateCall = { ...next }
+  if (prev.textDelta) {
+    merged.textDelta = ((prev.textDelta || '') + (next.textDelta || '')).slice(-DELEGATE_TEXT_CAP)
+  }
   const copy = list.slice()
-  copy[index] = next
+  copy[index] = merged
   return copy
 }
 

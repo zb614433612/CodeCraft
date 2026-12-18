@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  ACP 会话记录（方向 A）数据访问。
+
+  约定（AGENTS.md §6）：SQL 全部外置，Mapper 接口不写任何 SQL 注解。
+  表结构见 schema.sql 的「2026-12-17：ACP 双向接入（一期）」节。
+-->
+<mapper namespace="com.example.agentdeepseek.ops.acp.mapper.AcpSessionRecordMapper">
+
+    <resultMap id="acpSessionRecordResultMap" type="com.example.agentdeepseek.ops.acp.model.entity.AcpSessionRecord">
+        <id property="id" column="id"/>
+        <result property="sessionKey" column="session_key"/>
+        <result property="clientName" column="client_name"/>
+        <result property="clientVersion" column="client_version"/>
+        <result property="protocolVersion" column="protocol_version"/>
+        <result property="workDir" column="work_dir"/>
+        <result property="messageCount" column="message_count"/>
+        <result property="toolCallCount" column="tool_call_count"/>
+        <result property="resultStatus" column="result_status"/>
+        <result property="resultReason" column="result_reason"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="startedAt" column="started_at"/>
+        <result property="endedAt" column="ended_at"/>
+    </resultMap>
+
+    <sql id="Base_Columns">
+        id, session_key, client_name, client_version, protocol_version, work_dir,
+        message_count, tool_call_count, result_status, result_reason, conversation_id,
+        started_at, ended_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.ops.acp.model.entity.AcpSessionRecord">
+        INSERT INTO acp_session_record (session_key, client_name, client_version, protocol_version, work_dir,
+            message_count, tool_call_count, result_status, result_reason, conversation_id, started_at, ended_at)
+        VALUES (#{sessionKey}, #{clientName}, #{clientVersion}, #{protocolVersion}, #{workDir},
+            #{messageCount}, #{toolCallCount}, #{resultStatus}, #{resultReason}, #{conversationId},
+            #{startedAt}, #{endedAt})
+    </insert>
+
+    <select id="selectRecent" resultMap="acpSessionRecordResultMap">
+        SELECT <include refid="Base_Columns"/>
+        FROM acp_session_record
+        ORDER BY started_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectByStatus" resultMap="acpSessionRecordResultMap">
+        SELECT <include refid="Base_Columns"/>
+        FROM acp_session_record
+        WHERE result_status = #{resultStatus}
+        ORDER BY started_at DESC, id DESC
+    </select>
+
+    <!-- 终态 / 计数更新：按 session_key（唯一键）命中。
+         ⚠️ 全部字段用 COALESCE 兜住 null：同一句既被「只更计数」的调用用到（不能把 status 刷成 NULL），
+         也被「只落终态」的调用用到（不能把计数刷成 NULL）。 -->
+    <update id="updateResult" parameterType="com.example.agentdeepseek.ops.acp.model.entity.AcpSessionRecord">
+        UPDATE acp_session_record
+        SET result_status = COALESCE(#{resultStatus}, result_status),
+            result_reason = COALESCE(#{resultReason}, result_reason),
+            message_count = COALESCE(#{messageCount}, message_count),
+            tool_call_count = COALESCE(#{toolCallCount}, tool_call_count),
+            ended_at = COALESCE(#{endedAt}, ended_at)
+        WHERE session_key = #{sessionKey}
+    </update>
+
+    <delete id="deleteAll">
+        DELETE FROM acp_session_record
+    </delete>
+
+    <delete id="deleteOlderThan">
+        DELETE FROM acp_session_record WHERE started_at &lt; #{before}
+    </delete>
+
+    <!-- 保留条数裁剪：删除「比最新 keep 条更旧」的行（先按 started_at 排序，再以 id 打破并列） -->
+    <delete id="deleteBeyondKeep">
+        DELETE FROM acp_session_record
+        WHERE id NOT IN (
+            SELECT id FROM (
+                SELECT id FROM acp_session_record
+                ORDER BY started_at DESC, id DESC
+                LIMIT #{keep}
+            ) kept
+        )
+    </delete>
+
+    <select id="countAll" resultType="int">
+        SELECT COUNT(*) FROM acp_session_record
+    </select>
+
+    <select id="countByStatus" resultType="int">
+        SELECT COUNT(*) FROM acp_session_record WHERE result_status = #{resultStatus}
+    </select>
+
+</mapper>

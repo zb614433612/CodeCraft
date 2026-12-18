@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  外部 ACP Agent 配置（方向 B）数据访问。
+
+  约定（AGENTS.md §6）：SQL 全部外置，Mapper 接口不写任何 SQL 注解。
+  敏感值：update 用动态 <set>，**null 字段保持原值** —— env 列含密钥，全量覆盖会静默清空它
+  （与 mcp_server.headers 同一套口径）。
+-->
+<mapper namespace="com.example.agentdeepseek.ops.acp.mapper.AcpAgentConfigMapper">
+
+    <resultMap id="acpAgentConfigResultMap" type="com.example.agentdeepseek.ops.acp.model.entity.AcpAgentConfig">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="description" column="description"/>
+        <result property="command" column="command"/>
+        <result property="args" column="args"/>
+        <result property="env" column="env"/>
+        <result property="workDir" column="work_dir"/>
+        <result property="permissionLevel" column="permission_level"/>
+        <result property="connectTimeoutSec" column="connect_timeout_sec"/>
+        <result property="taskTimeoutSec" column="task_timeout_sec"/>
+        <result property="enabled" column="enabled"/>
+        <result property="autoConnect" column="auto_connect"/>
+        <result property="lastStatus" column="last_status"/>
+        <result property="lastChildPid" column="last_child_pid"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Columns">
+        id, name, description, command, args, env, work_dir, permission_level,
+        connect_timeout_sec, task_timeout_sec, enabled, auto_connect, last_status,
+        last_child_pid, created_at, updated_at
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.example.agentdeepseek.ops.acp.model.entity.AcpAgentConfig">
+        INSERT INTO acp_agent_config (name, description, command, args, env, work_dir, permission_level,
+            connect_timeout_sec, task_timeout_sec, enabled, auto_connect, last_status, last_child_pid,
+            created_at, updated_at)
+        VALUES (#{name}, #{description}, #{command}, #{args}, #{env}, #{workDir}, #{permissionLevel},
+            #{connectTimeoutSec}, #{taskTimeoutSec}, #{enabled}, #{autoConnect}, #{lastStatus}, #{lastChildPid},
+            #{createdAt}, #{updatedAt})
+    </insert>
+
+    <!-- 局部更新：只写非 null 字段（env / args / description 传 null = 保持原值） -->
+    <update id="update" parameterType="com.example.agentdeepseek.ops.acp.model.entity.AcpAgentConfig">
+        UPDATE acp_agent_config
+        <set>
+            <if test="name != null">name = #{name},</if>
+            <if test="description != null">description = #{description},</if>
+            <if test="command != null">command = #{command},</if>
+            <if test="args != null">args = #{args},</if>
+            <if test="env != null">env = #{env},</if>
+            <if test="workDir != null">work_dir = #{workDir},</if>
+            <if test="permissionLevel != null">permission_level = #{permissionLevel},</if>
+            <if test="connectTimeoutSec != null">connect_timeout_sec = #{connectTimeoutSec},</if>
+            <if test="taskTimeoutSec != null">task_timeout_sec = #{taskTimeoutSec},</if>
+            <if test="enabled != null">enabled = #{enabled},</if>
+            <if test="autoConnect != null">auto_connect = #{autoConnect},</if>
+            <if test="lastStatus != null">last_status = #{lastStatus},</if>
+            <if test="lastChildPid != null">last_child_pid = #{lastChildPid},</if>
+            updated_at = #{updatedAt}
+        </set>
+        WHERE id = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM acp_agent_config WHERE id = #{id}
+    </delete>
+
+    <select id="selectById" resultMap="acpAgentConfigResultMap">
+        SELECT <include refid="Base_Columns"/> FROM acp_agent_config WHERE id = #{id}
+    </select>
+
+    <select id="selectAll" resultMap="acpAgentConfigResultMap">
+        SELECT <include refid="Base_Columns"/> FROM acp_agent_config ORDER BY id ASC
+    </select>
+
+    <select id="selectByName" resultMap="acpAgentConfigResultMap">
+        SELECT <include refid="Base_Columns"/> FROM acp_agent_config WHERE name = #{name} LIMIT 1
+    </select>
+
+    <select id="selectEnabled" resultMap="acpAgentConfigResultMap">
+        SELECT <include refid="Base_Columns"/> FROM acp_agent_config WHERE enabled = 1 ORDER BY id ASC
+    </select>
+
+    <update id="updateEnabled">
+        UPDATE acp_agent_config SET enabled = #{enabled}, last_status = #{lastStatus}, updated_at = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateRuntime">
+        UPDATE acp_agent_config
+        SET last_status = #{lastStatus},
+            last_child_pid = COALESCE(#{lastChildPid}, last_child_pid),
+            updated_at = NOW()
+        WHERE id = #{id}
+    </update>
+
+</mapper>

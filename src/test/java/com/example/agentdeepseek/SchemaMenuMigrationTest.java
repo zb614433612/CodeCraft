@@ -40,6 +40,9 @@ public class SchemaMenuMigrationTest {
         EXPECTED.put(15L, new String[]{"AI", "3", "MCP 服务器"});
         EXPECTED.put(9L, new String[]{"AI", "4", "定时任务"});
         EXPECTED.put(16L, new String[]{"AI", "5", "踩坑经验"});
+        // 2026-12-17 补：schema.sql 新增「ACP 管理」（id=20，AI 组 / sort=6）。
+        // 该菜单由「ACP 双向接入（一期）」节写入，AI 组 1~5 已被占满，故取 6。
+        EXPECTED.put(20L, new String[]{"AI", "6", "ACP 管理"});
         EXPECTED.put(17L, new String[]{"TOOL", "1", "数据库连接"});
         EXPECTED.put(18L, new String[]{"TOOL", "2", "文件管理"});
         EXPECTED.put(13L, new String[]{"TOOL", "3", "设备互联"});
@@ -132,13 +135,13 @@ public class SchemaMenuMigrationTest {
         }
         // 组计数
         assertCount(conn, round + " LINK 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'LINK'", 1);
-        assertCount(conn, round + " AI 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'AI'", 5);
+        assertCount(conn, round + " AI 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'AI'", 6);
         assertCount(conn, round + " TOOL 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'TOOL'", 3);
         assertCount(conn, round + " SYSTEM 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'SYSTEM'", 4);
         assertCount(conn, round + " MANAGE 组数量", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'MANAGE'", 3);
         // SETTING 清零 + 菜单总数
         assertCount(conn, round + " SETTING 残留", "SELECT COUNT(*) FROM sys_menu WHERE menu_type = 'SETTING'", 0);
-        assertCount(conn, round + " 菜单总数", "SELECT COUNT(*) FROM sys_menu", 16);
+        assertCount(conn, round + " 菜单总数", "SELECT COUNT(*) FROM sys_menu", 17);
         // user 角色断链修复（AI 助手 = id 4，COUNT 天然验证不重复）
         assertCount(conn, round + " user 角色含 AI 助手", "SELECT COUNT(*) FROM sys_role_menu WHERE role_id = 2 AND menu_id = 4", 1);
     }

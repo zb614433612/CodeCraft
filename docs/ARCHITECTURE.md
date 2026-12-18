@@ -2,7 +2,7 @@
 
 # CodeCraft 架构全景
 
-> 版本：v5.1.3 ｜ 更新：2026-12-17
+> 版本：v5.1.5 ｜ 更新：2026-12-18
 > 本文是「架构总图 + 核心链路」的唯一入口；域间依赖矩阵的数据源是代码 `ModuleDependencyMatrix`（`src/test/java/.../architecture/`）；每个域的细节文档见 `docs/domains/<域>.md`（13 个域已全部补齐）。
 > 构建 / 运行见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；常见问题见 [FAQ.md](./FAQ.md)；发版见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
@@ -37,6 +37,7 @@ CodeCraft 是桌面端 AI 编程 Agent：Electron 壳里跑一个本机 Spring B
 
 - **MCP 客户端**：`ops/mcp/client` 连接外部 MCP Server，把它们的工具包装成 `Tool` 注册进工具表；
 - **MCP 服务端**：`ops/mcp/server` 在 `/mcp` 把 CodeCraft 工具对外暴露给其它客户端（默认关闭）。
+- **ACP 桥进程**：`java -jar <codecraft.jar> --acp-stdio` 拉起一个不启容器的轻量桥进程（JSON-RPC 2.0 over stdio），业务经本机回环 HTTP/SSE 调桌面端后端；`/api/acp/bridge/**` 只接受回环 + 一次性握手令牌（默认关闭，见 §4.6）。
 
 ## 3. 代码组织
 
@@ -63,7 +64,7 @@ CodeCraft 是桌面端 AI 编程 Agent：Electron 壳里跑一个本机 Spring B
 | asset | 文件资产：本地上传、云端文件 API、视觉能力 | `FileAssetController`、`FileAssetServiceImpl`、`FileVisionService` |
 | datasource | 外部数据库连接与 `execute_sql` | `DbConnectionController`、`DbConnectionManager`、`SqlExecutor` |
 | knowledge | 成长体系（lesson / skill）+ 项目上下文（说明书注入 / 任务台账） | `LessonController`、`SkillController`、`AgentsDocService`、`TaskLedgerService` |
-| ops | 用户 / 角色 / 菜单、系统配置、日志、定时任务、MCP 管理、外观、头像 | `UserController`、`SystemController`、`ScheduleTaskController`、`McpServerController`、`ops/mcp/*` |
+| ops | 用户 / 角色 / 菜单、系统配置、日志、定时任务、MCP 管理、**ACP 双向接入（一期：方向 A）**、外观、头像 | `UserController`、`SystemController`、`ScheduleTaskController`、`McpServerController`、`ops/mcp/*`、`AcpConfigController`、`AcpBridgeController`、`ops/acp/*` |
 | p2p | 设备互联：连接池、消息路由、认证、信令、文件传输 | `P2pController`、`P2pConnectionManager`、`MessageRouter`、`P2pChatService` |
 
 ### 3.3 模块边界守卫（R1~R6）
@@ -93,6 +94,24 @@ CodeCraft 是桌面端 AI 编程 Agent：Electron 壳里跑一个本机 Spring B
         └─ token 用量 → cost 域记账（缓存命中 / 未命中 / 峰谷计价）
     ← 上下文用量过阈值 → CompactionService（异步预压缩 / 同步兜底，阈值 0.7 / 0.85 / 0.95）
 ```
+
+### 4.1.1 首次启动与新手引导（`/api/onboarding/*`）
+
+**无默认账号**：`UserInitializer` 只做建表探活（已删除 `createDefaultAdminIfNotExists`）；首次启动由引导页创建管理员。
+
+```
+前端 main.ts（在 app.use(router) 之前）── GET /api/onboarding/status（匿名）
+    → 后端读 sys_config['onboarding.status']：**键不存在 = 未写入** → 一次性推断（ST-4）并写回
+    → 响应 steps 快照（S1..S6 / S4a）+ firstStep；需要会话的步骤恒为 S4/S5/S6
+    → S3  POST /api/onboarding/bootstrap-account（匿名 multipart，含可选头像；**不回 token**）
+             → 前端立刻用刚输入的用户名/密码走现有两步登录（/api/user/random-code → /api/user/login）
+    → S4  复用现有 /api/llm-providers（管理员会话）；S5 背景图复用 /api/appearance/background
+    → S6  POST /api/onboarding/complete（需管理员会话，**幂等**）→ sys_config['onboarding.status']=completed
+```
+
+- `GET /api/onboarding/status` 首次调用有**幂等写副作用**（此后只读）；响应不含 username / password / apiKey / baseUrl。
+- 匿名白名单只加两条**叶子路径**：`/api/onboarding/status`、`/api/onboarding/bootstrap-account`；**禁止加 `/api/onboarding` 前缀**（路径段前缀规则会连 `complete` 一起放行）。
+- 引导状态存在 `sys_config`（`onboarding.status` 三态 / `onboarding.completed-at` 审计），**零 DDL**；重置全部数据时 `sys_config` 整表清空 + `TokenStore.invalidateAll()`（旧 token 立即失效）。
 
 ### 4.2 工具调用流水线
 
@@ -127,12 +146,23 @@ ToolExecutor
 - 客户端：`ops/mcp/client`（`McpClientManager` / `McpToolAdapter`）——连接外部 MCP Server 并把工具注册进 `ToolRegistry`；
 - 服务端：`ops/mcp/server`（`CodeCraftMcpServer`，端点 `/mcp`）——按白名单暴露本机工具，可配 `X-API-Key`。
 
+### 4.6 ACP（一期：方向 A；二期：方向 B —— 2026-12-17 均已实现）
+
+- **形态**：外部 ACP 客户端以 `java -jar <codecraft.jar> --acp-stdio [--port=8084]` 拉起一个**桥进程**（不启容器、不建 Tomcat、不碰 H2 文件锁）；桥进程只做协议翻译，业务经本机回环 HTTP/SSE 调桌面端后端（`/api/acp/bridge/**`）。启动分支在 `AgentDeepseekApplication.main` 最前面（命中 `--acp-stdio` 即 `System.exit(AcpBridgeMain.run(args))`）；
+- **协议层（两个进程共用、无容器依赖）**：`ops/acp/protocol`（`AcpCodec` / `AcpMethods` / `AcpErrorCodes` / `AcpProtocolVersion` / `AcpRedactor`）—— 方法名、错误码、协议版本的**唯一登记处**（`NoSpringImportTest` 守住「桥进程侧不许引容器框架」）；
+- **桥进程侧**：`ops/acp/server`（`AcpBridgeMain` / `AcpAgentEndpoint` / `AcpServerSessionRegistry` / `AcpServerSession` / `AcpServerEventTranslator` / `AcpServerPermissionBridge` / `AcpBridgeClient`）；活跃会话上限 `codecraft.acp.max-active-sessions`（默认 3，由 handshake 响应下发，桥进程不读 yml）；
+- **后端侧**：`AcpConfigController`（`/api/acp/server/**` + `/api/acp/tools`，管理员）、`AcpBridgeController`（`/api/acp/bridge/**`，仅桥进程，回环 + `X-Acp-Bridge-Token`）、`AcpServerConfigService`（`sys_config` 的 `acp.*` 键 + 内置 `agent_config` 行 + `launchCommand`）、`AcpSessionRecordService`（`acp_session_record`，启动修复 RUNNING + 保留期裁剪 `AcpStartupMaintenance`）、`AcpBridgeAuthFilter`、`AcpBridgeTokenStore`；
+- **权限**：复用既有 `PendingQuestion` 机制（`PendingQuestionService` 是 `/api/deepseek/answer` 与 `POST /api/acp/bridge/permission/{uuid}/answer` 的**同一实现**）；`session/request_permission` **只提供 `allow_once` / `reject_once`**，`approve_all` 被桥端点白名单拒绝（会话级放行会拆掉「越界必确认」）；权限档位只有 `manual`（默认）/ `readonly`（无 auto）；
+- **工具白名单** = 内置 `agent_config` 行的 `tool_names`（该行 `is_builtin=1`，在智能体列表 / 设为默认候选 / 定时任务目标 / 技能作用域 / `agent_invoke` 委托目标五处选择器均按 `sys_config.acp.server.agent-config-id` 排除）；
+- **开关（双闸门）**：进程级 `codecraft.acp.bridge-enabled`（默认 `false`）+ 运行时 `sys_config.acp.server.enabled`（默认 `false`）；任一为关即拒（握手返回可读原因，桥进程退出码 1）；
+- **方向 B**（CodeCraft 作为 ACP Client 调外部 ACP Agent，**二期已实现**）：`ops/acp/client/**`（`AcpClientManager` 六态状态机 / `AcpConnection` / `AcpClientHandshake` / `AcpClientSession` / `AcpPermissionGate` / `AcpFsHandler` / `AcpTerminalHandler` / `AcpProcessGuard` / `AcpClientExecutors` 专用有界池）+ `AcpAgentConfigService` / `AcpAgentController`（`/api/acp/agents/**`，管理员）+ 表 `acp_agent_config`；子进程永不经 shell，读循环**永不阻塞等审批**，每任务同配置串行（FB13）；反向请求：目录内只读两档自动通过、其余一律人工确认（写文件与 terminal 无「始终允许」）；委托入口复用 `agent_invoke`（`agent_invoke_log` 加 `target_kind` / `target_acp_config_id`），进度只走 `delegate_progress`（`SubAgentProgressService` 为唯一发射点）。
+
 ## 5. 数据与持久化
 
 - 引擎：H2 文件库 `jdbc:h2:file:./data/codecraft`（MySQL 兼容模式）；`schema.sql` 每次启动执行（`mode: always`），全部 DDL 集中于此；
 - 访问层：MyBatis，XML 全部外置 `src/main/resources/mapper/<域>/`，接口禁止 SQL 注解；
 - 缓存：Caffeine（Token 缓存、配置缓存等）；
-- 主要数据表（按域划分）：会话（`conversation`、`conversation_message`、`compaction_record`、`tool_result_raw`）、智能体（`agent_config`、`sub_agent_log`、`agent_invoke_log`）、模型（`provider_config`、`llm_token_usage`）、成长（`lesson`、`lesson_rule`、`skill`）、运维（`sys_config`、`sys_user`、`sys_role`、`sys_menu`、`schedule_task`、`mcp_server_config`）、资产（`file_asset`、`file_reference`）、P2P（`p2p_*`）、数据源（`db_connection`）等；
+- 主要数据表（按域划分）：会话（`conversation`、`conversation_message`、`compaction_record`、`tool_result_raw`）、智能体（`agent_config`、`sub_agent_log`、`agent_invoke_log`）、模型（`provider_config`、`llm_token_usage`）、成长（`lesson`、`lesson_rule`、`skill`）、运维（`sys_config`、`sys_user`、`sys_role`、`sys_menu`、`schedule_task`、`mcp_server_config`、`acp_session_record`）、资产（`file_asset`、`file_reference`）、P2P（`p2p_*`）、数据源（`db_connection`）等；
 - 运行期目录：`data/`（DB、证书）、`logs/`、`snapshots/`、`runtime/`——随 java 进程 cwd（开发为项目根，打包后为 `<userData>/runtime`）。
 
 ## 6. 前端（frontend-v3）

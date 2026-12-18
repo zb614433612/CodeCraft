@@ -68,7 +68,10 @@ class AgentMapperXmlTest {
             st.execute("CREATE TABLE agent_invoke_log ("
                     + "id BIGINT AUTO_INCREMENT PRIMARY KEY,"
                     + "call_id VARCHAR(64), caller_conversation_id BIGINT, caller_turn_id VARCHAR(64),"
-                    + "caller_agent_config_id BIGINT, target_agent_config_id BIGINT, target_agent_name VARCHAR(100),"
+                    // 2026-12-17 二期：agent_invoke_log 增 target_kind / target_acp_config_id（外部 ACP 委托复用本表）
+                    + "caller_agent_config_id BIGINT, target_agent_config_id BIGINT,"
+                    + "target_kind VARCHAR(20) DEFAULT 'AGENT', target_acp_config_id BIGINT,"
+                    + "target_agent_name VARCHAR(100),"
                     + "target_session_id BIGINT, baseline_message_id BIGINT, mode VARCHAR(20),"
                     + "status VARCHAR(20), error_message VARCHAR(1000), elapsed_sec INT,"
                     + "created_at DATETIME, updated_at DATETIME)");

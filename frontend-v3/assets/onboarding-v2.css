@@ -1,0 +1,310 @@
+/*
+ * 引导页新增样式（2026-12-17 · 引导页扩展职责）
+ * ----------------------------------------------------------------------------
+ * 为什么不直接往 onboarding.css 里追加：老文件 46KB、是为旧版 4 步 DOM 驱动流程写的，
+ * 整文件重写风险大；这里只放**新增元素**（S3 表单 / 阻塞卡 / 背景图面板 / 新按钮）的样式，
+ * 类名一律 `ob-` 前缀并限 `.ob-root` 作用域。`tokens.css` 与 `app.css` 零改动（UI-25）。
+ */
+.ob-root .ob-hidden {
+  display: none;
+}
+
+/* ==================== 表单控件 ==================== */
+
+.ob-root .ob-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--text-1);
+  font-size: 15px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ob-root .ob-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.ob-root .ob-input:disabled {
+  color: var(--text-4);
+  background: var(--card-2);
+  cursor: not-allowed;
+}
+
+.ob-root .cc-field__error {
+  font-size: 12px;
+  color: var(--danger);
+  line-height: 1.5;
+}
+
+/* ==================== 提示条 / 说明行 ==================== */
+
+.ob-root .ob-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+  background: var(--card-2);
+}
+
+.ob-root .ob-note--warn {
+  color: var(--warn);
+  background: var(--warn-lt);
+}
+
+.ob-root .ob-alert {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.ob-root .ob-alert--danger {
+  color: var(--danger);
+  background: var(--danger-lt);
+  border: 1px solid var(--danger);
+}
+
+.ob-root .ob-alert--ok {
+  color: var(--ok);
+  background: var(--ok-lt);
+  border: 1px solid var(--ok);
+}
+
+/* ==================== S3 头像本地选择（不发任何 /api/avatar 请求） ==================== */
+
+.ob-root .ob-avatar-pick {
+  width: 72px;
+  height: 72px;
+  margin: 0 auto;
+  border-radius: 50%;
+  border: 1px dashed var(--border-strong);
+  background: var(--card-2);
+  color: var(--text-3);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.ob-root .ob-avatar-pick:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ob-root .ob-avatar-pick__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ob-root .ob-avatar-pick__ph .ob-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.ob-root .ob-avatar-pick__hint {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-4);
+}
+
+/* ==================== 选项胶囊（主题 / 字体） ==================== */
+
+.ob-root .ob-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text-2);
+  font-size: 13px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ob-root .ob-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+
+.ob-root .ob-chip.is-on {
+  background: var(--accent-lt);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ==================== ST-9 就地阻塞卡 ==================== */
+
+.ob-root .ob-blocker {
+  width: min(560px, 100%);
+  margin: 0 auto;
+  padding: 16px 18px;
+  border: 1px solid var(--warn);
+  border-left: 3px solid var(--warn);
+  border-radius: 12px;
+  background: var(--warn-lt);
+}
+
+.ob-root .ob-blocker__t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-1);
+}
+
+.ob-root .ob-replay {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--warn);
+}
+
+/* ==================== S5 背景图面板 ==================== */
+
+.ob-root .ob-bgpanel {
+  margin-top: 16px;
+}
+
+.ob-root .ob-bgpanel__row {
+  display: grid;
+  grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.ob-root .ob-bgpanel__preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text-4);
+}
+
+.ob-root .ob-bgpanel__preview.is-empty {
+  border-style: dashed;
+}
+
+.ob-root .ob-bgpanel__preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ob-root .ob-bgpanel__btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-root .ob-bgpanel__hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-4);
+}
+
+.ob-root .ob-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.ob-root .ob-slider b {
+  color: var(--text-1);
+}
+
+.ob-root .ob-slider input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+/* ==================== S6 汇总项（不在快照内 → 静态） ==================== */
+
+.ob-root .ob-sum__item.is-static,
+.ob-root .ob-sum__item:disabled {
+  color: var(--text-3);
+  cursor: default;
+  opacity: 0.85;
+}
+
+.ob-root .ob-done__ring--warn {
+  color: var(--warn);
+}
+
+/* ==================== S5 皮肤 / 字体分组（PM D8 偏差 5 补做） ==================== */
+
+.ob-root .ob-skingroup,
+.ob-root .ob-fontgroup {
+  margin-top: 10px;
+}
+
+.ob-root .ob-skingroup .ob-basic,
+.ob-root .ob-fontgroup .ob-basic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ob-root .ob-panel__note {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* ==================== 主按钮禁用视觉（BUG-06 / UI-AC26） ====================
+ * 之前只有 DOM disabled、外观与可点态完全一致（用户看不出为何点不动）。
+ * 与 /profile 页的 `.cc-btn:disabled` 同口径：降低不透明度 + 去阴影 + 不接收指针事件。 */
+
+.ob-root .ob-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: not-allowed;
+  box-shadow: none;
+  filter: saturate(0.65);
+}
+
+/* ==================== 登录提交入口（BUG-07 / ST-9 阻塞卡与 S4a 共用） ==================== */
+
+.ob-root .ob-login-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.ob-root .ob-login-actions .ob-btn {
+  min-width: 132px;
+  justify-content: center;
+}
+
+/* 阻塞卡内的表单宽度与间距（卡本体已有 padding / 描边） */
+.ob-root .ob-blocker .ob-form {
+  margin-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .ob-root .ob-bgpanel__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

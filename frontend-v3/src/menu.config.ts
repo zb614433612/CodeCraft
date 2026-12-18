@@ -55,6 +55,10 @@ export const MORE_GROUPS: MenuGroup[] = [
       { key: '/lessons', label: '踩坑经验', icon: 'i-book' },
       // 后端 MCP 接口未做角色校验；这里是前端收口（工具注册含凭证，普通用户不应自行改）
       { key: '/mcp', label: 'MCP 配置', icon: 'i-link', adminOnly: true },
+      // ACP 双向接入（REQ-20261217-001）：一期只含方向 A（CodeCraft 作为 ACP Agent）。
+      // 后端 /api/acp/** 已做管理员校验；这里 adminOnly 是同一规则的前端镜像（路由守卫 + 菜单过滤）。
+      // 图标复用既有 i-link（专用图标待 UI 确认）。
+      { key: '/acp', label: 'ACP 管理', icon: 'i-link', adminOnly: true },
       { key: '/tasks/schedule', label: '定时任务', icon: 'i-clock', adminOnly: true }
     ]
   },

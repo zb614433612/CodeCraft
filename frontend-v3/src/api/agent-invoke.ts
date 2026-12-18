@@ -15,6 +15,11 @@ export interface AgentInvokeRecord {
   callerTurnId?: string
   /** 目标智能体名称 */
   targetAgentName?: string
+  /**
+   * 目标类型：AGENT（内部智能体，默认）/ ACP_AGENT（外部 ACP Agent，2026-12-17 二期）。
+   * 外部目标没有 B 会话（targetSessionId 为空）→ 前端按它隐藏「前往 B 会话」入口并显示「外部」标签。
+   */
+  targetKind?: string
   /** B 的会话 ID（查看聊天记录入口） */
   targetSessionId?: number
   /** 本次委托开始前的最后一条消息 ID（前端截取本次产出） */

@@ -115,7 +115,8 @@ public class DataTransferLogicTest {
         });
         assertEq("备份标识 app", "CodeCraft", reloaded.get("app"));
         assertEq("格式版本 formatVersion = 1", 1, ((Number) reloaded.get("formatVersion")).intValue());
-        assertEq("全量导出：类别数 = 7", 7, ((Map<?, ?>) reloaded.get("categories")).size());
+        // 2026-12-17：新增第 8 类 acp（方向 A 会话记录，一期只导 acp_session_record）
+        assertEq("全量导出：类别数 = 8", 8, ((Map<?, ?>) reloaded.get("categories")).size());
         assertTrue("导出内容不含缓存表 lesson_norm_cache", !json1.contains("lesson_norm_cache"));
 
         List<Map<String, Object>> providerRows = rowsOf(reloaded, "llmProvider", "llm_provider");
@@ -152,7 +153,8 @@ public class DataTransferLogicTest {
         assertEq("导入：新增 = 19", 19L, ((Number) result.get("inserted")).longValue());
         assertEq("导入：更新 = 0", 0L, ((Number) result.get("updated")).longValue());
         assertEq("导入：失败 = 0", 0L, ((Number) result.get("failed")).longValue());
-        assertEq("导入明细：类别数 = 7", 7, ((List<?>) result.get("details")).size());
+        // 导出类别 = 8（含一期新增的空类 acp），但「导入明细」只回写有数据的类别（acp 本次 0 行）→ 仍为 7
+        assertEq("导入明细：类别数 = 7（acp 无数据不参与回写）", 7, ((List<?>) result.get("details")).size());
 
         // ========== 8. 导入后一致性：行数 + 抽样 ==========
         System.out.println("\n---- 第 8 步：导入后一致性检查 ----");

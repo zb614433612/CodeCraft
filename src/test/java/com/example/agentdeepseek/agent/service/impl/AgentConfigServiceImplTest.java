@@ -4,6 +4,7 @@ import com.example.agentdeepseek.agent.mapper.AgentConfigMapper;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.llm.service.ProviderConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,7 @@ class AgentConfigServiceImplTest {
     private AgentConfigMapper mapper;
     private ProviderConfigService providerConfigService;
     private JdbcTemplate jdbcTemplate;
+    private ConfigService configService;
     private AgentConfigServiceImpl service;
 
     @BeforeEach
@@ -53,7 +55,9 @@ class AgentConfigServiceImplTest {
         mapper = mock(AgentConfigMapper.class);
         providerConfigService = mock(ProviderConfigService.class);
         jdbcTemplate = mock(JdbcTemplate.class);
-        service = new AgentConfigServiceImpl(mapper, providerConfigService, jdbcTemplate);
+        // 2026-12-17：构造函数新增 ConfigService（只用于读内置 ACP 智能体 id 做可见性排除）
+        configService = mock(ConfigService.class);
+        service = new AgentConfigServiceImpl(mapper, providerConfigService, jdbcTemplate, configService);
     }
 
     // ==================== 创建 ====================

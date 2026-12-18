@@ -56,7 +56,7 @@
 - **The frontend is part of the Maven build**: `frontend-maven-plugin` runs at `generate-resources` — install node/npm → `npm install` → `npm run typecheck` → `npm run build`, writing directly into `src/main/resources/v3-static/`. `-DskipFrontend=true` skips all four executions. CI only runs `mvn clean package`, so the frontend must be built here or the package serves 404 on `/v3/`.
 - **Resource filtering**: `@project.version@` and `@maven.build.timestamp@` in `application.yml` are filled by `spring-boot-starter-parent` resource filtering (`@…@` delimiters); running from an IDE leaves the literal, which the backend tolerates.
 - **surefire**: `forkedProcessTimeoutInSeconds=900` (safety net for hung self-check subprocesses); passes `module.boundary.strict` (default `true`) to the test JVM.
-- **Artifact**: `target/code-craft-<version>.jar` (currently `5.1.3` → `target/code-craft-5.1.3.jar`).
+- **Artifact**: `target/code-craft-<version>.jar` (currently `5.1.5` → `target/code-craft-5.1.5.jar`).
 
 ---
 
@@ -66,13 +66,13 @@
 
 ```bash
 mvn clean package -DskipTests            # first build (includes frontend)
-java -jar target/code-craft-5.1.3.jar
+java -jar target/code-craft-5.1.5.jar
 ```
 
 - Port `127.0.0.1:8084` (`server.address` is loopback-only; do not switch to 0.0.0.0 unless you also tighten auth).
 - Open `http://127.0.0.1:8084/` → 302 to `/v3/`; REST prefix `/api`; API docs at `/swagger-ui.html`, `/api-docs`. Without a frontend build `/v3/` returns 404.
 - Database: H2 file DB at `./data/codecraft.mv.db` (relative to the java process cwd); `schema.sql` runs on startup (`spring.sql.init.mode=always`, UTF-8 enforced).
-- Default admin: `admin` / `123456` (created by `UserInitializer`; change it after first login).
+- Admin account: **no default account** — the first launch walks through the onboarding guide to create the local admin (`POST /api/onboarding/bootstrap-account`).
 - Logs: `logs/app.log` (50 MB rolling, 7 days, 200 MB cap; override with `LOG_PATH`).
 - `mvn spring-boot:run` also works (it triggers the frontend build too); `java -jar` is the simpler path.
 
@@ -80,7 +80,7 @@ java -jar target/code-craft-5.1.3.jar
 
 ```bash
 # terminal 1: backend on 8084
-java -jar target/code-craft-5.1.3.jar
+java -jar target/code-craft-5.1.5.jar
 
 # terminal 2: Vite
 cd frontend-v3

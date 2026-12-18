@@ -24,9 +24,9 @@ public class TaskEventEnvelope {
     /**
      * 是否为「瞬时事件」：只用于实时展示，重连时<b>不重放</b>。
      *
-     * <p>当前<b>没有生产者</b>——原先唯一的使用方（命令执行进度 tool_progress）已整体移除。
-     * 标记与重连过滤保留为一套完整能力：将来若出现「只需当下展示、不值得重放」的事件可直接复用。
-     * 这类事件同样不参与任何持久化与上下文拼装。</p>
+     * <p>当前生产者：工具参数生成进度（tool_call_progress，见 chat.service.ToolCallProgressEmitter，
+     * 2026-12-18 新增）。这类事件不参与任何持久化与上下文拼装，重连时由
+     * {@code subscribeToTask} 按本标记过滤。</p>
      */
     private final boolean ephemeral;
 

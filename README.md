@@ -6,7 +6,7 @@
   <p>用自然语言对话驱动：读代码、改文件、跑命令、管 Git、联网检索、操作浏览器与桌面</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.3-7C5CFC" alt="v5.1.3">
+    <img src="https://img.shields.io/badge/version-5.1.5-7C5CFC" alt="v5.1.5">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -27,7 +27,7 @@
 2. 首次启动会在本机拉起后端（`127.0.0.1:8084`），按引导完成初始化；
 3. 登录后到「配置」页面添加一个 LLM Provider 并填 API Key（密钥存本地 H2，不写配置文件），即可开始对话。
 
-> 首次启动默认管理员账号：`admin` / `123456`，登录后请及时修改。
+> 首次启动**没有任何默认账号**：会先进入引导页，由你设置本机管理员账号与密码（并顺便配置模型）。
 
 ---
 
@@ -54,6 +54,12 @@
 ### 🔌 MCP 双向接入
 - 作为 MCP 客户端：连接外部 MCP Server，把其工具注册进模型工具表；
 - 作为 MCP 服务端：`/mcp` 端点对外暴露 CodeCraft 工具给其它客户端（默认关闭）。
+
+### 🤝 ACP 接入（一期：CodeCraft 作为 ACP Agent）
+- 外部编辑器等 ACP 兼容客户端用 `java -jar <codecraft.jar> --acp-stdio` 拉起一个轻量桥进程（不启容器、不占端口），业务经本机回环回桌面端后端；
+- 页面「更多 → 能力 → ACP 管理」（管理员）：对外提供开关、工具白名单三态、允许目录、权限档位（手动 / 只读）、最近会话记录；
+- 权限请求**只提供「允许一次 / 拒绝」**（没有会话级「始终允许」）；默认关闭（`codecraft.acp.bridge-enabled` + 页面开关双闸门）；
+- 反向能力（把外部 ACP Agent 当委托目标）仅完成设计，尚未实现。
 
 ### 🌱 成长体系
 踩坑经验库（`lesson`：错误码归一、检索排序、弯路通道、反馈闭环）、技能（`skill`）、项目说明书（`AGENTS.md` / `CLAUDE.md` 注入）与任务台账（`.codecraft/tasks/`）。

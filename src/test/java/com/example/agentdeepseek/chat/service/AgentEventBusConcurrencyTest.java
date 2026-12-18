@@ -13,8 +13,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -108,5 +110,25 @@ class AgentEventBusConcurrencyTest {
             assertTrue(env.getSeq() > prev, "同一通道的 seq 必须严格递增");
             prev = env.getSeq();
         }
+    }
+
+    @Test
+    @DisplayName("terminate：摘掉通道并让已订阅的流收尾（取消任务时用）")
+    void terminateCompletesSubscribersAndDropsChannel() {
+        AgentEventBus bus = new AgentEventBus(new ObjectMapper());
+        Sinks.Many<TaskEventEnvelope> sink = Sinks.many().replay().limit(16);
+        bus.register(11L, sink);
+        List<TaskEventEnvelope> got = Collections.synchronizedList(new ArrayList<>());
+        AtomicBoolean completed = new AtomicBoolean(false);
+        sink.asFlux().subscribe(got::add, e -> { }, () -> completed.set(true));
+
+        bus.emit(11L, "hello");
+        assertEquals(1, got.size(), "terminate 前事件应正常进入通道");
+
+        bus.terminate(11L);
+
+        assertTrue(completed.get(), "terminate 必须 complete sink，否则订阅方永远收不到结束信号");
+        assertNull(bus.getSink(11L), "通道应已从总线摘除");
+        assertEquals(Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER, bus.emit(11L, "late"), "摘除后迟到事件不得再进入通道");
     }
 }

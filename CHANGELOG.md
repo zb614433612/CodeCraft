@@ -5,6 +5,99 @@
 
 ---
 
+## [5.1.5] - 2026-12-18
+
+> **双向 ACP 接入（方向 A + 方向 B 均已落地）+ 引导页升级为「首次使用初始化向导」（初始管理员账号 / LLM 模型配置 / 背景图 / 开放改用户名）+ 移除默认 admin/123456 凭据**：
+> 自 v5.1.3 以来两块能力：① CodeCraft 既能作为 ACP Agent 被外部编辑器 / ACP 兼容客户端以 `java -jar <codecraft.jar> --acp-stdio` 拉起（方向 A），也能作为 ACP Client 委托外部 ACP Agent（方向 B）—— 已用本机真实 Claude Code 适配器（`claude-agent-acp`）跑通「连接 → 委托 → 流式 → 审批 → 终态」端到端闭环；
+> ② 引导页从一次性展示页升级为首用初始化向导：初始管理员账号与 LLM 模型配置必填、个性化（含背景图）可跳过、引导未完成时每次启动都回引导页；完成态由后端 `sys_config.onboarding.status` 三态权威落盘；同时取消默认账号密码 `admin/123456`，个人信息页开放改用户名。
+
+### ✨ 新功能（一期：方向 A —— CodeCraft 作 ACP Agent）
+
+- **ACP 管理页**（`/acp`，仅管理员；菜单位置：「更多 → 能力」里「MCP 配置」之后）：对外提供总开关、工具白名单三态（只读集 / 指定工具 / 全部开放，后两者需二次确认）、允许目录、权限档位（**手动 / 只读两档**）、启动命令复制、最近会话记录表（6 列，含空态与清空确认）。
+- **桥进程**（`java -jar <codecraft.jar> --acp-stdio [--port=8084]`）：轻量 stdio JSON-RPC 2.0 桥，**不启容器**（不建 Tomcat、不碰 H2 文件锁）；业务经本机回环 HTTP/SSE 调桌面端后端（`/api/acp/bridge/**`，回环来源 + 一次性握手令牌）。`--acp-stdio` 分支位于 `AgentDeepseekApplication.main` 最前面；桌面端未运行 / 开关为关时打印可读原因并以退出码 1 结束。
+- **协议层单点**：`ops/acp/protocol`（`AcpCodec` / `AcpMethods` / `AcpErrorCodes` / `AcpProtocolVersion` / `AcpRedactor`）—— 方法名 / 错误码 / 协议版本不散落，业务代码不写字面量；`NoSpringImportTest` 守住「桥进程侧不得引容器框架」。
+- **权限复用既有 `PendingQuestion` 机制**：`PendingQuestionService` 成为 `/api/deepseek/answer` 与 `POST /api/acp/bridge/permission/{uuid}/answer` 的**同一实现**（原 controller 逻辑下沉，`{success,error}` 契约不变）；ACP 的权限请求**只提供「允许一次 / 拒绝」**（`allow_once` / `reject_once`），桥端点白名单拒绝 `approve_all`；权限档位只有 `manual`（默认）/ `readonly`（无 auto）。
+- **会话记录表 `acp_session_record`**：只留计数与终态原因（不落提示词与工具输出原文）；启动时把遗留 `RUNNING` 置 `FAILED`（「应用已重启，会话未正常结束」）并按 200 条 / 30 天裁剪（`AcpStartupMaintenance`）。
+- **数据导出 / 导入 / 重置**：新增第 8 类 `acp`（一期只含 `acp_session_record`）；`reset-data` 清理范围含该表，并随 `sys_config` 清空把方向 A 开关自动回关。
+- **双闸门**：`codecraft.acp.bridge-enabled`（默认 `false`）+ `sys_config.acp.server.enabled`（默认 `false`），任一为关即拒（关闭时桥相关的 bean / 过滤器都不创建）。
+
+### 🗂️ 数据与配置
+
+- 新增表 `acp_session_record`（+ `uk_acp_session_key` / `idx_acp_session_started` 两个索引）；新增菜单 id=20「ACP 管理」（`menu_type=AI`，仅管理员，含老库迁移兜底与 admin 授权）。
+- 新增表 `acp_agent_config`（+ `uk_acp_agent_name` / `idx_acp_agent_enabled` 两个索引；`env` 列密钥永不回显）。
+- `agent_invoke_log` 新增 `target_kind`（默认 `'AGENT'`）与 `target_acp_config_id` 两列，老数据回填 `'AGENT'`（H2 + MySQL/MariaDB 兜底句成对）。
+- 新增配置 `codecraft.acp.*`（11 键）：`bridge-enabled`（默认 `false`）/ `max-active-sessions`（3）/ `permission-timeout-sec`（120）/ `heartbeat-timeout-sec`（30）/ `max-connections`（8）/ `client-io-threads`（8）/ `client-write-queue`（256）/ `reverse-request-timeout-sec`（120）等。
+- 新增 `sys_config` 运行时键：`acp.server.enabled` / `acp.server.tool-whitelist-mode` / `acp.server.tool-whitelist` / `acp.server.allowed-dirs` / `acp.server.permission-mode` / `acp.server.agent-config-id` / `acp.session.retention-max` / `acp.session.retention-days`。
+- 引导侧零 DDL：完成态落 `sys_config` 运行时键 `onboarding.status`（**键不存在 = 未写入** / `notCompleted` / `completed`）与 `onboarding.completed-at`；schema 中**禁止**预置这两个键的初始行（否则会把老库用户拉回引导页）。
+
+### ✅ 测试
+
+- 新增 `@Test`：`AcpCodecTest`(10)、`AcpServerSessionRegistryTest`(6)、`NoSpringImportTest`(2)、`AcpBridgeControllerTest`(10)、`AcpServerConfigServiceTest`(7)、`AcpMapperSqlTest`(3)、`AcpStartupMaintenanceTest`(2)；不新增 `main()` 自检。
+- 二期新增：`AcpConnectionStateTest`(6)、`AcpPermissionGateTest`(7)、`AcpProcessLifecycleTest`(4，真起 `node mock-agent` 子进程)、`SubAgentProgressServiceTest`(4)、`AcpAgentConfigServiceTest`(7)、`AcpAgentControllerTest`(14)、`AcpAgentConfigMapperSqlTest`(4)；`AcpRealAgentPromptIT`（真实适配器，默认跳过，带 `-Dacp.real.agent=<路径>` 才跑）。
+- 同步既有测试：`OpsMapperXmlTest`（XML 枚举 +1）、`SchemaMenuMigrationTest`（id=20 / AI 组 6 / 菜单总数 17）、`DataTransferLogicTest`（导出类别 7→8）、`AgentConfigServiceImplTest`、`AgentInvokeServiceImplTest`（新增「内置 ACP 智能体不得成为委托目标」断言）。
+- 全量 `mvn -DskipFrontend=true test` 0 失败（主套件 642 + `SelfCheckSuiteTest` 71）；`--acp-stdio` 用 `scripts/acp-mock-client.cjs`（+ mock 后端）走通 `initialize → session/new → session/prompt`；模块边界守卫 0 处未豁免违规。
+
+### ⬆️ 升级说明
+
+- 升级后 ACP **默认关闭**：如需使用，先设 `codecraft.acp.bridge-enabled=true`（重启后端），再到「ACP 管理」打开「对外提供」。
+- 无破坏性变更：`/api/deepseek/answer` 契约与行为未变；`conversation` 列表 SQL 只多了一条排除条件（`agent_type <> 'acp_session'`）；`agent_config` 列表多一条「内置 ACP 智能体」的按 id 排除（仅当 ACP 曾开启过才存在该行）。
+
+### 🤝 二期（方向 B：CodeCraft 作为 ACP Client 调外部 ACP Agent）
+
+- **外部 ACP Agent 配置**（ACP 管理页区块 B / 管理员）：新增 `acp_agent_config` 表（启动命令 / 参数 / 环境变量（密钥永不回显）/ 工作目录 / 权限档位 MANUAL·AUTO / 连接与单任务超时 / 启停 / 自动连接）；接口 B-1~B-9：列表、详情、新建、更新、删除、启停、连接/断开/重连、**测试连接**（真实连接尝试，不改状态、不写记录）、可委托列表。
+- **连接六态**（DISABLED / IDLE / CONNECTING / CONNECTED / FAILED / DISCONNECTING，状态机唯一判定，非法流转直接拒绝）+ **6 类失败原因**（未找到启动命令 / 工作目录不可用 / 连接超时 / 子进程启动后立即退出 / 响应格式异常 / 其它）。
+- **进程与线程**：子进程 `ProcessBuilder(List)` 永不经 shell；`acp-client-io`（定长）/ `acp-client-writer`（1 + 有界队列）/ `acp-client-timer` 专用池（**惰性创建**，没配置外部 agent 就不建线程）；读线程绝不阻塞等审批（防死锁）；子进程退出、超时、非法输出都会收敛到终态且**不残留进程**（PID 落库 + 启动扫描 + 关闭回收三段兜底）。
+- **反向请求**：`fs/read_text_file`（工作目录内且非受保护目录 → 两档位都自动通过并留痕；目录外 / 受保护目录 → 人工确认）、`fs/write_text_file`（**一律人工确认**，2MB 上限）、`terminal/*`（**每次人工确认**，弹窗展示完整命令行 + 工作目录）。「本次任务内始终允许」**只对 permission 类开放**、按 callId 生效、任务终态清除；写文件与 terminal 没有该选项。
+- **委托入口复用**：`agent_invoke` 未命中内部智能体 → 试外部 ACP 目标（同一个入口）；`agent_invoke_log` 加 `target_kind`（AGENT / ACP_AGENT）与 `target_acp_config_id` 两列；外部委托**不享受「委托即授权」豁免**。
+- **进度通道**：新增 `SubAgentProgressService` 成为 SSE `delegate_progress` 的**唯一发射点**（既有内部委托心跳下沉到它）；外部任务带可选 `phase` / `textDelta` 增量，事件名与旧字段语义不变（**未**引入 `SubAgentStreamHub` 通道）。
+- **数据**：导出/导入的 `acp` 类别补齐为 `acp_agent_config` + `acp_session_record`（父表在前；导入后不自动连接）。
+
+### ⬆️ 二期升级说明
+
+- 升级后旧数据行 `agent_invoke_log.target_kind` 自动回填 `'AGENT'`；外部 ACP Agent 默认停用，需要在「ACP 管理 → 外部 ACP Agent」里配置并连接。
+- 破坏性变更：无（既有 `/api/deepseek/answer`、内部委托链路与 `delegate_progress` 旧字段均不变）。
+
+### 🔧 ACP 真机联调与缺陷修复（三、四期）
+
+- **真实 Claude Code 联调**（`@agentclientprotocol/claude-agent-acp`）：`enable → CONNECTING → CONNECTED`（约 1.8 秒）、已连接时 `test` 被拒（「请先断开再测试」）、未连接 `test` 成功、`disconnect → IDLE`、`reconnect → CONNECTED`、`delegatable` 随启停变化；`prompt` 级测试拿到 `sessionId`、`agent_message_chunk` 累计文本增量 `PONG`、进度事件 4 条、终态 `COMPLETED`。
+- **端到端闭环**：主模型 `agent_invoke` 委托外部 Agent → SSE `delegate_progress` 5 条（`INVOKED → RUNNING → RUNNING(textDelta "P") → COMPLETED(textDelta "ONG") → COMPLETED`，累计 `PONG`）→ `agent_invoke poll` 拿到结果回传 → 落库 `targetKind=ACP_AGENT`、`status=COMPLETED`；外部委托不进 `sub_agent_log`；`cancel` 真发 `session/cancel`。
+- **ACP 官方 schema 校对（Q-1）**：以本机官方 ACP SDK 的 `schema.json` 为权威核对方法名 / 协议版本 / `stopReason` 等字面量；发现 2 个自定义错误码与官方语义撞车 → 收敛到专用码段 `-32050..-32055`（ENTRY_DISABLED / SESSION_BUSY / SESSION_LIMIT / SESSION_NOT_FOUND / PERMISSION_DENIED / TOOL_NOT_EXPOSED），官方码 `-32800 / -32000 / -32002 / -32022` 已登记。
+- **本轮修复的缺陷（累计 10/10 关闭）**：
+  - 停用后连接态不收敛为 `DISABLED`、停用态 `connect` 仍返回 200（BUG-05）；
+  - 停用后再启用，`enable` 响应快照里 `state` 短暂报 `DISABLED`（BUG-06）；
+  - `delegate_progress` 的 `textDelta` 被 1 秒节流直接丢弃（累计文本只剩 `P`）（BUG-07）；
+  - （严重）外部委托的 `callId` 在 `agent_invoke poll/cancel` 定位不到（未登 registry 且 `acp-` 前缀无 DB 兜底）→ 主 Agent 拿不到结果、不能取消（BUG-08）；
+  - `GET /api/agent-invokes` 的 `targetKind` 恒为 `null`（`toVO` 漏赋值）（BUG-09）；
+  - 2 个自定义错误码与官方语义冲突（BUG-10，随 Q-1 校对修复）。
+
+### ✨ 新手引导升级（首次使用初始化向导）
+
+- **引导页升级为 6 步初始化向导**：S1 欢迎 → S2 功能速览 → S3 创建管理员账号 → S4a 登录（条件步）→ S4 LLM 模型配置 → S5 个性化 → S6 完成；账号与模型为必填，个性化可跳过；去掉步骤条与「跳过引导」（只保留不可点的细进度线）。
+- **新增初始管理员账号**（服务端强制 `role=admin`）：用户名 / 密码 / 确认密码 / 可选头像（本地选择、随建号请求提交）；已有可用管理员（`role=admin && status=1 && password 非空`）则自动跳过 S3。
+- **取消默认账号密码 `admin/123456`**：删除 `createDefaultAdminIfNotExists` 及 4 处引用；登录页删掉「初始账号 admin / 123456」提示块；6 组中英文档同步。
+- **新增 LLM 模型配置步骤**：平台模板 / API 地址 / API Key / 模型名 / 默认模型；「已配置模型」口径 = ≥1 条启用 Provider 且凭证齐备（含 ollama 免 key 分支）。
+- **个性化步骤新增背景图面板**：上传 / 更换 / 移除 / 不透明度 / 模糊 / 预览（复用 `/api/appearance/*`），并恢复 3 档主题 + 19 套皮肤 + 完整字体清单。
+- **引导状态由后端权威驱动**：新增 `GET /api/onboarding/status`（匿名，聚合 `accountReady / modelReady / onboardingStatus / loggedIn / adminSession / steps / firstStep`）、`POST /api/onboarding/bootstrap-account`（匿名 multipart）、`POST /api/onboarding/complete`（需管理员会话）；完成态落 `sys_config`（`onboarding.status` 三态：键不存在 = 未写入 / `notCompleted` / `completed`，老库一次性推断）；`localStorage` 仅作启动缓存。
+- **引导未完成时每次启动都回引导页**：`needOnboarding = onboardingStatus != completed || !accountReady`；中断重入从首个缺失步骤续走（欢迎 / 功能页不重复）。
+- **个人信息页开放修改用户名**：`PUT /api/user/profile` 支持 `username`（3~32 位、`[A-Za-z0-9_-]`、首字符字母数字、不区分大小写唯一）；重复 → 40902、非法 → 40001（字段级就地错误）；改名后同步 token 内 `username` 副本与 `rememberedUsername`，无需重新登录；用户数据均按 `user_id` 绑定，改名后会话 / 技能 / 智能体 / 定时任务 / 文件资产全部仍在。
+- **前端**：新增 `api/onboarding.ts`、`utils/credentials.ts`、`useOnboardingSession.ts`、`useOnboardingBootstrap.ts`、`useProfileForm.ts`；`utils/onboarding.ts` 重写为后端状态 + `refreshOnboardingStatus` 唯一入口；`http-client` 的匿名路径改**段边界匹配**并新增 `OnboardingBlockedError`（401/40301 接管）；`OnboardingView` 拆 7 个子组件 + `onboarding-v2.css`；`ProfileView` 504 → 363 行。
+- **加固项**：`TokenStore` 新增 `invalidateAll()` 并接进重置流程（修「重置后旧 token 仍可调管理员接口」）、新增 `updateUsername`；重置数据后前端清登录态并跳引导页。
+- **测试**：新增 `OnboardingStepsTest`、`OnboardingServiceTest`、`OnboardingBootstrapTest`、`UserMapperOnboardingSqlTest`、`TokenStoreTest`、`TokenAuthenticationFilterTest`、`ResetDataOnboardingTest`、`UsernameRenameTest` 共 58 例；`mvn test` 全量 **772 例 0 失败**；前端 `vue-tsc` 0 错误。
+
+### ⬆️ 本版升级说明（汇总）
+
+- **数据库变更**：新增 `acp_session_record`、`acp_agent_config` 两张表（+ 4 个索引）；`agent_invoke_log` 新增 `target_kind` / `target_acp_config_id` 两列并回填 `'AGENT'`；新增菜单 id=20「ACP 管理」并授权给 admin；引导侧零 DDL（仅 `sys_config` 运行时键）。
+- **ACP 默认关闭**：`codecraft.acp.bridge-enabled=false` + `sys_config.acp.server.enabled=false`，两者都开才可用；外部 ACP Agent 默认停用。
+- **默认凭据移除**：新库首启无默认管理员，需在引导页创建；老库存量数据不动，只是不再宣传默认密码。
+- **升级后首次启动**：老库已有可用管理员 → 自动跳过建号步；未配置模型 → 进引导补模型；未完成引导 → 每次启动都回引导页（完成后回 `/chat`）。
+- **无破坏性变更**：既有 `/api/deepseek/answer`、内部委托链路与 `delegate_progress` 旧字段语义均不变。
+
+### 🔢 版本号同步
+
+- 5.1.3 → 5.1.5（仓库无 v5.1.4 tag，本次直接升到 5.1.5）：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.5.jar`）、`electron/package-lock.json`（头部 2 处）、`frontend-v3/package.json`、`frontend-v3/package-lock.json`（头部 2 处）、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version` —— 新增代码里的一处硬编码，随发版同步）+ 文档侧 36 文件 42 行（46 个版本 token：README 双语徽章、BUILD_AND_RUN 双语、`docs/ARCHITECTURE` / `docs/FAQ` / `docs/RELEASE_CHECKLIST` 版本头、`docs/domains` 26 份版本头，ops 域文档另含 1 处 `SERVER_VERSION` 示例），全部版本头日期改为 2026-12-18。
+
+---
+
 ## [5.1.3] - 2026-12-17
 
 > **多智能体并行流式输出修复：把「阻塞等待」与「流式链路」彻底拆池 —— A 委托 B 进入等待期间，B 自己的会话页恢复实时流式输出**：

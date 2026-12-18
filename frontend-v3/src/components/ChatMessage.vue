@@ -197,20 +197,27 @@
               解析只走 toolHeadline（前几行 + TOOL_RESULT 徽章），不碰全文。
             -->
             <span class="cc-tool-card__summary" :title="tool.summary || undefined">
-              {{ headlines[i]?.label || tool.summary }}
-              <template v-if="headlines[i]?.target"> · {{ headlines[i]!.target }}</template>
+              <template v-if="tool.preparing">
+                正在生成参数…
+                <template v-if="tool.target"> · {{ tool.target }}</template>
+                <template v-if="tool.progressChars">（已 {{ formatProgress(tool.progressChars) }}）</template>
+              </template>
+              <template v-else>
+                {{ headlines[i]?.label || tool.summary }}
+                <template v-if="headlines[i]?.target"> · {{ headlines[i]!.target }}</template>
+              </template>
             </span>
             <span
-              v-if="headlines[i]?.badge"
+              v-if="headlines[i]?.badge && !tool.preparing"
               class="cc-tool-card__badge"
               :class="`is-${headlines[i]!.tone || 'muted'}`"
             >{{ headlines[i]!.badge }}</span>
             <span class="cc-tool-card__state" :class="stateClass(tool.state)">
-              {{ stateText(tool.state) }}
+              {{ tool.preparing ? '准备中' : stateText(tool.state) }}
             </span>
           </button>
           <!-- 展开态：结构化卡片（按工具类型渲染文件改动 / 终端块 / 命中列表 …） -->
-          <div v-if="openTools.has(i)" class="cc-tool-card__body is-card">
+          <div v-if="openTools.has(i) && !tool.preparing" class="cc-tool-card__body is-card">
             <ToolResultCard
               :name="tool.name"
               :detail="tool.detail"
@@ -341,6 +348,15 @@ export interface ToolCallItem {
    * 工具真的报错是两回事，混在一起会让用户去排查一个并不存在的错误。</p>
    */
   state?: 'done' | 'running' | 'failed' | 'cancelled' | 'unknown'
+  /**
+   * 参数还在生成中（tool_call_progress 占位态，2026-12-18 新增）：
+   * true 时卡片显示「准备中」+ 已生成字数；正式的工具调用开始事件到达后原地清掉。
+   */
+  preparing?: boolean
+  /** 已生成的参数字符数（preparing 期间展示） */
+  progressChars?: number
+  /** 参数里提前解析出的目标（文件路径 / 命令 / URL） */
+  target?: string
 }
 
 /**
@@ -912,10 +928,20 @@ const processLabel = computed(() => props.message.processLabel || '思考过程'
 const toolsLabel = computed(() => {
   const total = tools.value.length
   if (!total) return ''
+  // 参数还在生成（大文件写入等长参数）：优先报「准备中」，它是用户正在等的那一步
+  const preparing = tools.value.filter(t => t.preparing).length
+  if (preparing) return `${total} 个工具调用 · ${preparing} 个准备中`
   // 折叠行只显示「执行中」的进度；失败次数不在这里展示（逐条卡片里已经标了失败）
   const running = tools.value.filter(t => t.state === 'running').length
   return running ? `${total} 个工具调用 · ${running} 个执行中` : `${total} 个工具调用`
 })
+
+/** 参数生成进度文案（字符数；上万走「万字符」口径，避免长数字抖动） */
+function formatProgress(chars?: number): string {
+  const n = chars || 0
+  if (n >= 10000) return `${(n / 10000).toFixed(1)} 万字符`
+  return `${n} 字符`
+}
 
 /**
  * 正文 HTML：优先用父级渲染好的 contentHtml（流式期间由 App.vue 节流更新），

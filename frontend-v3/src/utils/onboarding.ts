@@ -1,28 +1,46 @@
 /**
- * 新手引导的触发判定 —— 「每次安装完成后引导一次」
+ * 新手引导判定（v3 · 后端状态驱动）
  * ----------------------------------------------------------------------------
- * 判定来源两条，按环境自动选：
+ * 权威来源是**后端的引导状态**（`GET /api/onboarding/status`，状态落 `sys_config`），
+ * 本模块只做三件事：取数、内存缓存（供路由守卫同步读）、启动失败兜底。
  *
- *   1) 桌面端（Electron）：安装器每次安装都会写一个「待引导」标记文件
- *      （%APPDATA%\codecraft-desktop\onboarding-pending，见 electron/installer.nsh），
- *      前端通过 preload 的 onboarding.isPending / onboarding.complete 与主进程交互。
- *      → 每装一次，装完之后第一次启动就引导一次；引导完成（或跳过）时把标记删掉，
- *        之后启动不再出现。覆盖安装 / 重装会重新写标记，所以会再引导一次。
- *
- *   2) 浏览器 / 开发环境（没有 Electron）：退回 localStorage 记「本机是否引导过」，
- *      没记录就引导一次，引导完写记录。
- *
- * 为什么必须放在 utils 且由 main.ts 在路由解析之前 await：
- *   路由守卫要**同步**判断「是否待引导」，否则首帧会先落到登录页闪一下再跳走。
+ * <h3>四条硬约定</h3>
+ * <ol>
+ *   <li><b>必须由 main.ts 在 `app.use(router)` 之前 await</b>：路由守卫要同步判断
+ *       「是否待引导」，否则首帧会先闪一下登录页；</li>
+ *   <li><b>localStorage 只作启动兜底缓存</b>：键 `codecraft.onboarding.status` **只允许写
+ *       `completed` 或删除**（绝不在本地表达「未写入 / notCompleted」，那会把三态坍缩成两态）；</li>
+ *   <li><b>不再看 Electron 安装标记</b>：是否引导由后端决定，不看「装过一次」；
+ *       `electronAPI.onboarding.complete()` 只在完成后 best-effort 清旧标记；</li>
+ *   <li><b>401 接管开关不在这里</b>：唯一归属 `utils/http-client.ts` 的
+ *       `registerOnboardingGuard`（避免出现两套开关）。</li>
+ * </ol>
  */
+import {
+  completeOnboardingRequest,
+  fetchOnboardingStatus,
+  type OnboardingStatusVO
+} from '@/api/onboarding'
+import { OnboardingBlockedError } from '@/utils/http-client'
 
-/** localStorage 的「已引导」标记（仅浏览器 / 开发环境兜底用） */
-const SEEN_KEY = 'cc-onboarding-seen'
+/** 启动兜底缓存：只写 'completed' 或删除 */
+const CACHE_KEY = 'codecraft.onboarding.status'
 
-/** 本次启动是否待引导（main.ts 的 bootstrapOnboarding 写入，守卫同步读取） */
-let pending = false
+/** 旧版的「已引导」标记：不再写入，只在清理时删除 */
+const LEGACY_SEEN_KEY = 'cc-onboarding-seen'
 
-/** preload 暴露的引导相关接口（浏览器环境不存在） */
+/** 后端不可用时的首屏提示（F5-3） */
+const BOOT_ERROR_TEXT = '无法连接后端服务，请确认服务已启动（默认 8084 端口）'
+
+/** 最近一次 status 响应（引导页 / S4a / S6 判定都读它） */
+let statusCache: OnboardingStatusVO | null = null
+
+/** 是否需要引导（路由守卫同步读） */
+let needCache = false
+
+/** 启动期「连不上后端」提示（首屏展示 + 重试） */
+let bootError: string | null = null
+
 interface ElectronOnboardingApi {
   isPending?: () => Promise<boolean>
   complete?: () => Promise<void>
@@ -34,52 +52,114 @@ function onboardingApi(): ElectronOnboardingApi | null {
   return api?.onboarding ?? null
 }
 
+/** 本机缓存是否标记为「已完成引导」（仅用于后端不可用时的乐观判断） */
+function readLocalCompleted(): boolean {
+  try {
+    return window.localStorage.getItem(CACHE_KEY) === 'completed'
+  } catch {
+    return false
+  }
+}
+
 /**
- * 启动前置判定：在首次路由解析之前 await 一次，把结果缓存在模块内。
+ * 重新拉一次引导状态（**唯一重拉入口**）。
+ *
+ * 调用方决定「整体采用快照」还是「只合并 readiness」（ST-8）；本函数只负责取数与缓存。
+ * 失败不抛（返回 null），由调用方决定提示。
+ */
+export async function refreshOnboardingStatus(): Promise<OnboardingStatusVO | null> {
+  try {
+    const vo = await fetchOnboardingStatus()
+    statusCache = vo
+    needCache = vo.needOnboarding
+    bootError = null
+    return vo
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 启动前置判定（main.ts 专用）：在首次路由解析之前 await 一次，把结果缓存在模块内。
  *
  * @returns 是否需要展示新手引导
  */
 export async function bootstrapOnboarding(): Promise<boolean> {
-  const api = onboardingApi()
-  if (api?.isPending) {
-    try {
-      pending = Boolean(await api.isPending())
-      return pending
-    } catch {
-      // IPC 偶发失败（主进程未就绪等）→ 落到下面的 localStorage 兜底，不阻断启动
-    }
+  const vo = await refreshOnboardingStatus()
+  if (vo) {
+    return vo.needOnboarding
   }
-  try {
-    pending = window.localStorage.getItem(SEEN_KEY) !== '1'
-  } catch {
-    // 存储被禁用（隐私模式等）：读不到就别弹引导，免得每次启动都弹
-    pending = false
+  // 后端不可用（F5-3）：本机缓存为 completed 就不弹引导；否则进引导页并提示可重试
+  if (readLocalCompleted()) {
+    needCache = false
+    bootError = null
+    return false
   }
-  return pending
+  needCache = true
+  bootError = BOOT_ERROR_TEXT
+  return true
 }
 
 /** 当前是否需要展示引导（路由守卫同步调用） */
 export function isOnboardingPending(): boolean {
-  return pending
+  return needCache
+}
+
+/** 最近一次 status 响应（未取到时为 null） */
+export function getOnboardingStatus(): OnboardingStatusVO | null {
+  return statusCache
+}
+
+/** 启动期「连不上后端」提示文案（无错误时为 null） */
+export function getBootError(): string | null {
+  return bootError
 }
 
 /**
- * 引导结束（点「进入 CodeCraft」或「跳过引导」）：清掉待引导状态并落盘。
+ * 引导完成落盘：`POST /api/onboarding/complete`（需管理员会话，幂等）。
  *
- * <p>桌面端删标记文件（留给主进程做），浏览器写 localStorage。</p>
+ * @returns 成功 true（已写缓存）；失败 false（调用方留在 S6 并提示，可重试）
  */
-export function completeOnboarding(): void {
-  pending = false
+export async function completeOnboarding(): Promise<boolean> {
+  try {
+    await completeOnboardingRequest()
+  } catch (err) {
+    /*
+     * ST-9 / BUG-03：被 401 接管（就地阻塞 + 登录后重放）**必须冒泡给调用方**，
+     * 不能当成「落盘失败」—— 否则调用方会走失败分支去重算快照、把落点从 S6 重置（BUG-04）。
+     * 只有真正落盘失败（网络 / 5xx / 40301）才返回 false。
+     */
+    if (err instanceof OnboardingBlockedError) throw err
+    return false
+  }
+  if (statusCache) {
+    statusCache = { ...statusCache, needOnboarding: false, onboardingStatus: 'COMPLETED' }
+  }
+  needCache = false
+  try {
+    window.localStorage.setItem(CACHE_KEY, 'completed')
+  } catch {
+    // 存储被禁用：仅内存生效，下次启动会重新问后端
+  }
+  // 旧版安装标记：best-effort 清掉，避免旧版本残留把用户再带进引导
   const api = onboardingApi()
   if (api?.complete) {
     void api.complete().catch(() => {
-      // 删标记失败不影响本次流程：用户已经看完引导，下次启动再引导一次也无害
+      // 清理失败不影响本次流程
     })
-    return
   }
+  return true
+}
+
+/** 清引导本地缓存（重置全部数据后调用；后端状态会由下一次 status 重新给出） */
+export function clearOnboardingCache(): void {
+  statusCache = null
+  needCache = false
+  bootError = null
   try {
-    window.localStorage.setItem(SEEN_KEY, '1')
+    window.localStorage.removeItem(CACHE_KEY)
+    window.localStorage.removeItem(LEGACY_SEEN_KEY)
   } catch {
-    // 存储被禁用时忽略：最多是下次启动再引导一次
+    // 存储被禁用时忽略
   }
 }

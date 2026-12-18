@@ -59,7 +59,7 @@
             </div>
             <div>
               <div class="cc-profile-card__title">账号资料</div>
-              <div class="cc-profile-card__desc">用户名不可修改，昵称可随时调整</div>
+              <div class="cc-profile-card__desc">用户名可修改（改名后原有数据不受影响），昵称也可随时调整</div>
             </div>
           </div>
 
@@ -90,8 +90,16 @@
           <div class="cc-form">
             <div class="cc-field">
               <span class="cc-field__label">用户名</span>
-              <input class="cc-input" :value="form.username" disabled />
-              <div class="cc-field__hint">登录账号，创建后不可修改</div>
+              <input
+                v-model="form.username"
+                class="cc-input"
+                type="text"
+                maxlength="32"
+                placeholder="3~32 位字母/数字/下划线/连字符"
+                :disabled="saving"
+              />
+              <div class="cc-field__hint">登录账号，可修改；改名后原有数据不受影响</div>
+              <div v-if="usernameError" class="cc-field__error">{{ usernameError }}</div>
             </div>
 
             <div class="cc-field">
@@ -245,7 +253,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AvatarUploader from '../components/AvatarUploader.vue'
-import { changePassword, getProfile, updateProfile } from '../api/user-admin'
+import { changePassword } from '../api/user-admin'
+import { useProfileForm } from '../composables/useProfileForm'
 import { performLogin } from '../utils/http-client'
 import { md5 } from '../utils/md5'
 import { useUserStore } from '../store/user'
@@ -259,46 +268,29 @@ const emit = defineEmits<{
 const router = useRouter()
 const userStore = useUserStore()
 
-/** 页面数据（用户名 / 角色 / 创建时间只读，其余可编辑） */
-const form = reactive({
-  id: 0,
-  username: '',
-  nickname: '',
-  role: '',
-  email: '',
-  phone: '',
-  avatar: '',
-  createTime: ''
-})
+// 账号资料的加载 / 校验 / 保存 / 头像上传全部收在 composable（把本文件压回 500 行红线内）
+const {
+  form,
+  loading,
+  saving,
+  avatarUploading,
+  error,
+  dirty,
+  roleLabel,
+  usernameError,
+  readError,
+  load,
+  resetForm,
+  onSaveProfile,
+  onAvatarUploaded
+} = useProfileForm(() => emit('changed'))
 
-/** 上一次保存成功的快照：用于「有无改动」判断与「还原」 */
-const origin = reactive({ nickname: '', email: '', phone: '', avatar: '' })
-
-const loading = ref(false)
-const saving = ref(false)
 const passwordSaving = ref(false)
-const avatarUploading = ref(false)
-const error = ref('')
 
 /** 密码表单 */
 const pwd = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
 const showOld = ref(false)
 const showNew = ref(false)
-
-const roleLabel = computed(() => {
-  if (form.role === 'admin') return '管理员'
-  if (form.role === 'user') return '普通用户'
-  return form.role || '—'
-})
-
-/** 是否有未保存的资料改动 */
-const dirty = computed(
-  () =>
-    form.nickname !== origin.nickname ||
-    form.email !== origin.email ||
-    form.phone !== origin.phone ||
-    form.avatar !== origin.avatar
-)
 
 /** 新密码与确认密码的一致性提示（满足条件时才真正提交） */
 const pwdWarn = computed(() => {
@@ -323,127 +315,6 @@ const passwordReady = computed(
     pwd.newPassword === pwd.confirmPassword &&
     pwd.newPassword !== pwd.oldPassword
 )
-
-function readError(err: unknown, fallback: string): string {
-  const msg = err instanceof Error ? err.message : String(err || '')
-  return msg.trim() || fallback
-}
-
-/** 后端 LocalDateTime 序列化成 ISO 串，压成 `YYYY-MM-DD HH:mm` 便于阅读 */
-function formatTime(value?: string | null): string {
-  if (!value) return ''
-  const text = String(value).replace(/-/g, '/').replace('T', ' ')
-  const date = new Date(text)
-  if (Number.isNaN(date.getTime())) return String(value).slice(0, 16).replace('T', ' ')
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-/** 拉取当前登录用户资料 */
-async function load() {
-  if (loading.value) return
-  loading.value = true
-  error.value = ''
-  try {
-    const res = await getProfile()
-    const data = res.data
-    if (!data) {
-      error.value = '未获取到用户资料'
-      return
-    }
-    form.id = data.id ?? 0
-    form.username = data.username || ''
-    form.nickname = data.nickname || ''
-    form.role = data.role || ''
-    form.email = data.email || ''
-    form.phone = data.phone || ''
-    form.avatar = data.avatar || ''
-    form.createTime = formatTime(data.createTime)
-    Object.assign(origin, {
-      nickname: form.nickname,
-      email: form.email,
-      phone: form.phone,
-      avatar: form.avatar
-    })
-  } catch (err) {
-    error.value = readError(err, '加载个人信息失败，请确认后端服务已启动')
-  } finally {
-    loading.value = false
-  }
-}
-
-/** 还原到上次保存的状态 */
-function resetForm() {
-  form.nickname = origin.nickname
-  form.email = origin.email
-  form.phone = origin.phone
-  form.avatar = origin.avatar
-}
-
-function validateProfile(): string {
-  if (form.nickname.trim().length > 50) return '昵称最多 50 个字符'
-  const email = form.email.trim()
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return '邮箱格式不正确'
-  const phone = form.phone.trim()
-  if (phone && !/^[\d+\-\s()]{5,20}$/.test(phone)) return '手机号格式不正确'
-  return ''
-}
-
-/** 保存昵称 / 邮箱 / 手机号 / 头像 */
-async function onSaveProfile() {
-  if (saving.value) return
-  const invalid = validateProfile()
-  if (invalid) {
-    toast.warning(invalid)
-    return
-  }
-
-  saving.value = true
-  try {
-    await updateProfile({
-      nickname: form.nickname.trim(),
-      email: form.email.trim(),
-      phone: form.phone.trim(),
-      avatar: form.avatar
-    })
-    Object.assign(origin, {
-      nickname: form.nickname.trim(),
-      email: form.email.trim(),
-      phone: form.phone.trim(),
-      avatar: form.avatar
-    })
-    // 本地回写 + 通知父级刷新身份快照，侧栏名字/头像立即变化
-    form.nickname = origin.nickname
-    form.email = origin.email
-    form.phone = origin.phone
-    emit('changed')
-    toast.success('个人信息已更新')
-  } catch (err) {
-    toast.error(readError(err, '保存失败'))
-  } finally {
-    saving.value = false
-  }
-}
-
-/**
- * 头像上传完成：立即写库。
- *
- * <p>AvatarUploader 只负责拿到 URL，不写库；但头像这种「所见即所得」的字段
- * 若还要再点一次保存，用户很容易漏点后以为没生效，所以这里直接落库。</p>
- */
-async function onAvatarUploaded(url: string) {
-  try {
-    await updateProfile({ avatar: url })
-    origin.avatar = url
-    form.avatar = url
-    emit('changed')
-    toast.success('头像已更新')
-  } catch (err) {
-    // 写库失败就把本地值退回旧头像，避免界面显示成功但服务端没变
-    form.avatar = origin.avatar
-    toast.error(readError(err, '头像保存失败'))
-  }
-}
 
 /**
  * 修改密码。

@@ -23,6 +23,13 @@ public class AgentInvokeVO {
     /** 目标智能体名称 */
     private String targetAgentName;
 
+    /**
+     * 目标类型：AGENT（内部智能体，默认）/ ACP_AGENT（外部 ACP Agent，2026-12-17 二期）。
+     * 前端按 {@code targetKind==='ACP_AGENT'} 渲染「外部」标签并隐藏「前往 B 会话」入口
+     * （外部目标没有 B 会话，targetSessionId 为空）。
+     */
+    private String targetKind;
+
     /** B 的会话ID（查看聊天记录入口） */
     private Long targetSessionId;
 

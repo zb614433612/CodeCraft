@@ -690,6 +690,25 @@ codecraft:
       # 默认只读集：file_explorer / git_query / web_search / web_fetch / check_network / project_info
       exposed-tools: []
 
+  # ==================== ACP 双向接入（2026-12-17） ====================
+  # 基础设施常量（重启生效）。运行时开关 / 白名单 / 目录范围 走 sys_config 的 acp.* 键（页面可改，即时生效）。
+  # 桥进程（java -jar <jar> --acp-stdio）不启容器、不读本段配置：它需要的限额 / 超时由 handshake 响应下发。
+  acp:
+    # 进程级总闸：是否允许桥进程接入（页面上的「对外提供」开关是运行时闸，两者都为开才可用）
+    bridge-enabled: false
+    # 方向 A 同时活跃会话上限（RA-7 = 3）
+    max-active-sessions: 3
+    # 每会话等外部客户端回答权限请求的超时（秒）
+    permission-timeout-sec: 120
+    # 桥进程与后端的 SSE 断连判定（秒）：超过即置 DISCONNECTED 并释放名额
+    heartbeat-timeout-sec: 30
+    # 方向 B（二期）：外部 agent 常驻连接上限 / 读线程池 / 写队列（未配置任何外部 agent 时不建线程）
+    max-connections: 8
+    client-io-threads: 8
+    client-write-queue: 256
+    # 方向 B（二期）：反向请求等用户审批超时（秒）
+    reverse-request-timeout-sec: 120
+
   # ==================== 项目上下文注入 ====================
   # 两个注入源（都按轮落库，历史里的相对位置由数据库 id 顺序固定）：
   # 1. 项目说明书 AGENTS.md / CLAUDE.md —— 人写的通用约定，可进代码评审、跨工具复用；

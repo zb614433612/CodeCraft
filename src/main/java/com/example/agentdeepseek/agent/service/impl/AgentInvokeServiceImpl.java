@@ -7,12 +7,19 @@ import com.example.agentdeepseek.agent.mapper.AgentInvokeLogMapper;
 import com.example.agentdeepseek.agent.model.dto.AgentDelegationCommand;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeRequest;
 import com.example.agentdeepseek.agent.model.dto.AgentInvokeResult;
+import com.example.agentdeepseek.agent.model.dto.DelegateProgressEvent;
 import com.example.agentdeepseek.agent.model.dto.DelegationSnapshot;
 import com.example.agentdeepseek.agent.model.entity.AgentConfig;
 import com.example.agentdeepseek.agent.model.entity.AgentInvokeLog;
 import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
 import com.example.agentdeepseek.chat.service.AgentEventBus;
+import com.example.agentdeepseek.ops.acp.model.entity.AcpAgentConfig;
+import com.example.agentdeepseek.ops.acp.service.AcpAgentConfigService;
+import com.example.agentdeepseek.ops.acp.service.AcpAgentInvokeService;
+import com.example.agentdeepseek.ops.acp.service.AcpExternalTask;
+import com.example.agentdeepseek.ops.acp.service.AcpServerConfigService;
+import com.example.agentdeepseek.ops.service.ConfigService;
 import com.example.agentdeepseek.util.TaskDoneSignals;
 import com.example.agentdeepseek.agent.model.vo.AgentInvokeVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -81,6 +88,17 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private final InvokeMessageQuery messageQuery;
     /** 结果文本打包（批次 10d-3c 抽出，只格式化不改状态） */
     private final InvokeResultPacker resultPacker;
+    /**
+     * 读 sys_config：只用于「委托目标不得解析到内置 ACP 智能体」（A-07，与
+     * {@code AgentConfigServiceImpl} 的可见性过滤同源）。只注入 ConfigService，
+     * 不注入 ops 的实现类（避构造器循环依赖，也符合跨域只引接口的硬规则）。
+     */
+    private final ConfigService configService;
+    /** 二期 T12：外部 ACP Agent 目标（未命中内部 agent_config 时的第二跳） */
+    private final AcpAgentConfigService acpAgentConfigService;
+    private final AcpAgentInvokeService acpAgentInvokeService;
+    /** 二期 T14：delegate_progress 唯一发射点 */
+    private final com.example.agentdeepseek.agent.service.SubAgentProgressService progressService;
 
 
 
@@ -93,7 +111,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                                   AgentInvokeLogMapper agentInvokeLogMapper,
                                   InvokeRecordRegistry registry,
                                   InvokeMessageQuery messageQuery,
-                                  InvokeResultPacker resultPacker) {
+                                  InvokeResultPacker resultPacker,
+                                  ConfigService configService,
+                                  AcpAgentConfigService acpAgentConfigService,
+                                  AcpAgentInvokeService acpAgentInvokeService,
+                                  com.example.agentdeepseek.agent.service.SubAgentProgressService progressService) {
         this.agentConfigMapper = agentConfigMapper;
         this.conversationService = conversationService;
         this.deepSeekService = deepSeekService;
@@ -104,6 +126,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         this.registry = registry;
         this.messageQuery = messageQuery;
         this.resultPacker = resultPacker;
+        this.configService = configService;
+        this.acpAgentConfigService = acpAgentConfigService;
+        this.acpAgentInvokeService = acpAgentInvokeService;
+        this.progressService = progressService;
     }
 
     // ==================== invoke ====================
@@ -127,6 +153,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         // 1. resolveAgent：目标 B（id 数字 or 名称；名称仅查 enabled 配置，沿用 selectByUser 语义）
         AgentConfig target = resolveAgent(req.getTargetAgent());
         if (target == null) {
+            // 2026-12-17 二期 T12：未命中内部智能体 → 试一下「外部 ACP Agent」目标（同一个委托入口）
+            AgentInvokeResult external = invokeExternalAcp(req, start);
+            if (external != null) {
+                return external;
+            }
             return resultPacker.fail("AGENT_NOT_FOUND", null, null,
                     "❌ 智能体不存在或未启用: " + req.getTargetAgent() + "\n【建议】用名称时确认拼写；用 ID 时确认 agent_config_id", start);
         }
@@ -276,6 +307,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
                     "❌ 无权查询该委托任务（不属于当前会话发起），仅可 poll 本会话通过 agent_invoke 发起的调用", start);
         }
         AgentConfig target = agentConfigMapper.selectById(record.targetAgentConfigId).orElse(null);
+        if (record.acpExternal) {
+            // BUG-08：外部 ACP 任务没有 B 会话 / agent_task 行 → 走外部分支（读内存快照，返文本）
+            return pollExternalAcp(record, effScope, wait, start);
+        }
         if (wait <= 0) {
             return pollOnce(record, target, effScope, start);
         }
@@ -453,6 +488,10 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             return resultPacker.fail("NOT_ALLOWED", callId, sessionId,
                     "❌ 无权取消该委托任务（不属于当前会话发起），仅可 cancel 本会话通过 agent_invoke 发起的调用", start);
         }
+        // BUG-08：外部 ACP 任务 → 真的调 AcpClientSession.cancel()（发 session/cancel 通知），不是只改状态
+        if (record.acpExternal) {
+            return cancelExternalAcp(record, start);
+        }
         // 走现有会话级取消链路（置位取消标志 + 注销上下文，检查点自然终止）
         try {
             deepSeekService.cancelTask(record.sessionId);
@@ -534,18 +573,62 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     private AgentConfig resolveAgent(String targetAgent) {
         try {
             Long id = Long.parseLong(targetAgent.trim());
-            return agentConfigMapper.selectById(id).orElse(null);
+            AgentConfig byId = agentConfigMapper.selectById(id).orElse(null);
+            // 内置 ACP 智能体不是委托目标（它只服务方向 A 的内部会话，见 A-07）
+            return isAcpBuiltin(byId) ? null : byId;
         } catch (NumberFormatException ignored) {
-            // 名称匹配：user_id IS NULL（系统级）或任意用户？名称匹配范围过宽有歧义，
-            // 限定为系统级（user_id IS NULL）+ 名称精确（忽略大小写）
+            // 名称匹配：限定为系统级（user_id IS NULL）+ 名称精确（忽略大小写）
             List<AgentConfig> candidates = agentConfigMapper.selectAllSystem();
             for (AgentConfig cfg : candidates) {
-                if (targetAgent.trim().equalsIgnoreCase(cfg.getName())) {
+                if (targetAgent.trim().equalsIgnoreCase(cfg.getName()) && !isAcpBuiltin(cfg)) {
                     return cfg;
                 }
             }
             return null;
         }
+    }
+
+    /**
+     * 是否内置 ACP 智能体（A-07）：按名称常量 + {@code sys_config['acp.server.agent-config-id']} 双重判定。
+     *
+     * <p>为何判两次：名称判定在 sys_config 还没写 id 时（刚建表 / 老库）也能拦住；
+     * id 判定在名称被改过时仍能拦住。任一命中即排除。</p>
+     */
+    private boolean isAcpBuiltin(AgentConfig cfg) {
+        if (cfg == null) {
+            return false;
+        }
+        if (AcpServerConfigService.ACP_AGENT_NAME.equals(cfg.getName())) {
+            return true;
+        }
+        if (configService == null || cfg.getId() == null) {
+            return false;
+        }
+        String raw = configService.getValue(AcpServerConfigService.KEY_AGENT_CONFIG_ID);
+        return raw != null && raw.trim().equals(String.valueOf(cfg.getId()));
+    }
+
+    /**
+     * 回写外部 ACP Agent 委托的终态（2026-12-17 二期 T11）。
+     *
+     * <p>外部委托没有 B 会话 / 没有 agent_task，终态由 ops 域（`AcpAgentInvokeServiceImpl`）回调本方法
+     * 落 {@code agent_invoke_log}；内部委托的既有 {@code persistTerminal} 链路完全不受影响。</p>
+     */
+    @Override
+    public boolean completeExternalInvoke(String callId, String status, String errorMessage, int elapsedSec) {
+        if (callId == null || callId.isBlank()) {
+            return false;
+        }
+        AgentInvokeLog patch = new AgentInvokeLog();
+        patch.setCallId(callId);
+        patch.setStatus(status);
+        patch.setErrorMessage(errorMessage);
+        patch.setElapsedSec(elapsedSec);
+        patch.setUpdatedAt(LocalDateTime.now());
+        int updated = agentInvokeLogMapper.updateByCallId(patch);
+        log.info("[AgentInvoke] 外部 ACP 委托终态: callId={}, status={}, elapsedSec={}",
+                callId, status, elapsedSec);
+        return updated > 0;
     }
 
     /** create_session：新建归属调用者的会话（名字带 [A 委托] 前缀，透明可审计） */
@@ -693,6 +776,149 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
     }
 
     /**
+     * 外部 ACP Agent 委托（二期 T12）：命中就落记录 + 提交，未命中返回 null（交回内部逻辑的 AGENT_NOT_FOUND）。
+     *
+     * <p>安全口径：外部 ACP 行 {@code target_agent_config_id = NULL}（没有 {@code callerAgentConfigId}
+     * 信任上下文）⇒ <b>不享受「委托即授权」豁免</b>；反向请求依旧逐次人工确认。</p>
+     */
+    private AgentInvokeResult invokeExternalAcp(AgentInvokeRequest req, long start) {
+        AcpAgentConfig acpCfg = acpAgentConfigService == null ? null
+                : acpAgentConfigService.findDelegatable(req.getTargetAgent());
+        if (acpCfg == null) {
+            return null;
+        }
+        String callId = "acp-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        LocalDateTime now = LocalDateTime.now();
+
+        AgentInvokeLog row = new AgentInvokeLog();
+        row.setCallId(callId);
+        row.setCallerConversationId(req.getCallerConversationId() == null ? 0L : req.getCallerConversationId());
+        row.setCallerTurnId(req.getCallerTurnId());
+        row.setCallerAgentConfigId(req.getCallerAgentConfigId());
+        row.setTargetKind("ACP_AGENT");
+        row.setTargetAcpConfigId(acpCfg.getId());
+        row.setTargetAgentName(acpCfg.getName());
+        row.setMode(req.getMode() == null ? "create_session" : req.getMode());
+        row.setStatus("INVOKED");
+        row.setElapsedSec(0);
+        row.setCreatedAt(now);
+        row.setUpdatedAt(now);
+        agentInvokeLogMapper.insert(row);
+
+        String error = acpAgentInvokeService == null ? "外部 ACP 委托服务不可用"
+                : acpAgentInvokeService.invoke(callId, acpCfg.getId(), req.getCallerConversationId(),
+                        req.getInstructions(), acpCfg.getName());
+        if (error != null) {
+            AgentInvokeLog patch = new AgentInvokeLog();
+            patch.setCallId(callId);
+            patch.setStatus("FAILED");
+            patch.setErrorMessage(error);
+            patch.setElapsedSec(0);
+            patch.setUpdatedAt(LocalDateTime.now());
+            agentInvokeLogMapper.updateByCallId(patch);
+            return resultPacker.fail("ACP_UNAVAILABLE", null, null, "❌ " + error, start);
+        }
+
+        // BUG-08：外部委托也要进内存注册表 —— 否则 poll/cancel 的 resolveRecord 找不到记录
+        // （外部任务没有 B 会话 → sessionId 传 null；registry.findBySessionId(null) 已做空值保护）
+        Long callerUserId = req.getCallerUserId() != null ? req.getCallerUserId()
+                : resolveConversationUserId(req.getCallerConversationId());
+        InvokeRecord acpRecord = new InvokeRecord(callId, req.getCallerAgentConfigId(), req.getCallerConversationId(),
+                req.getCallerTaskId(), req.getCallerTurnId(), null, acpCfg.getName(), null,
+                req.getMode() == null ? "create_session" : req.getMode(), List.of(),
+                req.getCallerAgentName(), callerUserId);
+        acpRecord.acpExternal = true;
+        acpRecord.status = "INVOKED";
+        registry.register(acpRecord);
+
+        // 条目立即出现（EX-23）：不等任何 await
+        if (progressService != null) {
+            progressService.emit(req.getCallerConversationId(),
+                    DelegateProgressEvent.delta(callId, acpCfg.getName(), "INVOKED", 0, null, null));
+        }
+        AgentInvokeResult r = new AgentInvokeResult();
+        r.setCode("INVOKED");
+        r.setCallId(callId);
+        r.setTargetAgentName(acpCfg.getName());
+        r.setElapsedSec(0);
+        r.setMessage("已委托外部 ACP Agent「" + acpCfg.getName() + "」（异步执行，callId=" + callId + "）\n"
+                + "【继续查】agent_invoke action=poll call_id=" + callId + "\n"
+                + "【取消】agent_invoke action=cancel call_id=" + callId);
+        log.info("[AgentInvoke] 外部 ACP 委托已提交: callId={}, acpConfigId={}", callId, acpCfg.getId());
+        return r;
+    }
+
+    // ==================== 外部 ACP 任务：poll / cancel（BUG-08） ====================
+
+    /** 外部 ACP 任务 callId 前缀（与 invokeExternalAcp 一致） */
+    private static final String ACP_CALL_PREFIX = "acp-";
+
+    /** 外部 ACP 任务的 poll：从内存快照读状态与累计文本；waitSec>0 时短暂等到终态 */
+    private AgentInvokeResult pollExternalAcp(InvokeRecord record, String effScope, int wait, long start) {
+        long deadline = System.currentTimeMillis() + wait * 1000L;
+        while (true) {
+            AcpExternalTask task = acpAgentInvokeService == null ? null : acpAgentInvokeService.taskOf(record.callId);
+            String status = task != null && task.status() != null ? task.status()
+                    : (record.status == null ? "INVOKED" : record.status);
+            boolean terminal = "COMPLETED".equals(status) || "FAILED".equals(status)
+                    || "CANCELLED".equals(status) || "TIMEOUT".equals(status);
+            if (terminal || wait <= 0 || System.currentTimeMillis() >= deadline) {
+                record.status = status;
+                if (task != null && task.error() != null) {
+                    record.errorMessage = task.error();
+                }
+                if (terminal) {
+                    markFinishedIfTerminal(record);
+                }
+                return buildExternalPollResult(record, task, status, terminal, start);
+            }
+            sleepQuietly(200);
+        }
+    }
+
+    /** 外部 ACP 任务的结果打包：状态 + 耗时 + 失败原因 + **累计文本输出** */
+    private AgentInvokeResult buildExternalPollResult(InvokeRecord record, AcpExternalTask task,
+                                                      String status, boolean terminal, long start) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("外部 ACP Agent\"").append(record.targetAgentName == null ? "?" : record.targetAgentName).append("\"")
+                .append(terminal ? "已结束" : "执行中").append("：status=").append(status);
+        if (task != null) {
+            sb.append("，已耗时 ").append(task.elapsedSec()).append("s");
+            if (task.error() != null && !task.error().isBlank()) {
+                sb.append("\n失败原因：").append(task.error());
+            }
+            String text = task.text();
+            if (text != null && !text.isBlank()) {
+                sb.append("\n【外部 Agent 输出】\n").append(text);
+            } else {
+                sb.append("\n（尚未收到文本输出）");
+            }
+        } else {
+            sb.append("\n（任务不在内存中：可能进程重启过，或该 callId 已超出保留窗口）");
+        }
+        if (!terminal) {
+            sb.append("\n【继续查】agent_invoke action=poll call_id=").append(record.callId);
+            sb.append("\n【取消】agent_invoke action=cancel call_id=").append(record.callId);
+        }
+        return resultPacker.ok(record, null, null, terminal ? status : "RUNNING", start, sb.toString());
+    }
+
+    /** 外部 ACP 任务的 cancel：走 AcpAgentInvokeService（→ AcpClientSession.cancel，真的发 session/cancel） */
+    private AgentInvokeResult cancelExternalAcp(InvokeRecord record, long start) {
+        boolean ok = acpAgentInvokeService != null && acpAgentInvokeService.cancelByCallId(record.callId);
+        if (!ok) {
+            return resultPacker.fail("ERROR", record.callId, null,
+                    "❌ 取消失败：外部 ACP 任务已不在运行（可能已结束，或进程重启后不在内存中）", start);
+        }
+        record.status = "CANCELLED";
+        markFinishedIfTerminal(record);
+        log.info("[AgentInvoke] 已取消外部 ACP 任务: callId={}, target={}", record.callId, record.targetAgentName);
+        return resultPacker.ok(record, null, null, "CANCELLED", start,
+                "✅ 已请求取消外部 ACP Agent「" + record.targetAgentName + "」的任务（callId=" + record.callId
+                        + "）——已向外部 Agent 发 session/cancel 通知");
+    }
+
+    /**
      * 委托进度心跳（2026-09-21）：await 阻塞期间向 A 会话发 delegate_progress 事件——
      * A 会话前端据此把委托工具卡更新为「已委托「B」· 已等待 N 秒」并提供「前往 B 会话」入口。
      * 无事件通道（A 会话无 sink）时静默忽略。
@@ -705,17 +931,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         if (record.callerConversationId == null) {
             return now;
         }
-        try {
-            ObjectNode event = objectMapper.createObjectNode();
-            event.put("event", "delegate_progress");
-            event.put("callId", record.callId);
-            event.put("targetSessionId", record.sessionId);
-            event.put("targetAgent", record.targetAgentName);
-            event.put("status", "RUNNING");
-            event.put("elapsedSec", elapsedSec);
-            agentEventBus.emit(record.callerConversationId, objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            log.debug("[AgentInvoke] 发送委托进度心跳失败: callId={}, err={}", record.callId, e.getMessage());
+        // 2026-12-17 二期 T14：下沉到 SubAgentProgressService（delegate_progress 的**唯一发射点**），
+        // 既有内部委托心跳与外部 ACP 任务共用同一实现（payload 字段名与原实现完全一致）
+        if (progressService != null) {
+            progressService.emit(record.callerConversationId, DelegateProgressEvent.heartbeat(
+                    record.callId, record.sessionId, record.targetAgentName, elapsedSec));
         }
         return now;
     }
@@ -746,7 +966,36 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             // 内存未命中：降级直查（会话 ID 持久化，不依赖注册表）
             return buildDegradedRecord(sessionId, callerConversationId);
         }
+        // BUG-08：外部 ACP 任务（acp- 前缀 callId）没有 B 会话 → 按 callId 直查 DB 兜底
+        if (callId != null && callId.startsWith(ACP_CALL_PREFIX)) {
+            return buildAcpRecordFromDb(callId);
+        }
         return null;
+    }
+
+    /**
+     * 外部 ACP 委托记录（按 callId 直查 DB 构建，BUG-08）：进程重启 / 注册表淘汰后仍可 poll / cancel。
+     * 归属校验交由调用方（{@code notOwnedBy}）拿 row 里的 callerConversationId 比。
+     */
+    private InvokeRecord buildAcpRecordFromDb(String callId) {
+        try {
+            AgentInvokeLog row = agentInvokeLogMapper.selectByCallId(callId).orElse(null);
+            if (row == null || !"ACP_AGENT".equals(row.getTargetKind())) {
+                return null;
+            }
+            InvokeRecord rec = new InvokeRecord(callId, row.getCallerAgentConfigId(), row.getCallerConversationId(),
+                    null, row.getCallerTurnId(), null, row.getTargetAgentName(), null,
+                    row.getMode() == null ? "create_session" : row.getMode(), List.of(), null,
+                    resolveConversationUserId(row.getCallerConversationId()));
+            rec.acpExternal = true;
+            rec.status = row.getStatus() == null ? "INVOKED" : row.getStatus();
+            rec.errorMessage = row.getErrorMessage();
+            rec.degraded = true;
+            return rec;
+        } catch (Exception e) {
+            log.warn("[AgentInvoke] 按 callId 直查外部 ACP 委托记录失败: callId={}, err={}", callId, e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -936,6 +1185,8 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         vo.setCallId(row.getCallId());
         vo.setCallerTurnId(row.getCallerTurnId());
         vo.setTargetAgentName(row.getTargetAgentName());
+        // BUG-09：targetKind 必须回（否则 GET /api/agent-invokes 的 targetKind 恒为 null）
+        vo.setTargetKind(row.getTargetKind());
         vo.setTargetSessionId(row.getTargetSessionId());
         vo.setBaselineMessageId(row.getBaselineMessageId());
         vo.setMode(row.getMode());

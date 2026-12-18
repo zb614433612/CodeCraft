@@ -2,7 +2,7 @@
 
 # Frequently Asked Questions (FAQ)
 
-> Written against the current code (v5.1.3).
+> Written against the current code (v5.1.5).
 > Full build / run / test / packaging steps: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md). Release process: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
 ---
@@ -30,7 +30,7 @@ If you really need LAN access (phone debugging / cross-machine use), switch it b
 
 ### Q3: What is the default account? How do I change it?
 
-`UserInitializer` creates `admin` / `123456` on first start (password stored as MD5). Change it on the profile page after signing in.
+No account is pre-created any more: the first launch opens the onboarding guide where you set the local admin username and password (stored as MD5). There is no password recovery — use "Reset all data" to return to the guide and set a new one.
 
 ### Q4: Operations return 401 / "session expired"
 

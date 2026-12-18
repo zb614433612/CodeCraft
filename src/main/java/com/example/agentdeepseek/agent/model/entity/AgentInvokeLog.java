@@ -30,6 +30,12 @@ public class AgentInvokeLog {
     /** 目标智能体 B 的配置ID */
     private Long targetAgentConfigId;
 
+    /** 目标类型：AGENT（内部智能体）/ ACP_AGENT（外部 ACP Agent，2026-12-17 二期） */
+    private String targetKind;
+
+    /** 目标外部 ACP 配置ID（target_kind = ACP_AGENT 时；此时 target_agent_config_id 为 null） */
+    private Long targetAcpConfigId;
+
     /** 目标智能体名称 */
     private String targetAgentName;
 

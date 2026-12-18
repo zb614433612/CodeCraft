@@ -1,12 +1,11 @@
 package com.example.agentdeepseek.chat.controller;
 
 import com.example.agentdeepseek.chat.model.dto.ChatRequest;
-import com.example.agentdeepseek.chat.model.dto.PendingQuestion;
 import com.example.agentdeepseek.chat.model.entity.AgentTask;
 import com.example.agentdeepseek.chat.service.AttachmentReaderService;
 import com.example.agentdeepseek.chat.service.AttachmentStore;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
-import com.example.agentdeepseek.chat.service.PendingQuestionStore;
+import com.example.agentdeepseek.chat.service.PendingQuestionService;
 import com.example.agentdeepseek.chat.service.SupplementStore;
 import com.example.agentdeepseek.chat.service.impl.CompactionService;
 import com.example.agentdeepseek.util.SseBatchUtil;
@@ -37,20 +36,20 @@ import java.util.Map;
 public class DeepSeekController {
 
     private final DeepSeekService deepSeekService;
-    private final PendingQuestionStore pendingQuestionStore;
+    private final PendingQuestionService pendingQuestionService;
     private final AttachmentReaderService attachmentReaderService;
     private final AttachmentStore attachmentStore;
     private final SupplementStore supplementStore;
     private final CompactionService compactionService;
 
     public DeepSeekController(DeepSeekService deepSeekService,
-                               PendingQuestionStore pendingQuestionStore,
+                               PendingQuestionService pendingQuestionService,
                                AttachmentReaderService attachmentReaderService,
                                AttachmentStore attachmentStore,
                                SupplementStore supplementStore,
                                CompactionService compactionService) {
         this.deepSeekService = deepSeekService;
-        this.pendingQuestionStore = pendingQuestionStore;
+        this.pendingQuestionService = pendingQuestionService;
         this.attachmentReaderService = attachmentReaderService;
         this.attachmentStore = attachmentStore;
         this.supplementStore = supplementStore;
@@ -93,45 +92,9 @@ public class DeepSeekController {
     @Operation(summary = "回答ask_user问题", description = "用户回答LLM提出的问题，回答会传递给正在等待的流")
     @PostMapping("/answer")
     public Map<String, Object> answerQuestion(@RequestBody Map<String, String> body) {
-        String uuid = body.get("uuid");
-        String answer = body.get("answer");
-        String action = body.get("action");
-
-        if (uuid == null || uuid.isEmpty() || answer == null) {
-            return Map.of("success", false, "error", "缺少必要参数 uuid 或 answer");
-        }
-
-        PendingQuestion pq = pendingQuestionStore.get(uuid);
-        if (pq == null) {
-            log.warn("问题不存在或已超时: uuid={}", uuid);
-            return Map.of("success", false, "error", "问题不存在或已超时，请重新发送消息");
-        }
-
-        // 默认 action 为 approve（兼容旧版本前端）
-        if (action == null || action.isEmpty()) {
-            action = "approve";
-        }
-
-        // 将 action 和 answer 组合后传递给等待的流
-        // 格式: "__ACTION__:actionType:userMessage"
-        String combined = "__ACTION__:" + action + ":" + (answer != null ? answer : "");
-
-        // 完成 CompletableFuture，唤醒等待的流
-        boolean completed = pq.getFuture().complete(combined);
-        if (!completed) {
-            log.warn("问题已被回答: uuid={}", uuid);
-            return Map.of("success", false, "error", "该问题已被回答过");
-        }
-
-        pendingQuestionStore.remove(uuid);
-        // 同步清除 agent_task 表的待审批问题（防止重连时 checkActiveTask 返回过期 uuid 重复弹窗；
-        // 此前清表只靠流内 flatMapMany 异步执行，存在授权后切页仍读到脏数据的窗口）
-        Long conversationId = pq.getConversationId();
-        if (conversationId != null) {
-            deepSeekService.clearPendingQuestion(conversationId);
-        }
-        log.info("用户回答了问题: uuid={}, action={}, answer={}, conversationId={}", uuid, action, answer, conversationId);
-        return Map.of("success", true);
+        // 逻辑已下沉到 PendingQuestionService（T5）：/api/deepseek/answer 与
+        // /api/acp/bridge/permission/{uuid}/answer 共用同一实现，本方法保持原契约（{success,error}）
+        return pendingQuestionService.answer(body.get("uuid"), body.get("action"), body.get("answer"));
     }
 
     /**
