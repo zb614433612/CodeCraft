@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>桌宠</title>
+    <!--
+      桌宠悬浮窗是**独立渲染页**（Vite 第二入口，产物落 v3-static/pet-window.html）：
+      这里**不写任何 <link>** —— 不加载 tokens.css / app.css（UI-AC25）。
+      样式全部由 src/pet-window.ts 里 import 的 pet-avatar.css + pet-window.css 提供。
+      背景透明：Electron 窗口是 transparent:true，html/body 必须透明（见 pet-window.css）。
+    -->
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/pet-window.ts"></script>
+  </body>
+</html>

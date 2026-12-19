@@ -2,7 +2,7 @@
 
 # CodeCraft Architecture Panorama
 
-> Version: v5.1.6 ｜ Updated: 2026-12-18
+> Version: v5.1.8 ｜ Updated: 2026-12-19
 > This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
 > Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
@@ -155,6 +155,17 @@ ToolExecutor
 - Streaming: `utils/sse-client.ts`;
 - Styles: `frontend-v3/assets/` (`tokens.css`, …) is the source of truth, imported by `main.ts`;
 - Build output → `src/main/resources/v3-static/`, served at `/v3/` by `SpaConfig` (`base` must stay `'./'`).
+- **Second entry `pet-window.html`** (desktop pet floating window; `vite.config.ts` uses `rollupOptions.input = { main, pet }`): emitted to the same `v3-static/` root and served at `/v3/pet-window.html` (no Java change). Its entry script is `src/pet-window.ts` (a single-file entry parallel to `main.ts`, not a new top-level directory). It does **not** load `tokens.css` / `app.css` — only `assets/pet-avatar.css` + `assets/pet-window.css` (the latter carries its own `--pw-*` local tokens, so it ignores theme/skins).
+- **Desktop pet frontend** (`/pet` page and the floating window share one implementation):
+  - `src/utils/pet-avatars/` is the single source of truth for the avatar manifest (`types.ts` contract + `index.ts` aggregation + one `sources/*.ts` per avatar + `media/<id>/{st1,st3,tapN}.webp` bitmaps); `AVATAR_IDS` / `getAvatar()` / `nextAvatarId()` / `getTapPool()` / `resolveState()` / `preloadAssets()` live here;
+    **480/360 tier + click action pool**: 31 webp files (大肥鱼 7 = st1+st3+tap1..5 / the other 4 sets 6 each, 1.45MB total); states = `st1` idle + `st3` drag + **`tap[]` click pool** (shuffle-bag: reshuffle per round, no back-to-back repeats, reset on avatar switch, rapid clicks draw the next one — E-04a~g/x~z; `st2` is a compatibility alias of `tap[0]` and not a file); preload: pet window = whole current avatar (6/7 images), `/pet` = 5×st1 + 5×tap[0] = 10 images (`decode()` double buffer);
+  - `components/pet/`: `PetAvatar` (form dispatch + double-buffered frame swap) / `PetAvatarMedia` (`image`/`video`/`sprite`) / `PetAvatarCard` / `PetStatusBar` / `PetMenu` / `PetWindowApp`;
+  - `composables/usePetWindow.ts` (state machine / gestures / hit-rect reporting) and `usePetMenu.ts` (overlay context menu) **never import each other**; `PetWindowApp` injects getters and late-binds the menu via `bindMenu()`; `usePetPage.ts` drives the `/pet` page;
+  - `utils/pet.ts` wraps **IPC, not HTTP**: this feature has zero REST endpoints and zero database tables;
+  - Styles: `assets/pet-avatar.css` (single source for the animations: `is-st1` breathing + `is-st3` swaying + **7 tap classes `av-tap-*`**, imported by both `main.ts` and `pet-window.ts`) + section §58 of `assets/app.css` (`.cc-pet-*`, `/pet` page only);
+  - Static guard: `npm run check:pet` (`scripts/check-pet-assets.cjs`, 12 checks: ASCII-only ps1, 5×3 assets present, size/pixel budgets, no external links, pet window must not load tokens/app, no hex outside `--pw-*`, `build.files` contains the new files, shared constants identical, …).
+  - Avatar asset license: all 5 sets are **unofficial** Q-style fan art under **CC BY-NC-SA 4.0** (**not** covered by the repository MIT license — file-level carve-out), unrelated to any AI brand and for personal use only; full attribution, modification notes and redistribution terms live in `THIRD-PARTY-ASSETS_EN.md` (Chinese: `THIRD-PARTY-ASSETS.md`);
+    line 1 of the `/pet` footer is the verbatim notice, and each avatar's credit line is rendered from the manifest `credit` field.
 
 ## 7. Desktop shell (electron/)
 
@@ -164,6 +175,17 @@ ToolExecutor
 - `browser-bridge.js`: exposes `webContents.debugger` (CDP) to the backend and writes the port/token to `runtime/browser-bridge.json`;
 - `update-manager.js` + `update-utils.js`: GitHub Releases update check, download, backup and install;
 - Packaging: electron-builder (NSIS / DMG / AppImage / deb); `build.npmRebuild=false` must be preserved.
+- **Desktop pet** (`pet-manager.js`; the state truth lives **only** in the main process):
+  - one extra `BrowserWindow` (`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`; only ever `showInactive()`, **never `focus()`**); size `w = max(scale,148)`, `h = scale + 56` (top 56 px reserved for the bubble);
+  - click-through via `setIgnoreMouseEvents(true,{forward:true})` with **hit testing in the main process** (the renderer only reports hit rects; the main process polls the cursor every 100 ms, and `ignore` stays false while dragging); dragging uses main-process 16 ms cursor polling + `setPosition` (not `-webkit-app-region`);
+  - the context menu is an **overlay**: while open the same window temporarily covers the whole workArea (`ignore=false`); on close the bounds and click-through are restored in the same tick. **The 5 s timer is a lease, not a fixed timeout**: while the menu is visible the renderer sends `pet:menuAlive` every 2 s; only 5 s without a renewal counts as "renderer hung" and force-closes it (BUG-05);
+  - fullscreen yielding: `pet-fullscreen-probe.ps1` (an **ASCII-only, BOM-less** long-running PowerShell worker sampling every 500 ms) on **Windows only**; macOS / Linux never start the probe → `fullscreenDetect.supported=false` (queryable through the state API, no silent failure);
+    Probe rule: a foreground window whose class is a **shell class** (`Progman` / `WorkerW` / `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` / `Windows.UI.Core.CoreWindow`, …) is **never fullscreen** (the desktop and taskbar are full-screen by nature; otherwise clicking the desktop would hide the pet — BUG-03); `showCmd == SW_SHOWMAXIMIZED` is excluded next; only the remaining windows are checked against the full `Screen.Bounds`.
+    **Sampling continues while hidden** (`needsProbe()` includes `hiddenByFullscreen`) — otherwise "fullscreen exited" is never observed — plus a `FS_POLL_FALLBACK_MS` (500 ms) watchdog that restarts a missing probe (min gap 2 s) → auto-restore within 3 s after exiting fullscreen (BUG-04);
+  - persistence: `userData/pet-settings.json` (8 fields, atomic write; a failed write returns `{ok:false}` while the in-memory value still applies);
+  - IPC: **21** `pet:*` channels (10 invoke + 9 send + 2 events (`pet:state` / `pet:navigate`); see the `pet` namespace in `preload.js`);
+  - **lifecycle hard constraint**: `mainWindow.on('closed')` synchronously calls `destroyPetWindow()` (otherwise the window count never drops to 0 → `window-all-closed` never fires and the app cannot exit); `before-quit` calls `dispose()` as a second safety net (clear timers, kill the probe); budget **≤3 s**; `handleActivate`'s window filter excludes `__ccPet`;
+  - **packaging allowlist**: `electron/package.json` `build.files` must contain `pet-manager.js` and `pet-fullscreen-probe.ps1` (miss one and it works in dev but breaks in the packaged app).
 
 ## 8. Cross-cutting mechanisms
 

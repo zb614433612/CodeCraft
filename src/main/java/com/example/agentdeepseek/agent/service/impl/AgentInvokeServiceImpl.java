@@ -1059,6 +1059,11 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
         }
     }
 
+    /** 终态（COMPLETED / FAILED / CANCELLED）：活动快照与清理策略共用口径 */
+    private static boolean isTerminalStatus(String status) {
+        return "COMPLETED".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status);
+    }
+
     /**
      * 终态打点：状态落到 COMPLETED/FAILED/CANCELLED 时记录完成时间。
      * <p>全局活动快照的「最近终态窗口」按完成时间计算，避免跑了很久刚结束的委托被窗口过滤掉。
@@ -1215,6 +1220,22 @@ public class AgentInvokeServiceImpl implements AgentInvokeService {
             // 归属过滤（fail-closed）：userId 非空时必须严格匹配，callerUserId 未知的记录不返回
             if (userId != null && !userId.equals(rec.callerUserId)) {
                 continue;
+            }
+            /*
+              2026-12-18 修复（「产品任务都结束了，选择器还显示被委托 · 34m」）：
+              内部委托的终态原本只在 A 侧 poll / await 时才会写回记录 ——
+              A 用 await=false 派发后不再 poll、或 A 的任务被打断 / 会话已结束，记录就永远停在
+              INVOKED / RUNNING，全局活动快照会一直把它当「被委托执行中」。
+              这里按 B 会话的任务行真相补一次终态刷新（与 pollOnce / refreshTerminal 同一口径，
+              终态会顺带落库）；外部 ACP 委托不走 agent_task（状态由 AcpExternalTask 维护），跳过。
+            */
+            if (!rec.acpExternal && rec.sessionId != null && !isTerminalStatus(rec.status)) {
+                try {
+                    refreshTerminal(rec);
+                } catch (Exception e) {
+                    log.debug("[AgentInvoke] 活动快照刷新委托状态失败（忽略）: callId={}, err={}",
+                            rec.callId, e.getMessage());
+                }
             }
             String status = rec.status;
             boolean terminal = "COMPLETED".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status);

@@ -91,6 +91,8 @@ export const MORE_GROUPS: MenuGroup[] = [
       { key: '/providers', label: '模型配置（Provider）', icon: 'i-cog', adminOnly: true },
       // 外观只影响本机观感（主题 / 背景 / 透明度），后端 AppearanceController 无角色校验
       { key: '/appearance', label: '外观设置', icon: 'i-brush' },
+      // 桌宠：桌面端悬浮窗，设置在 /pet 页（本机持久化，无后端接口）
+      { key: '/pet', label: '桌宠', icon: 'i-pet' },
       // 快捷键速查：纯前端静态页，数据来自 utils/shortcuts.ts，无接口、无角色校验
       { key: '/shortcuts', label: '快捷键', icon: 'i-keyboard' },
       // 版本与更新（F06）：版本号任何登录用户都可看；更新设置仅桌面端可改（浏览器环境自动降级为只读）

@@ -6,7 +6,7 @@
   <p>用自然语言对话驱动：读代码、改文件、跑命令、管 Git、联网检索、操作浏览器与桌面</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.6-7C5CFC" alt="v5.1.6">
+    <img src="https://img.shields.io/badge/version-5.1.8-7C5CFC" alt="v5.1.8">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -71,6 +71,15 @@
 ### 🖥️ 桌面与浏览器自动化
 - 桌面：截图 + 元素识别（UIAutomation / OCR）、归一化坐标的键鼠操作；
 - 浏览器：基于 Electron CDP 的 DOM 级操作（snapshot / click / fill / wait 等）。
+
+### 🐾 桌面宠物（`/pet`）
+- 桌面上常驻一只 Q 版 AI 形象（**内置 5 套**：大肥鱼 / GPT / Claude / 豆包 / Gemini，全部离线内置、无外链）；透明无边框悬浮窗、**点本体才可点（其余区域穿透到桌面）**、不抢焦点、不占任务栏；
+- 左键点击互动、右键菜单（换形象 / 隐藏 / 关闭 / 打开主界面）、按住拖动换位置（位置记忆，重启仍在原位）；尺寸三档（120/160/200）与不透明度 40~100%；
+- 三个入口：侧栏「更多 → 系统配置 → 桌宠」、设置聚合页 → 桌宠、宠物右键菜单「选择形象…」；
+- 设置仅保存在**本机**（`userData/pet-settings.json`，零后端接口、零数据库表）；**全屏应用时自动隐藏仅 Windows 生效**（macOS / Linux 按「不自动隐藏」等效降级，接口可查）；
+- 关闭主窗口即随应用退出（不残留进程）。浏览器访问时 `/pet` 页仍可打开（降级为只读提示，不报错）。
+- 素材与授权：5 套形象均为 **CC BY-NC-SA 4.0** 授权的同人素材（不适用仓库根 MIT），详见 [`THIRD-PARTY-ASSETS.md`](./THIRD-PARTY-ASSETS.md)。
+  > 本页形象为原创 Q 版二次创作，与各 AI 品牌官方无关，非官方形象，仅供个人使用。
 
 ### 📦 其他
 代码快照与回滚、Office 文档读写（`.docx` / `.xlsx`）、PDF/Word/Excel 附件解析与图片理解、PTY 终端、代码编辑器（CodeMirror 6 + 格式化 + 代码补全）、定时任务、数据备份导入导出、外观主题与新手引导、多用户与菜单权限。

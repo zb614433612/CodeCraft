@@ -75,6 +75,18 @@ export default defineConfig({
      */
     outDir: fileURLToPath(new URL('../src/main/resources/v3-static', import.meta.url)),
     emptyOutDir: true,
+    rollupOptions: {
+      /*
+        两个入口：主应用（index.html）+ 桌宠悬浮窗（pet-window.html）。
+        为什么宠物窗也要走 Vite 入口：它要复用同一份 5 套形象清单（utils/pet-avatars）与
+        PetAvatar.vue（单一真源）—— 写成 electron/ 下的静态页就得把资产再存一份。
+        产物落 v3-static/ 根，由后端 SpaConfig 的 /v3/** 静态资源处理器直接服务（零 Java 改动）。
+      */
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        pet: fileURLToPath(new URL('./pet-window.html', import.meta.url))
+      }
+    },
     // Electron 内核固定，无需兼容老浏览器
     target: 'chrome120',
     sourcemap: false,

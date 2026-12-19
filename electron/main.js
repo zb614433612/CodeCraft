@@ -12,6 +12,10 @@ const { initPtyManager, disposeAllSessions } = require('./pty-manager')
 // AI 浏览器桥：把 webContents.debugger（就是 CDP 客户端）暴露给后端 Java，
 // 让模型能做 DOM 级网页操作，而不是靠截图 + 猜坐标
 const { initBrowserBridge, stopBrowserBridge } = require('./browser-bridge')
+// 桌宠管理器：独立渲染进程 + 透明悬浮窗，状态真值全在主进程（见 electron/pet-manager.js）。
+// 它不 require 本文件（避免成环）：需要的能力全部由 initPetManager(ctx) 注入。
+const { initPetManager } = require('./pet-manager')
+let petManager = null
 
 const DEV_MODE = process.env.DEV_MODE === 'true'
 
@@ -1488,6 +1492,8 @@ function createWindow() {
     mainWindow.show()
     // 主窗口已显示：关闭启动画面（先淡出再移除，衔接过渡自然）
     closeSplashWindow()
+    // 主窗口已就绪 → 建/复用桌宠窗（幂等；settings.enabled=false 时不建）
+    try { petManager && petManager.onMainWindowReady() } catch (e) { console.warn('[pet] 初始化失败: ' + (e && e.message)) }
   })
 
   // 打开开发者工具（仅开发模式）
@@ -1503,6 +1509,8 @@ function createWindow() {
     // macOS 不走这里（关主窗口只是收起来，Cmd+Q 才真退出）——保留浏览器窗口是合理的。
     if (!IS_MAC) {
       try { stopBrowserBridge() } catch { /* 已停过就忽略 */ }
+      // 桌宠窗必须在这同步销毁：否则窗口数不归 0 → 'window-all-closed' 永不触发 → 应用退不出去
+      try { petManager && petManager.destroyPetWindow() } catch { /* 已销毁就忽略 */ }
     }
   })
 }
@@ -2048,6 +2056,17 @@ app.whenReady().then(() => {
     console.warn('[browser-bridge] 初始化失败，浏览器工具将不可用:', e && e.message)
   })
 
+  // ── 桌宠（仅注册 IPC 与监听，不建窗）──────────────────────────────
+  // 真正建宠物窗在“主窗口 ready-to-show → onMainWindowReady()”：后端未就绪时不建（EX-67）。
+  petManager = initPetManager({
+    backendUrl: BACKEND_URL,
+    isMac: IS_MAC,
+    isWin: IS_WIN,
+    devMode: DEV_MODE,
+    getMainWindow: () => mainWindow,
+    handleActivate: () => handleActivate()
+  })
+
   start()
 })
 
@@ -2069,7 +2088,7 @@ function handleActivate () {
   // ④ 忽略 AI 浏览器窗口：它是工具打开的独立窗口（win.__ccBrowser 标记），
   //    若把它当成主窗口来 show/focus，用户点 Dock/任务栏会得到一个网页窗口而不是 CodeCraft 主界面
   const otherWindows = BrowserWindow.getAllWindows()
-    .filter((w) => !w.isDestroyed() && w !== splashWindow && !w.__ccBrowser)
+    .filter((w) => !w.isDestroyed() && w !== splashWindow && !w.__ccBrowser && !w.__ccPet)
   if (otherWindows.length > 0) {
     const win = otherWindows[0]
     if (win.isMinimized()) win.restore()
@@ -2122,6 +2141,8 @@ app.on('before-quit', () => {
   // （删文件很关键：否则下次启动 Java 可能读到上一个进程的过期端口，一直连不上）
   try { stopBrowserBridge() } catch { /* 已停过就忽略 */ }
   removeFirewallRules()
+  // 桌宠：同步销毁窗口 + 清定时器 + kill 全屏探针子进程（幂等二次兜底，无 await）
+  try { petManager && petManager.dispose() } catch { /* 已清理就忽略 */ }
   // 真正退出（Cmd+Q / 菜单退出 / app.quit()）时才停止后端进程
   stopBackend()
 })

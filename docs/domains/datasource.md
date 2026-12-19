@@ -2,7 +2,7 @@
 
 # datasource 域 — 外部数据库连接（连接配置 · SQL 执行 · 结构浏览）
 
-> 版本：v5.1.6 ｜ 更新：2026-12-18
+> 版本：v5.1.8 ｜ 更新：2026-12-19
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`datasource` 行）
 
 ---

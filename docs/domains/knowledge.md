@@ -2,7 +2,7 @@
 
 # knowledge 域 — 经验库 · 技能库 · 项目上下文
 
-> 版本：v5.1.6 ｜ 更新：2026-12-18
+> 版本：v5.1.8 ｜ 更新：2026-12-19
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`knowledge` 行）
 
 ---

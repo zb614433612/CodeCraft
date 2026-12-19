@@ -5,6 +5,47 @@
 
 ---
 
+## [5.1.8] - 2026-12-19
+
+> **桌面宠物（`/pet`）+ 智能体活动快照的委托状态修复**：
+> 自 v5.1.6 以来的改动全部来自工作区（无中间提交），仓库没有 v5.1.7 tag，本版直接从 5.1.6 升到 5.1.8。
+
+### 🐾 新功能：桌面宠物（`/pet`，REQ-20261218-001）
+
+- **桌宠悬浮窗**（Electron 独立窗口）：透明无边框、不占任务栏、不抢焦点（`focusable:false` + 仅 `showInactive()`）；**只有宠物本体可点、其余区域鼠标穿透**（命中判定在主进程，100ms 光标轮询；拖动期恒不穿透）；拖动换位置并记忆，右键菜单（换形象 / 选择形象… / 隐藏 / 关闭 / 打开主界面），尺寸三档（120/160/200）与不透明度 40–100%；**全屏自动让位仅 Windows 生效**（macOS / Linux 按「不自动隐藏」等效降级，可经接口断言）；关闭主窗口即同步销毁宠物窗、随应用退出不残留进程。
+- **内置 5 套 Q 版 AI 形象**：大肥鱼 / GPT / Claude / 豆包 / Gemini，全部离线内置（31 张 webp，480/360 档，合计约 1.45MB）；状态 = 待机（st1）+ 拖动（st3）+ **点击动作池 `tap[]`**（大肥鱼 5 个、其余 4 套各 4 个，shuffle-bag 抽取相邻不重复、换形象重置）+ 7 套可区分 CSS 动效。
+- **`/pet` 页面**：5 张形象卡、状态条、显示设置、互动说明与署名页脚；三个入口：侧栏「更多 → 系统配置 → 桌宠」、设置聚合页、宠物右键菜单「选择形象…」（Electron 下经导航事件跳路由）。
+- **零后端改动、零数据库表**：设置在**本机** `userData/pet-settings.json`（8 项，原子写），无 REST 接口；浏览器访问 `/pet` 降级为只读提示、不报错。
+- **前端第二入口**：`pet-window.html` + `src/pet-window.ts`（Vite `rollupOptions.input = { main, pet }`，产物同样落 `v3-static/`，由 `/v3/pet-window.html` 服务；不加载 `tokens.css` / `app.css`，只引 `pet-avatar.css` + `pet-window.css`）。
+- **打包**：`electron/package.json` 的 `build.files` 新增 `pet-manager.js`、`pet-fullscreen-probe.ps1`（漏一个就是「开发态能跑、打包后崩」）。
+- **素材授权**：5 套形象均为 **CC BY-NC-SA 4.0** 的非官方 Q 版二创（**不适用仓库根 MIT**，file-level carve-out）；新增 `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`，`/pet` 页脚逐字声明。
+- 静态守卫：新增 `npm run check:pet`（12 项：ps1 纯 ASCII、5×3 素材齐全、体积/像素、无外链、宠物窗不引 tokens/app、`build.files` 含新文件、共享常量同源…）。
+
+### 🛠 修复
+
+- **智能体选择器一直显示「被「项目经理」委托 · 34m」，智能体任务早已结束**：委托记录的终态只在 A 侧 poll / await 时才写回（内存注册表），A 用异步派发后不再 poll、或 A 的任务被打断 / 会话结束，记录就永远停在 INVOKED / RUNNING（注册表对活跃记录不做 TTL 清理），全局活动快照 `/api/agent-activity` 一直把它当「被委托执行中」。现改为**生成活动快照时按 B 会话的任务行真相补刷非终态内部委托**（终态顺带落库、1 分钟窗口后消失），外部 ACP 委托不在任务表内、跳过。
+
+### 📄 文档
+
+- `README.md` / `README_EN.md` 新增「桌面宠物」小节（入口、持久化、平台差异、素材授权）；
+- `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE_EN.md` 补桌宠前后端与 Electron 实现要点（第二入口、素材单一真源、主进程状态机、全屏探针、生命周期约束、打包白名单）；
+- `frontend-v3/README.md` 补桌宠章节；新增 `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`。
+
+### 🔢 版本号同步
+
+- 5.1.6 → 5.1.8：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.1.8.jar`）、`electron/package-lock.json` 头部 2 处、`frontend-v3/package.json`、`frontend-v3/package-lock.json` 头部 2 处、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 42 行（46 个版本 token），全部版本头日期改为 **2026-12-19**；残留校验旧版本号只留在 CHANGELOG 历史条目。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 桌宠为新增能力，需**重新下载安装 5.1.8 安装包**（旧安装包不含桌宠；桌面端运行的是安装包内置的 jar，原地覆盖旧版不会带入新代码）；装好后请直接重启应用；
+- 本版无表结构变更。
+
+---
+
 ## [5.1.6] - 2026-12-18
 
 > **引导页返工轮 v2（在原引导页上做加法）+ 定时任务权限档位修复**：

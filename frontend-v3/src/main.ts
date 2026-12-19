@@ -30,6 +30,9 @@ import { bootstrapOnboarding } from './utils/onboarding'
 
 import '../assets/tokens.css'
 import '../assets/app.css'
+/* 桌宠形象三态动效（.av-anim / .is-st1|st2|st3）：只定义 @keyframes 与 .av-*，不定义 transition，
+ * 所以放在 app.css 之后、motion.css 之前——不会与既有规则打架，也不破「motion.css 必须最后引入」。 */
+import '../assets/pet-avatar.css'
 /* 动效层必须最后引入：它集中声明全站 keyframes 与入场动画，
  * 并要在组件样式（app.css）之后，才能覆盖个别组件的 transition 组合。 */
 import '../assets/motion.css'

@@ -29,6 +29,7 @@ import { clearSession, ensureIdentity, peekIdentity } from '../utils/session'
 import { hasToken, isTokenRevoked, setUnauthorizedHandler } from '../utils/http-client'
 import { isOnboardingPending } from '../utils/onboarding'
 import { toast } from '../utils/toast'
+import { getPetApi } from '../utils/pet'
 
 /** 已实现的页面组件登记表 */
 const ROUTE_COMPONENTS: Record<string, () => Promise<unknown>> = {
@@ -50,6 +51,8 @@ const ROUTE_COMPONENTS: Record<string, () => Promise<unknown>> = {
   '/users': () => import('../views/UserListView.vue'),
   '/menu-permission': () => import('../views/MenuPermissionView.vue'),
   '/appearance': () => import('../views/AppearanceView.vue'),
+  // 桌宠（REQ-20261218-001）：设置仅存本机（userData/pet-settings.json），非 adminOnly
+  '/pet': () => import('../views/PetView.vue'),
   // 快捷键速查：纯静态页，数据来自 utils/shortcuts.ts，无 props / 无接口
   '/shortcuts': () => import('../views/ShortcutsView.vue'),
   '/settings': () => import('../views/SettingsView.vue'),
@@ -239,3 +242,14 @@ router.afterEach((to) => {
 })
 
 export default router
+
+/**
+ * 菜单「选择形象…」的落地入口：主进程 `pet:openMain('/pet')` 会把主窗口顶到前台，
+ * 并推 `pet:navigate` → 这里跳路由。只有 Electron 下才会注册（浏览器 `getPetApi()` 为空）。
+ */
+const petApi = getPetApi()
+if (petApi) {
+  petApi.onNavigate((route) => {
+    if (route === '/pet') void router.push('/pet')     // 只认 /pet（04 §5.1 安全边界）
+  })
+}

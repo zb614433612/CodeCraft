@@ -121,6 +121,45 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   },
 
+  // ==================== 桌面宠物（实现见 electron/pet-manager.js） ====================
+  // 与 onboarding / update / pty 同构：invoke 用于有返回值的动作，send 用于高频单向信号。
+  // 全部失败以返回值表达（主进程 handler 内部 try/catch），渲染进程不做 try/catch 兜 UI。
+  pet: {
+    getState: () => ipcRenderer.invoke('pet:getState'),
+    setSettings: (patch) => ipcRenderer.invoke('pet:setSettings', patch || {}),
+    hideForSession: () => ipcRenderer.invoke('pet:hideForSession'),
+    show: () => ipcRenderer.invoke('pet:show'),
+    closePet: () => ipcRenderer.invoke('pet:closePet'),
+    resetPosition: () => ipcRenderer.invoke('pet:resetPosition'),
+    openMain: (route) => ipcRenderer.invoke('pet:openMain', route),
+    menuOpen: () => ipcRenderer.invoke('pet:menuOpen'),
+    menuClose: () => ipcRenderer.invoke('pet:menuClose'),
+    /** 菜单覆盖层心跳（BUG-05）：菜单可见期间每 2s 一次，重置主进程的 5s 租约；不续期才判渲染进程卡死 */
+    menuAlive: () => ipcRenderer.send('pet:menuAlive'),
+    dragEnd: () => ipcRenderer.invoke('pet:dragEnd'),
+    windowReady: () => ipcRenderer.send('pet:windowReady'),
+    /** rects[0] 恒为本体命中矩形，其后是气泡矩形（顺序契约，见 05 §2.6） */
+    setHitRects: (payload) => ipcRenderer.send('pet:setHitRects', payload || { rects: [], mode: 'pet' }),
+    pointerPing: () => ipcRenderer.send('pet:pointerPing'),
+    dragStart: () => ipcRenderer.send('pet:dragStart'),
+    dragAlive: () => ipcRenderer.send('pet:dragAlive'),
+    bubbleShown: () => ipcRenderer.send('pet:bubbleShown'),
+    setBubbleVisible: (visible) => ipcRenderer.send('pet:setBubbleVisible', !!visible),
+    reportPerf: (p) => ipcRenderer.send('pet:reportPerf', p || {}),
+    /** 监听状态快照（任何设置/状态变化都推）；返回取消监听函数 */
+    onState: (callback) => {
+      const listener = (_event, data) => callback(data)
+      ipcRenderer.on('pet:state', listener)
+      return () => ipcRenderer.removeListener('pet:state', listener)
+    },
+    /** 监听路由跳转（主窗口用）；返回取消监听函数 */
+    onNavigate: (callback) => {
+      const listener = (_event, route) => callback(route)
+      ipcRenderer.on('pet:navigate', listener)
+      return () => ipcRenderer.removeListener('pet:navigate', listener)
+    }
+  },
+
   /**
    * 清理本地非数据库数据（升级备份 / 已下载安装包 / 更新检测缓存）。
    * 「重置所有数据」成功后调用，确保"清空"是彻底清空（备份里不会残留数据库副本）。

@@ -3548,4 +3548,53 @@ GET /api/system/version   （登录即可，刻意不做管理员校验）
 - 首次渲染前（页面未挂载）那 32px 仍是窗口 `backgroundColor`，属既有首帧行为。
 - 该实现只在 `html.cc-electron` 下生效，浏览器预览与经典版都不受影响。
 
+---
+
+## 附加：桌宠（`/pet`）与宠物窗渲染入口（REQ-20261218-001）
+
+### 1. 两个入口
+
+| 入口 | 文件 | 说明 |
+|---|---|---|
+| 主应用 | `index.html` → `src/main.ts` | 新增 `/pet` 页（菜单「更多 → 系统配置 → 桌宠」自动生成路由） |
+| 桌宠悬浮窗 | `pet-window.html` → `src/pet-window.ts` | **Vite 第二入口**（`rollupOptions.input = { main, pet }`）；产物同样落 `v3-static/`，由 `/v3/pet-window.html` 服务 |
+
+> 宠物窗是**独立渲染页**：**不加载 `tokens.css` / `app.css`**，只引 `assets/pet-avatar.css` + `assets/pet-window.css`（后者自带 `--pw-*` 局部令牌 → 不吃主题/皮肤）。
+
+### 2. 5 套形象单一真源
+
+`src/utils/pet-avatars/`：`types.ts`（契约）＋ `index.ts`（`AVATARS` / `AVATAR_IDS` / `getAvatar` / `nextAvatarId` / `getTapPool` / `resolveState` / `resolveTap` / `preloadSrcs` / `preloadAssets` / `allCredits`）＋ `sources/{dafeiyu,gpt,claude,doubao,gemini}.ts`（每套一个）＋ `media/<id>/{st1,st3,tapN}.webp`（**31 张：480/360 档** —— 大肥鱼 7（360×360）/ 其余 4 套各 6（480×480），合计 **1.45MB**）。
+
+- **状态模型**：`st1` 待机（呼吸 2.4s）· `st3` 拖动（摇摆 1.2s）· **`tap[]` 点击动作池**（大肥鱼 5 / 其余 4，每张一套自己的 CSS 动效类 `av-tap-jump|wave|shy|angry|tickle|puff|pat`）；`st2` 只是 `tap[0]` 的**兼容别名**（不算文件）；
+- **点击抽取**：shuffle-bag（洗完一轮再洗、相邻不重复、首次不固定 happy、换形象重置）、连点 = 抽下一个 + `clearTimeout`、播完回 ST1；`/pet` 卡片 hover 固定 `tap[0]`；
+- 预加载：宠物窗 = 当前形象 st1 + st3 + tap 全量（6/7 张）；`/pet` = 5×st1 + 5×tap[0] = **10 张**；`decode()` 双缓冲；
+
+- 加第 6 套形象 = 新增 1 个 `sources/<id>.ts` + `index.ts` 加 1 行 import + `AVATAR_IDS` 加一个 id，**页面/宠物窗/命中/状态机零改动**；
+- `bboxBase`（md 档 160 渲染下的 CSS px）是命中矩形的唯一对外真值，**实测回填**（见 `sources/*.ts` 头部注释）；
+- 形态可切换：`image`（本期定稿）/ `svg` / `video` / `sprite`，**GIF/APNG 不入窗**（浏览器无法 pause）。
+
+### 3. 样式落点
+
+| 文件 | 作用 | 谁 import |
+|---|---|---|
+| `assets/pet-avatar.css` | 动效**单一真源**（`.av-anim.is-st1|is-st3` + 7 个 tap 类 `av-tap-*`，只动 transform/opacity；等比为主，仅 `puff` 允许 6% 挤压） | `src/main.ts`（`app.css` 后、`motion.css` 前）+ `src/pet-window.ts` |
+| `assets/pet-window.css` | 悬浮窗：`--pw-*` 定义块 + `.pw-root/.pw-pet/.pw-bubble/.pw-menu*` | 仅 `src/pet-window.ts` |
+| `assets/app.css` **§58** | `/pet` 页 `.cc-pet-*`（只追加、不改既有规则） | `src/main.ts` |
+
+### 4. 自测命令
+
+```
+cd frontend-v3
+npm run typecheck      # 类型
+npm run check:pet      # 桌宠静态守卫（12 项：ps1 纯 ASCII / 5×3 素材 / 体积像素 / 无外链 / 宠物窗不引 tokens / 常量同源 / build.files …）
+npm run build          # 断言 v3-static 同时出现 index.html 与 pet-window.html
+```
+
+### 5. 非官方声明 / 素材授权
+
+5 套形象均为**非官方 Q 版二创**，授权 **CC BY-NC-SA 4.0**（署名 · 非商业 · 相同方式共享）：
+大肥鱼 ← PC2005-cloud/dsh-pet（@上善无形 / @ZipZipPipe）；GPT / Claude / 豆包 / Gemini ← lokicorvus/crosspet。
+完整署名与「不适用仓库根 MIT（file-level carve-out）」见仓库根 `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`；
+`/pet` 页脚的形象署名行**由素材清单的 `credit` 渲染**（页面里不写死形象名/作者/许可，商业化时换清单即可）。
+
 

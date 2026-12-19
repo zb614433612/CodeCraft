@@ -2,7 +2,7 @@
 
 # knowledge domain — lesson base · skill library · project context
 
-> Version: v5.1.6 ｜ Updated: 2026-12-18
+> Version: v5.1.8 ｜ Updated: 2026-12-19
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `knowledge` row of `ModuleDependencyMatrix` (code)
 
 ---

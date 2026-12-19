@@ -6,7 +6,7 @@
   <p>Drive it in natural language: read code, edit files, run commands, manage Git, search the web, operate browsers and the desktop</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.6-7C5CFC" alt="v5.1.6">
+    <img src="https://img.shields.io/badge/version-5.1.8-7C5CFC" alt="v5.1.8">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -71,6 +71,15 @@ Token and cache-hit usage per conversation / per turn, peak/off-peak pricing (De
 ### 🖥️ Desktop and browser automation
 - Desktop: screenshot + element detection (UIAutomation / OCR), normalized-coordinate mouse & keyboard actions;
 - Browser: DOM-level control through the Electron CDP bridge (snapshot / click / fill / wait, …).
+
+### 🐾 Desktop pet (`/pet`)
+- A chibi AI avatar living on your desktop (**5 built-in sets**: 大肥鱼 / GPT / Claude / 豆包 / Gemini — all bundled offline, no external links); frameless transparent floating window, **click-through everywhere except the body**, no focus stealing, hidden from the taskbar;
+- Left click to interact, right click for the menu (switch avatar / hide / close / open main window), drag to move (position remembered across restarts); three sizes (120/160/200) and opacity 40–100%;
+- Three entry points: sidebar “More → System config → Pet”, the Settings hub → Pet, and the pet context menu “Choose avatar…”;
+- Settings are stored **locally only** (`userData/pet-settings.json`, no backend API, no database tables); **auto-hide while a fullscreen app is active works on Windows only** (macOS / Linux degrade to “never auto-hide”, queryable through the state API);
+- Closing the main window exits the app with no leftover processes. In a browser the `/pet` page still opens (read-only notice, no errors).
+- Assets & license: all 5 avatars are fan assets under **CC BY-NC-SA 4.0** (not covered by the repository MIT license) — see [`THIRD-PARTY-ASSETS_EN.md`](./THIRD-PARTY-ASSETS_EN.md).
+  > These avatars are original Q-style fan art, unrelated to any AI brand; they are unofficial and for personal use only.
 
 ### 📦 More
 Code snapshots and rollback, Office document editing (`.docx` / `.xlsx`), PDF/Word/Excel attachment parsing and image understanding, PTY terminal, code editor (CodeMirror 6 + formatter + completion), scheduled tasks, backup import/export, themes & onboarding guide, multi-user and menu permissions.

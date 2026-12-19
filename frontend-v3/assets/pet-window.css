@@ -1,0 +1,173 @@
+/* ============================================================================
+ * 桌宠悬浮窗专用样式（只在 src/pet-window.ts 里 import，**不得全局加载**）
+ * ----------------------------------------------------------------------------
+ * ★ 本页**不加载 tokens.css**：`--card` / `--text-1` 等全局令牌在这里**未定义**，
+ *   直接写 var(--card) 会落空。菜单与气泡的全部颜色来自下面这块 `--pw-*` 局部令牌
+ *   （取值 = tokens.css 浅色主题值）→ 深色主题 / 19 套皮肤 / contrast 下外观不变（UI-AC25）。
+ * ★ `--pw-*` 定义块**之外不得出现 hex 字面量**（UI-AC1 的唯一豁免就是这一块）——
+ *   其余一律 var(--pw-*)。
+ * ★ 不透明度只作用 `.pw-pet`：气泡与菜单在 `.pw-pet` 作用域外 → 恒 100%（PA28 / EX-04）。
+ * ========================================================================== */
+
+:root {
+  /* ── --pw-* 局部令牌定义块（02 §5.4.1 的十个值；此处是唯一允许写 hex 的地方）── */
+  --pw-card: #FFFFFF;
+  --pw-border: #BCC3D2;
+  --pw-border-strong: #A2AAC0;
+  --pw-text-1: #0F0F18;
+  --pw-text-2: #31314A;
+  --pw-text-3: #4F4F68;
+  --pw-text-4: #75758D;
+  --pw-card-2: #F2F3F7;
+  --pw-danger: #EF4444;
+  --pw-danger-bg: rgba(239, 68, 68, .10);
+  --pw-shadow-lg: 0 12px 32px rgba(16, 24, 40, .13);
+  /* 尺寸（与 utils/pet.ts 的常量同值；这里只是给 CSS 用） */
+  --pw-bubble-w: 148px;
+  --pw-bubble-h: 32px;
+  --pw-menu-w: 184px;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;   /* 透明窗：页面底色必须透明，否则会盖住桌面 */
+  overflow: hidden;
+}
+
+.pw-root {
+  position: fixed;
+  inset: 0;
+  font: 400 12.5px/1.4 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  user-select: none;
+}
+
+/* ── 本体舞台（renderSize × renderSize，水平居中于 winW、位于顶部 56px 气泡预留之下）──
+ * **不设 overflow:hidden**：ST2 上跳 9px、ST3 旋转 ±7° 都会越出舞台框；裁了就是「宠物被切一半」。
+ * 窗口本身比舞台大（顶部 56 预留 + 横向 max(scale,148)），所以不裁也不会跑出窗口。 */
+.pw-pet {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 180ms ease-in;
+}
+
+/* ── 首次提示气泡（148×32，圆角 16，恒 100% 不透明）── */
+.pw-bubble {
+  position: absolute;
+  width: var(--pw-bubble-w);
+  height: var(--pw-bubble-h);
+  border-radius: 16px;
+  background: var(--pw-card);
+  border: 1px solid var(--pw-border);
+  color: var(--pw-text-1);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  box-sizing: border-box;
+  animation: pw-bubble-in 180ms ease-out;
+}
+
+.pw-bubble.is-leaving { animation: pw-bubble-out 140ms ease-in forwards; }
+
+@keyframes pw-bubble-in {
+  from { opacity: 0; transform: translateY(6px) scale(.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pw-bubble-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(4px) scale(.97); }
+}
+
+/* 尾巴 12×8 三角（同底色 + 描边） */
+.pw-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  width: 12px;
+  height: 8px;
+  margin-left: -6px;
+  background: var(--pw-card);
+  border-right: 1px solid var(--pw-border);
+  border-bottom: 1px solid var(--pw-border);
+  transform: rotate(45deg) skew(-8deg, -8deg);
+  border-bottom-right-radius: 2px;
+}
+
+/* ── 右键菜单（宽 184 / padding 4 / 圆角 10 / 恒 100% 不透明）── */
+.pw-menu {
+  position: fixed;
+  width: var(--pw-menu-w);
+  padding: 4px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--pw-card);
+  border: 1px solid var(--pw-border);
+  box-shadow: var(--pw-shadow-lg);
+  animation: pw-menu-in 120ms cubic-bezier(.2, .8, .3, 1);
+}
+
+.pw-menu.is-leaving { animation: pw-menu-out 80ms ease-in forwards; }
+
+@keyframes pw-menu-in {
+  from { opacity: 0; transform: translateY(4px) scale(.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pw-menu-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(.97); }
+}
+
+.pw-menu__group {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  color: var(--pw-text-4);
+}
+
+.pw-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--pw-text-2);
+  cursor: default;
+  background: transparent;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.pw-menu__item:hover { background: var(--pw-card-2); color: var(--pw-text-1); }
+
+.pw-menu__item.is-danger { color: var(--pw-danger); }
+.pw-menu__item.is-danger:hover { background: var(--pw-danger-bg); color: var(--pw-danger); }
+
+.pw-menu__icon { width: 14px; height: 14px; color: var(--pw-text-3); flex: none; }
+
+.pw-menu__sep { height: 1px; margin: 4px 0; background: var(--pw-border); }
+
+/* ── 覆盖层（菜单打开期间窗口被扩成整块 workArea）────────────────────────────────
+ * .pw-pre-overlay：主进程还没回包几何之前先把宠物藏起来（避免在 workArea 左上角闪现）。
+ * .pw-overlay：回包几何已到 → 由 petStyle 把舞台换到 overlay 坐标（宠物原地不动）。
+ * ★ 严禁用 `.pw-overlay .pw-pet{display:none}` 之类「藏起来」代替重定位 ——
+ *   那是把缺陷盖住：宠物会「消失」而不是「留在原地」（05 §9 X-4）。 */
+.pw-pre-overlay .pw-pet { visibility: hidden; }
+
+.pw-overlay .pw-bubble { display: none; }

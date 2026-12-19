@@ -5,6 +5,47 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.1.8] - 2026-12-19
+
+> **Desktop pet (`/pet`) + delegation-status fix for the global agent activity snapshot**:
+> Everything since v5.1.6 comes from the working tree (no intermediate commits); there is no v5.1.7 tag in the repo, so this release goes straight from 5.1.6 to 5.1.8.
+
+### 🐾 New: Desktop pet (`/pet`, REQ-20261218-001)
+
+- **Pet floating window** (a dedicated Electron window): transparent, frameless, not in the taskbar, never steals focus (`focusable:false`, only ever `showInactive()`); **only the pet body is clickable, the rest of the window is click-through** (hit testing lives in the main process, 100 ms cursor polling; click-through stays off while dragging); drag to move with position remembered, right-click menu (switch avatar / choose avatar… / hide / close / open main window), three sizes (120/160/200) and opacity 40–100%; **auto-hide while a fullscreen app is active works on Windows only** (macOS / Linux degrade to “never auto-hide”, assertable through the state API); closing the main window destroys the pet window synchronously so the app exits with no leftover process.
+- **5 built-in chibi AI avatars**: 大肥鱼 / GPT / Claude / 豆包 / Gemini, all bundled offline (31 webp images, 480/360 tier, ~1.45 MB total); states = idle (`st1`) + drag (`st3`) + a **click action pool `tap[]`** (5 for 大肥鱼 and 4 for each of the other four, shuffle-bag so no back-to-back repeats, reset on avatar switch) plus 7 distinct CSS animations.
+- **`/pet` page**: five avatar cards, a status bar, display settings, interaction notes and a credit footer; three entry points: sidebar “More → System config → Pet”, the Settings hub, and the pet context menu “Choose avatar…” (navigates by route event under Electron).
+- **Zero backend change, zero database tables**: settings live **locally** in `userData/pet-settings.json` (8 fields, atomic writes) with no REST endpoints; `/pet` in a browser degrades to a read-only notice without errors.
+- **Second frontend entry**: `pet-window.html` + `src/pet-window.ts` (Vite `rollupOptions.input = { main, pet }`, emitted to the same `v3-static/` root and served at `/v3/pet-window.html`; it does not load `tokens.css` / `app.css`, only `pet-avatar.css` + `pet-window.css`).
+- **Packaging**: `electron/package.json` `build.files` now includes `pet-manager.js` and `pet-fullscreen-probe.ps1` (missing either means “works in dev, breaks once packaged”).
+- **Asset licensing**: all 5 avatars are **unofficial** Q-style fan art under **CC BY-NC-SA 4.0** (**not** covered by the repository MIT license — file-level carve-out); new `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`, with the verbatim notice in the `/pet` footer.
+- Static guard: new `npm run check:pet` (12 checks: ASCII-only ps1, 5×3 assets present, size/pixel budgets, no external links, pet window must not load tokens/app, `build.files` contains the new files, shared constants identical, …).
+
+### 🛠 Fixes
+
+- **The agent picker kept showing “delegated by 项目经理 · 34m” long after the delegated agent had finished**: a delegation record's terminal state was only written back when the caller polled or awaited (in-memory registry); if the caller dispatched asynchronously and stopped polling, or the caller's task was interrupted / its conversation ended, the record stayed at INVOKED / RUNNING forever (the registry never TTL-cleans active records) and the global activity snapshot `/api/agent-activity` kept treating it as “delegated and running”. Now **the snapshot reconciles non-terminal internal delegation records against the target session's actual task row** (terminal state is also persisted; such rows disappear after the 1-minute window); external ACP delegations have no task row and are skipped.
+
+### 📄 Docs
+
+- `README.md` / `README_EN.md` gain a “Desktop pet” section (entry points, persistence, platform differences, asset licensing);
+- `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE_EN.md` document the pet frontend/backend and Electron implementation points (second entry, single source of truth for avatars, main-process state machine, fullscreen probe, lifecycle constraints, packaging allow-list);
+- `frontend-v3/README.md` gains a pet chapter; new `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`.
+
+### 🔢 Version sync
+
+- 5.1.6 → 5.1.8: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.1.8.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens), with every version header date updated to **2026-12-19**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- The desktop pet is a new capability: **re-download and install the 5.1.8 installer** (older installers do not include it; the desktop app runs the jar bundled inside the installer, so installing over an old version in place does not bring in the new code). After installing, restart the app;
+- No schema changes in this release.
+
+---
+
 ## [5.1.6] - 2026-12-18
 
 > **Onboarding rework v2 (additive on top of the original onboarding page) + schedule-task permission level fix**:

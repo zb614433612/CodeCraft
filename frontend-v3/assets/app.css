@@ -12517,3 +12517,201 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
   white-space: pre-wrap; word-break: break-word; max-height: 88px; overflow: auto;
 }
 .cc-sa__status.is-done { color: var(--info, #2a7); }
+
+/* ============================ 58. 页面：桌宠（/pet） ============================ */
+/* 仅本页使用的作用域（.cc-pet）；颜色全部 var(--…)，不写死 hex（tokens.css 零改动）
+ * 卡片预览底的 tint 由内联 --cc-pet-tint（形象主色）提供，不在 CSS 里写死。 */
+.cc-pet .cc-page-inner { max-width: 920px; }
+
+.cc-pet-status-wrap { margin-bottom: var(--sp-3); }
+.cc-pet-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 56px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+}
+.cc-pet-status.is-disabled { opacity: 0.55; }
+.cc-pet-status__label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.cc-pet-status__hint { margin-left: auto; font-size: 11.5px; color: var(--text-4); }
+.cc-pet-status__desc {
+  margin: 8px 2px 0;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  line-height: 1.6;
+}
+
+.cc-pet-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cc-pet-badge__dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.cc-pet-badge.is-visible { color: var(--ok); background: var(--ok-lt); }
+.cc-pet-badge.is-hidden-sess { color: var(--warn); background: var(--warn-lt); }
+.cc-pet-badge.is-hidden-fs { color: var(--info); background: var(--info-lt); }
+.cc-pet-badge.is-closed { color: var(--text-3); background: var(--card-2); }
+.cc-pet-badge.is-unsupported { color: var(--warn); background: var(--warn-lt); }
+
+.cc-pet-alert {
+  margin-bottom: var(--sp-3);
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.cc-pet-alert--info { color: var(--info); background: var(--info-lt); border: 1px solid var(--info); }
+.cc-pet-alert--warn { color: var(--warn); background: var(--warn-lt); border: 1px solid var(--warn); }
+
+.cc-pet-look { margin-bottom: var(--sp-3); }
+
+.cc-pet-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 168px);
+  gap: 12px;
+  justify-content: center;
+}
+
+.cc-pet-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 168px;
+  height: 204px;
+  padding-top: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  cursor: pointer;
+  transition: border-color 120ms ease-out, box-shadow 160ms ease-out;
+}
+.cc-pet-card:hover { border-color: var(--border-strong); }
+.cc-pet-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cc-pet-card.is-selected {
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.cc-pet-card.is-disabled { opacity: 0.62; cursor: not-allowed; }
+.cc-pet-card__body {
+  width: 148px;
+  height: 132px;
+  border-radius: var(--r-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--card) 88%, var(--cc-pet-tint, var(--accent)) 12%);
+}
+.cc-pet-card__badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  color: white;            /* 用关键字而非 hex：UI-AC1 要求 §58 内不出现 hex 字面量 */
+  background: var(--accent);
+}
+.cc-pet-card__badge--off { color: var(--text-3); background: var(--card-2); border: 1px solid var(--border); }
+.cc-pet-card__name {
+  margin-top: 10px;
+  max-width: 152px;
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-pet-card__tagline {
+  margin-top: 4px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cc-pet-empty {
+  height: 132px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-xs);
+  color: var(--text-4);
+}
+
+.cc-pet-settings {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+}
+.cc-pet-settings.is-disabled { opacity: 0.55; }
+.cc-pet-settings__col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.cc-pet-settings__sep { width: 1px; align-self: stretch; background: var(--border); }
+.cc-pet-row { display: flex; align-items: center; gap: var(--sp-2); }
+.cc-pet-row__label { width: 76px; flex: none; font-size: var(--fs-sm); color: var(--text-2); }
+.cc-pet-row__hint { font-size: 11px; color: var(--text-4); }
+.cc-pet-note { font-size: 11px; color: var(--text-4); line-height: 1.7; }
+
+.cc-pet-helps { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; }
+.cc-pet-helps li { font-size: var(--fs-sm); color: var(--text-2); line-height: 1.6; }
+
+.cc-pet-foot {
+  margin: var(--sp-4) 0 var(--sp-6);
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-4);
+  line-height: 1.8;
+}
+.cc-pet-foot p { margin: 2px 0; }
+
+/* 响应式（02 §9 / UI-AC20）：>1180 五列；≤1180 四列 + 状态条 hint 折行 + 显示设置单列；≤860 三列；≤620 两列
+ * ★ 1024×700 是最小窗口档，也是 UI-AC20 的必测档：“无横向滚动、无文字被裁切；状态条 hint 折行不截断；
+ *   形象 4 列、显示设置单列”——所以两件事必须在 ≤1180 就发生，不能等到 ≤860。 */
+@media (max-width: 1180px) {
+  .cc-pet-grid { grid-template-columns: repeat(4, 168px); } /* 4×168 + 3×12 = 708 = 1024 宽时的内容宽，刚好不横滚 */
+  /* BUG-01：原实现是 `.cc-pet-status__hint { display: none }` —— 把关键提示文案直接藏了。
+   * 改为折到第二行（flex-wrap + flex-basis:100%）且允许折行、不截断，高度由 56 变 auto（min-height 保底）。 */
+  .cc-pet-status {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 56px;
+    padding: 8px var(--sp-4);
+    row-gap: 4px;
+  }
+  .cc-pet-status__hint {
+    margin-left: 0;
+    flex-basis: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.5;
+  }
+  /* BUG-01：显示设置在 ≤1180 即转单列（原来拖到 ≤860 才转），竖分隔线一并隐藏；
+   * align-items 改 stretch 以免列内容在列向下被 flex-start 挤成内容宽。 */
+  .cc-pet-settings { flex-direction: column; align-items: stretch; }
+  .cc-pet-settings__sep { display: none; }
+}
+@media (max-width: 860px) {
+  .cc-pet-grid { grid-template-columns: repeat(3, 168px); }
+}
+@media (max-width: 620px) {
+  .cc-pet-grid { grid-template-columns: repeat(2, 168px); }
+}

@@ -1,0 +1,81 @@
+<!--
+  桌宠右键菜单（5 项 / 3 组）—— 纯展示，无状态
+  ----------------------------------------------------------------------------
+  · 定位与宽度由父层的 `:style="menuStyle"` 传入（组件自身不接 top/left/visible）
+  · 是否渲染由父层 `v-if="menuVisible"` 决定；退场动画用 `leaving` 类
+  · 顺序定稿（03 §1.1）：换一个形象（下一个）/ 选择形象… ｜ 隐藏（本次运行）/ 关闭桌宠 ｜ 打开主界面
+  · 「关闭桌宠」是危险项（--pw-danger）
+  · 不 import 任何 CSS（样式在 assets/pet-window.css）
+-->
+<script setup lang="ts">
+interface MenuItem {
+  key: string
+  label: string
+  danger?: boolean
+  /** 14×14 线性图标路径（stroke: currentColor） */
+  path: string
+}
+
+defineProps<{ leaving?: boolean }>()
+const emit = defineEmits<{ (e: 'pick', key: string): void }>()
+
+const GROUPS: Array<{ title: string; items: MenuItem[] }> = [
+  {
+    title: '形象',
+    items: [
+      { key: 'next', label: '换一个形象（下一个）', path: 'M4 8h9M10 4.5 13.5 8 10 11.5' },
+      { key: 'choose', label: '选择形象…', path: 'M3 5.5h10v7H3zM5 9.5h6' }
+    ]
+  },
+  {
+    title: '显示',
+    items: [
+      { key: 'hide', label: '隐藏（本次运行）', path: 'M2.5 8s2.2-3.5 5.5-3.5S13.5 8 13.5 8s-2.2 3.5-5.5 3.5S2.5 8 2.5 8zM8 9.8a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z' },
+      { key: 'close', label: '关闭桌宠', danger: true, path: 'M3.5 3.5l9 9M12.5 3.5l-9 9' }
+    ]
+  },
+  {
+    title: '主界面',
+    items: [
+      { key: 'main', label: '打开主界面', path: 'M3 4.5h10v8H3zM5.5 8h5' }
+    ]
+  }
+]
+
+function onPick (key: string) {
+  emit('pick', key)
+}
+</script>
+
+<template>
+  <!-- ⚠ BUG-11：菜单内的 pointerdown / mousedown 不得冒泡到 .pw-root（那里的 onPointerDown
+       会把菜单当成「点宠物」直接关掉 → 按钮在 click 之前被移除 → 菜单项全失效）。 -->
+  <div
+    class="pw-menu"
+    :class="{ 'is-leaving': leaving }"
+    role="menu"
+    @pointerdown.stop
+    @mousedown.stop
+    @contextmenu.stop.prevent
+  >
+    <template v-for="(group, gi) in GROUPS" :key="group.title">
+      <div v-if="gi > 0" class="pw-menu__sep" role="separator" />
+      <div class="pw-menu__group">{{ group.title }}</div>
+      <button
+        v-for="item in group.items"
+        :key="item.key"
+        class="pw-menu__item"
+        :class="{ 'is-danger': item.danger }"
+        role="menuitem"
+        type="button"
+        @click.stop="onPick(item.key)"
+      >
+        <svg class="pw-menu__icon" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+             stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path :d="item.path" />
+        </svg>
+        <span>{{ item.label }}</span>
+      </button>
+    </template>
+  </div>
+</template>

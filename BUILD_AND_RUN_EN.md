@@ -56,7 +56,7 @@
 - **The frontend is part of the Maven build**: `frontend-maven-plugin` runs at `generate-resources` — install node/npm → `npm install` → `npm run typecheck` → `npm run build`, writing directly into `src/main/resources/v3-static/`. `-DskipFrontend=true` skips all four executions. CI only runs `mvn clean package`, so the frontend must be built here or the package serves 404 on `/v3/`.
 - **Resource filtering**: `@project.version@` and `@maven.build.timestamp@` in `application.yml` are filled by `spring-boot-starter-parent` resource filtering (`@…@` delimiters); running from an IDE leaves the literal, which the backend tolerates.
 - **surefire**: `forkedProcessTimeoutInSeconds=900` (safety net for hung self-check subprocesses); passes `module.boundary.strict` (default `true`) to the test JVM.
-- **Artifact**: `target/code-craft-<version>.jar` (currently `5.1.6` → `target/code-craft-5.1.6.jar`).
+- **Artifact**: `target/code-craft-<version>.jar` (currently `5.1.8` → `target/code-craft-5.1.8.jar`).
 
 ---
 
@@ -66,7 +66,7 @@
 
 ```bash
 mvn clean package -DskipTests            # first build (includes frontend)
-java -jar target/code-craft-5.1.6.jar
+java -jar target/code-craft-5.1.8.jar
 ```
 
 - Port `127.0.0.1:8084` (`server.address` is loopback-only; do not switch to 0.0.0.0 unless you also tighten auth).
@@ -80,7 +80,7 @@ java -jar target/code-craft-5.1.6.jar
 
 ```bash
 # terminal 1: backend on 8084
-java -jar target/code-craft-5.1.6.jar
+java -jar target/code-craft-5.1.8.jar
 
 # terminal 2: Vite
 cd frontend-v3

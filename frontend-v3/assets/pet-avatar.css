@@ -1,0 +1,153 @@
+/* ============================================================================
+ * 桌宠形象动效（**唯一真源** · 480/360 档 + 点击动作池）
+ * ----------------------------------------------------------------------------
+ * 为什么单独一个文件：/pet 卡片与桌宠悬浮窗用同一组 keyframes —— 在 app.css 与
+ * pet-window.css 各写一份就是两个真值（AGENTS §0 铁律 3），改一次动效要改两处。
+ * 引入落点写死（红线 11）：
+ *   · src/main.ts       —— app.css 之后、motion.css 之前（motion.css 有「必须最后引入」契约）
+ *   · src/pet-window.ts —— 与 pet-window.css 一起（宠物窗不加载 tokens.css / app.css）
+ *
+ * 硬约束（03 §6.1.1 / 03 §6.1 E 表）：
+ *   · 只动 transform / opacity（合成器层），不动 width/height/filter
+ *   · scale 一律**单值（等比）** —— 位图立绘非等比缩放会压扁；
+ *     **唯一例外**：E-04f `puff` 的 6% 挤压 `scale(1.06, .94)`（12 §3.2 指定）
+ *   · 时长唯一真值 = 03 §6.1 的 E 表：E-01 2.4s / E-05 1.2s /
+ *     **E-04a~g：jump 1.2s · wave 1.1s · shy 0.9s · angry 1.0s · tickle 1.1s · puff 1.0s · pat 1.0s**
+ *   · 位图形态做不到的 E-02 眨眼、E-03 头饰·发丝微动 **本期不做**
+ *   · 隐藏 / 不可见 / 已关闭 → **删掉动效类**（running = 0 硬保证）+ `.pw-paused` 双保险
+ *   · 一个 tap 只占 **1 个动画通道**（整图一套 keyframes）
+ * ========================================================================== */
+
+.av-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.av-anim {
+  width: 100%;
+  height: 100%;
+  display: block;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.av-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;          /* 透明方画布 → 方框内等比居中，不变形 */
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* ── 性能（BUG-07）：把连续插值改成**分步**（每段 12/6 步 → 每 ~100ms 才换一次值）
+ * 为什么：待机呼吸是常驻动画，连续插值下每帧都要提交新内容；分步后大部分帧的合成结果不变，
+ * 合成器对「值未变」的帧可跳过提交。视觉上每步位移 <0.2px（总位移 2px），肉眼无差。
+ * 时长不变（E-01 2.4s / E-05 1.2s）—— 只改 timing-function。 */
+
+/* E-01 ST1 待机 · 呼吸：整图 translateY(0→−2px→0) + 等比 scale(1→1.006→1)，2.4s 无限 */
+.av-anim.is-st1 { animation: av-breath 2.4s steps(12, end) infinite; }
+@keyframes av-breath {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50%      { transform: translateY(-2px) scale(1.006); }
+}
+
+/* E-05 ST3 拖动：1.2s 循环 rotate ±7deg；轴心在头顶 12% 处（「被拎着」感） */
+.av-anim.is-st3 { animation: av-sway 1.2s steps(6, end) infinite; transform-origin: 50% 12%; }
+@keyframes av-sway {
+  0%, 100% { transform: rotate(-7deg) translateY(-3px); }
+  50%      { transform: rotate(7deg) translateY(-3px); }
+}
+
+/* ============================================================================
+ * 点击动作池 E-04a~g（**7 套可区分 keyframes**，一次性；播完由 JS 切回 ST1，不依赖 animationend）
+ * 类名与 @keyframes 同名（04 §4.3 的 `anim` 字段 = 这里用）
+ * ========================================================================== */
+
+/* E-04a jump（大肥鱼 tap1 / 其余 4 套 tap1 `happy`）：1.2s ease-out，translateY(−9px)+scale(1.04) → 原位 */
+.av-anim.av-tap-jump { animation: av-tap-jump 1.2s ease-out 1; }
+@keyframes av-tap-jump {
+  0%   { transform: translateY(0) scale(1); }
+  28%  { transform: translateY(-9px) scale(1.04); }
+  55%  { transform: translateY(0) scale(0.985); }
+  72%  { transform: translateY(-3px) scale(1.012); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+/* E-04b wave（大肥鱼 tap2）：1.1s ease-in-out，rotate(±7°) 左右各一次 → 原位 */
+.av-anim.av-tap-wave { animation: av-tap-wave 1.1s ease-in-out 1; transform-origin: 50% 88%; }
+@keyframes av-tap-wave {
+  0%   { transform: rotate(0deg); }
+  25%  { transform: rotate(-7deg); }
+  75%  { transform: rotate(7deg); }
+  100% { transform: rotate(0deg); }
+}
+
+/* E-04c shy（大肥鱼 tap3）：0.9s cubic-bezier(.34,1.56,.64,1)，scale(.92) → 弹回 1 */
+.av-anim.av-tap-shy { animation: av-tap-shy 0.9s cubic-bezier(.34, 1.56, .64, 1) 1; }
+@keyframes av-tap-shy {
+  0%   { transform: scale(0.92); }
+  60%  { transform: scale(1.02); }
+  100% { transform: scale(1); }
+}
+
+/* E-04d angry（大肥鱼 tap4 / 4 套 tap3 `annoyed`）：1.0s linear，translateX(±3px) 两次往返 */
+.av-anim.av-tap-angry { animation: av-tap-angry 1.0s linear 1; }
+@keyframes av-tap-angry {
+  0%   { transform: translateX(0); }
+  12%  { transform: translateX(-3px); }
+  37%  { transform: translateX(3px); }
+  62%  { transform: translateX(-3px); }
+  87%  { transform: translateX(3px); }
+  100% { transform: translateX(0); }
+}
+
+/* E-04e tickle（大肥鱼 tap5）：1.1s linear，rotate(±2°) 两次往返 */
+.av-anim.av-tap-tickle { animation: av-tap-tickle 1.1s linear 1; }
+@keyframes av-tap-tickle {
+  0%   { transform: rotate(0deg); }
+  12%  { transform: rotate(-2deg); }
+  37%  { transform: rotate(2deg); }
+  62%  { transform: rotate(-2deg); }
+  87%  { transform: rotate(2deg); }
+  100% { transform: rotate(0deg); }
+}
+
+/* E-04f puff（4 套 tap2 `puffed`）：1.0s ease-out，**唯一非常比例外** scale(1.06, .94) → 1 */
+.av-anim.av-tap-puff { animation: av-tap-puff 1.0s ease-out 1; }
+@keyframes av-tap-puff {
+  0%   { transform: scale(1, 1); }
+  24%  { transform: scale(1.06, 0.94); }
+  60%  { transform: scale(0.98, 1.02); }
+  100% { transform: scale(1, 1); }
+}
+
+/* E-04g pat（4 套 tap4 `pat`）：1.0s ease-out，scale(.97) + translateY(+4px) → 原位 */
+.av-anim.av-tap-pat { animation: av-tap-pat 1.0s ease-out 1; }
+@keyframes av-tap-pat {
+  0%   { transform: scale(1) translateY(0); }
+  30%  { transform: scale(0.97) translateY(4px); }
+  70%  { transform: scale(0.985) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+/* 隐藏 / 不可见 / 已关闭：.pw-paused 双保险（真正的硬保证是「不挂动效类」） */
+.pw-paused .av-anim { animation-play-state: paused; }
+
+/* prefers-reduced-motion：停静态图（位图首帧天然非空白）、tap/拖动只换图不插值、过渡 0ms（UX-AC30） */
+@media (prefers-reduced-motion: reduce) {
+  .av-anim.is-st1,
+  .av-anim.is-st3,
+  .av-anim.av-tap-jump,
+  .av-anim.av-tap-wave,
+  .av-anim.av-tap-shy,
+  .av-anim.av-tap-angry,
+  .av-anim.av-tap-tickle,
+  .av-anim.av-tap-puff,
+  .av-anim.av-tap-pat { animation: none; }
+  .av-slot,
+  .av-anim,
+  .av-img { transition: none !important; }
+}
