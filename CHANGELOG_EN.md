@@ -7,8 +7,9 @@ This document records all important version changes of the CodeCraft project.
 
 ## [5.1.8] - 2026-12-19
 
-> **Desktop pet (`/pet`) + delegation-status fix for the global agent activity snapshot**:
+> **Desktop pet (`/pet`) + delegation-status fix for the global agent activity snapshot + background-mask clarity fix**:
 > Everything since v5.1.6 comes from the working tree (no intermediate commits); there is no v5.1.7 tag in the repo, so this release goes straight from 5.1.6 to 5.1.8.
+> ⚠️ **This version was republished once** (same version number v5.1.8): after the first publish the “background opacity slider only affected the image itself while the outer page masks were hard-coded, so the background looked foggy” fix was added and re-released under the same version number.
 
 ### 🐾 New: Desktop pet (`/pet`, REQ-20261218-001)
 
@@ -24,6 +25,7 @@ This document records all important version changes of the CodeCraft project.
 ### 🛠 Fixes
 
 - **The agent picker kept showing “delegated by 项目经理 · 34m” long after the delegated agent had finished**: a delegation record's terminal state was only written back when the caller polled or awaited (in-memory registry); if the caller dispatched asynchronously and stopped polling, or the caller's task was interrupted / its conversation ended, the record stayed at INVOKED / RUNNING forever (the registry never TTL-cleans active records) and the global activity snapshot `/api/agent-activity` kept treating it as “delegated and running”. Now **the snapshot reconciles non-terminal internal delegation records against the target session's actual task row** (terminal state is also persisted; such rows disappear after the 1-minute window); external ACP delegations have no task row and are skipped.
+- **The background always looked “foggy” — even at maximum opacity it stayed unclear**: the slider only changed the background image's own opacity, while the tone-correction veil over the image (60% dark / 32% light) and the page paper, cards, sidebar, title bar and code-view panels were all hard-coded fixed percentages that stacked up and washed the image out. The slider now drives the whole mask chain (`--cc-p-*` / `--cc-veil-*` variables written by AppShell): **50% (default) keeps the old values and the same look**, and at 100% every layer drops to a 25% backing so the background image is clearly visible; lower values make the mask thicker.
 
 ### 📄 Docs
 

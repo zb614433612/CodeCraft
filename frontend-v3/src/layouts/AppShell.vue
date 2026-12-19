@@ -90,7 +90,7 @@ import { APP_NAV_KEY } from '../components/ide/nav-injection'
 import type { AgentPickerItem } from '../components/ChatAgentPicker.vue'
 import type { AgentActivitySummary } from '../utils/agent-activity'
 import { useSettingsStore } from '../store/settings'
-import { isVideoBackground } from '../utils/appearance'
+import { bgMaskVars, isVideoBackground } from '../utils/appearance'
 import { resolveBase, resolveSkin } from '../utils/themes'
 import { normalizeFontId } from '../utils/fonts'
 import type { ConversationGroup } from '../menu.config'
@@ -283,6 +283,25 @@ let media: MediaQueryList | null = null
 
 /** 实际是否深色：明暗基底统一由 utils/themes 解析（基础态 light/dark/auto，皮肤取自带基底） */
 const isDark = computed(() => resolveBase(settings.theme, systemDark.value) === 'dark')
+
+/**
+ * 背景遮罩强度 → `<html>` 上的 CSS 变量（app.css 第 37 节 / 56.7 消费）。
+ *
+ * <p>为什么落在 `<html>`：`.cc-app-bg`（背景层）与 `.cc-shell`（外壳）是兄弟节点，
+ * Electron 自绘标题栏还挂在 `.cc-shell` 之外 —— 只有 html 上的一处变量能同时覆盖到。</p>
+ *
+ * <p>为什么跟着「背景不透明度」滑块走：滑块以前只改背景图自身 opacity，外面页面的纸面 /
+ * 卡片 / 侧栏仍是写死的固定百分比，拉到 100% 图仍然被压着一层底色（雾蒙蒙）。
+ * 现在滑块统一驱动整条遮罩链（换算规则见 utils/appearance 的 bgMaskVars）。</p>
+ */
+function syncBgMask() {
+  if (typeof document === 'undefined') return
+  const style = document.documentElement.style
+  const vars = bgMaskVars(settings.bgOpacity, isDark.value)
+  for (const [name, value] of Object.entries(vars)) style.setProperty(name, value)
+}
+watch([() => settings.bgOpacity, isDark], syncBgMask)
+syncBgMask()
 
 /**
  * 把主题写到 `<html data-theme>`（颜色 token 在 tokens.css 里按该属性切换）。

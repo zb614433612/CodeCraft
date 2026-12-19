@@ -261,8 +261,9 @@
           <div class="cc-look-note">
             上传走 POST /api/appearance/background（multipart，字段名 file），返回
             /api/appearance/file/&lt;uuid&gt;.&lt;ext&gt;：图片直接铺图（gif / 动图 webp 会自然播放），
-            视频用 video 元素静音循环播放。不透明度即时生效；视频背景不吃模糊（逐帧模糊很吃
-            GPU，自动忽略）。
+            视频用 video 元素静音循环播放。不透明度即时生效，且同时控制背景图与整页遮罩
+            （页面纸面 / 卡片 / 侧栏 / 明暗校正层）：50%（默认）与旧版观感一致，拉到 100% 时遮罩基本撤销、
+            背景图清晰可见（默认 50% = 旧数值，越往上越薄）。视频背景不吃模糊（逐帧模糊很吃 GPU，自动忽略）。
           </div>
         </section>
       </div>

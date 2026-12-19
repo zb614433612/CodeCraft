@@ -237,26 +237,26 @@ html.cc-sidebar-collapsed .cc-titlebar { grid-template-columns: var(--sidebar-w-
 }
 /* 左段 = 侧栏层：有壁纸时用与 .cc-sidebar 一致的 74% 卡色（见 37.2 节）。
  * 必须用 --card-solid：此刻 --card 本身已被改写成半透明，再 mix 一次算不出目标值。 */
-html.cc-has-bg .cc-titlebar__side { background: color-mix(in srgb, var(--card-solid) 74%, transparent); }
+html.cc-has-bg .cc-titlebar__side { background: color-mix(in srgb, var(--card-solid) var(--cc-p-sidebar, 74%), transparent); }
 /* 右段要与页面顶部**同色**，必须复刻页面那两层叠加（见 37.2）：
  *   下层 = .cc-main 的 --bg（深色 50% / 亮色 40%）
  *   上层 = .cc-chat__main / .cc-page-scroll 的阅读纸面（深色 40% / 亮色 30%）
  * 只画一层会算出偏亮或偏暗的值：单层 40% 比页面亮一档，单层 70% 又会被壁纸亮部拉偏。
  * 用 background-color 垫下层、background-image（纯色渐变）压上层，顺序与真实 DOM 一致。 */
 html.cc-has-bg .cc-titlebar__main {
-  background-color: color-mix(in srgb, var(--bg-solid) 50%, transparent);
+  background-color: color-mix(in srgb, var(--bg-solid) var(--cc-p-bg, 50%), transparent);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--bg-solid) 40%, transparent),
-    color-mix(in srgb, var(--bg-solid) 40%, transparent)
+    color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 40%), transparent),
+    color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 40%), transparent)
   );
 }
 /* 亮色主题：两层都减薄（与 37.1 / 37.2 的亮色档位一一对应）。
  * 必须限定在 has-bg 下：没有壁纸时右段要用 --card 实色，否则会透出窗口底色。 */
 html.cc-has-bg:not([data-theme="dark"]) .cc-titlebar__main {
-  background-color: color-mix(in srgb, var(--bg-solid) 40%, transparent);
+  background-color: color-mix(in srgb, var(--bg-solid) var(--cc-p-bg, 40%), transparent);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--bg-solid) 30%, transparent),
-    color-mix(in srgb, var(--bg-solid) 30%, transparent)
+    color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 30%), transparent),
+    color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 30%), transparent)
   );
 }
 /* 登录页不套 AppShell（没有侧栏，也就没有左右分层）：整条用页面底色，避免两段拼色 */
@@ -6493,41 +6493,47 @@ html.cc-electron .cc-toast-host { top: 44px; }
   inset: 0;
   /* 压暗到 60%：实测壁纸偏亮时（浅色插画、白底照片），
      仅靠组件半透明压不住，会导致「页面标题被照片吃掉」。
-     压暗只降低壁纸的明度、不改变色相，图案与氛围仍然在。 */
-  background: rgba(10, 10, 18, .60);
+     压暗只降低壁纸的明度、不改变色相，图案与氛围仍然在。
+     alpha 由 --cc-veil-d 驱动（跟随「背景不透明度」滑块：默认 0.6，拉到 100% 降到 0.15）。 */
+  background: rgba(10, 10, 18, var(--cc-veil-d, .6));
 }
 
 html:not([data-theme="dark"]) .cc-app-bg::after {
   /* 亮色遮罩更薄：白纱会把照片高光整片吃掉，0.46 时壁纸只剩一层灰 */
-  background: rgba(250, 250, 251, .32);
+  background: rgba(250, 250, 251, var(--cc-veil-l, .32));
 }
 
 /* ---- 37.1 表面色降透明度：一处改写，全站组件透出背景 ----
  * 取值口径：单个数值只代表「这一层自己有多不透明」，真正决定观感的是**叠加后的合成值**。
  *   例：--bg 50% + --card 64% 合成 82%，即卡片里约 18% 背景图透出来；
- *       再深的 --card-2 叠上去约 89%，属于「看得出底色、不干扰阅读」的区间。 */
+ *       再深的 --card-2 叠上去约 89%，属于「看得出底色、不干扰阅读」的区间。
+ *
+ * 2026-12-19：「背景不透明度」滑块改为驱动整条遮罩链 —— 下列百分比都接成
+ *   `var(--cc-p-*, <上面这些旧数值>)`，由 AppShell.syncBgMask 按滑块写到 <html>：
+ *   0.5（默认）= 旧数值（观感不变），越往上越薄，100% 时只剩 25% 底衬（背景图清晰）；
+ *   以前滑块只改背景图自身 opacity，外层纸面 / 卡片 / 侧栏写死固定值 → 雾蒙蒙。 */
 .cc-shell.has-bg {
   /* 页面纸面：AI 消息正文没有气泡底、直接贴在这一层上，不能太透 */
-  --bg: color-mix(in srgb, var(--bg-solid) 50%, transparent);
+  --bg: color-mix(in srgb, var(--bg-solid) var(--cc-p-bg, 50%), transparent);
   /* 次级底（分区、hover 区、分段控件槽） */
-  --bg-sub: color-mix(in srgb, var(--bg-sub-solid) 56%, transparent);
+  --bg-sub: color-mix(in srgb, var(--bg-sub-solid) var(--cc-p-bg-sub, 56%), transparent);
   /* 卡片 / 输入框 / 按钮 / 列表行 */
-  --card: color-mix(in srgb, var(--card-solid) 64%, transparent);
+  --card: color-mix(in srgb, var(--card-solid) var(--cc-p-card, 64%), transparent);
   /* 卡片内次级区块、列表 hover、行内代码 */
-  --card-2: color-mix(in srgb, var(--card-2-solid) 56%, transparent);
+  --card-2: color-mix(in srgb, var(--card-2-solid) var(--cc-p-card-2, 56%), transparent);
   /* 用户消息气泡 */
-  --accent-soft: color-mix(in srgb, var(--accent-soft-solid) 78%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent-soft-solid) var(--cc-p-accent-soft, 78%), transparent);
 }
 
 /* 亮色主题单独一档（白比黑更容易「糊」掉壁纸）：
  * 同样 50% 的白叠在照片上，观感远比 50% 的黑更实 —— 实测亮色下壁纸几乎被漂白，
  * 所以亮色统一比深色低 6~10 个百分点，两套主题的「壁纸可见度」才接近。 */
 html:not([data-theme="dark"]) .cc-shell.has-bg {
-  --bg: color-mix(in srgb, var(--bg-solid) 40%, transparent);
-  --bg-sub: color-mix(in srgb, var(--bg-sub-solid) 46%, transparent);
-  --card: color-mix(in srgb, var(--card-solid) 58%, transparent);
-  --card-2: color-mix(in srgb, var(--card-2-solid) 50%, transparent);
-  --accent-soft: color-mix(in srgb, var(--accent-soft-solid) 72%, transparent);
+  --bg: color-mix(in srgb, var(--bg-solid) var(--cc-p-bg, 40%), transparent);
+  --bg-sub: color-mix(in srgb, var(--bg-sub-solid) var(--cc-p-bg-sub, 46%), transparent);
+  --card: color-mix(in srgb, var(--card-solid) var(--cc-p-card, 58%), transparent);
+  --card-2: color-mix(in srgb, var(--card-2-solid) var(--cc-p-card-2, 50%), transparent);
+  --accent-soft: color-mix(in srgb, var(--accent-soft-solid) var(--cc-p-accent-soft, 72%), transparent);
 }
 
 /* ---- 37.2 外壳三层 ----
@@ -6539,7 +6545,7 @@ html:not([data-theme="dark"]) .cc-shell.has-bg {
 }
 
 .cc-shell.has-bg .cc-sidebar {
-  background: color-mix(in srgb, var(--card-solid) 74%, transparent);
+  background: color-mix(in srgb, var(--card-solid) var(--cc-p-sidebar, 74%), transparent);
   backdrop-filter: blur(16px) saturate(1.08);
 }
 
@@ -6563,20 +6569,20 @@ html:not([data-theme="dark"]) .cc-shell.has-bg {
  * 40% 是实测折中值：低于 30% 页面标题会被照片吃掉，高于 50% 壁纸等于看不见。 */
 .cc-shell.has-bg .cc-chat__main,
 .cc-shell.has-bg .cc-page-scroll {
-  background: color-mix(in srgb, var(--bg-solid) 40%, transparent);
+  background: color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 40%), transparent);
 }
 
 /* 亮色主题的纸面同步减薄（见 37.1 的说明：白色更容易糊掉壁纸） */
 html:not([data-theme="dark"]) .cc-shell.has-bg .cc-chat__main,
 html:not([data-theme="dark"]) .cc-shell.has-bg .cc-page-scroll {
-  background: color-mix(in srgb, var(--bg-solid) 30%, transparent);
+  background: color-mix(in srgb, var(--bg-solid) var(--cc-p-paper, 30%), transparent);
 }
 
 /* 新会话的空状态再补一层：这里没有卡片托底，
  * 标题、说明、输入框 placeholder 用的又是最浅的 --text-3 / --text-4，
  * 只靠主列那 30% 压不住亮部壁纸，说明文字会糊进照片里。 */
 .cc-shell.has-bg .cc-empty {
-  background: color-mix(in srgb, var(--bg-solid) 30%, transparent);
+  background: color-mix(in srgb, var(--bg-solid) var(--cc-p-empty, 30%), transparent);
 }
 
 /* ---- 37.3 浮层（抽屉 / 弹层 / 下拉菜单）----
@@ -6613,7 +6619,7 @@ html:not([data-theme="dark"]) .cc-shell.has-bg .cc-page-scroll {
 /* 右侧工作区是常驻面板（不是浮层），跟侧栏同档：
  * 它是「一边聊一边看代码」的并列关系，做得太白会把主列比下去。 */
 .cc-shell.has-bg .cc-ws {
-  background: color-mix(in srgb, var(--card-solid) 78%, transparent);
+  background: color-mix(in srgb, var(--card-solid) var(--cc-p-ws, 78%), transparent);
   backdrop-filter: blur(16px) saturate(1.06);
 }
 
@@ -12438,15 +12444,15 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 
 /* ---- 56.7 壁纸模式：面板保持与对话视角同一档半透明 ---- */
 .cc-shell.has-bg .cc-ide-rail {
-  background: color-mix(in srgb, var(--card-solid) 74%, transparent);
+  background: color-mix(in srgb, var(--card-solid) var(--cc-p-sidebar, 74%), transparent);
   backdrop-filter: blur(16px) saturate(1.08);
 }
 .cc-shell.has-bg .cc-ide-side {
-  background: color-mix(in srgb, var(--card-solid) 78%, transparent);
+  background: color-mix(in srgb, var(--card-solid) var(--cc-p-ws, 78%), transparent);
   backdrop-filter: blur(16px) saturate(1.06);
 }
 .cc-shell.has-bg .cc-ide-status {
-  background: color-mix(in srgb, var(--card-solid) 74%, transparent);
+  background: color-mix(in srgb, var(--card-solid) var(--cc-p-sidebar, 74%), transparent);
   backdrop-filter: blur(16px) saturate(1.08);
 }
 
