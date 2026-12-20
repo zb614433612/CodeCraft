@@ -180,7 +180,7 @@ import { useFileRefStore } from './store/file-ref'
 import { clearSession } from './utils/session'
 /* token 失效出口：聊天流里的 401 / 「登录已过期」必须把用户送回登录页（见 consumeChatStream 的 catch） */
 /* 登录成功出口：重新登录后清掉各页残留的鉴权错误（否则「LLM 提供商」等页会一直显示「未登录」） */
-import { notifyUnauthorized, onLoginSuccess } from './utils/http-client'
+import { notifyUnauthorized, onLoginSuccess, onAuthCleared, readStoredTokenFresh } from './utils/http-client'
 import { logout as apiLogout } from './api/user'
 import type { ApprovalPayload, ConversationDetail } from './views/ChatView.vue'
 import ChatModelPicker from './components/ChatModelPicker.vue'
@@ -4135,6 +4135,33 @@ function resetStaleAuthErrors(): void {
   取消订阅函数不需要保存 —— App.vue 与整个应用同生命周期，没有需要注销的场景。
 */
 onLoginSuccess(resetStaleAuthErrors)
+
+/* ============================ 桌宠 token 同步（REQ-20261220-002） ============================ */
+/**
+ * 主窗是桌宠主进程 token 的**权威推送方**（PC-2 / PC-4）。
+ * · 幂等推送：只调一次 IPC，**不与主进程状态比对**（比对要新增 IPC，R3 禁）；
+ * · token 只过内存：不打印、不落盘。
+ */
+function pushPetAuth(token: string): void {
+  const pet = (window as unknown as {
+    electronAPI?: { pet?: { setAuthToken?: (t: string | null) => Promise<{ ok: boolean }> } }
+  }).electronAPI?.pet
+  if (!pet || typeof pet.setAuthToken !== 'function') return
+  void pet.setAuthToken(token || null)
+}
+
+/** 按 http-client 的同一口径读当前 token → 幂等推送（**空也推**，主窗权威） */
+function syncPetAuthFromStore(): void {
+  pushPetAuth(readStoredTokenFresh())
+}
+
+syncPetAuthFromStore()                                // ① 应用启动对齐
+onLoginSuccess(syncPetAuthFromStore)                  // ② 登录成功 / 换账号
+onAuthCleared(() => pushPetAuth(''))                  // ③ 登出 / 清 token / 判废 → 立刻推空
+window.addEventListener('visibilitychange', () => {    // ④ 可见 / 聚焦对齐
+  if (!document.hidden) syncPetAuthFromStore()
+})
+window.addEventListener('focus', syncPetAuthFromStore)
 
 /* ============================ 页面绑定（L5：router-view） ============================ */
 /**

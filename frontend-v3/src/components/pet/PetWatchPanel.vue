@@ -55,10 +55,28 @@ async function start () {
   await loadAudit()
 }
 
-async function stop () { await w.stop(); await loadAudit() }
-async function pause () { await w.pause() }
-async function resume () { await w.resume() }
-async function report () { await w.report(); await loadAudit() }
+async function stop () {
+  err.value = ''
+  const r = await w.stop()
+  if (!r.ok) err.value = '结束值守失败，请稍后再试'
+  await loadAudit()
+}
+async function pause () {
+  err.value = ''
+  const r = await w.pause()
+  if (!r.ok) err.value = '暂停失败，请稍后再试'
+}
+async function resume () {
+  err.value = ''
+  const r = await w.resume()
+  if (!r.ok) err.value = '恢复失败，请稍后再试'
+}
+async function report () {
+  err.value = ''
+  const r = await w.report()
+  if (!r.ok) err.value = '获取汇报失败，请稍后再试'
+  await loadAudit()
+}
 
 function toggle (id: number) {
   picked.value = picked.value.includes(id) ? picked.value.filter(x => x !== id) : [...picked.value, id]

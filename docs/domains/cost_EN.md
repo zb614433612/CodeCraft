@@ -2,7 +2,7 @@
 
 # cost domain — usage and cost statistics
 
-> Version: v5.2.1 ｜ Updated: 2026-12-20
+> Version: v5.2.2 ｜ Updated: 2026-12-20
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `cost` row of `ModuleDependencyMatrix` (code)
 
 ---

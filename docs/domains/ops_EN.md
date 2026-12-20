@@ -2,7 +2,7 @@
 
 # ops domain — operations & platform integration (users · config · scheduling · MCP · backup · logs)
 
-> Version: v5.2.1 ｜ Updated: 2026-12-20
+> Version: v5.2.2 ｜ Updated: 2026-12-20
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `ops` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -101,7 +101,7 @@ Tables `sys_user` / `sys_role` / `sys_role_menu` / `sys_menu`; `/api/menu/user-m
 - `CodeCraftMcpServer` implements `ServletContextInitializer`: registers `HttpServletStreamableServerTransportProvider` into embedded Tomcat during context init, **reusing the existing port** (endpoint `/mcp`, disabled by default);
 - `registration.setAsyncSupported(true)` is mandatory — Streamable HTTP depends on async SSE streams, otherwise `tools/list` fails with "A filter or servlet of the current chain does not support asynchronous operations";
 - tool whitelist `exposed-tools`: empty = default read-only set, `"*"` = everything (dangerous); `McpAuthFilter` checks `X-API-Key`; without `auth-token` only loopback requests are accepted (with a warning);
-- `SERVER_VERSION = "5.2.1"` must be kept in sync manually at release time (see `docs/RELEASE_CHECKLIST.md`).
+- `SERVER_VERSION = "5.2.2"` must be kept in sync manually at release time (see `docs/RELEASE_CHECKLIST.md`).
 
 ### 4.9 Data backup and reset (`DataTransferService` / `SystemController`)
 

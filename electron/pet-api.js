@@ -6,7 +6,9 @@
  * 只有 pet-watch.commitAnswer() 能走到 answer()，且它在不可见/暂停时会先关闸。
  *
  * 约定：
- *   · token 由渲染进程经 pet:setAuthToken 推过来，**只存内存**、不落盘、不打日志；
+ *   · token 由渲染进程经 pet:setAuthToken 推过来，**只存内存**、不落盘；
+ *     日志只允许一条布尔量 `[pet] auth hasToken=<true|false>`（仅值变化时打，绝不打 token 值/长度）；
+ *   · 无 token 时**不发任何 HTTP**，统一返回 `{ ok:false, code:'NO_TOKEN' }`（REQ-20261220-002）；
  *   · 所有函数**永不抛异常**，失败以 { ok:false, code } 表达；
  *   · 本文件是**全项目唯一出现 `/api/deepseek/answer` 的地方**，
  *     且 answer(uuid) 的签名不接受 action —— action 恒为 'approve'（禁 approve_all）。
@@ -27,6 +29,9 @@ function initPetApi ({ getBackendUrl, log }) {
   }
 
   async function request (pathname, { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    // ★ REQ-20261220-002（PC-5）：无 token 时**不发任何 HTTP**，统一返回 NO_TOKEN。
+    //   code 用 NO_TOKEN 而不是 AUTH —— AUTH 只表示真实响应 401/403（见下方 res.status 判定）。
+    if (!token) return { ok: false, code: 'NO_TOKEN', error: 'NO_TOKEN' }
     const base = getBackendUrl ? getBackendUrl() : ''
     if (!base) return { ok: false, code: 'UPSTREAM' }
     const ctrl = new AbortController()
@@ -60,7 +65,11 @@ function initPetApi ({ getBackendUrl, log }) {
 
   return {
     setAuthToken (t) {
+      const before = !!token
       token = typeof t === 'string' && t.trim() ? t.trim() : null
+      // ★ REQ-20261220-002（PC-6 / SUG-6）：只打布尔、且仅当布尔值变化时打；
+      //   **绝不打印 token 值 / 长度 / 前后几位**（幂等覆盖语义不变，PC-2④）
+      if (before !== !!token) say('[pet] auth hasToken=' + (!!token))
       return { ok: true }
     },
 

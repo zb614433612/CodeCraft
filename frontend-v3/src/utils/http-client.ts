@@ -119,7 +119,7 @@ function toFullUrl(url: string): string {
 let revokedToken = false
 
 /** 读取本地判废标记（localStorage 不可用时按未判废处理） */
-function readRevokedFlag(): boolean {
+export function readRevokedFlag(): boolean {
   try {
     return localStorage.getItem(TOKEN_REVOKED_KEY) === '1'
   } catch {
@@ -146,8 +146,7 @@ export function isTokenRevoked(): boolean {
  * <p>token 已被判废时直接返回空串：经典版那份同样属于「后端已不认」的旧 token，
  * 继续读它只会让 401 → 清 token → 守卫又看到 token → 回首页 的死循环成立。</p>
  */
-function readLegacyToken(): string {
-  if (isTokenRevoked()) return ''
+function readLegacyTokenRaw(): string {
   try {
     const raw = localStorage.getItem(LEGACY_USER_KEY)
     if (!raw) return ''
@@ -156,6 +155,37 @@ function readLegacyToken(): string {
   } catch {
     return ''
   }
+}
+
+/** 读经典版（v2）token（带判废闸门 —— 与改前行为一字不变） */
+function readLegacyToken(): string {
+  if (isTokenRevoked()) return ''
+  return readLegacyTokenRaw()
+}
+
+/**
+ * 读当前登录 token：**与 {@link getStoredToken} 同一口径、但不走模块内存缓存**。
+ *
+ * <p>REQ-20261220-002（PC-1）：口径 = `codecraft.token` → 经典版 `user` 键兜底 → `codecraft.token.revoked` 判废。
+ * 只跳过两处内存缓存（`memoryToken` / `revokedToken`）—— 桌宠窗是另一个渲染进程，它自己的
+ * `revokedToken` 一旦缓存 true 就不再回落；主窗的 `memoryToken` 也拿不到别处的改写。</p>
+ *
+ * <p>**渲染层只允许这一处第二读法（`getStoredToken` 之外），别处不得再直接读 localStorage 取 token。**</p>
+ *
+ * <p>localStorage 不可用（隐私模式 / file://）：退回带 `memoryToken` 的既有口径，
+ * <b>不返回空串</b>（否则主窗会把主进程里可用的 token 冲掉）。</p>
+ */
+export function readStoredTokenFresh(): string {
+  let revoked = false
+  let token = ''
+  try {
+    revoked = localStorage.getItem(TOKEN_REVOKED_KEY) === '1'
+    token = revoked ? '' : (localStorage.getItem(TOKEN_KEY) || '')
+  } catch {
+    return getStoredToken()
+  }
+  if (revoked) return ''
+  return token || readLegacyTokenRaw()
 }
 
 /**
@@ -255,6 +285,34 @@ function fireLoginSuccess(): void {
   }
 }
 
+// ==================== 登录态已清空（登出 / 401 判废）通知 ====================
+
+/**
+ * 「登录态已清空」订阅者集合（REQ-20261220-002 · PC-3）。
+ *
+ * <p><b>为什么不复用 {@link onLoginSuccess}</b>：它的订阅方是各页的数据加载闸门
+ * （被触发即清 `xxxError` 并重拉数据）—— 登出瞬间触发会导致全页重载 + 无 token 请求 = 401 浪涌。
+ * 本集合<b>只在 {@link clearAuthToken} 里触发</b>，订阅方只做「把空 token 推给桌宠主进程」这类轻活。</p>
+ */
+const authClearedHandlers = new Set<() => void>()
+
+/** 订阅「登录态已清空」（登出 / 401 判废）。返回取消订阅函数 */
+export function onAuthCleared(handler: () => void): () => void {
+  authClearedHandlers.add(handler)
+  return () => authClearedHandlers.delete(handler)
+}
+
+/** 通知所有订阅者：token 已被清空 / 判废（在 revoked 标记写入**之后**触发，订阅方读到的一致状态） */
+function fireAuthCleared(): void {
+  for (const handler of [...authClearedHandlers]) {
+    try {
+      handler()
+    } catch {
+      // 单个订阅方异常不能影响清 token 主流程
+    }
+  }
+}
+
 /**
  * 清除 token，并把当前设备标记为「token 已判废」。
  *
@@ -270,6 +328,8 @@ export function clearAuthToken(): void {
   } catch {
     // 存储不可用时仅内存标记生效
   }
+  // ★ REQ-20261220-002：通知必须在 revoked 标记写入**之后**（订阅方读到的一致状态）
+  fireAuthCleared()
 }
 
 

@@ -5,6 +5,35 @@
 
 ---
 
+## [5.2.2] - 2026-12-20
+
+> **桌宠授权值守的登录态治理（REQ-20261220-002）：token 同步、401 自清与失败提示**
+> 自 v5.2.1 以来的改动全部来自工作区（无中间提交）。
+
+### 🛠 修复
+
+- **桌宠「授权值守」在 token 失效 / 切换账号后失灵或静默失败**：新增桌宠登录态全链路同步 ——
+  - **主窗为权威推送方**（`App.vue`）：启动、登录成功 / 换账号、登出 / 401 判废（`onAuthCleared` 立即推空）、窗口可见 / 聚焦时均幂等把当前 token 推给桌宠主进程；
+  - `http-client` 新增 `readStoredTokenFresh()`（与 `getStoredToken` 同口径：`codecraft.token` → 经典版 `user` 键兜底 → 判废标记，跳过模块内存缓存；localStorage 不可用时退回既有口径），并新增 `onAuthCleared` 订阅（在写入判废标记**之后**触发）；
+  - **桌宠窗只做兜底**（`PetWindowApp`）：改用 `readStoredTokenFresh()`（不再裸读 localStorage），只读非空才推、读空不推不清（空值由主窗权威推）；挂 `visibilitychange` / `focus` 时补推；
+  - **`pet` IPC 统一 AUTH 拦截**（`utils/pet.ts` 的 `getPetApi()`）：任何 pet 接口返回 `code === 'AUTH'`（主进程拿到真 401/403）→ 渲染层自行清 token 并推空（不跳登录页、不打断主窗操作）；用普通对象逐键包装（不用 Proxy，避免 contextBridge 冻结对象违反 Proxy 不变量），WeakMap 缓存保证对象身份稳定；
+  - **主进程 `pet-api.js`**：无 token 时**不发任何 HTTP**，统一返回 `{ ok:false, code:'NO_TOKEN' }`；`setAuthToken` 只在布尔变化时打一条 `[pet] auth hasToken=<true|false>` 日志（绝不打 token 值 / 长度）。
+- **值守面板操作失败无提示**：`/pet` 页值守面板的结束 / 暂停 / 恢复 / 获取汇报失败时给出可读提示；桌宠窗内「拒绝」失败时冒一条提示气泡（不再静默丢弃）。
+
+### 🔢 版本号同步
+
+- 5.2.1 → 5.2.2：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.2.2.jar`）、`electron/package-lock.json` 头部 2 处、`frontend-v3/package.json`、`frontend-v3/package-lock.json` 头部 2 处、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 42 行（46 个版本 token），版本头日期保持 **2026-12-20**；残留校验旧版本号只留在 CHANGELOG 历史条目与依赖/法务文本。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 需**重新下载安装 5.2.2 安装包**（桌面端运行安装包内置 jar），装好后重启应用。
+
+---
+
 ## [5.2.1] - 2026-12-20
 
 > **桌宠第二版收尾修复（REQ-20261220-001）：长气泡折行 / 右键菜单两项恒灰 / 主动短句配额与交互活跃上报**

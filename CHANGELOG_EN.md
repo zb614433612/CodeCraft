@@ -5,6 +5,35 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.2] - 2026-12-20
+
+> **Sign-in state handling for the pet's approval watch (REQ-20261220-002): token sync, self-clear on 401 and failure hints**
+> Everything since v5.2.1 comes from the working tree (no intermediate commits).
+
+### 🛠 Fixes
+
+- **The pet's "approval watch" failed or failed silently after the token expired / account switched**: full-chain sign-in state sync for the pet was added —
+  - **the main window is the authoritative pusher** (`App.vue`): on startup, successful login / account switch, logout / 401 revocation (`onAuthCleared` pushes empty immediately) and when the window becomes visible / focused, it idempotently pushes the current token to the pet main process;
+  - `http-client` gains `readStoredTokenFresh()` (same rules as `getStoredToken`: `codecraft.token` → legacy `user` key fallback → revoked flag, bypassing the module memory cache; when localStorage is unavailable it falls back to the existing rules) plus an `onAuthCleared` subscription (fired **after** the revoked flag is written);
+  - **the pet window only backfills** (`PetWindowApp`): it now uses `readStoredTokenFresh()` (no more raw localStorage reads); it pushes only when non-empty and never pushes/clears on empty (empty is pushed by the main window as the authority); it also backfills on `visibilitychange` / `focus`;
+  - **uniform AUTH interception for `pet` IPC** (`getPetApi()` in `utils/pet.ts`): when any pet API returns `code === 'AUTH'` (the main process got a real 401/403) the renderer clears the token itself and pushes empty (without navigating to the login page or interrupting the main window); the wrapper copies keys onto a plain object (no Proxy — contextBridge objects are frozen and a `get` trap would violate Proxy invariants), and a WeakMap cache keeps object identity stable;
+  - **main process `pet-api.js`**: with no token it **sends no HTTP at all** and returns `{ ok:false, code:'NO_TOKEN' }`; `setAuthToken` logs a single `[pet] auth hasToken=<true|false>` line only when the boolean changes (never the token value / length).
+- **Watch panel operations failed without any hint**: ending / pausing / resuming / fetching the report on the `/pet` watch panel now show a readable error; rejecting from the pet window now raises a hint bubble instead of being dropped silently.
+
+### 🔢 Version sync
+
+- 5.2.1 → 5.2.2: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.2.2.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens), with every version header date staying at **2026-12-20**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries and dependency/legal texts.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.2 installer** (the desktop app runs the jar bundled inside the installer) and restart the app afterwards.
+
+---
+
 ## [5.2.1] - 2026-12-20
 
 > **Desktop pet v2 follow-up fixes (REQ-20261220-001): wrapped long bubbles / two always-grey context-menu items / proactive hourly quota and interaction activity reports**

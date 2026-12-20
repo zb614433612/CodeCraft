@@ -9,6 +9,7 @@
  *  · 几何常量（气泡 / 菜单尺寸）真值只在这里；主进程不持有 MENU_H（它只管 5s 兜底）。
  */
 import type { PetAvatarId } from './pet-avatars/types'
+import { clearAuthToken, readRevokedFlag } from './http-client'
 
 /** 8 项本机设置 + 第二版新增 3 项（共 11 项；watchGraceMs 是隐藏字段，不在设置对象里） */
 export interface PetSettings {
@@ -211,11 +212,73 @@ export interface PetApi {
   focusChatInput: (cb: () => void) => () => void
 }
 
-/** 取主进程暴露的桌宠 API（浏览器环境返回 undefined） */
+/* ==================== ★ REQ-20261220-002：AUTH 拦截（IMP5-1，全仓唯一落点） ==================== */
+/**
+ * pet-api 返回 `code === 'AUTH'`（主进程拿到真 401/403）时，**渲染层自己清 token 并推空**。
+ *
+ * <p><b>为什么必须在这里</b>：`getPetApi()` 是渲染层**唯一的 pet IPC 出口**（usePetTalk /
+ * PetPendingTable / PetWatchPanel / PetWindowApp / usePetWatch / usePetStage 均经它）→ 一处拦截即覆盖
+ * chat / pendingApprovals / watchScopes / answer / watchReject / watchStart / watchStop / watchAudit 全部出网函数；
+ * 放到各个调用点会漏且散落。</p>
+ *
+ * <p><b>为什么不跳登录页</b>（有意设计）：只调 `clearAuthToken()`（清本地 + revoked 标记 + 触发
+ * `onAuthCleared`），**不调 `notifyUnauthorized()`** —— 桌宠是后台伴随能力，不该因为一次 pet-api 401
+ * 把主窗正在用的页面打断跳走；主窗的跳登录由它自己 http-client 的 401 统一处理。</p>
+ */
+const AUTH_WRAPPED = new WeakMap<object, PetApi>()
+
+/**
+ * 把主进程暴露的 pet 对象包一层 AUTH 拦截。
+ * · 用 `Object.getOwnPropertyNames` 逐键复制到**普通对象**（能拿到不可枚举键 → 不漏键）；
+ *   **不用 `Proxy`**（contextBridge 对象是冻结的，`get` 陷阱返回新闭包会违反 Proxy 不变量、首次访问就抛 TypeError）；
+ * · **只读返回值、不改返回值**（res 原样返回）→ 各入口既有分支看到的还是同一个 r；
+ * · 非函数成员原样带过；函数成员里只对返回 Promise 的看结果（send 型返回 undefined、on* 返回取消监听函数）。
+ */
+function wrapPetApi (raw: PetApi): PetApi {
+  const hit = AUTH_WRAPPED.get(raw as unknown as object)
+  if (hit) return hit
+  const out: Record<string, unknown> = {}
+  for (const k of Object.getOwnPropertyNames(raw as unknown as object)) {
+    const v = (raw as unknown as Record<string, unknown>)[k]
+    if (typeof v !== 'function') { out[k] = v; continue }
+    out[k] = (...args: unknown[]) => {
+      const r = (v as (...a: unknown[]) => unknown).apply(raw, args)
+      if (r && typeof (r as Promise<unknown>).then === 'function') {
+        return (r as Promise<{ code?: string } | undefined>).then((res) => {
+          if (res && res.code === 'AUTH') onPetAuthFailure()
+          return res
+        })
+      }
+      return r
+    }
+  }
+  AUTH_WRAPPED.set(raw as unknown as object, out as unknown as PetApi)
+  return out as unknown as PetApi
+}
+
+let authHandling = false
+
+/** pet-api 回 `code === 'AUTH'`（真 401）→ 渲染层自清（幂等 + 防同拍多次触发） */
+function onPetAuthFailure (): void {
+  if (authHandling) return
+  authHandling = true
+  try {
+    // 读盘口径（不用 isTokenRevoked() 的内存缓存）：已判废就不再重复清（防 2s 轮询反复触发）
+    if (!readRevokedFlag()) {
+      clearAuthToken()
+      // 主窗与桌宠窗是两个渲染进程，onAuthCleared 不跨进程 → 这里直接推空一次（既有 IPC，幂等）
+      void getPetApi()?.setAuthToken(null)
+    }
+  } finally {
+    authHandling = false
+  }
+}
+
+/** 取主进程暴露的桌宠 API（浏览器环境返回 undefined）；返回值已包 AUTH 拦截（WeakMap 缓存、对象身份稳定） */
 export function getPetApi (): PetApi | undefined {
   if (typeof window === 'undefined') return undefined
   const api = (window as unknown as { electronAPI?: { pet?: PetApi } }).electronAPI
-  return api?.pet
+  return api?.pet ? wrapPetApi(api.pet) : undefined
 }
 
 /** 当前是否支持桌宠（Electron 桌面端） */

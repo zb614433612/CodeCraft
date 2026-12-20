@@ -18,6 +18,7 @@ import { usePetMenu } from '../../composables/usePetMenu'
 import { usePetTalk, intentOf, nextPreset } from '../../composables/usePetTalk'
 import { usePetWatch } from '../../composables/usePetWatch'
 import { getPetApi, PET_PART_LINE_MS, PET_REPLY_MS, bubbleNeedsWrap } from '../../utils/pet'
+import { readStoredTokenFresh } from '../../utils/http-client'
 import { getAvatar, resolveLines } from '../../utils/pet-avatars'
 import { hitPartAt } from '../../composables/usePetPart'
 
@@ -200,9 +201,33 @@ function onWatchAction (act: string) {
   if (act === 'resume') { void watch.resume(); return }
   if (act === 'report') { void pushReportBubble(); return }
   const pr = watch.watch.value?.pendingReview
-  if (act === 'reject' && pr) void watch.reject(pr.uuid)
+  if (act === 'reject' && pr) {
+    // ★ REQ-20261220-002（PC-5 #6）：reject 失败不得静默丢弃 → 冒一条 watch 提示气泡（非汇报气泡）
+    void Promise.resolve(watch.reject(pr.uuid))
+      .then((r) => { if (r && r.ok === false) pushBubble('watch', ['没能拒绝这条，请到会话页处理'], 4000) })
+      .catch(() => {})
+  }
 }
 setTalkOpen(() => { void openInput() })
+
+/* ==================== ★ REQ-20261220-002：桌宠窗 token 兜底（PC-4） ==================== */
+/**
+ * 把当前登录 token 幂等推给主进程（**只兜底**）。
+ * · 口径 = http-client 的 `readStoredTokenFresh()`（含经典版 `user` 兑底 / 判废标记）—— 不再裸读 localStorage；
+ * · **读到非空才推；读到空不推、不清**（空值由主窗权威推，PC-4）；
+ * · `setAuthToken` 幂等，重复推无副作用。
+ */
+function refillPetAuthIfAny (): void {
+  const t = readStoredTokenFresh()
+  if (t) void getPetApi()?.setAuthToken(t)
+}
+
+/** 挂/卸 window 或 document 事件（与本组件生命周期一致，onUnmounted 统一注销） */
+function addWinListener (type: string, fn: () => void): () => void {
+  const target: EventTarget = type === 'visibilitychange' ? document : window
+  target.addEventListener(type, fn)
+  return () => target.removeEventListener(type, fn)
+}
 
 // ── 汇报气泡（★ BUG2-16 / TC2-097 / PA2-20 / UX2-AC40）────────────────────────
 // 之前 `act==='report'` 把 watchReport() 的返回值**丢掉了** → 点「汇报」没任何输出。
@@ -319,9 +344,11 @@ onMounted(() => {
   void snap
   watch.bind()
   if (!api) return
-  // token 推给主进程（同源 localStorage → utils/http-client.ts 用的同一个 key）
-  const token = window.localStorage.getItem('codecraft.token')
-  if (token) void api.setAuthToken(token)
+  // ★ REQ-20261220-002：token 统一走 http-client 的同一口径（含经典版兑底 / 判废标记），不再裸读 localStorage。
+  //   PC-4 —— 桌宠窗**只做兜底**：读到非空即幂等推；**读到空不推、不清**（空值由主窗权威推）
+  refillPetAuthIfAny()
+  offs.push(addWinListener('visibilitychange', () => { if (!document.hidden) refillPetAuthIfAny() }))
+  offs.push(addWinListener('focus', refillPetAuthIfAny))
   offs.push(api.onWalkState(({ phase }) => {
     setWalking(phase === 'out' || phase === 'back' || phase === 'turn')
   }))
