@@ -474,6 +474,10 @@ if (manifest && Array.isArray(manifest.segments)) {
   const petTs = path.join(FE, 'src/utils/pet.ts')
   const indexTs = path.join(AVATARS_DIR, 'index.ts')
   let ok = true
+  // REQ-20261220-001：新常量也要同源断言（既有断言原样保留，只增量）
+  let bubbleM = ''
+  let maxM = ''
+  let reserveM = ''
   if (!exists(manager) || !exists(petTs) || !exists(indexTs)) {
     fail('⑩', '缺 pet-manager.js / pet.ts / pet-avatars/index.ts'); ok = false
   } else {
@@ -486,11 +490,19 @@ if (manifest && Array.isArray(manifest.segments)) {
     if (norm(idsMgr) !== norm(idsFe)) { fail('⑩', `AVATAR_IDS 不同源：mgr=[${norm(idsMgr)}] fe=[${norm(idsFe)}]`); ok = false }
     const scaleM = (mgr.match(/SCALE_PX\s*=\s*\{\s*sm:\s*(\d+),\s*md:\s*(\d+),\s*lg:\s*(\d+)\s*\}/) || [])
     if (scaleM[1] !== '120' || scaleM[2] !== '160' || scaleM[3] !== '200') { fail('⑩', 'SCALE_PX 应为 sm:120 / md:160 / lg:200'); ok = false }
-    const bubbleM = (mgr.match(/BUBBLE_W\s*=\s*(\d+)/) || [])[1]
+    // ★ REQ-20261220-001：以下为**新增**断言（既有 BUBBLE_W === PET_BUBBLE_W 断言不得删改）
+    bubbleM = (mgr.match(/BUBBLE_W\s*=\s*(\d+)/) || [])[1]
     const bubbleF = (pt.match(/PET_BUBBLE_W\s*=\s*(\d+)/) || [])[1]
     if (!bubbleM || bubbleM !== bubbleF) { fail('⑩', `BUBBLE_W 不同源：mgr=${bubbleM} / pet.ts=${bubbleF}`); ok = false }
+    maxM = (mgr.match(/PET_BUBBLE_MAX_W\s*=\s*(\d+)/) || [])[1]
+    const maxF = (pt.match(/PET_BUBBLE_MAX_W\s*=\s*(\d+)/) || [])[1]
+    if (!maxM || maxM !== maxF) { fail('⑩', `PET_BUBBLE_MAX_W 不同源：mgr=${maxM} / pet.ts=${maxF}`); ok = false }
+    reserveM = (mgr.match(/BUBBLE_RESERVE\s*=\s*(\d+)/) || [])[1]
+    if (reserveM !== '100') { fail('⑩', `BUBBLE_RESERVE 应为 100（4 行 88 + 底距 8 = 96 ≤ 100），实际=${reserveM}`); ok = false }
+    const winMinPlus = (mgr.match(/WIN_MIN_W\s*=\s*PET_BUBBLE_MAX_W\s*\+\s*(\d+)/) || [])[1]
+    if (winMinPlus !== '8') { fail('⑩', `WIN_MIN_W 应为 PET_BUBBLE_MAX_W + 8（公式、不写死两份），实际 +${winMinPlus}`); ok = false }
   }
-  if (ok) pass('⑩', 'AVATAR_IDS / SCALE_PX(120/160/200) / BUBBLE_W(148) 主进程与前端同源')
+  if (ok) pass('⑩', `AVATAR_IDS / SCALE_PX(120/160/200) / BUBBLE_W(${bubbleM}) / PET_BUBBLE_MAX_W(${maxM}) / BUBBLE_RESERVE(${reserveM}) / WIN_MIN_W=+8 主进程与前端同源`)
 }
 
 // ── ⑪ electron/package.json build.files 含 5 个主进程文件 ────────────────────

@@ -29,8 +29,11 @@ const { initPetTalk } = require('./pet-talk')
 // ── 常量（唯一真值；前端通过 pet:getState.effective 拿副本，不自己算）──────────────
 const DESIGN_CANVAS = 200        // 02 §5.6：所有形象等比缩放同一份 200×200 设计画布
 const HIT_PAD = 4               // 命中矩形外扩（EX-09：±4px 在 CSS px 下加，不随档位缩放）
-const BUBBLE_W = 148            // 气泡宽 → 窗口宽下限（IMP-4：sm 档 120 装不下 148 的气泡）
-const BUBBLE_RESERVE = 56       // 顶部气泡预留（04 D2：最紧 GPT lg 需 53.75）
+const BUBBLE_W = 148            // 气泡宽（单行 148；**不动**，guard ⑩ 与前端 PET_BUBBLE_W 同源）
+const BUBBLE_RESERVE = 100      // 顶部气泡预留（REQ-20261220-001：4 行 4×18+16=88 + 底距 8 = 96 ≤ 100）
+const PET_BUBBLE_MAX_W = 220    // 折行气泡最大宽（与 frontend utils/pet.ts 同源，guard ⑩ 校验）
+const WIN_MIN_W = PET_BUBBLE_MAX_W + 8   // 窗口最小宽 = 折行最大宽 + 左右各 4（**公式**，不写死第二份）
+const SETTINGS_GEOM_REV = 2     // settings.json 的 version：2 = position 已按新几何（winW 228 / RESERVE 100）迁移过
 const ANCHOR_GAP = 16           // 默认锚点：右 16 / 底 16（workArea 右下角）
 const SCALE_PX = { sm: 120, md: 160, lg: 200 }
 // 与 utils/pet-avatars/index.ts 同源（check:pet ⑩ 强制一致）
@@ -168,6 +171,23 @@ function loadSettings () {
     settings = sanitizeSettings(parsed)
     // 隐藏字段只在这里解析（不进 sanitizeSettings 白名单，UI 改不了它；见 05 §9.1）
     hiddenWatchGraceMs = isObj(parsed) && isFiniteNum(parsed.watchGraceMs) ? parsed.watchGraceMs : null
+    // ★ REQ-20261220-001：旧几何（winW 148/160/200、RESERVE 56）存下的 position 一次性迁移（version 1→2）
+    //   换算：x − Δw/2、y − Δh（Δh = 100 − 56 = 44）→ 宠物屏幕坐标逐像素不变；随后 clampPos 夹回 workArea
+    //   幂等：写盘失败 → 文件仍 version:1 → 下次从同一个旧值重算（不二次位移）
+    const rawRev = isObj(parsed) && isFiniteNum(parsed.version) ? parsed.version : 0
+    if (settings.position && rawRev < SETTINGS_GEOM_REV) {
+      const g = geometry(settings.scale)
+      const legacyWinW = Math.max(g.renderSize, BUBBLE_W)      // 改前 winW（148/160/200）
+      const dw = g.winW - legacyWinW                           // 80 / 68 / 28
+      settings = {
+        ...settings,
+        position: clampPos({
+          x: Math.round(settings.position.x - dw / 2),
+          y: Math.round(settings.position.y - (BUBBLE_RESERVE - 56))
+        }, g)
+      }
+      writeSettings(settings)                                  // 立刻回写 → payload version: 2
+    }
     readFailed = false
   } catch (e) {
     console.warn('[pet] 读取本机设置失败，已回落默认值: ' + (e && e.message))
@@ -184,8 +204,8 @@ function writeSettings (next) {
     // ★ 必须把隐藏字段带回去（D5-03）：sanitizeSettings 会丢掉白名单外字段，
     // 若只写 {version, ...next}，用户改一次设置就会把注入的 watchGraceMs 洗掉。
     const payload = hiddenWatchGraceMs == null
-      ? { version: 1, ...next }
-      : { version: 1, ...next, watchGraceMs: hiddenWatchGraceMs }
+      ? { version: SETTINGS_GEOM_REV, ...next }
+      : { version: SETTINGS_GEOM_REV, ...next, watchGraceMs: hiddenWatchGraceMs }
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8')
     fs.renameSync(tmp, file)   // 原子替换，避免半截 JSON
     readFailed = false
@@ -212,10 +232,10 @@ function deriveStatus () {
   return 'visible'
 }
 
-/** 窗口/舞台几何（唯一公式，04 §6.8）：winW 稳态恒 max(scale,148)、winH = scale + 56 */
+/** 窗口/舞台几何（唯一公式，04 §6.8）：winW 稳态恒 max(scale, WIN_MIN_W)、winH = scale + 100（REQ-20261220-001） */
 function geometry (scaleKey) {
   const renderSize = SCALE_PX[scaleKey] || SCALE_PX.md
-  const winW = Math.max(renderSize, BUBBLE_W)
+  const winW = Math.max(renderSize, WIN_MIN_W)
   const winH = renderSize + BUBBLE_RESERVE
   return { renderSize, winW, winH, stageX: (winW - renderSize) / 2, stageY: BUBBLE_RESERVE }
 }
@@ -265,10 +285,19 @@ function broadcast () {
 }
 
 // ── 位置（T4）──────────────────────────────────────────────────────────────
+/** 默认锚点（REQ-20261220-001 §2.5 路径 A，两步，缺一不可）：
+ *  ① 宠物中心锚定：x 加 +Δw/2 让宠物中心与改前重合（Q-5）
+ *  ② 再夹进 workArea（Q-6，窗口必在屏内）→ sm/md 宠物中心相对改前一次性左移 24/18px（lg 0）
+ */
 function anchorPos () {
   const d = screen.getPrimaryDisplay().workArea
   const g = geometry(settings.scale)
-  return { x: d.x + d.width - g.winW - ANCHOR_GAP, y: d.y + d.height - g.winH - ANCHOR_GAP }
+  const legacyWinW = Math.max(g.renderSize, BUBBLE_W)        // 改前 winW（148/160/200）
+  const dw = g.winW - legacyWinW                             // 80 / 68 / 28
+  return clampPos({
+    x: d.x + d.width - ANCHOR_GAP - g.winW + dw / 2,
+    y: d.y + d.height - g.winH - ANCHOR_GAP
+  }, g)
 }
 
 /** 「宠物中心」= 本体绘制区中心（≡ stage 中心）——两条分支都用它判是否在某个 workArea 内 */

@@ -28,7 +28,11 @@ function initPetTalk ({ api, log = () => {}, now = () => Date.now() } = {}) {
 
   function currentHourKey () {
     const d = new Date(now())
-    return d.getFullYear() + '' + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')
+    // ★ REQ-20261220-001（D-4）：必须是 YYYYMMDDHH（含小时，10 位）—— 原来只到日 →「每小时 ≤6」退化成「每天 ≤6」
+    return d.getFullYear() + ''
+      + String(d.getMonth() + 1).padStart(2, '0')
+      + String(d.getDate()).padStart(2, '0')
+      + String(d.getHours()).padStart(2, '0')
   }
 
   function rollCounters () {
@@ -112,7 +116,9 @@ function initPetTalk ({ api, log = () => {}, now = () => Date.now() } = {}) {
       inFlight,
       cooldownRemainingMs: Math.max(0, cooldownUntil - now()),
       todayProactive: todayCount,
-      hourProactive: hourCount
+      hourProactive: hourCount,
+      // 每小时上限的单一真值（/pet 「试说一句」的禁用阀值必须读它，渲染层不另算配额）
+      proactiveMaxPerHour: PROACTIVE_MAX_PER_HOUR
     }
   }
 

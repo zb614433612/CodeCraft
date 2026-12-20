@@ -2,7 +2,7 @@
 
 # CodeCraft 架构全景
 
-> 版本：v5.2.0 ｜ 更新：2026-12-20
+> 版本：v5.2.1 ｜ 更新：2026-12-20
 > 本文是「架构总图 + 核心链路」的唯一入口；域间依赖矩阵的数据源是代码 `ModuleDependencyMatrix`（`src/test/java/.../architecture/`）；每个域的细节文档见 `docs/domains/<域>.md`（13 个域已全部补齐）。
 > 构建 / 运行见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；常见问题见 [FAQ.md](./FAQ.md)；发版见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
@@ -192,7 +192,7 @@ ToolExecutor
 - `update-manager.js` + `update-utils.js`：GitHub Releases 检查更新、下载、备份与安装；
 - 打包：electron-builder（NSIS / DMG / AppImage / deb）；`build.npmRebuild=false` 必须保留。
 - **桌宠**（`pet-manager.js`，状态真值**只在主进程**）：
-  - 1 个额外 `BrowserWindow`（`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`，只用 `showInactive()`，**常规路径不调 `focus()`**）；窗口尺寸 `w = max(scale,148)`、`h = scale + 56`（顶部 56 给气泡预留）—— **第二版唯一例外**：输入框打开期临时 `setFocusable(true)` + `focus()`，关闭 ≤100ms 恢复 `focusable:false`（已声明变更；窗口高度不变）；
+  - 1 个额外 `BrowserWindow`（`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`，只用 `showInactive()`，**常规路径不调 `focus()`**）；窗口尺寸 `w = max(scale,228)`（= 折行气泡最大宽 220 + 8）、`h = scale + 100`（顶部 100 给气泡预留，最长 4 行折行；旧几何 148/56 存下的位置在读到 `pet-settings.json version<2` 时一次性迁移）—— **第二版唯一例外**：输入框打开期临时 `setFocusable(true)` + `focus()`，关闭 ≤100ms 恢复 `focusable:false`（已声明变更；窗口高度不变）；
   - 鼠标穿透 `setIgnoreMouseEvents(true,{forward:true})` + **命中判定在主进程**（渲染进程只上报命中矩形；主进程 100ms 轮询光标，拖动期 `ignore` 恒 false）；拖动用主进程 16ms 光标轮询 + `setPosition`（不用 `-webkit-app-region`）；
   - 右键菜单是**覆盖层**：菜单打开时同一窗口临时扩成整块 workArea（`ignore=false`）；关闭后同 tick 恢复 bounds 与穿透。**5s 是租约而不是固定超时**：菜单可见期间前端每 2s 发 `pet:menuAlive` 续期，连续 5s 无续期才判「渲染进程卡死」并强制关闭（BUG-05）；
   - 全屏让位：`pet-fullscreen-probe.ps1`（**纯 ASCII / 无 BOM** 的常驻 PowerShell worker，500ms 采样）**仅 Windows**；macOS / Linux 不启探针 → `fullscreenDetect.supported=false`（可按接口断言，不静默失效）；

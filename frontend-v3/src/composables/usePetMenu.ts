@@ -8,7 +8,7 @@
  * 关闭时序（IMP-R2-2，04 §6.3）：**先 M 后 R** ——
  *   先 await menuClose()（主进程 setBounds(savedStage) 恢复窗口 bounds），
  *   再清 menuVisible（撤销 overlay 布局）。反过来的话，bounds 还是整块 workArea 时
- *   petStyle 会立刻回到 {stageX, stageY} = 覆盖层窗口的 (0,56) → 宠物被画到显示器左上 1 帧。
+ *   petStyle 会立刻回到 {stageX, stageY} = 覆盖层窗口的 (0,100) → 宠物被画到显示器左上 1 帧。
  */
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { getPetApi, PET_MENU_W, PET_MENU_H, PET_MENU_GAP, PET_EDGE_PAD, PET_MENU_ALIVE_MS } from '../utils/pet'
@@ -96,10 +96,11 @@ export function usePetMenu (deps: PetMenuDeps) {
     menuVisible.value = true
     menuPreparing.value = false                      // ← 此刻 usePetWindow 的 petStyle 自动切到 overlay 坐标
     api.setHitRects({ rects: [], mode: 'overlay' })  // 覆盖层：全窗可点（主进程也会 ignore=false）
+    void api.reportActivity({ type: 'interaction' }) // ⑤-a 菜单打开（PS-3；选中另报，两处各 1 次）
   }
 
   /**
-   * 关闭。`immediate = true` 时不播退场动画（菜单项动作要「先关再执行、同帧生效」EX-37）。
+   * 关闭。`immediate = true` 时不播退场动画（菜单项动作要「先关再执行、同帧生效」：立即关闭、不播 80ms 退场动画；原注释里的 EX-37 是代码内编号、上游未收录，以文字为准）。
    * 顺序：先主进程恢复 bounds → 再清状态（撤销 overlay 布局）。
    */
   async function close (immediate = false): Promise<void> {
@@ -132,7 +133,8 @@ export function usePetMenu (deps: PetMenuDeps) {
     if (!inside) void close()                        // 那一次点击被消费（不穿透到下层）
   }
 
-  /** 菜单项动作（EX-37：先关菜单再执行；immediate 关闭以免动作被退场动画推迟） */
+  /** 菜单项动作（先关菜单再执行：immediate 关闭以免动作被退场动画推迟；
+   *  talk / watchStop 两项由 PetWindowApp.onMenuPick 分流到 openInput / watch.stop()，不在这里处理） */
   async function onPick (key: string): Promise<void> {
     await close(true)
     const api = getPetApi()

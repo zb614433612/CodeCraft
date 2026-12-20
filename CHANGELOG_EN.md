@@ -5,6 +5,44 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.1] - 2026-12-20
+
+> **Desktop pet v2 follow-up fixes (REQ-20261220-001): wrapped long bubbles / two always-grey context-menu items / proactive hourly quota and interaction activity reports**
+> Everything since v5.2.0 comes from the working tree (no intermediate commits).
+
+### 🛠 Fixes
+
+- **Long bubbles were clipped / did not fit on one line**: added a wrapped-bubble branch — when a single line does not fit in 148 px (measured with a canvas via `bubbleNeedsWrap`) the bubble switches to `.pw-bubble--wrap` (content-sized width 120–220, height no longer locked to 32 px, up to 4 lines); `part-line / reply / proactive` anchor to the bottom with a top-edge clamp, the watch report bubble keeps its previous anchoring; bubble geometry (position and hit rect) now uses measured `offsetWidth/offsetHeight`, and the first-time hint bubble and the bubble layer are split into two independent sources so neither clears the other's measured box.
+- **Context-menu items “跟我说话…” and “结束值守” were always greyed out**: the parent never passed `llmEnabled` / `watching` to the menu (Vue defaults missing Boolean props to false) and the disable checks were too loose; values are now passed explicitly and checked strictly with `=== true`; both items also got their dispatch actions (close the menu first, then run: `talk` → open the input box, `watchStop` → the single watch-stop path).
+- **Proactive lines “at most 6 per hour” had degraded to “at most 6 per day”**: the hour key was missing the hour (only the date); it is now `YYYYMMDDHH`; the limit is exposed by the main process (`proactiveMaxPerHour`) and the `/pet` page disables “试说一句” with a “这一小时说够啦” hint once the quota is used up.
+- **The pet's proactive stage polled settings once per second idling**: when the toggles are off it now also backs off for 60 s instead of calling the state API every second.
+- **Interaction activity reporting completed**: body-part clicks, bubbles entering the queue, input box opening, menu opening and item selection, drag end and successful `/pet` chat sends all report interaction activity (PS-3/PS-4), which the watch and proactive pacing rely on.
+
+### 🧮 Geometry and migration
+
+- Minimum window width is now `max(scale, 228)` (= wrapped bubble max width 220 + 8), top bubble reserve 56 → 100 (4 lines ×18 + 16 px padding = 88, plus 8 px bottom gap = 96 ≤ 100), window height = `scale + 100`;
+- When `pet-settings.json` is read, a position saved under the old geometry is migrated once according to `version` (`1 → 2`: x − Δw/2, y − Δh → the pet keeps the same on-screen coordinates, then clamped back into the workArea; idempotent); the default anchor becomes two steps — anchor by pet centre, then clamp into the workArea;
+- `npm run check:pet` ⑩ gains same-source assertions: `PET_BUBBLE_MAX_W` matches between main process and frontend, `BUBBLE_RESERVE=100`, `WIN_MIN_W = PET_BUBBLE_MAX_W + 8` (a formula, not a second hard-coded value).
+
+### 📄 Docs
+
+- `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE_EN.md`: pet window geometry and position-migration notes updated to the new values.
+
+### 🔢 Version sync
+
+- 5.2.0 → 5.2.1: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.2.1.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens), with every version header date staying at **2026-12-20**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries and lock dependencies.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- The pet settings file gains a geometry version field (migrated automatically from 1 to 2, no position jump), nothing to do by hand;
+- **Re-download and install the 5.2.1 installer** (the desktop app runs the jar bundled inside the installer) and restart the app afterwards.
+
+---
+
 ## [5.2.0] - 2026-12-20
 
 > **Desktop pet v2 (REQ-20261219-001): real frame animation + five body parts + LLM talk + approval watch**

@@ -2,7 +2,7 @@
 
 # CodeCraft Architecture Panorama
 
-> Version: v5.2.0 ｜ Updated: 2026-12-20
+> Version: v5.2.1 ｜ Updated: 2026-12-20
 > This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
 > Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
@@ -175,7 +175,7 @@ ToolExecutor
 - `update-manager.js` + `update-utils.js`: GitHub Releases update check, download, backup and install;
 - Packaging: electron-builder (NSIS / DMG / AppImage / deb); `build.npmRebuild=false` must be preserved.
 - **Desktop pet** (`pet-manager.js`; the state truth lives **only** in the main process):
-  - one extra `BrowserWindow` (`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`; only ever `showInactive()`, **never `focus()`**); size `w = max(scale,148)`, `h = scale + 56` (top 56 px reserved for the bubble);
+  - one extra `BrowserWindow` (`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`; only ever `showInactive()`, **never `focus()`**); size `w = max(scale,228)` (= wrapping bubble max width 220 + 8), `h = scale + 100` (top 100 px reserved for the bubble, up to four wrapped lines; positions saved under the old 148/56 geometry are migrated once when `pet-settings.json version<2` is read);
   - click-through via `setIgnoreMouseEvents(true,{forward:true})` with **hit testing in the main process** (the renderer only reports hit rects; the main process polls the cursor every 100 ms, and `ignore` stays false while dragging); dragging uses main-process 16 ms cursor polling + `setPosition` (not `-webkit-app-region`);
   - the context menu is an **overlay**: while open the same window temporarily covers the whole workArea (`ignore=false`); on close the bounds and click-through are restored in the same tick. **The 5 s timer is a lease, not a fixed timeout**: while the menu is visible the renderer sends `pet:menuAlive` every 2 s; only 5 s without a renewal counts as "renderer hung" and force-closes it (BUG-05);
   - fullscreen yielding: `pet-fullscreen-probe.ps1` (an **ASCII-only, BOM-less** long-running PowerShell worker sampling every 500 ms) on **Windows only**; macOS / Linux never start the probe → `fullscreenDetect.supported=false` (queryable through the state API, no silent failure);

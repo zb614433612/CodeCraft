@@ -50,9 +50,9 @@ body,
   user-select: none;
 }
 
-/* ── 本体舞台（renderSize × renderSize，水平居中于 winW、位于顶部 56px 气泡预留之下）──
+/* ── 本体舞台（renderSize × renderSize，水平居中于 winW、位于顶部 100px 气泡预留之下）──
  * **不设 overflow:hidden**：ST2 上跳 9px、ST3 旋转 ±7° 都会越出舞台框；裁了就是「宠物被切一半」。
- * 窗口本身比舞台大（顶部 56 预留 + 横向 max(scale,148)），所以不裁也不会跑出窗口。 */
+ * 窗口本身比舞台大（顶部 100 预留 + 横向 max(scale, PET_WIN_MIN_W=228)），所以不裁也不会跑出窗口。 */
 .pw-pet {
   position: absolute;
   display: flex;
@@ -212,6 +212,22 @@ body,
 .pw-bubble--watch { border-color: var(--pw-accent); }
 .pw-bubble__detail { font-size: 11.5px; font-weight: 400; color: var(--pw-text-2); white-space: pre-line; line-height: 1.6; }
 .pw-bubble__dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: var(--pw-accent); margin-right: 4px; vertical-align: middle; }
+/* ★ REQ-20261220-001（D-3）：折行态 —— 仅 part-line 单行放不下时命中（05 §2.3⑤ 定值）。
+ * 追加在 .pw-bubble / .pw-bubble--multi 之后（同权重、后者胜）；**不得引用 --pw-bubble-w / --pw-bubble-h** */
+.pw-bubble--wrap {
+  left: 0; right: 0; margin: 0 auto;             /* 水平居中 = x=(winW−w)/2；width:auto 时不与 left 循环 */
+  width: auto;                                   /* PB-1② 按内容自适应 */
+  min-width: 120px;                              /* PB-1④ 本期落地 */
+  max-width: min(220px, calc(100vw - 8px));
+  height: auto;                                  /* 不再锁 32px（修 D-3 核心） */
+  line-height: 1.5;                              /* 18px/行 */
+  padding: 8px 12px;                             /* 上下各 8（合计 16） */
+  border-radius: 12px;
+  justify-content: flex-start;                   /* 折行时不居中排字 */
+}
+/* 圆点与首行同排（PB-8）：proactive 气泡恒 multi（line-height 1.5）→ 圆点对齐首行中线 */
+.pw-bubble--proactive { align-items: flex-start; }
+.pw-bubble--proactive .pw-bubble__dot { margin-top: 7px; }
 .pw-bubble.is-leaving { opacity: 0; transform: translateY(-2px); transition: opacity .16s ease, transform .16s ease; }
 
 /* ── 输入框（入口 A）：280×36，挂在顶部 bubbleReserve 带（窗口高度不变）──────────── */

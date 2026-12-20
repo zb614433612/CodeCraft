@@ -23,6 +23,8 @@ let timer: number | null = null
 const messages = computed(() => snap.value.messages.slice(-20))
 const full = computed(() => text.value.length >= PET_TEXT_MAX)
 const canSend = computed(() => supported && !busy.value && text.value.trim().length > 0)
+/** 每小时配额满（阈值取主进程 snapshot().proactiveMaxPerHour，渲染层不另算配额）→ 按钮禁用 + 提示 */
+const hourFull = computed(() => snap.value.hourProactive >= (snap.value.proactiveMaxPerHour ?? 6))
 
 async function refresh () {
   const api = getPetApi()
@@ -37,6 +39,8 @@ async function send () {
   busy.value = true
   try {
     const r = await talk.send(t, 'chat')
+    // ④ /pet 对话发送成功 → 交互活跃（PS-3 ④；与入口 A 同一判据，只放用户入口，不放 chatSend 出口）
+    if (r && r.ok === true) void getPetApi()?.reportActivity({ type: 'interaction' })
     if (!r.ok || r.degraded) {
       // 降级：用预设句（外观无差别，不报错不弹窗）
       snap.value = {
@@ -124,7 +128,8 @@ void props
         </div>
         <div class="cc-pet-chat__note">关闭「跟我说话」后不会打开输入框；主动短句仍可用预设句库</div>
         <div class="cc-pet-chat__btns">
-          <button class="cc-btn" :disabled="!supported" @click="tryProactive">试说一句</button>
+          <button class="cc-btn" :disabled="!supported || busy || hourFull" @click="tryProactive">试说一句</button>
+          <span v-if="hourFull" class="cc-pet-chat__note">这一小时说够啦</span>
         </div>
         <div class="cc-pet-chat__count">今日已主动说 {{ snap.todayProactive }} 句 / 每小时最多 6 句</div>
       </div>

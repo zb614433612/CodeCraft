@@ -137,17 +137,55 @@ export function usePetWindow () {
     return { x: b.x - PET_HIT_PAD, y: b.y - PET_HIT_PAD, w: b.w + PET_HIT_PAD * 2, h: b.h + PET_HIT_PAD * 2 }
   }
 
-  /** 气泡矩形（仅可见时入命中集）：水平居中于 winW，底 = 本体包围盒顶 − 8 */
+  /* ── 气泡实测框（REQ-20261220-001 §2.4）：**两个独立来源**，各自 setter/clear ──────────
+   * 为何必须拆（Q-7 BL5-2）：首次提示气泡 4s 隐藏时会清它自己那一份；若与气泡层共用一个 ref，
+   * 正在屏上的 4 行气泡会被回落成 148×32（top 跳 20px + 命中区错）。 */
+  type BubbleBox = { w: number; h: number; kind?: 'hint' | 'part-line' | 'reply' | 'proactive' | 'watch' }
+  /** 来源 1：首次提示气泡（点我互动，恒 148×32）—— 只在它自己隐藏时清 */
+  const hintBox = ref<BubbleBox | null>(null)
+  /** 来源 2：气泡层（4 类气泡，实测 offsetWidth/offsetHeight，含 kind）—— 只在气泡层为空时清 */
+  const layerBox = ref<BubbleBox | null>(null)
+  /** 气泡层有气泡在屏（命中集开关；唯一置/复位出口 = PetWindowApp 的 bubbles.value.length watch） */
+  const layerBubble = ref(false)
+  function setHintBox (b: BubbleBox | null) { hintBox.value = b; reportHit() }
+  function setLayerBox (b: BubbleBox | null) { layerBox.value = b; reportHit() }
+  function setLayerBubble (v: boolean) {
+    if (layerBubble.value === v) return
+    layerBubble.value = v
+    if (!v) layerBox.value = null          // ★ 只清自己这一份（不得碰 hintBox）
+    reportHit()
+  }
+  /** 「当前在屏那个」来源：气泡层优先 → 首次提示气泡 → null（只有 null 才走首帧兜底） */
+  function activeBubbleBox (): BubbleBox | null {
+    if (layerBubble.value) return layerBox.value
+    if (bubbleVisible.value) return hintBox.value
+    return null
+  }
+
+  /**
+   * 气泡矩形（**唯一**几何：定位与命中上报共用）：
+   *  · x 水平居中按**实际宽**（单行 148 → 40；折行 ≤220 → ≥4；Q-4）
+   *  · y 分段（Q-7）：watch 汇报气泡**不参与**底边锚定（维持既有 petTop − GAP − 32，PB-12 优先）；
+   *    part-line / reply / proactive → 底边锚定 + 贴顶保护 `max(0, petTop − GAP − h)`（禁 y < 0）
+   */
   function bubbleRect (): PetRect {
     const s = stage.value
-    const y = s.y + (s.size - bboxLocal.value.h) / 2 - PET_BUBBLE_GAP - PET_BUBBLE_H
-    return { x: (s.winW - PET_BUBBLE_W) / 2, y, w: PET_BUBBLE_W, h: PET_BUBBLE_H }
+    const petTop = s.y + (s.size - bboxLocal.value.h) / 2
+    const box = activeBubbleBox()
+    const w = Math.min(box ? box.w : PET_BUBBLE_W, s.winW)     // 不超窗口宽
+    const h = box ? box.h : PET_BUBBLE_H                       // 兜底只在「当前来源未量到」的 ≤1 帧
+    const y = box && box.kind === 'watch'
+      ? petTop - PET_BUBBLE_GAP - PET_BUBBLE_H
+      : Math.max(0, petTop - PET_BUBBLE_GAP - h)
+    return { x: (s.winW - w) / 2, y, w, h }
   }
+  /** 给 PetBubbleLayer 的 :rect（响应式） */
+  const bubbleRectNow = computed<PetRect>(() => bubbleRect())
 
   /** 唯一上报出口（D-5 顺序契约）：rects[0] = 本体命中矩形，其后是气泡矩形 */
   function reportHit () {
     const rects: PetRect[] = [hitRect()]
-    if (bubbleVisible.value) rects.push(bubbleRect())
+    if (bubbleVisible.value || layerBubble.value) rects.push(bubbleRect())   // ★ 气泡层的气泡也进命中集
     if (extraHitFn) { const ex = extraHitFn(); if (ex) rects.push(ex) }
     getPetApi()?.setHitRects({ rects, mode: isMenuOpen() ? 'overlay' : 'pet' })
   }
@@ -156,7 +194,7 @@ export function usePetWindow () {
    * 舞台定位 —— **两个分支（BLK-1）**
    * 常规：{ stageX, stageY }（窗口本地 CSS px）。
    * 覆盖层期：主进程已把窗口 bounds 扩成整块 workArea，此时若仍用窗口本地坐标画，宠物会跑到
-   *   显示器左上角（md 档 (0,56)）并停留整段菜单开启时间。覆盖层窗口原点 == wa 原点，所以
+   *   显示器左上角（md 档 (0,100)）并停留整段菜单开启时间。覆盖层窗口原点 == wa 原点，所以
    *   「宠物原地不动」等价于把 stage 的窗口坐标整体平移 (stage − wa)：
    *   overlayLeft = (stage.x − wa.x) + stageX；overlayTop = (stage.y − wa.y) + stageY。
    * 关闭后 menuVisible=false → 自动回到常规分支（即 04 §6.3 的「撤销 overlay 布局」）。
@@ -303,6 +341,7 @@ export function usePetWindow () {
       if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null }
       toIdle()                                           // 松手 → 直切 ST1（无空白帧）
       await getPetApi()?.dragEnd()                       // 落位 + 保存由主进程 finishDrag 完成
+      void getPetApi()?.reportActivity({ type: 'interaction' })   // ⑦ 拖动结束（松手）→ 交互活跃（PS-3）
       downAt = null
       return
     }
@@ -442,6 +481,10 @@ export function usePetWindow () {
     onBubbleAction,
     bindMenu,
     reportHit,
+    setHintBox,
+    setLayerBox,
+    setLayerBubble,
+    bubbleRectNow,
     // ── 第二版注入点（订阅在 PetWindowApp.onMounted，不在本文件）────────────
     microClass,
     frameState,
@@ -452,6 +495,9 @@ export function usePetWindow () {
     setExtraHit: (fn: (() => PetRect | null) | null) => { extraHitFn = fn; void nextTick(() => reportHit()) },
     behaviorStats,
     /** 仅 DEV_MODE 调试用（06 量命中区）：不得作为正式 API */
-    __debug: { hitRects: () => [hitRect(), ...(bubbleVisible.value ? [bubbleRect()] : [])], bboxLocal }
+    __debug: {
+      hitRects: () => [hitRect(), ...((bubbleVisible.value || layerBubble.value) ? [bubbleRect()] : [])],
+      bboxLocal
+    }
   }
 }

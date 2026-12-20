@@ -202,7 +202,11 @@ export function usePetStage (deps: PetStageDeps) {
       const st = await api.getState()
       if (!st || !st.settings) return
       // 开关（/pet 里可关）：主动短句开关 或 LLM 开关关了 → 不排
-      if (st.settings.petProactiveEnabled === false || st.settings.petLlmEnabled === false) return
+      // ★ REQ-20261220-001（D-7）：也要退避 60s，不能每拍（1s）空转一次 getState
+      if (st.settings.petProactiveEnabled === false || st.settings.petLlmEnabled === false) {
+        nextProactiveAt = now + PROACTIVE_GATE_RETRY_MS
+        return
+      }
       const gate = await api.proactiveGate()
       if (!gate || !gate.allow) { nextProactiveAt = now + PROACTIVE_GATE_RETRY_MS; return }
       proactiveBusy = true

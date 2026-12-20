@@ -1,9 +1,9 @@
 <!--
-  桌宠右键菜单（5 项 / 3 组）—— 纯展示，无状态
+  桌宠右键菜单（7 项 4 组）—— 纯展示，无状态
   ----------------------------------------------------------------------------
   · 定位与宽度由父层的 `:style="menuStyle"` 传入（组件自身不接 top/left/visible）
   · 是否渲染由父层 `v-if="menuVisible"` 决定；退场动画用 `leaving` 类
-  · 顺序定稿（03 §1.1）：换一个形象（下一个）/ 选择形象… ｜ 隐藏（本次运行）/ 关闭桌宠 ｜ 打开主界面
+  · 顺序定稿（02 §6.7 / UI-AC46，7 项 4 组）：形象（换一个形象（下一个）/ 选择形象…）｜ 桌宠（跟我说话… / 结束值守）｜ 显示（隐藏（本次运行） / 关闭桌宠）｜ 主界面（打开主界面）
   · 「关闭桌宠」是危险项（--pw-danger）
   · 不 import 任何 CSS（样式在 assets/pet-window.css）
 -->
@@ -23,8 +23,10 @@ interface MenuItem {
 const props = defineProps<{ leaving?: boolean; llmEnabled?: boolean; watching?: boolean }>()
 const emit = defineEmits<{ (e: 'pick', key: string): void }>()
 
-/* 第二版：5 项 3 组 → **7 项 4 组**（02 §6.7）：「桌宠」组插在「形象」与「显示」之间。
- * 禁用态：跟我说话…（petLlmEnabled=false）/ 结束值守（非值守时）。 */
+/* 第二版：**7 项 4 组**（02 §6.7）：「桌宠」组插在「形象」与「显示」之间。
+ * 禁用态：跟我说话…（petLlmEnabled=false）/ 结束值守（非值守时）。
+ * ★ REQ-20261220-001：两项的禁用依据必须由父层**显式传 props**（Vue 对缺失的 Boolean prop 取 false，
+ *   正是 D-1「两项恒灰」的成因）→ 严格判定 `!(x === true)`，禁止 `!== false` / 隐式真值。 */
 const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
   {
     title: '形象',
@@ -36,8 +38,8 @@ const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
   {
     title: '桌宠',
     items: [
-      { key: 'talk', label: '跟我说话…', disabled: props.llmEnabled === false, path: 'M3 4.5h10v6H6l-3 2.5v-8.5z' },
-      { key: 'watchStop', label: '结束值守', disabled: props.watching !== true, path: 'M4 4l8 8M12 4l-8 8' }
+      { key: 'talk', label: '跟我说话…', disabled: !(props.llmEnabled === true), path: 'M3 4.5h10v6H6l-3 2.5v-8.5z' },
+      { key: 'watchStop', label: '结束值守', disabled: !(props.watching === true), path: 'M4 4l8 8M12 4l-8 8' }
     ]
   },
   {

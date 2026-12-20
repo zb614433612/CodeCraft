@@ -47,7 +47,7 @@ export interface PetStateSnapshot {
     height: number
     bubbleReserve: number
     alwaysOnTop: boolean
-    /** 窗口宽稳态恒 max(scale,148)（气泡期/稳态同宽，IMP-7 方案 a） */
+    /** 窗口宽稳态恒 max(scale, PET_WIN_MIN_W=228)（气泡期/稳态同宽，IMP-7 方案 a；REQ-20261220-001） */
     winW: number
     /** kv = renderSize / 200（0.6 / 0.8 / 1.0） */
     renderScale: number
@@ -122,6 +122,8 @@ export interface PetTalkSnapshot {
   cooldownRemainingMs: number
   todayProactive: number
   hourProactive: number
+  /** 每小时主动短句上限（主进程 PROACTIVE_MAX_PER_HOUR，单一真值；渲染层不另算配额） */
+  proactiveMaxPerHour?: number
 }
 
 export interface PetInputOpenResult {
@@ -244,8 +246,8 @@ export function emptySnapshot (): PetStateSnapshot {
     readFailed: false,
     fullscreenDetect: { supported: false, reason: 'not-probed' },
     effective: {
-      size: 160, height: 216, bubbleReserve: 56, alwaysOnTop: true,
-      winW: 160, renderScale: 0.8, designCanvas: 200, hitPad: 4,
+      size: 160, height: 260, bubbleReserve: 100, alwaysOnTop: true,
+      winW: 228, renderScale: 0.8, designCanvas: 200, hitPad: 4,
       watchGraceMs: 3000, focusable: false, inputSupported: true
     },
     talk: { inFlight: false, todayProactive: 0, hourProactive: 0 },
@@ -257,6 +259,10 @@ export function emptySnapshot (): PetStateSnapshot {
 
 /* ── 几何常量（05 §2.7 D-6：唯一真值在前端）────────────────────────────────── */
 export const PET_BUBBLE_W = 148
+/** 折行气泡最大宽（与 electron/pet-manager.js 的 PET_BUBBLE_MAX_W 同源，guard ⑩ 校验） */
+export const PET_BUBBLE_MAX_W = 220
+/** 窗口最小宽 = 折行最大宽 + 8（左右各 4）：**公式**，不写死第二份 */
+export const PET_WIN_MIN_W = PET_BUBBLE_MAX_W + 8
 export const PET_BUBBLE_H = 32
 export const PET_BUBBLE_GAP = 8      // 气泡底 → 本体包围盒顶
 export const PET_MENU_W = 184
@@ -269,6 +275,26 @@ export const PET_BUBBLE_MS = 4000    // 首次气泡 4 秒（EX-01）
 export const PET_ST2_MS = 1200       // ST2 一次性时长（E-04）
 /** 菜单覆盖层心跳周期（BUG-05）：主进程租约 5s（MENU_OVERLAY_TIMEOUT_MS），这里 2s 一次续期 */
 export const PET_MENU_ALIVE_MS = 2000
+
+/* ── 气泡折行判定（REQ-20261220-001 §2.3④：单行态放不下才折行；纯函数、可单测） ────────── */
+/** 单行态（148×32）内容宽 = 148 − 12×2(padding) − 1×2(border) = 122px */
+const SINGLE_CONTENT_W = 122
+let measureCtx: CanvasRenderingContext2D | null | undefined
+/**
+ * 这段文案在单行气泡（148 宽）里是否放不下 → 需要走折行分支（`.pw-bubble--wrap`）。
+ * 字体必须与 `.pw-bubble` 一致（font-size 12px / font-weight 600），否则量出来的边界不准。
+ */
+export function bubbleNeedsWrap (text: string): boolean {
+  const t = String(text == null ? '' : text)
+  if (!t) return false
+  if (typeof document === 'undefined') return t.length > 10     // 无 DOM 兜底（10 汉字 ≈ 122px）
+  if (measureCtx === undefined) {
+    try { measureCtx = document.createElement('canvas').getContext('2d') } catch { measureCtx = null }
+  }
+  if (!measureCtx) return t.length > 10
+  measureCtx.font = '600 12px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif'
+  return measureCtx.measureText(t).width > SINGLE_CONTENT_W
+}
 
 /* ── 第二版几何/时长常量（与 02 §3.2 / §6.5 一致）───────────────────────────── */
 export const PET_INPUT_W = 280
