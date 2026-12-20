@@ -5,6 +5,33 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.3] - 2026-12-21
+
+> **Desktop pet interaction and chat follow-up fixes (REQ-20261220-003): delayed body-part ruling / watch intents in the chat box / readable failure reasons**
+> Everything since v5.2.2 comes from the working tree (no intermediate commits).
+
+### 🛠 Fixes
+
+- **Double-clicking to open the input box still showed a body-part line and animation**: body-part clicks now use a two-stage "delayed ruling" — stage A decides synchronously (hit the part + double-click check) and parks the click; **only after 300 ms without a second click does stage B run (play the part animation + show that part's line)**; a second click (double click) cancels the parked item and opens the input box (no line, no animation). Parked items are cleared at six moments (double-click hit / entering drag / menu open / input box open / pet hidden / component unmount); **while the watch card is on screen, clicking the pet returns early** (no bubble, no animation, no interaction report, no input box).
+- **The `/pet` chat box and the pet input box ignored "watch" intents**: typing "结束值守" or "汇报一下" was sent to the model as normal chat. `intentOf` now recognises `watchStop` / `report` and handles them **directly without calling the LLM**: replies "现在没在值守" when not watching; stopping watch goes through the single stop path; reports are assembled with the same template as the pet bubble (shared `pet-report`); in the pet window, when the watch instance is not attached yet, a single read-only query is used as a fallback.
+- **Pet chat failures showed only a preset line with no reason**: new `utils/pet-report.ts` maps a failure reason to one readable sentence (≤40 chars, no technical words) appended conditionally after the preset line (`IN_FLIGHT` / `COOLDOWN` / `EMPTY` / `TEXT_TOO_LONG` / `NO_API` append nothing — unchanged behaviour); failure / report rows in the `/pet` chat box now render as local rows that survive refreshes.
+- **Insufficient balance (402) was treated as an upstream error**: the backend quick-ask path now inspects the exception chain (up to 8 levels, with a Set to guard cycles) for 402 / insufficient balance and normalises it to `INSUFFICIENT_BALANCE` (before the timeout check); the pet chat endpoint's failure-code whitelist lets that code through — so the frontend can show "账户余额不足，去『模型配置』充一下值".
+- Probes (read-only, acceptance only): the pet window gains bubble log / tap playback log / input-box open counter (`__petDebug.bubbleLog / tapLog / inputOpenCount`), without changing any business path.
+
+### 🔢 Version sync
+
+- 5.2.2 → 5.2.3: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.2.3.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens), with every version header date updated to **2026-12-21**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries and dependency/legal texts.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.3 installer** (the desktop app runs the jar bundled inside the installer) and restart the app afterwards.
+
+---
+
 ## [5.2.2] - 2026-12-20
 
 > **Sign-in state handling for the pet's approval watch (REQ-20261220-002): token sync, self-clear on 401 and failure hints**

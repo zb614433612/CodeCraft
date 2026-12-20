@@ -44,7 +44,7 @@ public final class AcpClientHandshake {
         init.set("clientCapabilities", caps);
         ObjectNode info = AcpCodec.mapper().createObjectNode();
         info.put("name", "CodeCraft");
-        info.put("version", "5.2.2");
+        info.put("version", "5.2.3");
         init.set("clientInfo", info);
 
         JsonNode initResult = awaitOrThrow(conn, AcpMethods.INITIALIZE, init, timeout);

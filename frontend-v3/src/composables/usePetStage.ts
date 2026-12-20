@@ -41,6 +41,24 @@ export interface PetStageDeps {
   onOpenTalk: () => void
 }
 
+/* ==================== ★ REQ-20261220-003：tap 起播探针（只读，仅验收用） ==================== */
+/**
+ * tap 起播日志（**只读探针**：业务代码不得调用、不改变正常路径行为）。
+ * · 两处起播口都打点：`playPartAction`（部位动作 ST2 → `'part'`）、`playTalkAction`（说话动作 ST5 → `'talk'`）
+ * · **PA-1 只看 `kind === 'part'` 的条目**（否则窗口内恰好来一条 onTalk 的 `'talk'` 会误伤）
+ * · 环形保留最近 20 条
+ */
+const TAP_LOG_MAX = 20
+const tapLogs: Array<{ at: number; kind: 'part' | 'talk'; key: string }> = []
+function pushTapLog (kind: 'part' | 'talk', key: string): void {
+  tapLogs.push({ at: Date.now(), kind, key })
+  if (tapLogs.length > TAP_LOG_MAX) tapLogs.shift()
+}
+/** 探针：tap 起播日志（只读副本） */
+export function petTapLog (): Array<{ at: number; kind: 'part' | 'talk'; key: string }> {
+  return tapLogs.slice()
+}
+
 export function usePetStage (deps: PetStageDeps) {
   /** ★ 必须是 ref（BUG2-07）：一开始写成普通布尔，`frameState` 这个 computed 不会被重新求值
    *  → 走动期间一直输出 'idle'，永远切不到 walk 段（实测 24 次采样全是 idle-*.webm） */
@@ -73,27 +91,46 @@ export function usePetStage (deps: PetStageDeps) {
   )
 
   /**
-   * 部位点击（调用方已判定位移 <3px 且未拖动）：抽动作 → 同帧起播 → 双击开输入框。
+   * **段 A（同步判定，只判不做动作）** —— REQ-20261220-003（PC-1~PC-5 / B-1）。
    *
-   * ★★ BUG2-06：坐标基准必须与 `hitPartAt` **同一套** —— `hitPartAt(bbox)` 用的是
-   *   **窗口本地 CSS px**（`bboxLocal`），而 `e.clientX/e.clientY` 也正是窗口本地（宠物窗无滚动/无缩放），
-   *   所以**直接传 clientX/clientY**。上一版传的是 `e.clientY - box.top`（stage 的 y 原点 = 56），
-   *   y 被多减了 56 → v 整体偏 −0.378 → 永远落不到任何部位 → 兜底 body（探针 125/125 却全对）。
-   *   `__petDebug.hitPart(x,y)` 走的是同一个 `hitPartAt` + 同一份 `bboxLocal` → 真点击与探针同源。
+   * 原 `handlePartUp` 把「抽动作/起播」与「noteClick 判双击（判到就 onOpenTalk）」揉在一起 →
+   * 每次 pointerup 都冒部位台词 + 播动作，双击开框时用户会看到「打开对话框却冒了点击文字」。
+   * 现在拆成两段：**本函数只判**（不 pickAction / 不起播 / 不冒泡），动作交给 `playPartAction`。
    *
-   * @returns 命中的部位（供根组件冒一句该部位台词；未命中/被挡 → null） */
-  function handlePartUp (e: PointerEvent): string | null {
-    if (deps.isBusy()) return null
+   * ★ 全仓**唯一** `noteClick` 调用点（V5-01）—— 不得在别处（含段 B）再调一次。
+   * ★ 坐标基准与 `hitPartAt` 同一套（BUG2-06）：直接传 clientX/clientY（窗口本地 CSS px）。
+   *
+   * @returns part = 命中的部位（`isBusy` 被挡 → null）；dbl = 这一次是否构成双击
+   */
+  function judgePartUp (e: PointerEvent): { part: string | null; dbl: boolean } {
+    if (deps.isBusy()) return { part: null, dbl: false }
     const part = parts.hitPart(e.clientX, e.clientY)
-    const key = parts.pickAction(part)
+    // 判双击沿用同一份状态与阈值（PET_DOUBLE_CLICK_MS = 300）—— 判定条件一字不改
+    const dbl = parts.noteClick(part, performance.now())
+    return { part, dbl }
+  }
+
+  /** **段 B（延迟动作）**：抽动作 → 同帧起播（**不含 `noteClick`、不含 `reportInteraction`**） */
+  function playPartAction (part: string | null): void {
+    if (!part) return
+    const key = parts.pickAction(part as Parameters<typeof parts.pickAction>[0])
     const picked = getTapPool(getAvatar(deps.avatarId())).find(t => t.key === key) || null
     if (picked) {
       deps.activeTap.value = picked
       deps.tapSeq.value += 1
+      pushTapLog('part', picked.key)
     }
-    if (parts.noteClick(part, performance.now())) deps.onOpenTalk()
-    return part
   }
+
+  /**
+   * ★ 对外导出名**仍叫 `handlePartUp`**：`usePetWindow.ts`（:132 解构、:492 返回）按这个名字转发 stage 的导出，
+   *   而它**不在本轮 6 文件白名单内** → 用 `Object.assign` 把它变成「段 A 判定 + 挂在身上的段 B 动作」：
+   *   ```ts
+   *   const { part, dbl } = win.handlePartUp(e)     // 段 A（同步判定，不冒泡不起播）
+   *   win.handlePartUp.playAction(part)            // 段 B（+300ms 后或直接调用）
+   *   ```
+   */
+  const handlePartUp = Object.assign(judgePartUp, { playAction: playPartAction })
 
   /** 部位台词（气泡用）：抽该部位的下一句 */
   function pickLine (part: Parameters<typeof parts.pickLine>[0]): string {
@@ -115,6 +152,7 @@ export function usePetStage (deps: PetStageDeps) {
     if (picked) {
       deps.activeTap.value = picked
       deps.tapSeq.value += 1
+      pushTapLog('talk', picked.key)          // 探针（SUG5-3）：ST5 说话动作 → kind='talk'
     }
   }
 

@@ -17,7 +17,9 @@ import { usePetWindow } from '../../composables/usePetWindow'
 import { usePetMenu } from '../../composables/usePetMenu'
 import { usePetTalk, intentOf, nextPreset } from '../../composables/usePetTalk'
 import { usePetWatch } from '../../composables/usePetWatch'
-import { getPetApi, PET_PART_LINE_MS, PET_REPLY_MS, bubbleNeedsWrap } from '../../utils/pet'
+import { getPetApi, PET_PART_LINE_MS, PET_REPLY_MS, PET_DOUBLE_CLICK_MS, bubbleNeedsWrap } from '../../utils/pet'
+import { buildReportLines, failLine, failCodeOf, shouldExplain } from '../../utils/pet-report'
+import { petTapLog } from '../../composables/usePetStage'
 import { readStoredTokenFresh } from '../../utils/http-client'
 import { getAvatar, resolveLines } from '../../utils/pet-avatars'
 import { hitPartAt } from '../../composables/usePetPart'
@@ -45,6 +47,10 @@ const { menuVisible, menuPreparing, menuLeaving, menuStyle, onPick, onOverlayCli
 // ── 气泡（第二版：4 类，排队最多 1 条）─────────────────────────────────────────
 const bubbles = ref<BubbleItem[]>([])
 let bubbleSeq = 0
+// ★ REQ-20261220-003 探针（**只读**，业务代码不得调用）：气泡日志环形 20 + 输入框成功打开计数（PA-1 口径）
+const BUBBLE_LOG_MAX = 20
+const bubbleLogs: Array<{ kind: BubbleItem['kind']; lines: string[]; at: number; ttl: number }> = []
+let inputOpenCountValue = 0
 /** 交互活跃上报（PS-3）：只写时间戳、幂等（同一动作多次上报无害） */
 function reportInteraction () {
   void getPetApi()?.reportActivity({ type: 'interaction' })
@@ -59,6 +65,9 @@ function pushBubble (kind: BubbleItem['kind'], lines: string[], ttl: number) {
   bubbles.value.push(item)
   window.setTimeout(() => { bubbles.value = bubbles.value.filter(b => b.id !== item.id) }, ttl)
   void getPetApi()?.reportActivity({ type: 'bubble' })   // B：任一气泡经 pushBubble 入列（PS-4）
+  // 探针（REQ-20261220-003 §2.5，只读）：记一条气泡日志（环形 20）—— 不改变 pushBubble 任何行为
+  bubbleLogs.push({ kind, lines: lines.slice(), at: item.at, ttl })
+  if (bubbleLogs.length > BUBBLE_LOG_MAX) bubbleLogs.shift()
 }
 function dismissBubble (id: number) { bubbles.value = bubbles.value.filter(b => b.id !== id) }
 
@@ -140,6 +149,8 @@ async function openInput () {
     return
   }
   reportInteraction()                                     // ⑥ 输入框真的打开了（含右键 talk / 双击 / focusChatInput）
+  cancelPendingPart()                                     // 挂起项清理时点④：输入框开（REQ-20261220-003）
+  inputOpenCountValue += 1                                // 探针（PA-1 口径）：输入框成功打开次数
   inputRect.value = r.input
 }
 async function closeInput () {
@@ -151,9 +162,30 @@ async function sendFromInput (text: string) {
   await closeInput()                     // 发送即收起（01 §4.3 步 5）
   const it = intentOf(text)
   if (it === 'watchStart') { await askWatchConfirm(); return }
+  if (it === 'watchStop' || it === 'report') {
+    // REQ-20261220-003（PC-11~PC-13）：active 判定优先用既有实例（桌宠窗启动即 bind）；
+    //   `watch.value == null`（桌宠窗重启 / 实例晚挂）时**一次只读兑底**（只读、不改状态、不调 LLM）
+    let active = !!(watch.watch.value && watch.watch.value.active)
+    if (watch.watch.value == null) {
+      const api = getPetApi()
+      if (api) {
+        try {
+          const s0 = await api.watchReport()
+          active = !!(s0 && s0.watch && s0.watch.active)
+        } catch { /* 只读失败按未值守处理（不抛） */ }
+      }
+    }
+    if (!active) { pushBubble('part-line', ['现在没在值守'], 4000); return }   // PC-13：不调 watchStop / 不调 LLM
+    if (it === 'watchStop') { await watch.stop(); return }   // PC-11：**只走 watch.stop()**（汇报由既有 watcher 出，本条不再 push）
+    void pushReportBubble(); return                          // PC-12：**只调 pushReportBubble()**（内部已含 watch.report()）
+  }
   const r = await talk.send(text, 'chat')
   if (r.ok === true) reportInteraction()   // ③ 发送成功（含 degraded）——只放在用户入口，不放 api.chatSend 出口
-  if (!r.ok || r.degraded) pushBubble('reply', [nextPreset()], PET_REPLY_MS)
+  if (!r.ok || r.degraded) {
+    // REQ-20261220-003（PC-6~PC-8）：预设句照旧 + **同一个 reply 气泡的第二行**给可读原因（**1 条气泡**）
+    const code = failCodeOf(r)
+    pushBubble('reply', shouldExplain(code) ? [nextPreset(), failLine(code)] : [nextPreset()], PET_REPLY_MS)
+  }
 }
 
 /**
@@ -230,27 +262,8 @@ function addWinListener (type: string, fn: () => void): () => void {
 }
 
 // ── 汇报气泡（★ BUG2-16 / TC2-097 / PA2-20 / UX2-AC40）────────────────────────
-// 之前 `act==='report'` 把 watchReport() 的返回值**丢掉了** → 点「汇报」没任何输出。
-// 文案逐字：`替你自动批准了 N 次：` + ≤5 行（HH:mm · 工具 · 会话 · 摘要≤20 · 结果）+ `其余在「桌宠」页看`；
-// N=0 → `值守期间没人要授权，一次都没批`（模板拼装，**不走 LLM**）。
-function resultTextOf (r: string): string {
-  if (r === 'approved') return '已批准'
-  if (r === 'failed') return '失败'
-  if (r === 'rejected_by_user') return '已拒绝'
-  return r || '-'
-}
-function buildReportLines (recs: Array<Record<string, unknown>>, n: number): string[] {
-  if (!n) return ['值守期间没人要授权，一次都没批']
-  const lines: string[] = [`替你自动批准了 ${n} 次：`]
-  for (const x of recs.slice(0, 5)) {
-    const at = String(x.at || '')
-    const hhmm = at.length >= 16 ? at.slice(11, 16) : '--:--'
-    const sum = String(x.summary || '').slice(0, 20) || '-'
-    lines.push(`${hhmm} · ${String(x.toolName || '-')} · ${String(x.conversationTitle || '-')} · ${sum} · ${resultTextOf(String(x.result || ''))}`)
-  }
-  lines.push('其余在「桌宠」页看')
-  return lines
-}
+// 汇报模板 `buildReportLines` / `resultTextOf` 已抽到 `utils/pet-report.ts`（REQ-20261220-003 · PC-15，
+// 与 `/pet` 对话框共用同一份 → **文案一字不改**）；本文件只留调用。
 async function pushReportBubble () {
   const r = await watch.report() as unknown as { ok?: boolean; records?: Array<Record<string, unknown>> } | undefined
   const recs = (r && Array.isArray(r.records)) ? r.records : []
@@ -297,11 +310,44 @@ async function onWinUp (e: PointerEvent) {
   if (!d) return
   if (Math.hypot(e.screenX - d.x, e.screenY - d.y) >= 3) return
   if (win.animState.value === 'st3') return
-  const part = handlePartUp(e)
-  if (part) {
-    reportInteraction()                                  // ① 部位点击命中（PS-3 ①）
-    pushBubble('part-line', [lineOfPart(part)], PET_PART_LINE_MS)
+  // ★ BUG-01（PM Q6 / 09 缺陷单方案 B 的段 A 写法）：**值守卡片在屏 → 视同 isBusy 早退**
+  //   （不冒 part-line / 不播 tap / 不报 interaction / 不开框；**在 handlePartUp 之前** return → 不调 noteClick，不污染双击状态）
+  //   卡片收起后行为自动恢复。注：**未把 cardVisible 写进 usePetWindow.isBusy()** —— 那会连带改
+  //   stageBusy（ST1 idle 暂停）/ behavior.getBlocked（不走动 + proactiveTick 不跑）三条既有已验收行为，超出本单范围（06 §8）。
+  if (watch.cardVisible.value) return
+  // ── 段 A（**同步判定**，REQ-20261220-003 · PC-1~PC-4）：不冒气泡、不起播 tap ─────────────
+  const { part, dbl } = handlePartUp(e)                  // = usePetStage 的 judgePartUp（**唯一 noteClick 调用点**）
+  if (!part) return                                      // ★ 守卫①：未命中/被挡 → 不挂起、不冒、不上报
+  reportInteraction()                                    // ★ 守卫②：仅 part != null，且**在 if (dbl) 之前**（双击也算一次交互）
+  if (dbl) { cancelPendingPart(); await openInput(); return }   // 双击：取消挂起 + 开框（每链只 1 次，不冒台词/不播 tap）
+  const item: PendingPart = { part, timerId: 0, canceled: false }
+  item.timerId = window.setTimeout(() => runPendingPart(item), PART_DELAY_MS)
+  pendingParts.add(item)                                 // 按击独立：**新一击不取消旧挂起项**（PC-4-2）
+}
+
+/* ── 延迟判决（REQ-20261220-003 · PC-1~PC-5）：段 A 同步判定 → 段 B +300ms 动作 ───────────── */
+/** 挂起项：按击独立；`canceled` 只被 `cancelPendingPart()` 的 6 个时点置真 */
+interface PendingPart { part: string; timerId: number; canceled: boolean }
+const pendingParts = new Set<PendingPart>()
+/** 300ms：沿用 `PET_DOUBLE_CLICK_MS`（PC-1：写死、不可配） */
+const PART_DELAY_MS = PET_DOUBLE_CLICK_MS
+
+/** 清掉所有挂起项（**6 个时点**：双击命中 / 进 ST3 / 菜单开 / 输入框开 / 桌宠隐藏 / 组件卸载） */
+function cancelPendingPart (): void {
+  for (const it of pendingParts) {
+    it.canceled = true
+    window.clearTimeout(it.timerId)
   }
+  pendingParts.clear()
+}
+
+/** 段 B（+300ms）：起播部位动作 + 冒该部位台词（**不调 noteClick、不 reportInteraction**） */
+function runPendingPart (it: PendingPart): void {
+  pendingParts.delete(it)
+  if (it.canceled) return                                // 只认 cancelPendingPart()；不是「被新一击顶掉」
+  if (!it.part) return                                   // ★ 守卫③（保留原 `if (part)` 守卫语义）
+  handlePartUp.playAction(it.part)                       // = usePetStage 的 playPartAction（pickAction + activeTap/tapSeq）
+  pushBubble('part-line', [lineOfPart(it.part)], PET_PART_LINE_MS)
 }
 
 // ── 订阅与生命周期（订阅放在根组件，符合"订阅属于生命周期"的职责划分）──────────
@@ -325,6 +371,12 @@ onMounted(() => {
      *   state: 'idle-still'（ST1-s）/ 'idle'（ST1-p）/ 'walk' / 'drag'；playing = 当前是否在播 idle 段
      */
     idle: () => ({ state: frameState.value, playing: frameState.value === 'idle' }),
+    /** ★ REQ-20261220-003 探针（**只读**）：气泡日志（环形 20，PA-1/PA-2/PA-4/PA-5 判据） */
+    bubbleLog: () => bubbleLogs.map(b => ({ kind: b.kind, lines: b.lines.slice(), at: b.at, ttl: b.ttl })),
+    /** ★ REQ-20261220-003 探针（**只读**）：tap 起播日志（`kind: 'part' | 'talk'`；**PA-1 只看 `kind === 'part'`**） */
+    tapLog: () => petTapLog(),
+    /** ★ REQ-20261220-003 探针（**只读**）：输入框成功打开次数（PA-1 口径；替选 = 主进程日志 pet:inputOpen） */
+    inputOpenCount: () => inputOpenCountValue,
     /**
      * ★ REQ-20261220-001（PM 追加裁定 Q-8）：**仅调试 / 验收探针** —— 实机造 2 行 / 4 行折行气泡用
      *   （活体里 `part-line` 文案最长 13 字、LLM 回复非确定 → AC-8 / AC-9 原本无法实机留证）。
@@ -363,6 +415,7 @@ onMounted(() => {
 
 // 卡片显示/消失 → 重报命中矩形；显示时**另外直发一次**（不依赖 extraHitFn 是否已接上）
 vueWatch(() => watch.cardVisible.value, (v) => {
+  if (v) cancelPendingPart()               // ★ BUG-01（Q6）：卡片一在屏就清挂起项 —— 防「300ms 窗口内到点冒泡/tap」（与六时点同语义的收口）
   const api = getPetApi()
   if (v && api) {
     api.setHitRects({ rects: [win.__debug.hitRects()[0], hitCardRect.value], mode: 'pet' })
@@ -370,7 +423,13 @@ vueWatch(() => watch.cardVisible.value, (v) => {
   win.reportHit()
   console.log('[pet-window] 卡片命中区重报 visible=' + v + ' hitCard=' + JSON.stringify(v ? hitCardRect.value : null))
 }, { flush: 'post' })
-onUnmounted(() => { offs.forEach(off => off()); offs.length = 0 })
+
+// ── 挂起项的其它清理时点（REQ-20261220-003 PC-4-9）：② ST3 / ③ 菜单开 / ⑤ 桌宠隐藏 ────────
+//   （① 双击命中 = onWinUp 内；④ 输入框开 = openInput 内；⑥ 组件卸载 = 下一行）
+vueWatch(() => win.animState.value, (v) => { if (v === 'st3') cancelPendingPart() })
+vueWatch(menuVisible, (v) => { if (v) cancelPendingPart() })
+vueWatch(() => win.isVisible.value, (v) => { if (!v) cancelPendingPart() })
+onUnmounted(() => { cancelPendingPart(); offs.forEach(off => off()); offs.length = 0 })
 </script>
 
 <template>

@@ -8,19 +8,26 @@
 import { onMounted, onUnmounted, ref, computed } from 'vue'
 import { getPetApi, isPetSupported, PET_TEXT_MAX } from '../../utils/pet'
 import type { PetSettings, PetTalkSnapshot } from '../../utils/pet'
-import { nextPreset, usePetTalk } from '../../composables/usePetTalk'
+import { nextPreset, intentOf, usePetTalk } from '../../composables/usePetTalk'
+import { usePetWatch } from '../../composables/usePetWatch'
+import { buildReportLines, failLine, failCodeOf, shouldExplain } from '../../utils/pet-report'
 
 const props = defineProps<{ settings: PetSettings; patch: (p: Partial<PetSettings>) => Promise<void> }>()
 
 const supported = isPetSupported()
 const talk = usePetTalk()
+// 值守意图需要 watch 的 report/stop；⚠ usePetWatch() **非单例**（每次调用新建一份 watch ref）
+// → **不得用 w.watch.value 判 active**（BL5-1），只用于 w.report()/w.stop() 两个调用
+const w = usePetWatch()
 const snap = ref<PetTalkSnapshot>({ messages: [], inFlight: false, cooldownRemainingMs: 0, todayProactive: 0, hourProactive: 0 })
 const text = ref('')
 const busy = ref(false)
 let off: (() => void) | null = null
 let timer: number | null = null
 
-const messages = computed(() => snap.value.messages.slice(-20))
+/** 未进主进程上下文的本地行（失败提示 / 值守意图的汇报）—— 与 snap.messages 合并渲染（PC-9：refresh() 之后仍可见） */
+const pendingRows = ref<Array<{ role: 'user' | 'pet'; text: string; at: number }>>([])
+const messages = computed(() => [...snap.value.messages, ...pendingRows.value].slice(-20))
 const full = computed(() => text.value.length >= PET_TEXT_MAX)
 const canSend = computed(() => supported && !busy.value && text.value.trim().length > 0)
 /** 每小时配额满（阈值取主进程 snapshot().proactiveMaxPerHour，渲染层不另算配额）→ 按钮禁用 + 提示 */
@@ -32,25 +39,59 @@ async function refresh () {
   try { snap.value = await api.chatSnapshot() } catch { /* 保持旧值 */ }
 }
 
+/** 值守类意图（watchStop / report）—— REQ-20261220-003（PC-14）。
+ *  ⚠ `usePetWatch()` **不是单例**（每次调用新建一份 watch ref、初值 null），`onWatchState` 订阅也不推初始快照
+ *    → **绝不能用 `w.watch.value` 判 active**；active 一律用一次只读 `w.report()` 的 `watch.active`（BL5-1 方案 A）。
+ */
+async function runWatchIntent (it: 'watchStop' | 'report', userText: string): Promise<void> {
+  const at = Date.now()
+  const push = (role: 'user' | 'pet', text: string) => { pendingRows.value = [...pendingRows.value, { role, text, at }] }
+  push('user', userText)
+  try {
+    let rep = await w.report() as unknown as {
+      ok?: boolean
+      watch?: { active?: boolean; autoApprovedCount?: number }
+      records?: Array<Record<string, unknown>>
+    } | undefined
+    const active = !!(rep && rep.watch && rep.watch.active)
+    if (!active) { push('pet', '现在没在值守'); return }
+    if (it === 'watchStop') { await w.stop(); rep = await w.report() as unknown as typeof rep }
+    const recs = (rep && Array.isArray(rep.records) ? rep.records : []) as Array<Record<string, unknown>>
+    const n = rep && rep.watch && typeof rep.watch.autoApprovedCount === 'number'
+      ? rep.watch.autoApprovedCount
+      : recs.filter(x => x.result === 'approved').length
+    push('pet', buildReportLines(recs, n).join('\n'))   // 同一个 buildReportLines（PC-15 同源），一条 pet 消息
+  } catch (e) {
+    // 不让 IPC 异常变成 unhandled rejection（撞 AC-9「无控制台报错」）
+    console.warn('[pet-chat] watch intent failed', e)
+    push('pet', '没能处理，请到桌宠页看看')
+  }
+}
+
 async function send () {
   if (!canSend.value) return
   const t = text.value.trim()
   text.value = ''
   busy.value = true
   try {
+    const it = intentOf(t)
+    if (it === 'watchStop' || it === 'report') { await runWatchIntent(it, t); return }   // 不调 LLM
     const r = await talk.send(t, 'chat')
     // ④ /pet 对话发送成功 → 交互活跃（PS-3 ④；与入口 A 同一判据，只放用户入口，不放 chatSend 出口）
     if (r && r.ok === true) void getPetApi()?.reportActivity({ type: 'interaction' })
     if (!r.ok || r.degraded) {
-      // 降级：用预设句（外观无差别，不报错不弹窗）
-      snap.value = {
-        ...snap.value,
-        messages: [
-          ...snap.value.messages,
-          { role: 'user' as const, text: t, at: Date.now() },
-          { role: 'pet' as const, text: nextPreset(), at: Date.now() }
-        ].slice(-20)
-      }
+      // 降级：预设句照旧 + 条件性可读原因（REQ-20261220-003 PC-6~PC-8）
+      //   ★ 进 pendingRows（**不写主进程上下文**），`await refresh()` 之后仍然可见
+      const at = Date.now()
+      const code = failCodeOf(r)
+      const rows: Array<{ role: 'user' | 'pet'; text: string; at: number }> = [
+        { role: 'user', text: t, at },
+        { role: 'pet', text: nextPreset(), at }
+      ]
+      if (shouldExplain(code)) rows.push({ role: 'pet', text: failLine(code), at })
+      pendingRows.value = [...pendingRows.value, ...rows]
+    } else {
+      pendingRows.value = []          // 成功发送 → 清掉上一轮的失败/汇报本地行
     }
     await refresh()
   } finally {
@@ -59,6 +100,7 @@ async function send () {
 }
 
 async function clearAll () {
+  pendingRows.value = []
   await talk.clear()
   await refresh()
 }
@@ -83,6 +125,7 @@ function onTalkPushed () { void refresh() }
 
 onMounted(() => {
   void refresh()
+  w.bind()                                  // 订阅值守广播（仅用于展示；**active 判定不用它** —— BL5-1）
   const api = getPetApi()
   if (api) off = api.onTalk(onTalkPushed)
   timer = window.setInterval(() => { void refresh() }, 4000)

@@ -161,7 +161,7 @@ public class PetChatServiceImpl implements PetChatService {
             return "UPSTREAM_ERROR";
         }
         return switch (error) {
-            case "NO_PROVIDER", "TIMEOUT", "EMPTY_REPLY", "UPSTREAM_ERROR" -> error;
+            case "NO_PROVIDER", "TIMEOUT", "EMPTY_REPLY", "UPSTREAM_ERROR", "INSUFFICIENT_BALANCE" -> error;
             default -> "UPSTREAM_ERROR";
         };
     }

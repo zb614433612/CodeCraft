@@ -14,8 +14,10 @@ import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -109,8 +111,33 @@ public class LlmQuickAskServiceImpl implements LlmQuickAskService {
                     || e.getClass().getSimpleName().toLowerCase().contains("timeout")
                     || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"));
             log.warn("[llm] quick-ask 失败 provider={} model={} reason={}", provider, model, e.getMessage());
+            // ★ REQ-20261220-003（PM Q4）：402 余额不足单独归一（必须在 timeout 判定之前 —— 402 不该被归成 TIMEOUT）
+            if (isInsufficientBalance(e)) {
+                return QuickAskResultVO.fail("INSUFFICIENT_BALANCE", provider, model, elapsed(start));
+            }
             return QuickAskResultVO.fail(timeout ? "TIMEOUT" : "UPSTREAM_ERROR", provider, model, elapsed(start));
         }
+    }
+
+    /**
+     * 402 余额不足识别（REQ-20261220-003 · PM Q4）：provider 的原始错误只活在异常链里
+     * （{@code QuickAskResultVO.error} 只装枚举码）→ 沿 {@code getMessage()} + 逐层 {@code getCause()} 拼串匹配。
+     *
+     * <p>约束：<b>最多 8 层 且 Set 防环</b>（成环的 cause 链 / 各层 message 全空时也能终止）；忽略大小写；
+     * 只新增取值、不改写任何既有取值语义（原 4 个 reason 不变）。</p>
+     */
+    private static boolean isInsufficientBalance(Throwable e) {
+        StringBuilder sb = new StringBuilder();
+        Set<Throwable> seen = new HashSet<>();
+        int depth = 0;
+        for (Throwable t = e; t != null && depth < 8 && seen.add(t); t = t.getCause(), depth++) {
+            if (t.getMessage() != null) {
+                sb.append(t.getMessage()).append('\n');
+            }
+        }
+        String s = sb.toString().toLowerCase();
+        return s.contains("402") || s.contains("payment_required")
+                || s.contains("insufficient balance") || s.contains("insufficient_balance_error");
     }
 
     private List<Map<String, Object>> buildMessages(QuickAskCommand cmd) {
