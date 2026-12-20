@@ -2,7 +2,7 @@
 
 # llm 域 — LLM 平台接入（Provider）
 
-> 版本：v5.1.8 ｜ 更新：2026-12-19
+> 版本：v5.2.0 ｜ 更新：2026-12-20
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`llm` 行）
 
 ---
@@ -173,3 +173,23 @@ llm 域是**所有模型平台的统一接入层**：Provider 配置的增删改
 - 成本：未配置单价就返回 null（不估算），不得回退默认价；峰谷节假日走离线兜底，计费主链路不联网。
 - 流式安全：重试只允许在响应头阶段，不能重放流式数据。
 - `LLMClient` 类头里的两处表述已过时，改这个文件时可顺手清掉：①「同步更新 `docs/LLM_PROVIDER_SYSTEM.md` 第 9.1 节」——该文档已删除；②「本项目用 main 方法 + 手写 check，pom 无 junit 依赖」——现在已有 JUnit 5 `@Test` 与 `SelfCheckSuiteTest`。
+
+## 9. 一次性短文本补全门面（`LlmQuickAskService`，第二版）
+
+桌宠说话（`POST /api/pet/chat`）走这个门面 —— **唯一语义**：一次性、非流式、无工具、无会话上下文的短文本补全。别往里塞流式 / 工具循环 / 会话相关内容。
+
+| 类 | 位置 | 职责 |
+|---|---|---|
+| `LlmQuickAskService` / `LlmQuickAskServiceImpl` | `llm/service/`、`llm/service/impl/` | 解析 provider → 建请求体 → `blockingChat` → 取正文 → 解析 usage；**不抛异常**（任何失败 `success=false` + `error` 枚举） |
+| `QuickAskCommand` | `llm/model/dto/` | `{systemPrompt, history[], userText, maxTokens, timeoutMs, temperature}` |
+| `QuickAskResultVO` | `llm/model/vo/` | `{success, content, error, provider, model, usage, elapsedMs}` |
+| `QuickAskUsageVO` | `llm/model/vo/` | llm 域的用量 / 计价快照 DTO（**跨域解耦点**） |
+
+要点：
+
+- **provider 解析用真实 API**：`getFirstProviderCode()` 判「有没有配 provider」（**不要用 `getFirstClient()`** —— 一个 provider 都没配时它会造一个兜底 DeepSeek 客户端，拿它判存在性会得出错误结论）→ `getDefaultModel(code)` → `resolveClientByCode(code)`。
+- **状态机**：无 provider / 无默认模型 → `NO_PROVIDER`；`blockingChat` 抛异常 → `TIMEOUT`（类名或 message 含 timeout）或 `UPSTREAM_ERROR`；正文为空 → `EMPTY_REPLY`；`userText` 空 → `BAD_REQUEST`。**一律不外抛**。
+- **不带工具**：`buildRequestBody(messages, model, temperature, "non-thinking", false, null)` 的 `tools` 恒 `null`；另外写 `max_tokens`。
+- **依存约束（红线）**：**本域的新类不得 import `cost.*`** —— 依赖矩阵里 `llm` 行只有 `ops + platform`，而 R6 按 import 的全限定名域前缀判、不区分子包。取用量字段这一步下沉到**已被 allowlist 豁免的** `TokenUsageParser.toQuickAskUsage(...)`（在已豁免文件上新增方法，**不新增豁免条目**），由它内部调既有 `toEntity(...)` 后把字段拷进同域 DTO。
+- **谁记账**：门面只回 usage 快照，**记账在 chat 域**（`PetChatServiceImpl` 经 `TokenUsageService.recordUsage` 落 `llm_token_usage`，`conversationId=null`、`turnId='pet:chat'|'pet:proactive'`）—— `chat→cost` 在矩阵内，`llm→cost` 不在。
+- **测试**：`LlmQuickAskServiceImplTest`（无 provider / 超时 / 上游异常不外抛 / `max_tokens` 写入 / 请求体无 `tools` / usage 快照）。

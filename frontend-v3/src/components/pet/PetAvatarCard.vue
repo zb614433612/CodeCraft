@@ -11,7 +11,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import PetAvatar from './PetAvatar.vue'
 import { getTapPool } from '../../utils/pet-avatars'
-import type { PetAnimState, PetAvatarMeta, PetTapAsset } from '../../utils/pet-avatars/types'
+import type { PetSegName, PetAvatarMeta, PetTapAsset } from '../../utils/pet-avatars/types'
 
 const props = defineProps<{
   avatar: PetAvatarMeta
@@ -22,7 +22,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (e: 'select', id: string): void }>()
 
-const state = ref<PetAnimState>('st1')
+const state = ref<PetSegName>('idle')
 /** 悬停预览的 tap（E-16 固定 tap[0]；不抽池） */
 const tap = ref<PetTapAsset | null>(null)
 const seq = ref(0)

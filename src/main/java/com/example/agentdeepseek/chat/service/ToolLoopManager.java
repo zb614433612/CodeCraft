@@ -35,13 +35,30 @@ public class ToolLoopManager {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final JdbcTemplate jdbcTemplate;
     private final AgentEventBus agentEventBus;
+    /**
+     * 审批元数据登记（可为 null：既有 3 个单测构造点传 null，不影响审批主链路）。
+     * <p>为什么在这里登记而不是在 DeepSeekServiceImpl：本方法是全仓 {@code ask_user} 事件的**唯一工厂**
+     * （3 参重载走同一实现），在这里 annotate 一次就能覆盖 permission / clarification / iteration_confirm，
+     * 而 DeepSeekServiceImpl 是只减不增的债务文件，一行都不能碰。</p>
+     */
+    private final PendingQuestionStore pendingQuestionStore;
 
+    /** 兼容构造器（3 个既有单测用）；Spring 注入走下面的 4 参（已标 @Autowired）。 */
     public ToolLoopManager(DeepSeekConfig deepSeekConfig,
                            JdbcTemplate jdbcTemplate,
                            AgentEventBus agentEventBus) {
+        this(deepSeekConfig, jdbcTemplate, agentEventBus, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ToolLoopManager(DeepSeekConfig deepSeekConfig,
+                           JdbcTemplate jdbcTemplate,
+                           AgentEventBus agentEventBus,
+                           PendingQuestionStore pendingQuestionStore) {
         this.deepSeekConfig = deepSeekConfig;
         this.jdbcTemplate = jdbcTemplate;
         this.agentEventBus = agentEventBus;
+        this.pendingQuestionStore = pendingQuestionStore;
     }
 
     // ==================== 评委评估内部类 ====================
@@ -817,6 +834,11 @@ public class ToolLoopManager {
     public String createAskUserEvent(String uuid, String question, String askType,
                                       String toolName, String filePath, String fullDetail) {
         try {
+            // 审批元数据登记（侧表）：askType 原样写，归一/截断在 annotate 内部做
+            if (pendingQuestionStore != null) {
+                pendingQuestionStore.annotate(uuid, askType, toolName,
+                        fullDetail != null && !fullDetail.isBlank() ? fullDetail : question);
+            }
             ObjectNode root = objectMapper.createObjectNode();
             root.put("event", "ask_user");
             root.put("uuid", uuid);

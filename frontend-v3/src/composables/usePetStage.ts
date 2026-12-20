@@ -1,0 +1,267 @@
+/**
+ * 桌宠舞台（S-9 真动画）—— 段切换 / 五部位点击 / 说话动作
+ * ----------------------------------------------------------------------------
+ * 为什么单开一个 composable：红线 17 要求 `usePetWindow.ts`「只接线、净增 ≤30 行且零删除」，
+ * 舞台逻辑全部落在这里，`usePetWindow` 只做注入与转发（本文件改了，那文件一行不动）。
+ *
+ * ★ S-9 变化（05 §17.4）：
+ *   · **微动作换帧下线**（`micro` / `microClass` / `av-blink` / `av-arm`）—— 眨眼与摆臂/踢脚由 `idle` 段帧动画承担
+ *   · **走动帧交替下线**（`walkFrame` / 400ms 定时器）—— 走动由 `walk` 段自己循环
+ *   · 舞台只管「**当前该播哪一段**」：`frameState` 返回段名（idle / walk / drag），tap 走 `activeTap`
+ *   · `microClass` 恒为 ''（保留导出名只是为了 `usePetWindow` 的接线不改 —— 该文件受红线 17 约束）
+ * ★ 命中判定仍在渲染进程（usePetPart），分母取 `idle` 首帧的 bboxBase；主进程 hitRects 不变。
+ *
+ * ★ S-10（动着节奏，`14-产品变更-动着节奏.md`）—— ST1 拆两子态：
+ *   · **ST1-s 静止**（`frameState` 返 `'idle-still'`）—— 停 `idle` 第 1 帧，`paused` + `currentTime=0`，无 CSS 动画
+ *   · **ST1-p 动一下**（`frameState` 返 `'idle'`）—— `play()` **1 段** `idle`（宠物窗 `loop=false`）→ 回静止
+ *   节奏：静止期 random(4.0, 5.5)s（+ 1s 心跳量化 ⇒ 实测 [4.0, 6.5) ⊆ PA2-42 允许的 [3.5, 6.5]）
+ *   → **复用 1s 心跳**（`usePetBehavior.onTick`），**不新增常驻定时器**；每次只播 1 段、不得连播。
+ *   走动 / 点击 / 拖动 / 说话 / 菜单 / 输入框 / 值守卡片 / 隐藏 / 全屏 / reduced-motion → 不播，
+ *   且接管结束后重新排 4~6s。
+ */
+import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { getAvatar, getTapPool, talkActionKeys, WALK_NATIVE_FACING } from '../utils/pet-avatars'
+import type { PetAnimState, PetSegName, PetTapAsset } from '../utils/pet-avatars'
+import type { PetRect } from '../utils/pet'
+import { getPetApi, PET_IDLE_GAP_MIN_MS, PET_IDLE_GAP_MAX_MS } from '../utils/pet'
+import { usePetPart } from './usePetPart'
+import { usePetBehavior } from './usePetBehavior'
+import { nextPreset } from './usePetTalk'
+
+export interface PetStageDeps {
+  isVisible: () => boolean
+  avatarId: () => string
+  animState: Ref<PetAnimState>
+  activeTap: Ref<PetTapAsset | null>
+  tapSeq: Ref<number>
+  bboxLocal: ComputedRef<PetRect>
+  /** 菜单 / 输入框 / 卡片 / 拖动 任一为真 → 不排走动 */
+  isBusy: () => boolean
+  getStageEl: () => HTMLElement | null
+  onOpenTalk: () => void
+}
+
+export function usePetStage (deps: PetStageDeps) {
+  /** ★ 必须是 ref（BUG2-07）：一开始写成普通布尔，`frameState` 这个 computed 不会被重新求值
+   *  → 走动期间一直输出 'idle'，永远切不到 walk 段（实测 24 次采样全是 idle-*.webm） */
+  const walking = ref(false)
+  let talkBag: string[] = []
+  let talkLast = ''
+
+  const parts = usePetPart({ getAvatarId: deps.avatarId, bboxLocal: () => deps.bboxLocal.value })
+
+  /** 主进程告诉我们走动阶段（out/back/turn/done/aborted）—— 同时收 `dir`（+1 右 / -1 左） */
+  function setWalking (on: boolean) {
+    walking.value = on
+    if (on) deps.activeTap.value = null
+  }
+
+  // ★ BUG2-09：走动方向（来自 `pet:walkState.dir`）。素材原生朝左（WALK_NATIVE_FACING），
+  //   所以「向右走（dir=+1）」必须镜像 `scaleX(-1)`，否则看着是倒退；撞边折返时主进程会发新 dir → 自然转身。
+  const walkDir = ref(1)
+  {
+    const api = getPetApi()
+    if (api) {
+      api.onWalkState((p) => {
+        if (typeof p.dir === 'number' && p.dir !== 0) walkDir.value = p.dir
+      })
+    }
+  }
+  /** 当前走动方向是否需要水平镜像 */
+  const walkFlip = computed(() =>
+    WALK_NATIVE_FACING === 'left' ? walkDir.value > 0 : walkDir.value < 0
+  )
+
+  /**
+   * 部位点击（调用方已判定位移 <3px 且未拖动）：抽动作 → 同帧起播 → 双击开输入框。
+   *
+   * ★★ BUG2-06：坐标基准必须与 `hitPartAt` **同一套** —— `hitPartAt(bbox)` 用的是
+   *   **窗口本地 CSS px**（`bboxLocal`），而 `e.clientX/e.clientY` 也正是窗口本地（宠物窗无滚动/无缩放），
+   *   所以**直接传 clientX/clientY**。上一版传的是 `e.clientY - box.top`（stage 的 y 原点 = 56），
+   *   y 被多减了 56 → v 整体偏 −0.378 → 永远落不到任何部位 → 兜底 body（探针 125/125 却全对）。
+   *   `__petDebug.hitPart(x,y)` 走的是同一个 `hitPartAt` + 同一份 `bboxLocal` → 真点击与探针同源。
+   *
+   * @returns 命中的部位（供根组件冒一句该部位台词；未命中/被挡 → null） */
+  function handlePartUp (e: PointerEvent): string | null {
+    if (deps.isBusy()) return null
+    const part = parts.hitPart(e.clientX, e.clientY)
+    const key = parts.pickAction(part)
+    const picked = getTapPool(getAvatar(deps.avatarId())).find(t => t.key === key) || null
+    if (picked) {
+      deps.activeTap.value = picked
+      deps.tapSeq.value += 1
+    }
+    if (parts.noteClick(part, performance.now())) deps.onOpenTalk()
+    return part
+  }
+
+  /** 部位台词（气泡用）：抽该部位的下一句 */
+  function pickLine (part: Parameters<typeof parts.pickLine>[0]): string {
+    return parts.pickLine(part)
+  }
+
+  /** ST5 说话动作：从 talkActions 洗牌取 1 个 tap key 开播 */
+  function playTalkAction () {
+    const av = getAvatar(deps.avatarId())
+    const pool = talkActionKeys(av)
+    if (!pool.length) return
+    if (!talkBag.length) {
+      talkBag = pool.slice()
+      if (talkBag.length > 1 && talkBag[0] === talkLast) talkBag.push(talkBag.shift() as string)
+    }
+    const key = talkBag.shift() as string
+    talkLast = key
+    const picked = getTapPool(av).find(t => t.key === key) || null
+    if (picked) {
+      deps.activeTap.value = picked
+      deps.tapSeq.value += 1
+    }
+  }
+
+  /** 行为引擎（1s 心跳；排走动 + **S-10 的 ST1 节奏**；隐藏即停） */
+  const behavior = usePetBehavior({
+    isVisible: () => deps.isVisible(),
+    getBlocked: () => deps.isBusy() || !!deps.activeTap.value || walking.value,
+    onWalkDue: () => { void requestWalk() },
+    onTick: (now, blocked) => {
+      idleTick(now, blocked)
+      // ★ BUG2-13：主动短句的**排期**（同一个 1s 心跳；不新增定时器）
+      if (!blocked) void proactiveTick(now)
+    }
+  })
+
+  // ── S-10 动着节奏：ST1-s（静止）⇄ ST1-p（动一下）────────────────────────────
+  /** 正在播那一段 idle（= ST1-p）。**必须是 ref**（frameState 要能重算） */
+  const idlePlaying = ref(false)
+  /** 下次可起播的绝对时刻（= 上一次「回到静止」+ 静止期） */
+  let nextIdleAt = 0
+  /** 本段应结束的绝对时刻（= 起播 + idle 段时长） */
+  let idleEndAt = 0
+
+  function pickIdleGap (): number {
+    return Math.round(PET_IDLE_GAP_MIN_MS + Math.random() * (PET_IDLE_GAP_MAX_MS - PET_IDLE_GAP_MIN_MS))
+  }
+  /** 该套 idle 段的真实时长（ms）—— 决定 ST1-p 持续多久（1.5~3.0s） */
+  function idleDurationMs (): number {
+    const d = getAvatar(deps.avatarId()).states.idle.durationMs
+    return d > 0 ? d : 2000
+  }
+  /** 值守卡片 / 输入框 / 菜单 在屏 = 不播（DOM 查：输入框是**非响应式**的接管态，靠心跳拍才能发现） */
+  function overlayOnScreen (): boolean {
+    return typeof document !== 'undefined' && !!document.querySelector('.pw-watchcard, .pw-input-wrap, .pw-menu')
+  }
+  /** 进入 ST1-s：停播 + 重新排一个静止期（4~6s） */
+  function armIdleStill (from?: number) {
+    idlePlaying.value = false
+    nextIdleAt = (from ?? Date.now()) + pickIdleGap()
+  }
+  /** 起播 1 段 idle（ST1-p） */
+  function startIdleAnim (now: number) {
+    const d = idleDurationMs()
+    idlePlaying.value = true
+    idleEndAt = now + d
+    // ★ 静止期从「回到静止」（= idleEndAt）起算 → 量的是【静止期】长度（14 §2.2 唯一口径）
+    nextIdleAt = idleEndAt + pickIdleGap()
+  }
+  /** 1s 心跳里的 ST1 判定（不新增定时器） */
+  function idleTick (now: number, blocked: boolean) {
+    // 被接管（走动 / 拖动 / 点击动作 / 菜单 / 输入框 / 值守卡片）→ 停播 + 静止期重排（PA2-44 走动后重排、PA2-45 不播）
+    if (blocked || overlayOnScreen()) {
+      idlePlaying.value = false
+      nextIdleAt = now + pickIdleGap()
+      return
+    }
+    if (idlePlaying.value) {
+      // 段已到长度 → 回静止（视频本身由 <video> 的 ended / 本层 paused 停在第 1 帧）
+      if (now >= idleEndAt) {
+        idlePlaying.value = false
+        // 若这一拍来得很晚（中途被非响应式接管插队）→ 以「现在」为静止起点重排
+        if (now - idleEndAt > 1500) nextIdleAt = now + pickIdleGap()
+      }
+      return
+    }
+    if (now >= nextIdleAt) startIdleAnim(now)
+  }
+
+  // ── 主动短句（★ BUG2-13 / 01 §7）—— 之前**根本没有排期**（只有 /pet 页手动按钮）───────
+  //   配额与频控全在主进程 `proactiveGate()`（首 60s / 每小时 ≤6 / 距上次 ≥10min / 无交互 ≥5min）——
+  //   这里只负责「到点去问一问」：复用 S-10 的 1s 心跳，**不新增常驻定时器**。
+  const PROACTIVE_GATE_RETRY_MS = 60 * 1000          // 闸门没放行时：下一次再看的时间
+  const PROACTIVE_AFTER_SEND_MS = 11 * 60 * 1000     // 说成一次之后至少等这么久（成功/降级都算，防 1s 一次地打 LLM）
+  /** ★ BUG2-20：**发送失败**（ok:false，如 token 未推 / UPSTREAM）→ 短退避 60s 重试，
+   *   不能按「已经说过一次」推 11 分钟 → 否则条件恢复（补 token）后也要干等 11min */
+  const PROACTIVE_FAIL_RETRY_MS = 60 * 1000
+  let nextProactiveAt = 0
+  let proactiveBusy = false
+
+  async function proactiveTick (now: number) {
+    if (proactiveBusy || now < nextProactiveAt) return
+    const api = getPetApi()
+    if (!api) return
+    try {
+      const st = await api.getState()
+      if (!st || !st.settings) return
+      // 开关（/pet 里可关）：主动短句开关 或 LLM 开关关了 → 不排
+      if (st.settings.petProactiveEnabled === false || st.settings.petLlmEnabled === false) return
+      const gate = await api.proactiveGate()
+      if (!gate || !gate.allow) { nextProactiveAt = now + PROACTIVE_GATE_RETRY_MS; return }
+      proactiveBusy = true
+      const line = nextPreset()
+      const r = await api.chatSend({ text: line, scene: 'proactive' })
+      if (r && r.ok) {
+        // 说成了（含降级占位）→ 长退避（主进程的 lastBubbleAt / 配额仍生效）
+        nextProactiveAt = now + PROACTIVE_AFTER_SEND_MS
+        // 说话时同步做动作（AC-7）；气泡由 PetWindowApp 的 onTalk 订阅冒（含降级占位）
+        playTalkAction()
+      } else {
+        // ★ BUG2-20：发送失败 → **短退避**（60s 后再试，不推 11 分钟）
+        nextProactiveAt = now + PROACTIVE_FAIL_RETRY_MS
+      }
+    } catch {
+      nextProactiveAt = now + PROACTIVE_GATE_RETRY_MS
+    } finally {
+      proactiveBusy = false
+    }
+  }
+
+  /** 任何「接管态」（走动 / 拖动 / 点击动作 / 菜单 / 输入框）进出 → ST1 节奏重排 */
+  const stageBusy = computed(() => walking.value || deps.animState.value === 'st3' || !!deps.activeTap.value || deps.isBusy())
+  watch(stageBusy, () => { armIdleStill() }, { immediate: true })
+  // 首次显示 / 从隐藏回来：也重新排一个静止期（「先静止 4~6s 再动」）
+  watch(() => deps.isVisible(), (v) => { if (v) armIdleStill() })
+  // 换形象 → 新 idle 段时长不同，回静止重排
+  watch(() => deps.avatarId(), () => armIdleStill())
+
+  async function requestWalk () {
+    const api = getPetApi()
+    if (!api || walking.value || deps.isBusy() || !deps.isVisible()) return
+    const r = await api.walkStart({ distancePx: Math.round(80 + Math.random() * 240) })
+    if (r.ok) setWalking(true)
+  }
+
+  /**
+   * 当前该播哪一段：走动 → `walk`；其余跟 `animState`（`st1` 待机 → `idle`、`st3` 拖动 → `drag`）。
+   * ★ 名字仍叫 `frameState`（usePetWindow 的接线不改），值域从「帧名」变成「**段名**」。
+   * ★ BUG2-07：`walking` 改成 ref 后，这里才会真的从 idle 切到 walk（S-9 第一版是普通布尔 → 永远 idle）。
+   */
+  const frameState = computed<PetSegName>(() => {
+    // ★ BUG2-09：走动时按方向决定要不要镜像（'walk-flip' = walk + scaleX(-1)）
+    if (walking.value) return walkFlip.value ? 'walk-flip' : 'walk'
+    if (deps.animState.value === 'st3') return 'drag'
+    // ★ S-10：待机拆两子态 —— ST1-p 播（'idle'）/ ST1-s 静止（'idle-still'，PetAvatar 会当成 paused）
+    return idlePlaying.value ? 'idle' : 'idle-still'
+  })
+
+  /** S-9：不再有 CSS 微动作类 → 恒为空串（保留导出名，免得动 usePetWindow） */
+  const microClass = computed(() => '')
+
+  watch(() => deps.isVisible(), (v) => { if (v) behavior.start(); else behavior.stop() }, { immediate: true })
+
+  return {
+    microClass, walking, frameState,
+    setWalking, handlePartUp, pickLine, playTalkAction,
+    behaviorStats: () => behavior.stats(),
+    behaviorStart: () => behavior.start(),
+    behaviorStop: () => behavior.stop()
+  }
+}

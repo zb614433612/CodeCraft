@@ -3590,11 +3590,70 @@ npm run check:pet      # 桌宠静态守卫（12 项：ps1 纯 ASCII / 5×3 素�
 npm run build          # 断言 v3-static 同时出现 index.html 与 pet-window.html
 ```
 
-### 5. 非官方声明 / 素材授权
+### 5. 非官方声明 / 素材授权（S-9 起**按套**）
 
-5 套形象均为**非官方 Q 版二创**，授权 **CC BY-NC-SA 4.0**（署名 · 非商业 · 相同方式共享）：
-大肥鱼 ← PC2005-cloud/dsh-pet（@上善无形 / @ZipZipPipe）；GPT / Claude / 豆包 / Gemini ← lokicorvus/crosspet。
-完整署名与「不适用仓库根 MIT（file-level carve-out）」见仓库根 `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`；
-`/pet` 页脚的形象署名行**由素材清单的 `credit` 渲染**（页面里不写死形象名/作者/许可，商业化时换清单即可）。
+5 套形象均为**非官方 Q 版二创**，但**许可按套不同**（不再统一 CC）：
+
+| 形象 | 素材源 | 许可 | 商业化 |
+|---|---|---|---|
+| 大肥鱼 | `PC2005-cloud/dsh-pet`（@上善无形 / @ZipZipPipe） | **CC BY-NC-SA 4.0**（署名 · **非商业** · 相同方式共享） | ❌ 商业化前必须替换素材 |
+| GPT / Claude / 豆包 / Gemini | `linyucion/dsh-pet-ai-sisters` | **MIT**（Copyright (c) 2026 linyucion） | ✅ 可商用，但**须保留署名 + LICENSE 全文（含 AI Co-Creator & Ecosystem Attribution Notice 段）** |
+
+- **4 套 MIT 的 LICENSE 全文**随包：`02-设计图/素材/LICENSE-dsh-pet-ai-sisters.txt`（1,762 字符，含 Co-Creator 段）；
+- 「AI 生成 + 工具/日期」这套写法**只适用于 13 §2.5 的自制路径**，**不得**用在本（外部素材）路径；
+- 完整署名与「大肥鱼不适用仓库根 MIT（file-level carve-out）」见仓库根 `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md`；
+- `/pet` 页脚 **3 行**（非官方声明 / 大肥鱼 CC 行 / 4 套 MIT 行）由素材清单的 `credit` 渲染（页面里不写死形象名/作者/许可）；
+- 自动化守卫：`npm run check:pet` 的 **⑨-d′** 同时卡「credit 按套 / 4 套指向 ai-sisters / 无 CrossPet 残留 / 无 AI 生成字样 / LICENSE 全文含 Co-Creator 段」。
+
+# 二十四、桌宠第二版：动起来 · 五部位互动 · 接 LLM 说话 · 授权值守（REQ-20261219-001）
+
+> ⚠️ **S-9 真动画已把这章的「素材与动效」那层换掉**（image → **video**）：
+> · 素材：**每套 13 段 VP9-alpha webm**（`idle` / `walk` / `drag` + `tap01..tap10`）→ 5 套 **65 段、≤13MB**（实测 3.57 MiB，单段最大 137.4 KiB）；命名 `media/<id>/<state>.webm`；**不产 poster**；
+> · 播放：`PetAvatarMedia` 常驻 **1 个 `<video>` 不重建**、双缓冲（`readyState≥2`）、隐藏/全屏/离页 → `pause()+currentTime=0` → **`videos:0`**；缺段/失败 → **保留上一帧 + warn**（不补 poster）；
+> · 待机：**微动作排期器下线**，眨眼/摆臂/踢脚由 `idle` 段的帧承担；`pet-avatar.css` **删 E-01′/E-20~23**（只留 `av-turn`/`av-settle` + `av-tap-*`）；
+> · 命中：分母 = **`idle` 首帧 `bboxBase`**（已 5 套重测）；25 条归一化矩形不变；
+> · 守卫：`check:pet` ⑨ → **⑨-a′~⑨-f**、⑬ 改口径（**⑩⑪⑫⑭ 保留、total 仍 14**）；
+> · 授权：**按套**（大肥鱼 CC BY-NC-SA 4.0 / 4 套 MIT + LICENSE 全文，见 §5）；
+> · 这是 **v1 封板口径的第 5 处变更登记**（前 4 处：桌宠窗口/菜单/…在 v1、v2 已登）。下面第 2/3/4 节里的 `blink`/`walk1`/`walk2`/`E-01′` 等字句**只作第二版（v2）历史留档**，现行以本节为准。
+
+## 1. 一句话
+
+宠物的六态（待机 / 微动作 / 拖动 / 走动 / 说话 / 值守）、五部位点击、输入框说话与授权值守全部落地；
+**前端仍然零 HTTP**（所有 `/api/pet/**` 与答复请求都由 Electron 主进程发，见 `electron/pet-api.js`）。
+
+## 2. 新增 / 改动的文件
+
+| 类别 | 文件 |
+|---|---|
+| 组件 | **新** `PetBubbleLayer.vue`（4 类气泡 + 排队）、`PetInputBox.vue`（280×36 + 说 + 计数 + 冷却）、`PetWatchCard.vue`（值守卡片 8 态 + 倒计时条 + 「拒绝这条」）、`PetChatPanel.vue` / `PetWatchPanel.vue` / `PetPendingTable.vue`（`/pet` 三新区块）｜**改** `PetWindowApp.vue`（接线 + 订阅）、`PetMenu.vue`（5 项 3 组 → **7 项 4 组** + 两个禁用态）、`PetAvatar.vue`（`state` 支持 `blink` / `walk1` / `walk2`）、`PetView.vue`（7 区块 → **10 区块**） |
+| composable | **新** `usePetBehavior.ts`（1s 心跳排期）、`usePetPart.ts`（五部位判定 + 洗牌袋 + 双击）、`usePetStage.ts`（微动作 / 走动帧 / 部位点击 / 说话动作）、`usePetTalk.ts`（对话 UI + 本地意图规则）、`usePetWatch.ts`（值守视图）｜**改** `usePetWindow.ts`（**只接线：+26 行、0 删除**）、`usePetPage.ts`（+`patchSettings`） |
+| 素材与样式 | **新** `utils/pet-avatars/part-lines.ts`（5 部位台词池 + 主动短句池）｜**改** `types.ts` / `index.ts` / 5 个 `sources/*.ts`（`blink` + `walk[2]` + **25 条命中区** + `talkActions`）｜`assets/pet-avatar.css`（E-01′/E-20~E-25 关键帧）、`assets/pet-window.css`（4 令牌 + 3 浮层类）、`assets/app.css` **§59**（`/pet` 三新区块） |
+| 守卫 | `scripts/check-pet-assets.cjs`：①~⑫ 沿用（⑨ 重写、⑪ 扩到 5 个主进程文件、⑫ 末节 58→59）+ **新增 ⑬ 幅度红线 / ⑭ 安全不变式** → **`npm run check:pet` 共 14 项** |
+
+## 3. 三条硬约束（改这块前先看）
+
+1. **`usePetWindow.ts` 净增 ≤30 行且零删除**：第二版的舞台逻辑全在 `usePetStage.ts`，`usePetWindow` 只注入与转发（`git diff --numstat` 应为 `26 0`）。
+2. **关键帧只在 `assets/pet-avatar.css`**（窗口与 `/pet` 卡片共用一份）；`utils/pet-avatars/*` 与 `PetAvatar*.vue` **不得 import 任何 CSS**。
+3. **前端零 HTTP**：不得新增 `src/api/pet.ts`；`deepseek/answer` 与 `approve_all` 这两个字符串**不得出现在 `src/**`**（`check:pet` ⑭-a 卡）。
+
+## 4. 值守的六条硬边界（H1~H6，可 grep）
+
+- `H1 值守窗口期` —— 只在值守窗口期内生效（范围 + 有效期 + 一键退出 + 失效），隐藏即结束、重启归 W0
+- `H2 每次自动批准留审计` —— 每次自动批准都写 `userData/pet-watch-audit.json`，「/pet」页「值守记录」表可查
+- `H3 每次自动批准在气泡里可见` —— 先冒泡再提交：卡片 + 倒计时条先出现，宽限窗到点才提交
+- `H4 只对值守范围内的待授权生效` —— 只代答 `conversationId ∈ scope` 且 `askType === 'permission'`；`acp_*` / `clarification` 一律不代答
+- `H5 值守期间保留手动干预` —— 宽限窗内「拒绝这条」、随时暂停 / 结束、会话页先答则下一拍放弃
+- `H6 超时按现状视为未获批准` —— 没有「到点替我批」的路径
+
+## 5. 自测（前端侧）
+
+```bat
+cd frontend-v3
+npm run typecheck    # 0 error
+npm run check:pet    # 14 项（含 ⑬ 幅度红线 / ⑭ 安全不变式）
+npm run check:api    # A 类必须为空（本次新增的 3 个 /api/pet/** 只会落在 B 类：后端有映射、前端未用）
+```
+
+实机项（`setFocusable` 输入框聚焦、走动落位、五部位 5×5 命中、值守真触发一次审批）见 `04-架构设计.md §10.3` / `05-开发设计.md §10.3` 的清单。
 
 

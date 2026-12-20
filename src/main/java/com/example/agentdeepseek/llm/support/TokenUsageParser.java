@@ -3,6 +3,7 @@ package com.example.agentdeepseek.llm.support;
 import com.example.agentdeepseek.llm.support.pricing.HolidayCalendar;
 import com.example.agentdeepseek.llm.support.pricing.PeakPeriodPolicy;
 import com.example.agentdeepseek.llm.support.pricing.PeakPeriodProperties;
+import com.example.agentdeepseek.llm.model.vo.QuickAskUsageVO;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.llm.profile.ProviderProfile;
@@ -631,6 +632,36 @@ public class TokenUsageParser {
         entity.setUnitPriceSnapshot(describePrice(quote.price, quote.period));
         entity.setCreatedAt(LocalDateTime.now());
         return entity;
+    }
+
+    /**
+     * 一次性短文本补全（{@code LlmQuickAskService}）的用量快照。
+     *
+     * <p><b>为什么要在这里转一手</b>：{@code llm} 域的新类不得 import {@code cost.*}（依赖矩阵 llm 行只有
+     * ops + platform，R6 按 import 全域判），而本文件已有 R6 豁免（ModuleBoundaryAllowlist 按文件豁免）。
+     * 所以用「已豁免文件上新增一个返回同域 DTO 的方法」来解耦，**不新增豁免条目**、不动任何既有方法签名。</p>
+     *
+     * @param provider    Provider 编码
+     * @param model       模型名
+     * @param snapshot    本次请求的用量快照
+     * @param requestTime 请求发起时刻（峰谷判定用；null 则按当前时间）
+     * @return llm 域的用量 DTO（不外泄 cost 域类型）
+     */
+    public QuickAskUsageVO toQuickAskUsage(String provider, String model,
+                                           UsageSnapshot snapshot, ZonedDateTime requestTime) {
+        LlmTokenUsage e = toEntity(null, null, null, 0, provider, model, snapshot, requestTime);
+        QuickAskUsageVO vo = new QuickAskUsageVO();
+        vo.setPromptTokens(e.getPromptTokens());
+        vo.setCompletionTokens(e.getCompletionTokens());
+        vo.setTotalTokens(e.getTotalTokens());
+        vo.setCacheHitTokens(e.getCacheHitTokens());
+        vo.setCacheMissTokens(e.getCacheMissTokens());
+        vo.setReasoningTokens(e.getReasoningTokens());
+        vo.setCostEstimate(e.getCostEstimate());
+        vo.setPricingPeriod(e.getPricingPeriod());
+        vo.setPricingVersion(e.getPricingVersion());
+        vo.setUnitPriceSnapshot(e.getUnitPriceSnapshot());
+        return vo;
     }
 
     /**

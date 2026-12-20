@@ -5,6 +5,54 @@
 
 ---
 
+## [5.2.0] - 2026-12-20
+
+> **桌面宠物第二版（REQ-20261219-001）：真帧动画 + 五部位互动 + 接入已配模型说话 + 授权值守**
+> 自 v5.1.8 以来的改动全部来自工作区（无中间提交）。
+
+### 🐾 新功能：桌宠第二版（`/pet` v2，REQ-20261219-001）
+
+- **真帧动画（S-9）**：5 套形象改为 **VP9-alpha 透明 webm** 帧动画（每套 13 段：`idle` / `walk` / `drag` + `tap01..tap10`，共 **65 段**、≤13MB）；**眨眼 / 摆臂 / 踢脚都在 `idle` 帧里**，不再用 CSS 变换假动；每 60~120 秒自己走一小段（60px/s、撞边折返不瞬移、走完精确回原位且不改位置记忆）。
+- **动着节奏（S-10）**：静止（`idle` 第 1 帧 paused）→ 隔 4~6 秒播一段 `idle` → 回静止；走动算一次动；`/pet` 卡片仍循环。
+- **五部位互动**：头 / 脸 / 身体 / 手 / 脚各有不同动作与台词（每部位 2 候选 tap 段）；双击本体或右键「跟我说话…」可在宠物上直接打字说话。
+- **接你自己的模型说话**：新增 `POST /api/pet/chat`（走已配 Provider，不新配 key、不带工具，8s 硬上限）——没配 Provider / 超时 / 出错一律**静默回落预设句**；花销计入 token 用量统计（`conversation_id` 为空，不混进任务侧统计）；另有**主动短句**（挂机 5~10 分钟一句，可关、有配额）与说话同步动作。
+- **授权值守**：对桌宠说一句「我离开一下，有「会话名」任务在跑，需要授权请帮我确认一下」（或到 `/pet` 页手动开）→ 值守期间范围内会话的待授权自动批准；**先冒泡再提交**（默认 3 秒宽限窗，窗内可点「拒绝这条」）、**每次自动批准都留审计**（`userData/pet-watch-audit.json`，`/pet` 页可看）；只代答 `askType=permission` 且仅限值守范围内、本人会话的待授权（**外部 ACP 审批卡不代答**）；全屏让位 / 隐藏立刻停止代答；5 分钟超时按未批准处理。
+- **Electron 新模块**：`pet-api.js`（唯一 HTTP 出口）、`pet-watch.js`（值守引擎）、`pet-talk.js`；`preload.js` 新增 23 个通道（合 44）；`pet-manager.js` / `package.json` 同步。
+- **后端**：chat 域新增 `PetController`（`/api/pet/*`）、`PetChatService`、`PetApprovalQueryService`；llm 域新增 `LlmQuickAskService`（快速问答）；`PendingQuestionStore` 增加待授权列表能力；`ToolLoopManager` 登记点；`TokenUsageParser` 新增 quick-ask 用量解析；`SubAgentApproval*` 同步适配。
+- **前端**：新增 `PetAvatarMedia` / `PetChatPanel` / `PetWatchPanel` / `PetPendingTable`、`usePetStage` / `usePetBehavior` / `usePetPart` / `usePetTalk` / `usePetWatch` 等；`pet-avatar.css` / `pet-window.css` / `app.css` 同步；`check:pet` 静态检查扩到 14 项。
+- **素材**：65 段 webm（≤13 MB）进包；**4 套形象更换来源**（CrossPet → `linyucion/dsh-pet-ai-sisters`，MIT）；**署名与许可改为按套**：大肥鱼 CC BY-NC-SA 4.0（**非商业**），GPT / Claude / 豆包 / Gemini 为 MIT（随包附 LICENSE 全文 + Co-Creator 段）。
+
+### 🛠 修复
+
+- **走动面朝方向不对 / 倒着走**（BUG2-09）：素材自带朝向不一致（大肥鱼朝左）→ 按方向做 `scaleX(-1)` 镜像，回程 / 撞边同样翻面。
+- **气泡先出现在胸口、过一会儿跳到头顶**（BUG2-21）：`activeTap` 读到的是 reactive Proxy，`tapOwner` 的 WeakMap 查不到 → bbox 回落 0 → 气泡位置算错；改为剥 `__v_raw` 后查 + 永不返回 0 的 bboxBase。
+- **待机 / 点击 / 走动时形象大小不一致**（BUG2-22）：素材本身尺寸不一（最严重 `dafeiyu/walk` 只有 idle 的 63%）→ 修 18 段素材（画布内缩放/平移 + 两段换段），`idle` 未动。
+
+### ✅ 测试
+
+- `mvn test` **799 例 0 失败**（新增 5 个 JUnit 类）；前端 `vue-tsc` 0 错；`npm run check:pet` 14 项全过（exit 0）。
+- 测试用例 156 条，实机 12 轮；缺陷 **20/20 全部关闭**（验收 AC1~AC13 13/13 通过）。
+
+### 📄 文档
+
+- `README.md` / `README_EN.md` 桌宠章节扩到第二版；`THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md` 改为按套许可；`docs/domains/chat{,_EN}.md`、`llm{,_EN}.md`、`docs/ARCHITECTURE{,_EN}.md`、`frontend-v3/README.md` 同步；新增随包素材许可全文 `02-设计图/素材/LICENSE-dsh-pet-ai-sisters.txt`。
+
+### 🔢 版本号同步
+
+- 5.1.8 → 5.2.0：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.2.0.jar`）、`electron/package-lock.json` 头部 2 处、`frontend-v3/package.json`、`frontend-v3/package-lock.json` 头部 2 处、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 42 行（46 个版本 token），版本头日期改为 **2026-12-20**；残留校验旧版本号只留在 CHANGELOG 历史条目。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 需**重新下载安装 5.2.0 安装包**（桌面端运行的是安装包内置的 jar，原地覆盖旧版不会带入新代码）；装好后重启应用。
+- 桌宠素材许可**按套**：大肥鱼 CC BY-NC-SA 4.0（非商业，商业化前须换素材）；其余 4 套 MIT（保留署名与 LICENSE 全文）。
+- 本版 `v3-static` 与 Electron 侧均有改动，需重新打包客户端。
+
+---
+
 ## [5.1.8] - 2026-12-19
 
 > **桌面宠物（`/pet`）+ 智能体活动快照的委托状态修复 + 背景遮罩清晰度修复**：

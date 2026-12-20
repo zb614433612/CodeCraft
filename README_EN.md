@@ -6,7 +6,7 @@
   <p>Drive it in natural language: read code, edit files, run commands, manage Git, search the web, operate browsers and the desktop</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.8-7C5CFC" alt="v5.1.8">
+    <img src="https://img.shields.io/badge/version-5.2.0-7C5CFC" alt="v5.2.0">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -74,11 +74,20 @@ Token and cache-hit usage per conversation / per turn, peak/off-peak pricing (De
 
 ### 🐾 Desktop pet (`/pet`)
 - A chibi AI avatar living on your desktop (**5 built-in sets**: 大肥鱼 / GPT / Claude / 豆包 / Gemini — all bundled offline, no external links); frameless transparent floating window, **click-through everywhere except the body**, no focus stealing, hidden from the taskbar;
-- Left click to interact, right click for the menu (switch avatar / hide / close / open main window), drag to move (position remembered across restarts); three sizes (120/160/200) and opacity 40–100%;
+- Left click to interact, right click for the menu (switch avatar / **Talk to me…** / **Stop watching** / hide / close / open main window), drag to move (position remembered across restarts); three sizes (120/160/200) and opacity 40–100%;
+- **New in v2 (animate · five body parts · LLM talk · approval watch)**:
+  - **Real frame animation while idle** (S-9 real animation): **13 VP9-alpha webm segments per avatar** (`idle` / `walk` / `drag` + `tap01..tap10` → **65 segments** across 5 sets, ≤13 MB); **blinking / arm swing / foot tap all live inside the `idle` frames** (no more CSS transforms faking it); **every 60–120 s it walks a short trip** (60 px/s, bounces off screen edges without teleporting, **returns exactly to its origin without touching the saved position**; an interaction stops it where it is and saves that position);
+  - **Five body parts**: head / face / body / hand / foot each react with their own move and line; **double-click the pet** or use the context menu to type directly on it;
+  - **Talk with your own model**: `POST /api/pet/chat` reuses your configured provider (**no new key, no tools**); missing provider / timeout / errors **silently fall back to preset lines** (visually identical, no dialogs); cost goes into the token usage stats (`conversation_id` stays empty, so task-side stats are untouched);
+  - **Approval watch**: say “我离开一下，有「session」任务在跑，需要授权请帮我确认一下” (or start it on the `/pet` page) → pending approvals of in-scope sessions get **auto-approved**; **bubble first, submit later** (a 3-second grace window with a “reject this one” button), **every auto-approval is audited** (locally in `userData/pet-watch-audit.json`, visible on `/pet`), **only in-scope approvals are answered** (`askType=permission` only — external ACP approval cards are never answered), **hiding / fullscreen yielding stops it immediately**, and **a 5-minute timeout still counts as not approved** (there is no “approve when the timer fires” path);
+  - Safety boundaries: the pending list is **filtered by the logged-in user's ownership** (a uuid is visible to its owner only), the watch scope must be inside the server-side allowlist of running sessions, and answering is issued by the Electron main process with **a single approve** (there is no “approve all”).
 - Three entry points: sidebar “More → System config → Pet”, the Settings hub → Pet, and the pet context menu “Choose avatar…”;
 - Settings are stored **locally only** (`userData/pet-settings.json`, no backend API, no database tables); **auto-hide while a fullscreen app is active works on Windows only** (macOS / Linux degrade to “never auto-hide”, queryable through the state API);
 - Closing the main window exits the app with no leftover processes. In a browser the `/pet` page still opens (read-only notice, no errors).
-- Assets & license: all 5 avatars are fan assets under **CC BY-NC-SA 4.0** (not covered by the repository MIT license) — see [`THIRD-PARTY-ASSETS_EN.md`](./THIRD-PARTY-ASSETS_EN.md).
+- Assets & license (**per set**, not one uniform license):
+  - **大肥鱼** ← PC2005-cloud/dsh-pet · **CC BY-NC-SA 4.0** (Attribution · **NonCommercial** · ShareAlike — must be replaced before any commercial release)
+  - **GPT / Claude / 豆包 / Gemini** ← linyucion/dsh-pet-ai-sisters · **MIT** (full LICENSE text ships with the app, including the AI Co-Creator & Ecosystem Attribution Notice section; commercial use OK while keeping attribution + the full text)
+  - See [`THIRD-PARTY-ASSETS_EN.md`](./THIRD-PARTY-ASSETS_EN.md); the `/pet` footer lines are rendered from each avatar's `credit` field.
   > These avatars are original Q-style fan art, unrelated to any AI brand; they are unofficial and for personal use only.
 
 ### 📦 More

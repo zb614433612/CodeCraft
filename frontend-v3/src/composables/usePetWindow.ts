@@ -19,6 +19,8 @@ import {
 import type { PetRect, PetStateSnapshot, PetMenuGeometry } from '../utils/pet'
 import { getAvatar, getTapPool, preloadAssets, preloadSrcs, resolveState, resolveTap } from '../utils/pet-avatars'
 import type { PetAnimState, PetTapAsset } from '../utils/pet-avatars/types'
+import type { PetFrameState } from '../utils/pet-avatars'
+import { usePetStage } from './usePetStage'
 
 /** 菜单对外暴露的最小面（由 PetWindowApp 注入，避免两个 composable 相互 import） */
 export interface PetMenuInjected {
@@ -55,6 +57,7 @@ export function usePetWindow () {
   let dragging = false
   let aliveTimer: number | null = null
   let perfTimer: number | null = null
+
 
   /** 晚绑定菜单对象（保证单向依赖）。**watch 必须建在这里**（SUG-R3-1）：
    *  只有拿到 menu 实例后才有可追踪的响应式源，放模块顶层会读不到依赖。 */
@@ -112,6 +115,22 @@ export function usePetWindow () {
     return { x: s.x + (s.size - w) / 2, y: s.y + (s.size - h) / 2, w, h }
   })
 
+  /* 第二版舞台：微动作 / 走动帧 / 五部位点击 / 说话动作（实现在 usePetStage，本文件只注入与转发） */
+  let openTalk: (() => void) | null = null
+  let extraHitFn: (() => PetRect | null) | null = null   // BUG2-03：值守卡片的命中矩形（由根组件注入）
+  const stageApi = usePetStage({
+    isVisible: () => isVisible.value,
+    avatarId: () => avatarId.value,
+    animState,
+    activeTap,
+    tapSeq,
+    bboxLocal,
+    isBusy: () => isMenuOpen() || dragging || !!document.activeElement?.closest?.('.pw-input-wrap') !== false,
+    getStageEl: () => stageRef.value,
+    onOpenTalk: () => { if (openTalk) openTalk() }
+  })
+  const { microClass, frameState, setWalking, handlePartUp, playTalkAction, behaviorStats } = stageApi
+
   /** 命中矩形 = 本体包围盒 ±4px（±4 在 CSS px 下加，不随档位缩放） */
   function hitRect (): PetRect {
     const b = bboxLocal.value
@@ -129,6 +148,7 @@ export function usePetWindow () {
   function reportHit () {
     const rects: PetRect[] = [hitRect()]
     if (bubbleVisible.value) rects.push(bubbleRect())
+    if (extraHitFn) { const ex = extraHitFn(); if (ex) rects.push(ex) }
     getPetApi()?.setHitRects({ rects, mode: isMenuOpen() ? 'overlay' : 'pet' })
   }
 
@@ -422,6 +442,15 @@ export function usePetWindow () {
     onBubbleAction,
     bindMenu,
     reportHit,
+    // ── 第二版注入点（订阅在 PetWindowApp.onMounted，不在本文件）────────────
+    microClass,
+    frameState,
+    setWalking,
+    handlePartUp,
+    playTalkAction,
+    setTalkOpen: (fn: () => void) => { openTalk = fn },
+    setExtraHit: (fn: (() => PetRect | null) | null) => { extraHitFn = fn; void nextTick(() => reportHit()) },
+    behaviorStats,
     /** 仅 DEV_MODE 调试用（06 量命中区）：不得作为正式 API */
     __debug: { hitRects: () => [hitRect(), ...(bubbleVisible.value ? [bubbleRect()] : [])], bboxLocal }
   }

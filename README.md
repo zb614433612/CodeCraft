@@ -6,7 +6,7 @@
   <p>用自然语言对话驱动：读代码、改文件、跑命令、管 Git、联网检索、操作浏览器与桌面</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.1.8-7C5CFC" alt="v5.1.8">
+    <img src="https://img.shields.io/badge/version-5.2.0-7C5CFC" alt="v5.2.0">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">
@@ -74,11 +74,20 @@
 
 ### 🐾 桌面宠物（`/pet`）
 - 桌面上常驻一只 Q 版 AI 形象（**内置 5 套**：大肥鱼 / GPT / Claude / 豆包 / Gemini，全部离线内置、无外链）；透明无边框悬浮窗、**点本体才可点（其余区域穿透到桌面）**、不抢焦点、不占任务栏；
-- 左键点击互动、右键菜单（换形象 / 隐藏 / 关闭 / 打开主界面）、按住拖动换位置（位置记忆，重启仍在原位）；尺寸三档（120/160/200）与不透明度 40~100%；
+- 左键点击互动、右键菜单（换形象 / **跟我说话…** / **结束值守** / 隐藏 / 关闭 / 打开主界面）、按住拖动换位置（位置记忆，重启仍在原位）；尺寸三档（120/160/200）与不透明度 40~100%；
+- **第二版新增（动起来 · 五部位互动 · 接 LLM 说话 · 授权值守）**：
+  - **待机是真帧动画**（S-9 真动画）：每套形象 **13 段 VP9-alpha webm**（`idle` / `walk` / `drag` + `tap01..tap10`，5 套共 **65 段**、≤13 MB）；**眨眼/摆臂/踢脚全在 `idle` 段的帧里**（不再用 CSS 变换冒充）；**每 60~120 秒自己走一小段**（60px/s、撞边折返不瞬移、**走完精确回原位且不改位置记忆**，被点一下才停在原地记住位置）；
+  - **五部位互动**：点头 / 脸 / 身体 / 手 / 脚各有不同动作与台词；**双击本体**或右键「跟我说话…」可在宠物上直接打字说话；
+  - **接你自己的模型说话**：`POST /api/pet/chat` 走已配好的 Provider（**不新配 key、不带工具**）；没配 Provider / 超时 / 出错一律**静默回落预设句**（外观无差别，不弹窗）；花销计入 token 用量统计（`conversation_id` 为空，不混进任务侧统计）；
+  - **授权值守**：说一句「我暂时离开一下，有「会话名」任务在跑，需要授权请帮我确认一下」（或到「/pet」页手动开）→ 值守期间范围内会话的待授权会被**自动批准**；**先冒泡再提交**（3 秒宽限窗，窗内可点「拒绝这条」）、**每次自动批准都留审计**（本机 `userData/pet-watch-audit.json`，`/pet` 页可看）、**只对值守范围内的待授权生效**（只代答 `askType=permission`，外部 ACP 审批卡一律不代答）、**全屏让位/隐藏立刻停止代答**、**5 分钟超时按现状视为未获批准**（不做「到点替我批」）；
+  - 安全边界：待处理授权列表**按登录用户归属过滤**（uuid 只对本人可见）、值守范围必须在服务端返回的运行中会话白名单内、答复动作由桌面主进程统一发起且**固定为单次批准**（没有"全部批准"）。
 - 三个入口：侧栏「更多 → 系统配置 → 桌宠」、设置聚合页 → 桌宠、宠物右键菜单「选择形象…」；
-- 设置仅保存在**本机**（`userData/pet-settings.json`，零后端接口、零数据库表）；**全屏应用时自动隐藏仅 Windows 生效**（macOS / Linux 按「不自动隐藏」等效降级，接口可查）；
+- 设置仅保存在**本机**（`userData/pet-settings.json`，11 项 + 1 个只能手改的隐藏项；零后端接口、零数据库表）；**全屏应用时自动隐藏仅 Windows 生效**（macOS / Linux 按「不自动隐藏」等效降级，接口可查）；
 - 关闭主窗口即随应用退出（不残留进程）。浏览器访问时 `/pet` 页仍可打开（降级为只读提示，不报错）。
-- 素材与授权：5 套形象均为 **CC BY-NC-SA 4.0** 授权的同人素材（不适用仓库根 MIT），详见 [`THIRD-PARTY-ASSETS.md`](./THIRD-PARTY-ASSETS.md)。
+- 素材与授权（**按套**，不统一一个许可）：
+  - **大肥鱼** ← PC2005-cloud/dsh-pet · **CC BY-NC-SA 4.0**（署名 · **非商业** · 相同方式共享；商业化前必须替换）
+  - **GPT / Claude / 豆包 / Gemini** ← linyucion/dsh-pet-ai-sisters · **MIT**（随包附 LICENSE 全文，含 AI Co-Creator & Ecosystem Attribution Notice 段；可商用但须保留署名与全文）
+  - 详见 [`THIRD-PARTY-ASSETS.md`](./THIRD-PARTY-ASSETS.md)；`/pet` 页脚署名行由素材清单的 `credit` 渲染。
   > 本页形象为原创 Q 版二次创作，与各 AI 品牌官方无关，非官方形象，仅供个人使用。
 
 ### 📦 其他

@@ -60,6 +60,9 @@ public class SubAgentApprovalServiceImpl implements SubAgentApprovalService {
             out.complete(Boolean.FALSE);
             return out;
         }
+        // 审批元数据登记（侧表）：askType 原样写入（acp_permission / acp_file / acp_terminal）——
+        // 不得改写成 "permission"，否则 /pet 的 answerable 会变 true，值守会代答 ACP 反向请求。
+        pendingQuestionStore.annotate(uuid, askType, null, title + " " + detail);
         int sec = timeoutSec <= 0 ? 120 : timeoutSec;
         pq.getFuture().completeOnTimeout(TIMEOUT_MARK, sec, TimeUnit.SECONDS);
         pq.getFuture().whenComplete((answer, err) -> {

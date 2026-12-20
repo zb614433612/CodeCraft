@@ -12721,3 +12721,58 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 @media (max-width: 620px) {
   .cc-pet-grid { grid-template-columns: repeat(2, 168px); }
 }
+
+/* ============================ 59. 页面：桌宠 · 第二版区块 ============================ */
+/* 只在「显示设置」与「互动说明」之间插 3 个区块：跟我说话 / 授权值守 / 待处理授权。
+ * 颜色只用 tokens.css 既有变量（本需求不新增全局令牌）；tokens.css 零改动。 */
+
+.cc-pet-chat__cols { display: flex; gap: 16px; align-items: flex-start; }
+.cc-pet-chat__col-l { flex: 1 1 490px; min-width: 0; }
+.cc-pet-chat__col-r { flex: 0 0 378px; min-width: 0; }
+.cc-pet-chat__switch { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.cc-pet-chat__switch-label { font-size: 12.5px; color: var(--text-1); }
+.cc-pet-chat__note { font-size: 11.5px; color: var(--text-3); margin-top: 4px; }
+.cc-pet-chat__btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.cc-pet-chat__count { font-size: 11.5px; color: var(--text-4); margin-top: 8px; }
+.cc-pet-chat__box {
+  height: 216px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px; background: var(--card-2);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.cc-pet-chat__msg { max-width: 84%; padding: 6px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; }
+.cc-pet-chat__msg--pet { align-self: flex-start; background: var(--card); color: var(--text-1); }
+.cc-pet-chat__msg--user { align-self: flex-end; background: var(--accent-lt); color: var(--text-1); }
+.cc-pet-chat__empty { color: var(--text-4); font-size: 12px; text-align: center; padding: 24px 0; }
+.cc-pet-chat__input-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.cc-pet-chat__input { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--card); color: var(--text-1); font-size: 12.5px; }
+
+.cc-pet-watch__badge { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--card-2); color: var(--text-3); }
+.cc-pet-watch__badge.is-active { background: var(--ok-lt); color: var(--ok); }
+.cc-pet-watch__badge.is-paused { background: var(--warn-lt); color: var(--warn); }
+.cc-pet-watch__state { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--text-2);
+  padding: 10px 0; border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); margin-top: 10px; }
+.cc-pet-watch__controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.cc-pet-watch__tip { font-size: 11.5px; color: var(--text-3); margin-top: 8px; }
+.cc-pet-watch__table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12.5px; }
+.cc-pet-watch__table th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--text-4); padding: 6px 8px; }
+.cc-pet-watch__table td { padding: 6px 8px; color: var(--text-1); border-top: 1px solid var(--border); }
+.cc-pet-watch__result--approved { color: var(--ok); }
+.cc-pet-watch__result--failed { color: var(--danger); }
+.cc-pet-watch__result--rejected_by_user { color: var(--text-2); }
+
+.cc-pet-pending__table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.cc-pet-pending__table th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--text-4); padding: 6px 8px; }
+.cc-pet-pending__table td { padding: 6px 8px; color: var(--text-1); border-top: 1px solid var(--border); }
+.cc-pet-pending__empty { height: 88px; display: flex; align-items: center; justify-content: center;
+  font-size: 12px; color: var(--text-4); }
+.cc-pet-pending__wait { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1180px) {
+  .cc-pet-chat__cols { flex-direction: column; }
+  .cc-pet-chat__col-l, .cc-pet-chat__col-r { flex: 1 1 auto; width: 100%; }
+}
+@media (max-width: 860px) {
+  .cc-pet-chat__box { height: 180px; }
+  .cc-pet-watch__state { flex-direction: column; gap: 4px; }
+}

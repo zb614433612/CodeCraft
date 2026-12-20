@@ -1,18 +1,25 @@
 <!--
   桌宠悬浮窗根组件：只做胶水与布局绑定
   ----------------------------------------------------------------------------
-  · 几何/手势/状态机/命中上报在 usePetWindow；菜单在 usePetMenu（两者互不 import）
-  · 层级：.pw-root ─┬ .pw-pet（opacity 只作用这里；**不设 overflow:hidden**）
-                    ├ .pw-bubble（在 .pw-pet 作用域外 → 恒 100% 不透明）
-                    └ PetMenu（同样在外 → 恒 100%）
-  · 菜单打开期（.pw-overlay）由 petStyle 把舞台换到 overlay 坐标 → 宠物「原地不动」
+  第二版新增（都在这里接线，composable 保持"只提供状态与函数"）：
+    · 订阅 onWalkState / onTalk（walking 标志、说话动作）—— 订阅属于根组件生命周期，不进几何 composable
+    · 气泡层 / 输入框 / 值守卡片 三个浮层；z 序：本体 5~6 < 气泡 20 < 卡片 28 < 输入 32 < 菜单 40
+    · 挂载时把 token 推给主进程（主进程只存内存），并把 usePetTalk 的 openInput 注入给舞台双击
 -->
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, onUnmounted, ref, computed, watch as vueWatch } from 'vue'
 import PetAvatar from './PetAvatar.vue'
 import PetMenu from './PetMenu.vue'
+import PetBubbleLayer, { type BubbleItem } from './PetBubbleLayer.vue'
+import PetInputBox from './PetInputBox.vue'
+import PetWatchCard from './PetWatchCard.vue'
 import { usePetWindow } from '../../composables/usePetWindow'
 import { usePetMenu } from '../../composables/usePetMenu'
+import { usePetTalk, intentOf, nextPreset } from '../../composables/usePetTalk'
+import { usePetWatch } from '../../composables/usePetWatch'
+import { getPetApi, PET_PART_LINE_MS, PET_REPLY_MS } from '../../utils/pet'
+import { getAvatar, resolveLines } from '../../utils/pet-avatars'
+import { hitPartAt } from '../../composables/usePetPart'
 
 const win = usePetWindow()
 const menu = usePetMenu({
@@ -21,36 +28,288 @@ const menu = usePetMenu({
 })
 win.bindMenu(menu)
 
+const talk = usePetTalk()
+// ★ BUG2-18：把主进程权威可见态交给 usePetWatch —— 它的 1s 倒计时时钟只在「卡片在屏且窗可见」时跑
+const watch = usePetWatch({ isVisible: () => win.isVisible.value })
+
 const {
   snap, isVisible, avatarId, animState, activeTap, tapSeq, avatarSize, petStyle,
   bubbleVisible, bubbleLeaving, bubbleStyle,
-  stageRef, onPointerDown, onPointerMove, onPointerUp, onContextMenu, onBubbleAction
+  stageRef, onPointerDown, onPointerMove, onPointerUp, onContextMenu, onBubbleAction,
+  microClass, frameState, setWalking, handlePartUp, playTalkAction, setTalkOpen
 } = win
 const { menuVisible, menuPreparing, menuLeaving, menuStyle, onPick, onOverlayClick } = menu
 
-onMounted(() => {
-  // 仅 DEV_MODE 下主进程会开 DevTools；这里把命中区调试口挂出去给 06 量值（不是正式 API）
-  const w = window as unknown as { __petDebug?: unknown }
-  w.__petDebug = win.__debug
-  void snap
+// ── 气泡（第二版：4 类，排队最多 1 条）─────────────────────────────────────────
+const bubbles = ref<BubbleItem[]>([])
+let bubbleSeq = 0
+function pushBubble (kind: BubbleItem['kind'], lines: string[], ttl: number) {
+  // 值守卡片在屏时，其它气泡最多排 1 条（02 §6.5 排队规则）
+  if (kind !== 'watch' && watch.cardVisible.value) bubbles.value = []
+  bubbles.value = bubbles.value.slice(-1)
+  const item: BubbleItem = { id: ++bubbleSeq, kind, lines, ttl, at: Date.now() }
+  bubbles.value.push(item)
+  window.setTimeout(() => { bubbles.value = bubbles.value.filter(b => b.id !== item.id) }, ttl)
+}
+function dismissBubble (id: number) { bubbles.value = bubbles.value.filter(b => b.id !== id) }
+
+// 气泡矩形（本体上方 8px 居中；由 usePetWindow 的 bubbleStyle 给位置）
+const bubbleRect = computed(() => {
+  const st = bubbleStyle.value as { left: string; top: string }
+  return {
+    x: parseFloat(st.left) || 0,
+    y: parseFloat(st.top) || 0,
+    w: 148,
+    h: 32
+  }
 })
+
+// ── 输入框（入口 A）───────────────────────────────────────────────────────────
+const inputRect = ref<{ x: number; y: number; w: number; h: number } | null>(null)
+
+/**
+ * 值守卡片矩形（BUG2-03）：宠物窗只有 160px 宽（md 档），卡片写死 240/266px 会被窗口裁掉，
+ * × 与按钮直接跑出窗外、范围名被截断。现改成**贴窗口内边距的自适应矩形**（152 × 约 h*0.72），
+ * 并把这个矩形用 setExtraHit 报进命中集（否则窗口穿透，卡片上的按钮依然点不到）。
+ */
+const cardRect = computed(() => ({
+  x: 4,
+  y: 4,
+  w: Math.max(120, Math.round(snap.value.effective.winW) - 8),
+  h: Math.max(120, Math.round(snap.value.effective.height * 0.72))
+}))
+
+/**
+ * 命中用的卡片矩形（BUG2-03 复核）：**整窗**（0,0,winW,height）。
+ * 为什么不再用 cardRect：08 第 3 轮实测「真鼠标点卡片按钮不触发、hitRects 里只有本体矩形」——
+ * 用整窗矩形把「卡片区域到底有没有被算进命中」这个不确定因素彻底消掉：
+ * 卡片在屏期间整窗可点（卡片本就是模态控件），收起后 extraHit 变 null，穿透立即恢复。
+ */
+const hitCardRect = computed(() => ({
+  x: 0,
+  y: 0,
+  w: Math.max(120, Math.round(snap.value.effective.winW)),
+  h: Math.max(120, Math.round(snap.value.effective.height))
+}))
+
+async function openInput () {
+  const api = getPetApi()
+  if (!api) return
+  if (!snap.value.settings.petLlmEnabled) {
+    pushBubble('part-line', ['跟我说话已关闭，可在「桌宠」页开启'], 3500)
+    return
+  }
+  const r = await api.inputOpen()
+  if (!r.ok) return
+  if (r.inputSupported === false) {
+    // 降级路径（D2-12）：不打开输入框，改去 /pet 页说话
+    void api.openMain('/pet')
+    pushBubble('part-line', ['在桌宠页跟我说话'], 3500)
+    return
+  }
+  inputRect.value = r.input
+}
+async function closeInput () {
+  const api = getPetApi()
+  inputRect.value = null
+  if (api) await api.inputClose()
+}
+async function sendFromInput (text: string) {
+  await closeInput()                     // 发送即收起（01 §4.3 步 5）
+  const it = intentOf(text)
+  if (it === 'watchStart') { await askWatchConfirm(); return }
+  const r = await talk.send(text, 'chat')
+  if (!r.ok || r.degraded) pushBubble('reply', [nextPreset()], PET_REPLY_MS)
+}
+
+/**
+ * BUG2-02 修复（PM 裁定：补确认卡流程）：文本入口命中值守意图 → **先出「进入确认卡」**，
+ * 此时仍为 W0（不调 pet:watchStart、不写任何值守状态），点「开始值守」才真正进入（见 confirmStartWatch）。
+ * scope 取服务端 pet:getWatchScopes（它同时是归属白名单）；一个运行中会话都没有 → 不出卡，只冒一句（01 §4.4.1）。
+ */
+async function askWatchConfirm () {
+  const api = getPetApi()
+  if (!api) return
+  const r = await api.getWatchScopes()
+  const list = r.ok && r.scopes ? r.scopes : []
+  if (!list.length) {
+    pushBubble('part-line', ['现在没有在跑的任务，等有任务再说一声'], 4000)
+    return
+  }
+  const durationMin = snap.value.settings.watchDefaultDurationMin || 30
+  watch.openConfirm(list.map(s => s.conversationId), list.map(s => s.title), durationMin)
+}
+
+/** 确认卡点「开始值守」→ 真正的 pet:watchStart（此时才进 W1/回执卡） */
+async function confirmStartWatch () {
+  try {
+    const r = await watch.confirmStart()
+    if (r.ok) return
+    const err = (r as { error?: string }).error
+    pushBubble('watch', [err === 'SCOPE_INVALID' ? '范围已失效，请再说一次' : '没能开始值守，请稍后再试'], 4000)
+  } catch (e) {
+    // BUG2-04：IPC 可能抛（例如参数不可克隆）—— 绝不能只留一个 unhandledrejection 而没有任何提示
+    console.warn('[pet] confirmStartWatch failed', e)
+    pushBubble('watch', ['没能开始值守，请稍后再试'], 4000)
+  }
+}
+
+/** 值守卡片动作分流：确认态下 cancel = 放弃确认；否则 cancel = 收起 60 秒 */
+function onWatchAction (act: string) {
+  if (act === 'start') { void confirmStartWatch(); return }
+  if (act === 'cancel') {
+    if (watch.confirm.value) watch.cancelConfirm()
+    else watch.dismissCard()
+    return
+  }
+  if (act === 'stop') { void watch.stop(); return }
+  if (act === 'pause') { void watch.pause(); return }
+  if (act === 'resume') { void watch.resume(); return }
+  if (act === 'report') { void pushReportBubble(); return }
+  const pr = watch.watch.value?.pendingReview
+  if (act === 'reject' && pr) void watch.reject(pr.uuid)
+}
+setTalkOpen(() => { void openInput() })
+
+// ── 汇报气泡（★ BUG2-16 / TC2-097 / PA2-20 / UX2-AC40）────────────────────────
+// 之前 `act==='report'` 把 watchReport() 的返回值**丢掉了** → 点「汇报」没任何输出。
+// 文案逐字：`替你自动批准了 N 次：` + ≤5 行（HH:mm · 工具 · 会话 · 摘要≤20 · 结果）+ `其余在「桌宠」页看`；
+// N=0 → `值守期间没人要授权，一次都没批`（模板拼装，**不走 LLM**）。
+function resultTextOf (r: string): string {
+  if (r === 'approved') return '已批准'
+  if (r === 'failed') return '失败'
+  if (r === 'rejected_by_user') return '已拒绝'
+  return r || '-'
+}
+function buildReportLines (recs: Array<Record<string, unknown>>, n: number): string[] {
+  if (!n) return ['值守期间没人要授权，一次都没批']
+  const lines: string[] = [`替你自动批准了 ${n} 次：`]
+  for (const x of recs.slice(0, 5)) {
+    const at = String(x.at || '')
+    const hhmm = at.length >= 16 ? at.slice(11, 16) : '--:--'
+    const sum = String(x.summary || '').slice(0, 20) || '-'
+    lines.push(`${hhmm} · ${String(x.toolName || '-')} · ${String(x.conversationTitle || '-')} · ${sum} · ${resultTextOf(String(x.result || ''))}`)
+  }
+  lines.push('其余在「桌宠」页看')
+  return lines
+}
+async function pushReportBubble () {
+  const r = await watch.report() as unknown as { ok?: boolean; records?: Array<Record<string, unknown>> } | undefined
+  const recs = (r && Array.isArray(r.records)) ? r.records : []
+  const n = watch.watch.value ? watch.watch.value.autoApprovedCount : recs.filter(x => x.result === 'approved').length
+  pushBubble('watch', buildReportLines(recs, n), PET_REPLY_MS)
+}
+/** 值守结束（到期 / 手动 / 隐藏）→ 也冒一条汇报（TC2-098 ①、TC2-099） */
+vueWatch(
+  () => [watch.watch.value ? watch.watch.value.active : false, watch.watch.value ? watch.watch.value.endedBy : null] as [boolean, string | null],
+  ([a, e], [pa]) => {
+    if (pa && !a && e) void pushReportBubble()
+  }
+)
+
+// ── 部位台词（08 观察 3：以前这里只有一个没接线的占位）────────────────────────
+// 现在：`handlePartUp(e)` 返回命中的部位 → 从该部位台词池里抽一句冒 3.5s 气泡（归 ST2，不计 ST5）。
+/** 抽一句该部位的台词（`resolveLines` 把 sources 里的 'L:<part>:<idx>' 引用键展开成文案） */
+function lineOfPart (part: string): string {
+  const av = getAvatar(win.avatarId.value)
+  const pool = resolveLines(av, part as never)
+  if (!pool.length) return '嗯？'
+  return pool[Math.floor(Math.random() * pool.length)]
+}
+
+// ── 手指/鼠标：把 click 转成部位点击（位移 <3px 才算点击，v1 口径不变）──────────
+let downPt: { x: number; y: number } | null = null
+/** 卡片 / 输入框内的点击**不交给宠物手势**（BUG2-03 复核）：
+ *  否则真鼠标点卡片按钮时会先跑一遍「点宠物」逻辑（playTap / 部位反应 / hideBubble），
+ *  按钮还没收到 click 就可能被动画/重绘抢掉。用 closest 按 target 拦截，与菜单的 BUG-11 修法一致。 */
+function inOverlayUi (e: Event): boolean {
+  const t = e.target as (HTMLElement & { closest?: (s: string) => Element | null }) | null
+  return !!t && typeof t.closest === 'function' && !!t.closest('.pw-watchcard, .pw-input-wrap')
+}
+function onWinDown (e: PointerEvent) {
+  if (inOverlayUi(e)) return
+  downPt = { x: e.screenX, y: e.screenY }
+  onPointerDown(e)
+}
+async function onWinUp (e: PointerEvent) {
+  if (inOverlayUi(e)) { downPt = null; return }
+  const d = downPt
+  downPt = null
+  await onPointerUp(e)
+  if (!d) return
+  if (Math.hypot(e.screenX - d.x, e.screenY - d.y) >= 3) return
+  if (win.animState.value === 'st3') return
+  const part = handlePartUp(e)
+  if (part) pushBubble('part-line', [lineOfPart(part)], PET_PART_LINE_MS)
+}
+
+// ── 订阅与生命周期（订阅放在根组件，符合"订阅属于生命周期"的职责划分）──────────
+const offs: Array<() => void> = []
+onMounted(() => {
+  const api = getPetApi()
+  const w = window as unknown as { __petDebug?: unknown }
+  // ★ 让调试函数**如实**反映上报内容（BUG2-03 复核：上一轮它只回本体矩形，导致看不出 卡片矩是否已报）
+  w.__petDebug = {
+    ...win.__debug,
+    hitRects: () => [...win.__debug.hitRects(), ...(watch.cardVisible.value ? [hitCardRect.value] : [])],
+    /** 08 观察 3：补上「五部位命中」探针（与真实判定同一实现 hitPartAt；坐标 = 宠物窗本地 CSS px） */
+    hitPart: (x: number, y: number) => {
+      const raw = win.__debug.bboxLocal as unknown as { value?: { x: number; y: number; w: number; h: number } }
+      const b = raw && raw.value ? raw.value : (raw as unknown as { x: number; y: number; w: number; h: number })
+      return hitPartAt(win.avatarId.value, b, x, y)
+    },
+    /**
+     * ★ S-10（动着节奏）：ST1 两子态探针 —— 07/08 拿它找 **ST1-p 起播点**（反作弊时机 = 起播后 0.4s 起取 1.0s 窗），
+     * 也拿来对账「静止期 4~6s」「每次只播 1 段」与「该不动的场合不动」。
+     *   state: 'idle-still'（ST1-s）/ 'idle'（ST1-p）/ 'walk' / 'drag'；playing = 当前是否在播 idle 段
+     */
+    idle: () => ({ state: frameState.value, playing: frameState.value === 'idle' })
+  }
+  void snap
+  watch.bind()
+  if (!api) return
+  // token 推给主进程（同源 localStorage → utils/http-client.ts 用的同一个 key）
+  const token = window.localStorage.getItem('codecraft.token')
+  if (token) void api.setAuthToken(token)
+  offs.push(api.onWalkState(({ phase }) => {
+    setWalking(phase === 'out' || phase === 'back' || phase === 'turn')
+  }))
+  offs.push(api.onTalk(({ kind, text }) => {
+    pushBubble(kind === 'proactive' ? 'proactive' : 'reply', [text], PET_REPLY_MS)
+    playTalkAction()
+  }))
+  offs.push(api.focusChatInput(() => { void openInput() }))
+  // 值守卡片在屏时把它的矩形报进命中集（BUG2-03：否则 160 窗口外/命中区外的按钮点不到）
+  win.setExtraHit(() => (watch.cardVisible.value ? hitCardRect.value : null))
+})
+
+// 卡片显示/消失 → 重报命中矩形；显示时**另外直发一次**（不依赖 extraHitFn 是否已接上）
+vueWatch(() => watch.cardVisible.value, (v) => {
+  const api = getPetApi()
+  if (v && api) {
+    api.setHitRects({ rects: [win.__debug.hitRects()[0], hitCardRect.value], mode: 'pet' })
+  }
+  win.reportHit()
+  console.log('[pet-window] 卡片命中区重报 visible=' + v + ' hitCard=' + JSON.stringify(v ? hitCardRect.value : null))
+}, { flush: 'post' })
+onUnmounted(() => { offs.forEach(off => off()); offs.length = 0 })
 </script>
 
 <template>
   <div
     class="pw-root"
-    :class="{ 'pw-paused': !isVisible, 'pw-pre-overlay': menuPreparing, 'pw-overlay': menuVisible }"
+    :class="[microClass, { 'pw-paused': !isVisible, 'pw-pre-overlay': menuPreparing, 'pw-overlay': menuVisible }]"
     @mousedown="onOverlayClick"
     @pointermove="onPointerMove"
-    @pointerdown="onPointerDown"
-    @pointerup="onPointerUp"
-    @pointercancel="onPointerUp"
+    @pointerdown="onWinDown"
+    @pointerup="onWinUp"
+    @pointercancel="onWinUp"
     @contextmenu="onContextMenu"
   >
     <div ref="stageRef" class="pw-pet" :style="petStyle">
       <PetAvatar
         :avatar-id="avatarId"
-        :state="animState"
+        :state="frameState"
         :tap="activeTap"
         :seq="tapSeq"
         :size="avatarSize"
@@ -60,7 +319,7 @@ onMounted(() => {
     </div>
 
     <div
-      v-if="bubbleVisible"
+      v-if="bubbleVisible && !bubbles.length"
       class="pw-bubble"
       :class="{ 'is-leaving': bubbleLeaving }"
       :style="bubbleStyle"
@@ -68,6 +327,25 @@ onMounted(() => {
     >
       点我互动 · 右键更多
     </div>
+
+    <PetBubbleLayer v-if="bubbles.length" :items="bubbles" :rect="bubbleRect" @dismiss="dismissBubble" />
+
+    <PetWatchCard
+      v-if="watch.cardVisible.value"
+      :watch="watch.cardWatch.value"
+      :rect="cardRect"
+      :confirm-duration-min="watch.confirm.value?.durationMin"
+      @action="onWatchAction"
+    />
+
+    <PetInputBox
+      v-if="inputRect"
+      :rect="inputRect"
+      :thinking="talk.thinking.value"
+      :cooldown-ms="talk.cooldownMs.value"
+      @send="sendFromInput"
+      @close="closeInput"
+    />
 
     <PetMenu v-if="menuVisible" :leaving="menuLeaving" :style="menuStyle" @pick="onPick" />
   </div>

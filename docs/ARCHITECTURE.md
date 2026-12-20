@@ -2,7 +2,7 @@
 
 # CodeCraft 架构全景
 
-> 版本：v5.1.8 ｜ 更新：2026-12-19
+> 版本：v5.2.0 ｜ 更新：2026-12-20
 > 本文是「架构总图 + 核心链路」的唯一入口；域间依赖矩阵的数据源是代码 `ModuleDependencyMatrix`（`src/test/java/.../architecture/`）；每个域的细节文档见 `docs/domains/<域>.md`（13 个域已全部补齐）。
 > 构建 / 运行见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；常见问题见 [FAQ.md](./FAQ.md)；发版见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
@@ -174,15 +174,14 @@ ToolExecutor
 - 构建产物 → `src/main/resources/v3-static/`，后端 `SpaConfig` 挂 `/v3/`（`base` 必须保持 `'./'`）。
 - **第二入口 `pet-window.html`**（桌宠悬浮窗，`vite.config.ts` 的 `rollupOptions.input = { main, pet }`）：产物同样落 `v3-static/` 根，由 `/v3/pet-window.html` 服务（零 Java 改动）；入口脚本 `src/pet-window.ts`（与 `main.ts` 平行的单文件入口，不进新顶层目录）；它**不加载 `tokens.css` / `app.css`**，只引 `assets/pet-avatar.css` + `assets/pet-window.css`（后者自带 `--pw-*` 局部令牌，所以不吃主题 / 皮肤）。
 - **桌宠前端**（`/pet` 页 + 悬浮窗共用一套）：
-  - `src/utils/pet-avatars/` 是**素材清单单一真源**（`types.ts` 契约 + `index.ts` 聚合 + `sources/*.ts` 每套一个 + `media/<id>/{st1,st3,tapN}.webp` 位图）；`AVATAR_IDS` / `getAvatar()` / `nextAvatarId()` / `getTapPool()` / `resolveState()` / `preloadAssets()` 都在这里；
-    **480/360 档 + 点击动作池**：31 张 webp（大肥鱼 7 = st1+st3+tap1..5 / 其余 4 套各 6，合计 1.45MB）；状态 = `st1` 待机 + `st3` 拖动 + **`tap[]` 点击池**（shuffle-bag：洗完一轮再洗、相邻不重复、换形象重置、连点抽下一个，E-04a~g/x~z；`st2` 是 `tap[0]` 的兼容别名、不算文件）；预加载：宠物窗 = 当前形象全量（6/7 张）、`/pet` 页 = 5×st1 + 5×tap[0] = 10 张（`decode()` 双缓冲）；
-  - `components/pet/`：`PetAvatar`（形态分派 + 双缓冲切帧）/ `PetAvatarMedia`（`image`/`video`/`sprite`）/ `PetAvatarCard` / `PetStatusBar` / `PetMenu` / `PetWindowApp`；
-  - `composables/usePetWindow.ts`（状态机 / 手势 / 命中上报）与 `usePetMenu.ts`（右键菜单覆盖层）**互不 import**，由 `PetWindowApp` 注入 + `bindMenu()` 晚绑定；`usePetPage.ts` 是 `/pet` 页；
-  - `utils/pet.ts` 是 **IPC 封装（不是 HTTP 封装）**：本需求零 REST 接口、零数据库表；
-  - 样式：`assets/pet-avatar.css`（动效**单一真源**：`is-st1` 呼吸 + `is-st3` 摇摆 + **7 个 tap 类 `av-tap-*`**，`main.ts` 与 `pet-window.ts` 两个入口都引）+ `assets/app.css` 的 §58（`.cc-pet-*`，仅 `/pet` 页）；
-  - 静态守卫：`npm run check:pet`（`scripts/check-pet-assets.cjs`，12 项：ps1 纯 ASCII、5×3 素材齐全、体积/像素、无外链、宠物窗不引 tokens/app、`--pw-*` 外无 hex、`build.files` 含新文件、共享常量同源…）。
-  - 形象素材授权：5 套均为 **CC BY-NC-SA 4.0** 的 **非官方** Q 版二创（**不适用仓库根 MIT**，file-level carve-out），与各 AI 品牌官方无关、仅供个人使用——完整署名、是否修改与再分发要求见仓库根 `THIRD-PARTY-ASSETS.md`（英文：`THIRD-PARTY-ASSETS_EN.md`）；
-    `/pet` 页脚第 1 行就是逐字声明句（并由素材清单的 `credit` 渲染每套署名）。
+  - `src/utils/pet-avatars/` 是**素材清单单一真源**（`types.ts` 契约 + `index.ts` 聚合 + `sources/*.ts` 每套一个 + `media/<id>/{idle,walk,drag,tap01..tap10}.webm`）；`AVATAR_IDS` / `getAvatar()` / `nextAvatarId()` / `getTapPool()` / `resolveState()` / `preloadAssets()` 都在这里；
+    **S-9 真动画（video 形态）**：每套 **13 段**（`idle` 1 + `walk` 1 + `drag` 1 + `tap01..tap10`）→ 5 套 **65 段** VP9-alpha webm（24fps；4 套 480×480 / 大肥鱼 360×360；**总 ≤13MB**，不产 poster）；`tap[]` 点击池 = 10 段（每部位 ≥2 段候选、主段互不相同；shuffle-bag 相邻不重复）；`st2` 是 `tap[0]` 的兼容别名；**视图态名 `st1/st3` 保留**（数据层键是 `idle/drag`，映射只在 `resolveState()` 一处）；预加载：宠物窗 = 当前形象 13 段、`/pet` 页 = idle + tap01（**双缓冲**：新 src 等 `readyState≥2` 才换）；
+  - `components/pet/`：`PetAvatar`（形态分派）/ **`PetAvatarMedia`（video 生命周期：常驻 1 个 `<video>` 不重建 / 隐藏·全屏→`pause()+currentTime=0` → `videos:0` / 缺段保留上一帧 + warn / `reduced-motion` 不播显首帧）** / `PetAvatarCard` / `PetStatusBar` / `PetMenu` / `PetWindowApp`；
+  - `composables/usePetWindow.ts`（状态机 / 手势 / 命中上报）与 `usePetMenu.ts`（右键菜单覆盖层）**互不 import**，由 `PetWindowApp` 注入 + `bindMenu()` 晚绑定；`usePetPage.ts` 是 `/pet` 页；**S-9 后待机不再排微动作**（`usePetBehavior` 只排走动 60~120s，眨眼/摆臂/踢脚由 `idle` 段的帧承担）；
+  - `utils/pet.ts` 是 **IPC 封装（不是 HTTP 封装）**；
+  - 样式：`assets/pet-avatar.css` 只留交互反馈（`av-turn`/`av-settle` + 7 个 `av-tap-*`；**E-01′/E-20~23 已在 S-9 删除**）+ `assets/app.css` 的 **§59**（`.cc-pet-*`，仅 `/pet` 页）；
+  - 静态守卫：`npm run check:pet`（`scripts/check-pet-assets.cjs`，**14 项**；S-9 后 ⑨ 重写为 ⑨-a′~⑨-f：65 段/webm 可解析/体积三态/credit 按套/无 poster/25 条命中区；⑬ 口径改为「旧关键帧在 = FAIL」）。
+  - 形象素材授权（**按套**）：**大肥鱼** = `PC2005-cloud/dsh-pet` · **CC BY-NC-SA 4.0**（非商业）；**GPT / Claude / 豆包 / Gemini** = `linyucion/dsh-pet-ai-sisters` · **MIT**（+ LICENSE 全文 + Co-Creator 段）。5 套均为**非官方**二创，与各 AI 品牌无关。完整署名与再分发要求见仓库根 `THIRD-PARTY-ASSETS.md`（英文：`THIRD-PARTY-ASSETS_EN.md`）；`/pet` 页脚 **3 行**（非官方声明 / 大肥鱼 CC 行 / 4 套 MIT 行）由素材清单的 `credit` 渲染。
 
 ## 7. 桌面壳（electron/）
 
@@ -193,16 +192,56 @@ ToolExecutor
 - `update-manager.js` + `update-utils.js`：GitHub Releases 检查更新、下载、备份与安装；
 - 打包：electron-builder（NSIS / DMG / AppImage / deb）；`build.npmRebuild=false` 必须保留。
 - **桌宠**（`pet-manager.js`，状态真值**只在主进程**）：
-  - 1 个额外 `BrowserWindow`（`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`，只用 `showInactive()`，**任何路径不调 `focus()`**）；窗口尺寸 `w = max(scale,148)`、`h = scale + 56`（顶部 56 给气泡预留）；
+  - 1 个额外 `BrowserWindow`（`frame:false / transparent:true / hasShadow:false / skipTaskbar:true / focusable:false / show:false`，只用 `showInactive()`，**常规路径不调 `focus()`**）；窗口尺寸 `w = max(scale,148)`、`h = scale + 56`（顶部 56 给气泡预留）—— **第二版唯一例外**：输入框打开期临时 `setFocusable(true)` + `focus()`，关闭 ≤100ms 恢复 `focusable:false`（已声明变更；窗口高度不变）；
   - 鼠标穿透 `setIgnoreMouseEvents(true,{forward:true})` + **命中判定在主进程**（渲染进程只上报命中矩形；主进程 100ms 轮询光标，拖动期 `ignore` 恒 false）；拖动用主进程 16ms 光标轮询 + `setPosition`（不用 `-webkit-app-region`）；
   - 右键菜单是**覆盖层**：菜单打开时同一窗口临时扩成整块 workArea（`ignore=false`）；关闭后同 tick 恢复 bounds 与穿透。**5s 是租约而不是固定超时**：菜单可见期间前端每 2s 发 `pet:menuAlive` 续期，连续 5s 无续期才判「渲染进程卡死」并强制关闭（BUG-05）；
   - 全屏让位：`pet-fullscreen-probe.ps1`（**纯 ASCII / 无 BOM** 的常驻 PowerShell worker，500ms 采样）**仅 Windows**；macOS / Linux 不启探针 → `fullscreenDetect.supported=false`（可按接口断言，不静默失效）；
     探针判据：前台窗口是 **shell 类**（`Progman`/`WorkerW`/`Shell_TrayWnd`/`Shell_SecondaryTrayWnd`/`Windows.UI.Core.CoreWindow`…）→ **不算全屏**（桌面/任务栏天然满屏，否则点一下桌面桌宠就消失，BUG-03）；再排除 `showCmd==SW_SHOWMAXIMIZED`；剩下的才看矩形是否覆盖整块 `Screen.Bounds`。
     **隐藏态仍继续采样**（`needsProbe()` 包含 `hiddenByFullscreen`），否则等不到「退出全屏」；另配 `FS_POLL_FALLBACK_MS`（500ms）周期的看门狗：该有探针却没在跑时重启（最小间隔 2s）→ 退出全屏 ≤3s 自动恢复（BUG-04）；
-  - 持久化：`userData/pet-settings.json`（8 项，原子写；写盘失败返回 `{ok:false}` 但内存值生效）；
-  - IPC：`pet:*` **21** 个通道（10 invoke + 9 send + 2 事件（`pet:state` / `pet:navigate`），见 `preload.js` 的 `pet` 命名空间）；
+  - 持久化：`userData/pet-settings.json`（**第二版起 11 项**：v1 的 8 项逐字不变 + `petLlmEnabled` / `petProactiveEnabled` / `watchDefaultDurationMin`；另有一个**隐藏字段** `watchGraceMs` 只能改 JSON 或环境变量、**不进 UI 白名单**；原子写，写盘失败返回 `{ok:false}` 但内存值生效）；
+  - IPC：`pet:*` **44** 个成员（v1 的 21 个全部保留 + 第二版新增 **23** 个 = 19 `invoke` + 4 个 `on*` 事件）；新增的 `invoke` 一律不抛异常且幂等，`on*` 均返回取消函数；
   - **生命周期硬约束**：主窗口 `closed` 里**同步** `destroyPetWindow()`（否则窗口数不归 0 → `window-all-closed` 永不触发，应用退不出去），`before-quit` 里 `dispose()` 兜底（清定时器 + kill 探针），上限 **≤3 秒**；`handleActivate` 的窗口候选过滤排除了 `__ccPet`；
-  - **打包白名单**：`electron/package.json` 的 `build.files` 必须含 `pet-manager.js` 与 `pet-fullscreen-probe.ps1`（漏一个就是「开发态能跑、打包后崩」）。
+  - **打包白名单**：`electron/package.json` 的 `build.files` 必须含 **5 个**：`pet-manager.js` / `pet-fullscreen-probe.ps1` / **`pet-api.js` / `pet-watch.js` / `pet-talk.js`**（漏一个就是「开发态能跑、打包后崩」，由 `check:pet` ⑪ 守）。
+
+### 7.1 桌宠第二版（REQ-20261219-001）：动起来 · 五部位 · 说话 · 授权值守
+
+主进程多 3 个模块：`pet-api.js`（**HTTP 唯一出口**，内置 `fetch`；token 由渲染进程推、只存内存；`answer(uuid)` **签名不含 `action`**、硬编码 `approve`）、`pet-watch.js`（**值守引擎，唯一真值**）、`pet-talk.js`（对话上下文 / 全局在途锁 / 冷却 / 主动短句频控）。主进程常驻定时器 **≤2**（光标 100ms 仅可见 + 值守 2s 仅值守中且可见），渲染进程常驻 **1**（1s 行为心跳，隐藏即停）。
+
+| 能力 | 实现要点 |
+|---|---|
+| **待机是真帧动画（S-9）** | 每套 **13 段 webm**（`idle`/`walk`/`drag` + `tap01..tap10`，共 65 段 ≤13MB）；眨眼/摆臂/踢脚全在 `idle` 段的帧里（PA2-30/32）；**不再用 CSS 关键帧**（E-01′/E-20~23 已删；仅留 E-24/25）；1s 心跳只排走动 |
+| **走动** | 主进程 16ms 瞬态定时器 `setPosition`（窗宽 160 < 单程 80~320px，CSS 平移会被窗口裁掉）；60px/s、撞边折返不瞬移、**正常走完回原位且不写 `position`、被打断才写盘**；走动只有 `finishWalk()` 一个出口 |
+| **五部位互动** | 判定在**渲染进程**（优先级 hand > foot > face > head > body，落空兜底 body）；分母取 **`idle` 段首帧的 `bboxBase`**（S-9 实测回填）；主进程 `hitRects` 一字不改 |
+| **接 LLM 说话** | `POST /api/pet/chat`（chat 域）→ `llm` 域门面 `LlmQuickAskService`（一次性短文本、无工具、**8000ms 硬上限**，PM 裁定）；任何失败都 `degraded=true` 回落预设句（外观无差别）；记账 `conversationId=null` + `turnId='pet:chat'|'pet:proactive'` |
+| **输入框（入口 A）** | `setBounds(320×h)` 但**窗口高度不变**（复用顶部 `bubbleReserve` 带）、**宠物屏幕中心不变**、开时快照 `hitRects` / 关时回滚（不依赖渲染进程重报）、3s 看门狗走同一条 `finishInput()`、关闭后 ≤100ms `focusable:false` 与命中区同时恢复 |
+| **授权值守** | 引擎整体在主进程；`pollTimer !== null ⟺ active && visible && !paused`（**同布**，不是“跳过逻辑”）；宽限窗 `watchGraceMs`（默认 3000ms，三档可注入 env / JSON 隐藏字段 / 默认，**不进 UI**）；审计只落本机 `userData/pet-watch-audit.json`（`watches≤5` / `records≤50`，`result ∈ approved|failed|rejected_by_user`） |
+
+**值守的六条硬边界（H1~H6，逐条可 grep）**
+
+- `H1 值守窗口期` —— 只在值守窗口期内生效：范围 + 有效期 + 一键退出 + 失效；隐藏即结束，不落盘，重启归 W0
+- `H2 每次自动批准留审计` —— 每次自动批准都写 `userData/pet-watch-audit.json`，回来可在「/pet」页看到
+- `H3 每次自动批准在气泡里可见` —— **先冒泡再提交**：待授权出现时先出卡片与倒计时，窗口到点才提交
+- `H4 只对值守范围内的待授权生效` —— `conversationId ∈ scope` 且 `askType === 'permission'`（`acp_*` / `clarification` 一律不代答）；`scope` 还要 ⊆ 服务端 `/api/pet/watch-scopes` 的归属白名单
+- `H5 值守期间保留手动干预` —— 宽限窗内可点「拒绝这条」；随时可暂停/结束；会话页先答则下一拍自然放弃
+- `H6 超时按现状视为未获批准` —— 值守没有任何「到点替我批」的路径（5 分钟超时后 uuid 从列表消失，自然不提交）
+
+> 两张**归属**闸门（BLK-1）：`GET /api/pet/approvals/pending` 逐条 `getOwnedConversation` 过滤（uuid 只对本人可见）+ `pet:watchStart.scope` 与服务端 `watch-scopes` 求交集（否则 `SCOPE_INVALID`）。
+
+### 7.2 桌宠 S-9 真动画（image → video；REQ-20261219-001 第 9 轮）
+
+**素材形态从 `image`（单帧 webp + CSS 变换）换成 `video`（VP9-alpha webm 帧动画）** —— 这是 **v1 封板口径的第 5 处变更登记**（前 4 处在 v1/v2 已登记）：
+
+| 项 | S-9 口径 |
+|---|---|
+| 形态 | `PetAvatarForm = video｜frames｜image`（**主 video / 备 frames（本期不启用）/ 匝底 image**；5 套可各自不同） |
+| 段与命名 | `media/<id>/<state>.webm`，`state ∈ {idle, walk, drag, tap01..tap10}`（**13 段/套 → 65 段**，正则 `^(idle\|walk\|drag\|tap\d{2})\.webm$`） |
+| 体积 | **单段 ≤200KB / 单套 ≤2.6MB / 总 ≤13MB**（实测 3.57MiB、最大 137.4KiB）；PM 预放行 R12 档 **≤300KB/3.9MB/19.5MB**（>300KB 回 PM）；**不产 poster**（用 `<video>` 首帧） |
+| 画布 | 4 套 **480×480** / 大肥鱼 **360×360**（**不升档**）；24fps；VP9 + alpha |
+| video 生命周期 | 常驻 1 个 `<video>` **不重建**；切段/切形象 **双缓冲**（`readyState≥2`）；**隐藏/全屏/离开 `/pet` → `pause()+currentTime=0` → `videos:0`**；缺段/失败 → **保留上一帧 + warn**（PM 裁定，不补 poster）；`prefers-reduced-motion` 不播显首帧 |
+| 命中分母 | **`idle` 段第 1 帧的 `bboxBase`**（实测：大肥鱼 124.9×156.4 / gpt 129.0×158.7 / claude 116.3×159.7 / doubao 94.7×158.3 / gemini 113.3×156.7）；25 条归一化矩形不变 |
+| 性能 | 可见待机 **1 路 video：CPU ≤2.0% / GPU ≤15%**；**`/pet` 5 卡同播 ≤8.0%**（超 → D-C 静帧 + hover）；隐藏 **`videos:0`** |
+| 授权（**按套**） | 大肥鱼 = dsh-pet · **CC BY-NC-SA 4.0**；GPT/Claude/豆包/Gemini = `linyucion/dsh-pet-ai-sisters` · **MIT**（+ LICENSE 全文 + Co-Creator 段）；旧 CrossPet 署名已清（仅允许历史致谢字样） |
+| 守卫 | `check:pet` ⑨ → **⑨-a′~⑨-f**；⑬ 改口径（旧关键帧在=FAIL，E-24/25 留）；**⑩⑪⑫⑭ 保留，total 仍 14** |
 
 ## 8. 横切机制
 

@@ -9,6 +9,9 @@
 import { computed } from 'vue'
 import PetStatusBar from '../components/pet/PetStatusBar.vue'
 import PetAvatarCard from '../components/pet/PetAvatarCard.vue'
+import PetChatPanel from '../components/pet/PetChatPanel.vue'
+import PetWatchPanel from '../components/pet/PetWatchPanel.vue'
+import PetPendingTable from '../components/pet/PetPendingTable.vue'
 import { usePetPage } from '../composables/usePetPage'
 import { AVATARS, allCredits } from '../utils/pet-avatars'
 import type { PetSettings } from '../utils/pet'
@@ -16,8 +19,13 @@ import type { PetSettings } from '../utils/pet'
 const {
   snapshot, supported, paused, uiStatus, settings, btnLabel, controlsDisabled,
   selectedAvatarId, headerAction, selectAvatar, setScale, previewOpacity, commitOpacity,
-  toggleEnabled, toggleAlwaysOnTop, toggleHideOnFullscreen, resetPosition
+  toggleEnabled, toggleAlwaysOnTop, toggleHideOnFullscreen, resetPosition, patchSettings
 } = usePetPage()
+
+/** 三个新区块写设置的口子（失败时 usePetPage 已弹 toast，这里只保证 Promise 不挂） */
+async function patch (p: Partial<PetSettings>) {
+  await patchSettings(p)
+}
 
 const credits = allCredits()
 const cards = computed(() => AVATARS)
@@ -195,7 +203,16 @@ function onRangeChange (e: Event) {
         <p class="cc-pet-note">不透明度只作用于宠物本体；右键菜单与提示气泡恒为 100% 不透明</p>
       </section>
 
-      <!-- ⑤ 互动说明 -->
+      <!-- ⑤ 跟我说话（第二版） -->
+      <PetChatPanel :settings="settings" :patch="patch" />
+
+      <!-- ⑥ 授权值守（第二版） -->
+      <PetWatchPanel :settings="settings" :patch="patch" />
+
+      <!-- ⑦ 待处理授权（第二版） -->
+      <PetPendingTable />
+
+      <!-- ⑧ 互动说明 -->
       <section class="cc-look-card cc-pet-look">
         <header class="cc-look-card__head">
           <span class="cc-look-card__icon">

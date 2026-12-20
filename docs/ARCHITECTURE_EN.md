@@ -2,7 +2,7 @@
 
 # CodeCraft Architecture Panorama
 
-> Version: v5.1.8 ｜ Updated: 2026-12-19
+> Version: v5.2.0 ｜ Updated: 2026-12-20
 > This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
 > Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
@@ -157,15 +157,14 @@ ToolExecutor
 - Build output → `src/main/resources/v3-static/`, served at `/v3/` by `SpaConfig` (`base` must stay `'./'`).
 - **Second entry `pet-window.html`** (desktop pet floating window; `vite.config.ts` uses `rollupOptions.input = { main, pet }`): emitted to the same `v3-static/` root and served at `/v3/pet-window.html` (no Java change). Its entry script is `src/pet-window.ts` (a single-file entry parallel to `main.ts`, not a new top-level directory). It does **not** load `tokens.css` / `app.css` — only `assets/pet-avatar.css` + `assets/pet-window.css` (the latter carries its own `--pw-*` local tokens, so it ignores theme/skins).
 - **Desktop pet frontend** (`/pet` page and the floating window share one implementation):
-  - `src/utils/pet-avatars/` is the single source of truth for the avatar manifest (`types.ts` contract + `index.ts` aggregation + one `sources/*.ts` per avatar + `media/<id>/{st1,st3,tapN}.webp` bitmaps); `AVATAR_IDS` / `getAvatar()` / `nextAvatarId()` / `getTapPool()` / `resolveState()` / `preloadAssets()` live here;
-    **480/360 tier + click action pool**: 31 webp files (大肥鱼 7 = st1+st3+tap1..5 / the other 4 sets 6 each, 1.45MB total); states = `st1` idle + `st3` drag + **`tap[]` click pool** (shuffle-bag: reshuffle per round, no back-to-back repeats, reset on avatar switch, rapid clicks draw the next one — E-04a~g/x~z; `st2` is a compatibility alias of `tap[0]` and not a file); preload: pet window = whole current avatar (6/7 images), `/pet` = 5×st1 + 5×tap[0] = 10 images (`decode()` double buffer);
-  - `components/pet/`: `PetAvatar` (form dispatch + double-buffered frame swap) / `PetAvatarMedia` (`image`/`video`/`sprite`) / `PetAvatarCard` / `PetStatusBar` / `PetMenu` / `PetWindowApp`;
-  - `composables/usePetWindow.ts` (state machine / gestures / hit-rect reporting) and `usePetMenu.ts` (overlay context menu) **never import each other**; `PetWindowApp` injects getters and late-binds the menu via `bindMenu()`; `usePetPage.ts` drives the `/pet` page;
-  - `utils/pet.ts` wraps **IPC, not HTTP**: this feature has zero REST endpoints and zero database tables;
-  - Styles: `assets/pet-avatar.css` (single source for the animations: `is-st1` breathing + `is-st3` swaying + **7 tap classes `av-tap-*`**, imported by both `main.ts` and `pet-window.ts`) + section §58 of `assets/app.css` (`.cc-pet-*`, `/pet` page only);
-  - Static guard: `npm run check:pet` (`scripts/check-pet-assets.cjs`, 12 checks: ASCII-only ps1, 5×3 assets present, size/pixel budgets, no external links, pet window must not load tokens/app, no hex outside `--pw-*`, `build.files` contains the new files, shared constants identical, …).
-  - Avatar asset license: all 5 sets are **unofficial** Q-style fan art under **CC BY-NC-SA 4.0** (**not** covered by the repository MIT license — file-level carve-out), unrelated to any AI brand and for personal use only; full attribution, modification notes and redistribution terms live in `THIRD-PARTY-ASSETS_EN.md` (Chinese: `THIRD-PARTY-ASSETS.md`);
-    line 1 of the `/pet` footer is the verbatim notice, and each avatar's credit line is rendered from the manifest `credit` field.
+  - `src/utils/pet-avatars/` is the single source of truth for the avatar manifest (`types.ts` contract + `index.ts` aggregation + one `sources/*.ts` per avatar + `media/<id>/{idle,walk,drag,tap01..tap10}.webm`); `AVATAR_IDS` / `getAvatar()` / `nextAvatarId()` / `getTapPool()` / `resolveState()` / `preloadAssets()` live here;
+    **S-9 real animation (video form)**: **13 segments per avatar** (`idle` 1 + `walk` 1 + `drag` 1 + `tap01..tap10`) → **65 VP9-alpha webm segments** across 5 sets (24 fps; 4 sets 480×480 / 大肥鱼 360×360; **≤13 MB total**, **no poster**); the `tap[]` pool has 10 segments (≥2 candidates per body part, distinct main segments; shuffle-bag without back-to-back repeats); `st2` is a compatibility alias of `tap[0]`; **view-state names `st1/st3` are kept** (data-layer keys are `idle/drag`; the mapping lives only in `resolveState()`); preload: pet window = 13 segments of the current avatar, `/pet` = idle + tap01 (**double buffering**: the new `src` is swapped in only after `readyState≥2`);
+  - `components/pet/`: `PetAvatar` (form dispatch) / **`PetAvatarMedia` (video lifecycle: one persistent `<video>` never rebuilt / hidden·fullscreen → `pause()+currentTime=0` → `videos:0` / missing segment keeps the previous frame + warn / `reduced-motion` does not play, shows the first frame)** / `PetAvatarCard` / `PetStatusBar` / `PetMenu` / `PetWindowApp`;
+  - `composables/usePetWindow.ts` (state machine / gestures / hit-rect reporting) and `usePetMenu.ts` (overlay context menu) **never import each other**; `PetWindowApp` injects getters and late-binds the menu via `bindMenu()`; `usePetPage.ts` drives the `/pet` page; **since S-9 the idle engine no longer schedules micro-moves** (`usePetBehavior` only schedules walks every 60–120 s; blinking / arm swing / foot tap come from the frames inside the `idle` segment);
+  - `utils/pet.ts` wraps **IPC, not HTTP**;
+  - Styles: `assets/pet-avatar.css` keeps only interaction feedback (`av-turn`/`av-settle` + the 7 `av-tap-*` classes; **E-01′/E-20~23 were deleted in S-9**) + **§59** of `assets/app.css` (`.cc-pet-*`, `/pet` page only);
+  - Static guard: `npm run check:pet` (`scripts/check-pet-assets.cjs`, **14 checks**; since S-9 the ⑨ block was rewritten as ⑨-a′~⑨-f: 65 segments / parsable webm / three-tier size / per-set credit / no poster / 25 hit rects; ⑬ now fails if the retired keyframes are still present).
+  - Avatar asset license (**per set**): **大肥鱼** = `PC2005-cloud/dsh-pet` · **CC BY-NC-SA 4.0** (non-commercial); **GPT / Claude / 豆包 / Gemini** = `linyucion/dsh-pet-ai-sisters` · **MIT** (+ full LICENSE text + Co-Creator section). All 5 are **unofficial** fan art, unrelated to any AI brand. Full attribution and redistribution terms live in `THIRD-PARTY-ASSETS_EN.md` (Chinese: `THIRD-PARTY-ASSETS.md`); the `/pet` footer has **3 lines** (unofficial notice / 大肥鱼 CC line / 4-set MIT line) rendered from the manifest `credit` fields.
 
 ## 7. Desktop shell (electron/)
 
@@ -182,10 +181,50 @@ ToolExecutor
   - fullscreen yielding: `pet-fullscreen-probe.ps1` (an **ASCII-only, BOM-less** long-running PowerShell worker sampling every 500 ms) on **Windows only**; macOS / Linux never start the probe → `fullscreenDetect.supported=false` (queryable through the state API, no silent failure);
     Probe rule: a foreground window whose class is a **shell class** (`Progman` / `WorkerW` / `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` / `Windows.UI.Core.CoreWindow`, …) is **never fullscreen** (the desktop and taskbar are full-screen by nature; otherwise clicking the desktop would hide the pet — BUG-03); `showCmd == SW_SHOWMAXIMIZED` is excluded next; only the remaining windows are checked against the full `Screen.Bounds`.
     **Sampling continues while hidden** (`needsProbe()` includes `hiddenByFullscreen`) — otherwise "fullscreen exited" is never observed — plus a `FS_POLL_FALLBACK_MS` (500 ms) watchdog that restarts a missing probe (min gap 2 s) → auto-restore within 3 s after exiting fullscreen (BUG-04);
-  - persistence: `userData/pet-settings.json` (8 fields, atomic write; a failed write returns `{ok:false}` while the in-memory value still applies);
-  - IPC: **21** `pet:*` channels (10 invoke + 9 send + 2 events (`pet:state` / `pet:navigate`); see the `pet` namespace in `preload.js`);
+  - persistence: `userData/pet-settings.json` (**11 fields since v2**: the 8 v1 fields unchanged + `petLlmEnabled` / `petProactiveEnabled` / `watchDefaultDurationMin`; plus a **hidden field** `watchGraceMs` editable only via JSON or env var, **not in the UI allowlist**; atomic write; a failed write returns `{ok:false}` while the in-memory value still applies);
+  - IPC: **44** members on `pet:*` (all 21 v1 members kept + **23** new in v2 = 19 `invoke` + 4 `on*` events); new `invoke` handlers never throw and are idempotent, every `on*` returns an unsubscriber;
   - **lifecycle hard constraint**: `mainWindow.on('closed')` synchronously calls `destroyPetWindow()` (otherwise the window count never drops to 0 → `window-all-closed` never fires and the app cannot exit); `before-quit` calls `dispose()` as a second safety net (clear timers, kill the probe); budget **≤3 s**; `handleActivate`'s window filter excludes `__ccPet`;
-  - **packaging allowlist**: `electron/package.json` `build.files` must contain `pet-manager.js` and `pet-fullscreen-probe.ps1` (miss one and it works in dev but breaks in the packaged app).
+  - **packaging allowlist**: `electron/package.json` `build.files` must contain **5** entries: `pet-manager.js` / `pet-fullscreen-probe.ps1` / **`pet-api.js` / `pet-watch.js` / `pet-talk.js`** (miss one and it works in dev but breaks in the packaged app; guarded by `check:pet` ⑪).
+
+### 7.1 Desktop pet v2 (REQ-20261219-001): animate · five body parts · talk · approval watch
+
+Three more main-process modules: `pet-api.js` (**the only HTTP exit**, built-in `fetch`; the token is pushed by the renderer and kept in memory only; `answer(uuid)` **takes no `action` parameter** and hard-codes `approve`), `pet-watch.js` (**watch engine, single source of truth**), `pet-talk.js` (conversation context / global in-flight lock / cooldown / proactive throttling). Resident main-process timers **≤2** (cursor 100 ms only when visible + watch 2 s only while watching and visible); resident renderer timers **1** (1 s behaviour heartbeat, stopped when hidden).
+
+| Capability | Implementation notes |
+|---|---|
+| **Idle is real frame animation (S-9)** | **13 webm segments per avatar** (`idle`/`walk`/`drag` + `tap01..tap10`, 65 segments ≤13 MB); blinking / arm swing / foot tap all live inside the `idle` frames (PA2-30/32); **CSS keyframes are gone** (E-01′/E-20~23 deleted; only E-24/25 kept); the 1 s heartbeat only schedules walks |
+| **Walking** | main process moves the window with a 16 ms transient timer (`setPosition`) — the window is 160 px wide while a trip is 80–320 px, so a CSS translate would be clipped; 60 px/s, bounces off edges without teleporting, **returns to the origin without writing `position`; only an interruption persists it**; walking has a single exit `finishWalk()` |
+| **Five body parts** | hit testing happens in the **renderer** (priority hand > foot > face > head > body, falling back to body); the denominator is the first frame of the **`idle` segment's `bboxBase`** (measured in S-9); the main-process `hitRects` is untouched |
+| **LLM talk** | `POST /api/pet/chat` (chat domain) → `llm` facade `LlmQuickAskService` (one-shot, tool-free, **8000 ms hard cap**, PM ruling); every failure degrades to a preset line (visually identical); accounting uses `conversationId=null` + `turnId='pet:chat'|'pet:proactive'` |
+| **Input box (entry A)** | `setBounds(320×h)` keeps the **window height unchanged** (it reuses the top `bubbleReserve` strip) and keeps the **pet screen-centre fixed**; `hitRects` is snapshotted on open and rolled back on close (never relying on the renderer to re-report); a 3 s watchdog uses the same single exit `finishInput()`; within ≤100 ms after close `focusable:false` and hit-testing are both restored |
+| **Approval watch** | the engine runs in the main process; `pollTimer !== null ⟺ active && visible && !paused` (they move in lockstep, not a “skip logic” pause); grace window `watchGraceMs` (default 3000 ms, injectable in three tiers — env / hidden JSON field / default — **never surfaced in the UI**); audit stays local in `userData/pet-watch-audit.json` (`watches≤5` / `records≤50`, `result ∈ approved|failed|rejected_by_user`) |
+
+**Six hard boundaries of watching (H1–H6, all greppable)**
+
+- `H1 watch window only` — valid only inside the watch window: scope + expiry + one-click exit + invalidation; hiding ends it, nothing is persisted, restart starts from W0
+- `H2 every auto-approval is audited` — each auto-approval is written to `userData/pet-watch-audit.json` and is visible later on the `/pet` page
+- `H3 every auto-approval is visible in a bubble` — **bubble first, submit later**: the card and countdown appear when the approval shows up; submission happens only when the window expires
+- `H4 only in-scope approvals are answered` — `conversationId ∈ scope` and `askType === 'permission'` (`acp_*` / `clarification` are never answered); `scope` must also be a subset of the server-side `/api/pet/watch-scopes` ownership allowlist
+- `H5 manual intervention stays possible while watching` — “reject this one” inside the grace window; pause/stop at any time; answering on the conversation page makes the engine give up on the next poll
+- `H6 timeouts count as not approved` — the watch engine has no “approve when the timer fires” path (after the 5-minute timeout the uuid leaves the list, so nothing is submitted)
+
+> Two **ownership** gates (BLK-1): `GET /api/pet/approvals/pending` filters each item through `getOwnedConversation` (a uuid is visible to its owner only) + `pet:watchStart.scope` is intersected with the server-side `watch-scopes` (otherwise `SCOPE_INVALID`).
+
+### 7.2 Pet S-9 real animation (image → video; REQ-20261219-001 round 9)
+
+The asset form moved from `image` (single-frame webp + CSS transforms) to **`video` (VP9-alpha webm frame animation)** — this is **the 5th registered change to the v1 frozen contract** (the first 4 were registered in v1/v2):
+
+| Item | S-9 scope |
+|---|---|
+| Form | `PetAvatarForm = video｜frames｜image` (**video primary / frames backup (not enabled this round) / image fallback**; the 5 sets may differ) |
+| Segments & naming | `media/<id>/<state>.webm`, `state ∈ {idle, walk, drag, tap01..tap10}` (**13 per set → 65**), regex `^(idle\|walk\|drag\|tap\d{2})\.webm$` |
+| Size | **≤200 KB/segment · ≤2.6 MB/set · ≤13 MB total** (measured 3.57 MiB, max 137.4 KiB); PM-preapproved R12 tier **≤300 KB / 3.9 MB / 19.5 MB** (>300 KB back to PM); **no poster** (the `<video>` first frame is used) |
+| Canvas | 4 sets **480×480** / 大肥鱼 **360×360** (**no upscaling**); 24 fps; VP9 + alpha |
+| Video lifecycle | one persistent `<video>`, **never rebuilt**; segment/avatar switches are **double-buffered** (`readyState≥2`); **hidden / fullscreen / leaving `/pet` → `pause()+currentTime=0` → `videos:0`**; missing or failed segment → **keep the previous frame + warn** (PM ruling, no poster); `prefers-reduced-motion` does not play and shows the first frame |
+| Hit denominator | **the first frame of the `idle` segment's `bboxBase`** (measured: 大肥鱼 124.9×156.4 / gpt 129.0×158.7 / claude 116.3×159.7 / doubao 94.7×158.3 / gemini 113.3×156.7); the 25 normalised rects are unchanged |
+| Performance | visible idle on **1 video: CPU ≤2.0% / GPU ≤15%**; **`/pet` 5 cards playing together ≤8.0%** (if exceeded → D-C still frame + hover); hidden **`videos:0`** |
+| License (**per set**) | 大肥鱼 = dsh-pet · **CC BY-NC-SA 4.0**; GPT/Claude/豆包/Gemini = `linyucion/dsh-pet-ai-sisters` · **MIT** (+ full LICENSE text + Co-Creator section); the old CrossPet attribution is removed (historical thanks only) |
+| Guard | `check:pet` ⑨ → **⑨-a′~⑨-f**; ⑬ re-scoped (old keyframes present ⇒ FAIL, E-24/25 kept); **⑩⑪⑫⑭ kept, total stays 14** |
 
 ## 8. Cross-cutting mechanisms
 

@@ -2,7 +2,7 @@
 
 # chat 域 — 对话引擎
 
-> 版本：v5.1.8 ｜ 更新：2026-12-19
+> 版本：v5.2.0 ｜ 更新：2026-12-20
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`chat` 行）
 
 ---
@@ -109,3 +109,23 @@ chat 是 CodeCraft 的**对话引擎与编排者**：承载 `/api/deepseek/**`�
 - 压缩必须「累计摘要 + 单水位线 + 一次事务落库」；不要拆成多次落库；
 - 取消任务不要 dispose 订阅；重连靠 `cursor`，不要重放全量事件；
 - 会话/消息/压缩记录/工具原文的读写走 conversation 门面，禁止直连其 mapper。
+
+## 9. 桌宠能力（第二版，REQ-20261219-001）
+
+> 3 个新端点全部落在 chat 域；**不加表、不写 SQL、不改 Mapper**；跨域只走门面（`llm.service` / `cost.service` / `conversation.service` / `agent.service`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/pet/chat` | 桌宠说话：一次性短文本补全（无工具、不带任务/代码上下文）。**降级一律 HTTP 200**，失败写在 `degraded / reason`（`NO_PROVIDER｜TIMEOUT｜EMPTY_REPLY｜UPSTREAM_ERROR`）；`text` 空或超 200 字返回 `ApiResponse.error(400)` |
+| GET | `/api/pet/approvals/pending` | 当前用户的全部待处理授权（**不依赖 SSE、不依赖会话页**）；`userId == null` 返回空列表 |
+| GET | `/api/pet/watch-scopes` | 值守范围候选（`AgentActivityService.snapshot` 里 `kind=SESSION && status=RUNNING`），同时是 `pet:watchStart.scope` 的**归属白名单** |
+
+要点（改这个域前先看）：
+
+- **归属过滤（安全不变式）**：`PetApprovalQueryServiceImpl.pending(userId)` 逐条 `ConversationService.getOwnedConversation(cid, userId)`，返回 `null` 直接丢弃（「不存在」与「不属本人」合并判）；`cid == null` / `userId == null` 一律丢弃；**不得改用 `getById`**（它不做归属校验）。⇒ **uuid 只对本人可见**；所谓「全局」仅指对单个用户全局。
+- **元数据侧表**：`PendingQuestion` 全字段 final 且持有 `future`，重建对象会换掉 future 把审批链路打挂 → 工具名 / 类型 / 摘要旁挂在 `PendingQuestionStore` 的 `ConcurrentHashMap` 里。登记点 = `ToolLoopManager.createAskUserEvent`（全仓 `ask_user` 的唯一工厂，3 参重载走同一实现，一次覆盖 `permission` / `clarification` / `iteration_confirm`）+ 2 个已持有 store 的子 Agent 审批类。**`DeepSeekServiceImpl` 零改动**。
+- **摘要归一只有一处**：`PendingQuestionStore.annotate(...)` 内做去行首标记（`#`/`>`/`-`/`•`/`**`）、折叠空白、截 120 字、空则 `"(无摘要)"`。四处清理（`remove` / `removeByConversation` / `cleanup` / `get` 的 TTL 分支）都同步清侧表。
+- **只代答 `askType=permission`**：对外口径 `answerable = "permission".equals(askType)`。子 Agent 外部审批的 **`acp_permission` / `acp_file` / `acp_terminal`** 照常出现在列表里，但 `answerable=false`（fail-closed），值守不会代答。
+- **答复口唯一**：仍走既有 `POST /api/deepseek/answer`，本域不新造答复口；`action` 由调用方（Electron 主进程 `electron/pet-api.js`）硬编码 `approve`，禁 `approve_all`。
+- **记账**：成功调用写一条 `llm_token_usage`，`conversationId=null` + `turnId='pet:chat'｜'pet:proactive'`（来源可区分，且不污染会话级/轮次统计）；provider 未返回 usage 就不落记录（不造 0 值脏数据）。
+- **测试**：`PetChatServiceImplTest`、`PetApprovalQueryServiceImplTest`、`PetControllerTest`、`PendingQuestionStoreListTest`（`PendingQuestion` 侧表与 `listPending` 的 TTL/清理语义）。

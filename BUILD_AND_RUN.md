@@ -56,7 +56,7 @@
 - **前端挂在 Maven 构建里**：`frontend-maven-plugin` 在 `generate-resources` 阶段依次执行「安装 node/npm → `npm install` → `npm run typecheck` → `npm run build`」，产物直接落 `src/main/resources/v3-static/`。跳过开关是 `-DskipFrontend=true`（4 个 execution 一起跳过）。CI 只跑 `mvn clean package`，所以前端必须在这里构建，否则发布包 `/v3/` 会 404。
 - **资源过滤**：`application.yml` 里的 `@project.version@`、`@maven.build.timestamp@` 由 `spring-boot-starter-parent` 的资源过滤（分隔符 `@…@`）注入；IDE 直接跑时未替换的字面量由后端兜底。
 - **surefire**：`forkedProcessTimeoutInSeconds=900`（自检子进程挂死兜底）；并把 `module.boundary.strict`（默认 `true`）传给测试 JVM。
-- **产物**：`target/code-craft-<version>.jar`（当前 `5.1.8` → `target/code-craft-5.1.8.jar`）。
+- **产物**：`target/code-craft-<version>.jar`（当前 `5.2.0` → `target/code-craft-5.2.0.jar`）。
 
 ---
 
@@ -66,7 +66,7 @@
 
 ```bash
 mvn clean package -DskipTests            # 首次构建（含前端）
-java -jar target/code-craft-5.1.8.jar
+java -jar target/code-craft-5.2.0.jar
 ```
 
 - 端口 `127.0.0.1:8084`（`server.address` 固定回环，不要改成 0.0.0.0 以免暴露到局域网）。
@@ -80,7 +80,7 @@ java -jar target/code-craft-5.1.8.jar
 
 ```bash
 # 终端 1：起后端（8084）
-java -jar target/code-craft-5.1.8.jar
+java -jar target/code-craft-5.2.0.jar
 
 # 终端 2：起 Vite
 cd frontend-v3

@@ -5,6 +5,54 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.0] - 2026-12-20
+
+> **Desktop pet v2 (REQ-20261219-001): real frame animation + five body parts + LLM talk + approval watch**
+> Everything since v5.1.8 comes from the working tree (no intermediate commits).
+
+### 🐾 New: Desktop pet v2 (`/pet` v2, REQ-20261219-001)
+
+- **Real frame animation (S-9)**: the 5 avatars switch to **VP9-alpha transparent webm** frame animation (13 segments per set: `idle` / `walk` / `drag` + `tap01..tap10`; **65 segments** in total, ≤13 MB); **blinking / arm swing / foot tap all live inside the `idle` frames** (no more CSS transforms faking it); every 60–120 s it walks a short trip (60 px/s, bounces off screen edges without teleporting, returns exactly to its origin without touching the saved position).
+- **Idle rhythm (S-10)**: still (`idle` first frame, paused) → 4–6 s later play one `idle` segment → back to still; a walk counts as one move; `/pet` cards still loop.
+- **Five body parts**: head / face / body / hand / foot each react with their own move and line (2 candidate taps per part); double-click the pet or use the context menu to type directly on it.
+- **Talk with your own model**: new `POST /api/pet/chat` (uses the configured provider — no new key, no tools, 8 s hard timeout). Missing provider / timeout / errors all **silently fall back to preset lines**; cost goes into token usage stats (`conversation_id` stays empty, so task-side stats are untouched); also **proactive short lines** (every 5–10 min while idle, can be turned off, quota-limited) and talking-triggered motion.
+- **Approval watch**: tell the pet “我离开一下，有「会话名」任务在跑，需要授权请帮我确认一下” (or start it on `/pet`) → pending approvals of in-scope sessions get auto-approved; **bubble first, submit later** (3 s grace window with a “reject this one” button), **every auto-approval is audited** (`userData/pet-watch-audit.json`, visible on `/pet`); only answers `askType=permission` approvals of in-scope, own sessions (**external ACP approval cards are never answered**); hiding / fullscreen yielding stops it immediately; a 5-minute timeout still counts as not approved.
+- **Electron new modules**: `pet-api.js` (single HTTP egress), `pet-watch.js` (watch engine), `pet-talk.js`; `preload.js` gains 23 channels (44 in total); `pet-manager.js` / `package.json` updated.
+- **Backend**: chat domain gains `PetController` (`/api/pet/*`), `PetChatService`, `PetApprovalQueryService`; llm domain gains `LlmQuickAskService` (quick ask); `PendingQuestionStore` gains pending-approval listing; `ToolLoopManager` hook; `TokenUsageParser` adds quick-ask usage parsing; `SubAgentApproval*` adapted.
+- **Frontend**: new `PetAvatarMedia` / `PetChatPanel` / `PetWatchPanel` / `PetPendingTable`, `usePetStage` / `usePetBehavior` / `usePetPart` / `usePetTalk` / `usePetWatch`, etc.; `pet-avatar.css` / `pet-window.css` / `app.css` updated; `check:pet` static checks grow to 14 items.
+- **Assets**: 65 webm segments (≤13 MB) bundled; **4 avatar sets change source** (CrossPet → `linyucion/dsh-pet-ai-sisters`, MIT); **credits and licenses become per-set**: 大肥鱼 CC BY-NC-SA 4.0 (**non-commercial**), GPT / Claude / 豆包 / Gemini MIT (full LICENSE text + Co-Creator section shipped).
+
+### 🛠 Fixes
+
+- **Walking backwards / facing the wrong way** (BUG2-09): sources face different directions (大肥鱼 faces left) → mirror with `scaleX(-1)` by direction; the return leg and edge bounce flip too.
+- **Speech bubble starts on the chest then jumps to the head** (BUG2-21): `activeTap` read as a reactive proxy, so the `tapOwner` WeakMap lookup always missed → bbox fell back to 0 → wrong bubble position; now unwraps `__v_raw` before lookup and never returns a 0 bboxBase.
+- **Avatar size differs between idle / tap / walk** (BUG2-22): the source assets themselves differ (worst: `dafeiyu/walk` is 63% of idle) → 18 segments fixed (in-canvas scale/translate + two segments swapped), `idle` untouched.
+
+### ✅ Tests
+
+- `mvn test` **799 tests, 0 failures** (5 new JUnit classes); frontend `vue-tsc` 0 errors; `npm run check:pet` 14 items pass (exit 0).
+- 156 test cases, 12 on-device rounds; **20/20 defects closed** (acceptance AC1–AC13, 13/13 passed).
+
+### 📄 Docs
+
+- `README.md` / `README_EN.md` pet section expanded to v2; `THIRD-PARTY-ASSETS.md` / `THIRD-PARTY-ASSETS_EN.md` switched to per-set licenses; `docs/domains/chat{,_EN}.md`, `llm{,_EN}.md`, `docs/ARCHITECTURE{,_EN}.md`, `frontend-v3/README.md` updated; new bundled license text `02-设计图/素材/LICENSE-dsh-pet-ai-sisters.txt`.
+
+### 🔢 Version sync
+
+- 5.1.8 → 5.2.0: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.2.0.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 42 lines (46 version tokens), with every version header date updated to **2026-12-20**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.0 installer** (the desktop app runs the jar bundled inside the installer, so installing over an old version in place does not bring in the new code); restart the app afterwards.
+- Pet asset licenses are **per set**: 大肥鱼 CC BY-NC-SA 4.0 (non-commercial — replace before any commercial release); the other 4 sets are MIT (keep attribution and the full LICENSE text).
+- This release changes both `v3-static` and the Electron side, so the client must be repackaged.
+
+---
+
 ## [5.1.8] - 2026-12-19
 
 > **Desktop pet (`/pet`) + delegation-status fix for the global agent activity snapshot + background-mask clarity fix**:

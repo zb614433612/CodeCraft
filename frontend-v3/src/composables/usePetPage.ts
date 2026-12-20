@@ -200,6 +200,8 @@ export function usePetPage () {
     toggleAlwaysOnTop,
     toggleHideOnFullscreen,
     resetPosition,
-    refresh
+    refresh,
+    /** 第二版：三个新区块用到的通用写设置（跟 petLlmEnabled / petProactiveEnabled / watchDefaultDurationMin） */
+    patchSettings: (p: Partial<PetSettings>) => patch(p)
   }
 }

@@ -131,6 +131,12 @@ public class SubAgentApprovalWaiter {
             pendingQuestionStore.remove(uuid);
             return new Outcome(Outcome.Status.SKIPPED);
         }
+        // 审批元数据登记（侧表）：让 /pet 待处理表能看到工具名与摘要；
+        // restrictedSummary 带 "• " 多行前缀，归一与截 120 字交给 annotate 内部做（唯一实现）。
+        pendingQuestionStore.annotate(uuid, "permission",
+                toolResults.stream().filter(ToolExecutor.ToolCallResult::isRestricted)
+                        .map(ToolExecutor.ToolCallResult::getToolName).findFirst().orElse(null),
+                restrictedSummary.toString());
 
         log.info("子Agent {} 等待用户授权: uuid={}, question={}", context.getAgentId(), uuid, question);
         try {

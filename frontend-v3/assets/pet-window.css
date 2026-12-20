@@ -22,6 +22,11 @@
   --pw-danger: #EF4444;
   --pw-danger-bg: rgba(239, 68, 68, .10);
   --pw-shadow-lg: 0 12px 32px rgba(16, 24, 40, .13);
+  /* 第二版新增 4 个局部令牌（02 §6.1）：输入框聚焦环 / 值守卡片 / 状态色 */
+  --pw-accent: #7C5CFC;
+  --pw-accent-lt: rgba(124, 92, 252, .12);
+  --pw-ok: #12B76A;
+  --pw-warn: #F79009;
   /* 尺寸（与 utils/pet.ts 的常量同值；这里只是给 CSS 用） */
   --pw-bubble-w: 148px;
   --pw-bubble-h: 32px;
@@ -171,3 +176,111 @@ body,
 .pw-pre-overlay .pw-pet { visibility: hidden; }
 
 .pw-overlay .pw-bubble { display: none; }
+
+/* ============================================================================
+ * 第二版新增：气泡层 / 输入框 / 值守卡片 / 菜单禁用态（02 §3.2 / §6.5~§6.8）
+ * ★ 颜色一律 var(--pw-*)，本段**不得出现 hex 字面量**（check:pet ⑥ 卡这条）
+ * ★ 浮层都在 .pw-pet 作用域外 → 恒 100% 不透明
+ * ========================================================================== */
+
+/* ── 气泡层（4 类：part-line / reply / proactive / watch）──────────────────────── */
+.pw-bubble-layer { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+
+.pw-bubble {
+  position: absolute;
+  left: 0; top: 0;            /* 具体 left/top 由回包几何给（不读 innerWidth） */
+  /* ★ BUG2-19：气泡宽**不得超过窗口**（原来 max-width:220 + 继承来的 white-space:nowrap
+     → 在 160 宽的宠物窗里右侧 66px 被裁）。取 calc(100vw - 8px)：md 档 = 152 ≤ 148 口径可读 */
+  min-width: 0; max-width: calc(100vw - 8px);
+  padding: 0 12px; height: 32px; line-height: 32px;
+  border-radius: 16px;
+  background: var(--pw-card);
+  color: var(--pw-text-1);
+  font-size: 12px; font-weight: 600;
+  border: 1px solid var(--pw-border);
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;       /* ★ BUG2-19：允许换行（盖掉首次提示气泡那条 nowrap） */
+  box-sizing: border-box;
+}
+.pw-bubble--multi { height: auto; line-height: 1.5; padding: 8px 12px; border-radius: 12px; max-height: 140px; overflow: hidden; }
+/* ★ BUG2-19：汇报气泡最多 7 行（1 标题 + ≤5 明细 + 1 页脚）→ --watch 单独放宽高度，不被 96px 裁 */
+.pw-bubble--watch { max-height: 150px; }
+.pw-bubble--part-line { border-color: var(--pw-border); }
+.pw-bubble--reply { border-color: var(--pw-accent); }
+.pw-bubble--proactive { border-color: var(--pw-accent-lt); }
+.pw-bubble--watch { border-color: var(--pw-accent); }
+.pw-bubble__detail { font-size: 11.5px; font-weight: 400; color: var(--pw-text-2); white-space: pre-line; line-height: 1.6; }
+.pw-bubble__dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: var(--pw-accent); margin-right: 4px; vertical-align: middle; }
+.pw-bubble.is-leaving { opacity: 0; transform: translateY(-2px); transition: opacity .16s ease, transform .16s ease; }
+
+/* ── 输入框（入口 A）：280×36，挂在顶部 bubbleReserve 带（窗口高度不变）──────────── */
+.pw-input-wrap { position: absolute; left: 0; top: 0; z-index: 32; pointer-events: auto; }
+.pw-input {
+  display: flex; align-items: center; gap: 6px;
+  width: 280px; height: 36px; padding: 0 8px;
+  border-radius: 10px; border: 1px solid var(--pw-border);
+  background: var(--pw-card);
+}
+.pw-input__field {
+  flex: 1 1 auto; min-width: 0; height: 28px;
+  border: none; outline: none; background: transparent;
+  color: var(--pw-text-1); font-size: 12.5px;
+}
+.pw-input__field::placeholder { color: var(--pw-text-4); }
+.pw-input__field:focus-visible { outline: 2px solid var(--pw-accent); outline-offset: 2px; border-radius: 6px; }
+.pw-input__btn {
+  flex: none; width: 44px; height: 28px; border-radius: 8px; border: none;
+  background: var(--pw-accent); color: var(--pw-card);
+  font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.pw-input__btn:hover { background: var(--pw-accent-lt); color: var(--pw-accent); }
+.pw-input__btn[disabled] { opacity: .5; cursor: default; }
+.pw-input__close {
+  position: absolute; right: -2px; top: -6px; width: 20px; height: 20px;
+  border-radius: 50%; border: none; background: var(--pw-card-2);
+  color: var(--pw-text-3); font-size: 12px; line-height: 20px; cursor: pointer;
+}
+.pw-input__count {
+  position: absolute; right: 8px; top: 38px;
+  font-size: 11px; color: var(--pw-text-4); font-variant-numeric: tabular-nums;
+}
+.pw-input__count.is-full { color: var(--pw-warn); }
+.pw-input__cool { font-size: 11px; color: var(--pw-warn); margin-left: 6px; }
+
+/* ── 值守卡片（BUG2-03：宽/高由 rect 驱动，贴在 160px 宠物窗内；8 态）─────────────────────────────────────────────────── */
+.pw-watchcard {
+  position: absolute; left: 0; top: 0; z-index: 28; max-width: 100%;
+  box-sizing: border-box; overflow-y: auto; overflow-wrap: anywhere;
+  padding: 8px 9px; border-radius: 10px;
+  background: var(--pw-card); border: 1px solid var(--pw-accent);
+  color: var(--pw-text-1); font-size: 11px; line-height: 1.45;
+  pointer-events: auto;
+}
+.pw-watchcard__head { display: flex; align-items: center; gap: 5px; font-weight: 600; padding-right: 16px; }
+.pw-watchcard__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pw-ok); flex: none; }
+.pw-watchcard__dot.is-warn { background: var(--pw-warn); }
+.pw-watchcard__row { margin-top: 3px; font-size: 10.5px; font-weight: 400; color: var(--pw-text-2); }
+.pw-watchcard__say { margin-top: 5px; font-size: 10.5px; font-weight: 600; }
+.pw-watchcard__say.is-ok { color: var(--pw-ok); }
+.pw-watchcard__say.is-warn { color: var(--pw-warn); }
+.pw-watchcard__say.is-danger { color: var(--pw-danger); }
+.pw-watchcard__bar { height: 3px; border-radius: 2px; background: var(--pw-card-2); margin-top: 5px; overflow: hidden; }
+.pw-watchcard__bar i { display: block; height: 100%; background: var(--pw-warn); }
+/* 按钮竖排（152px 宽的窗并排放不下两个按钮）*/
+.pw-watchcard__btns { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.pw-watchcard__btn {
+  width: 100%; height: 22px; padding: 0 6px; border-radius: 6px; border: none; cursor: pointer;
+  font-size: 10.5px; font-weight: 600; line-height: 22px;
+  background: var(--pw-card-2); color: var(--pw-text-2);
+}
+.pw-watchcard__btn--primary { background: var(--pw-accent); color: var(--pw-card); }
+.pw-watchcard__btn--danger { background: var(--pw-danger-bg); color: var(--pw-danger); }
+.pw-watchcard__close {
+  position: absolute; right: 3px; top: 3px; width: 18px; height: 18px;
+  border: none; background: transparent; color: var(--pw-text-4); cursor: pointer; font-size: 12px; line-height: 18px;
+}
+
+/* ── 菜单禁用态（第二版：跟我说话…/结束值守）────────────────────────────────────── */
+.pw-menu__item.is-disabled { color: var(--pw-text-4); cursor: default; pointer-events: none; }
+.pw-menu__item.is-disabled:hover { background: transparent; }

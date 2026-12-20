@@ -1,82 +1,56 @@
 <!--
-  桌宠形象渲染（单套 · 当前状态）—— /pet 卡片与桌宠悬浮窗**共用同一实现**
+  桌宠形象渲染（单套 · 当前段）—— `/pet` 卡片与桌宠悬浮窗**共用同一实现**
   ----------------------------------------------------------------------------
-  为什么不各写一份：形态分派 + 双缓冲切帧只该有一处实现（AGENTS §0 铁律 3）。
   · 形态分派只在这里（红线 18：`form` 只允许出现在 sources/*.ts、PetAvatar*.vue、resolveState()）
-  · 切图不闪白（E-13）：新图 decode 完成后才换显示层；`token` 保证「以最后一次为准」（EX-33）
-  · 隐藏 / 离页时 **不挂动效类** → getAnimations() running = 0（硬保证）
-  · 点击动作池（E-04a~g）：`tap` 有值时用它自己的图 + 它的 CSS 动效类（`tap.anim`）；
-    `seq`（序号）变化时用 `:key` 重建节点 → 同一动效连点也能从头重播（E-04y / EX-10）
+  · **S-9（真动画）**：5 套全走 `video`（VP9-alpha webm）—— 画面变化由**帧动画**承担，
+    **不再挂任何 CSS 动效类**（`animClass` 已删：E-01′/E-20~23 在 S-9 作废、⑬ 会卡“旧关键帧还在”）
+  · 切段 / 切形象 **不重建 `<video>`**（双缓冲在 PetAvatarMedia 里做）→ 不闪白
+  · 隐藏 / 离页 → `paused=true`（PetAvatarMedia 里 `pause()` + `currentTime=0` → `videos:0`）
   · 不 import 任何 CSS（红线 10）
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { getAvatar, resolveState, resolveTap } from '../../utils/pet-avatars'
-import type { PetAnimState, PetTapAsset } from '../../utils/pet-avatars/types'
+import type { PetAnimState, PetSegName, PetTapAsset } from '../../utils/pet-avatars/types'
 import PetAvatarMedia from './PetAvatarMedia.vue'
 
 const props = defineProps<{
   avatarId: string
-  /** 待机 / 拖动：'st1' | 'st3'（`tap` 有值时以 tap 为准） */
-  state?: PetAnimState
-  /** 点击动作池当前项（E-04a~g）；null/未传 = 播 `state` */
+  /** 段名：'idle' | 'walk' | 'drag' | 'st1' | 'st3'（st1/st3 为视图态兼容名，resolveState 做映射） */
+  state?: PetAnimState | PetSegName
+  /** 点击动作池当前项（tap01..tap10）；null/未传 = 播 `state` 段 */
   tap?: PetTapAsset | null
-  /** 播放序号：变化时强制重建节点 → 同一种动效连点也能从头重播 */
+  /** 播放序号：变化时重新从头播（同段连点也能重播，且不重建元素） */
   seq?: number
   /** 方框边长（CSS px）：卡片 132 / 宠物窗 renderSize × fitScale */
   size: number
-  /** true = 不挂动效类（隐藏 / 离页 → running = 0 的硬保证） */
+  /** true = 不播（隐藏 / 离页 → videos:0 的硬保证） */
   paused?: boolean
-  /** 渲染上下文：'card' 才走 card 低载素材（本期无 card 素材，两者同源） */
+  /** 渲染上下文：'card' 走卡片口径（本期与 window 同源） */
   ctx?: 'window' | 'card'
 }>()
 
 const avatar = computed(() => getAvatar(props.avatarId))
-const stateKey = computed<PetAnimState>(() => props.state ?? 'st1')
+const seg = computed<PetAnimState | PetSegName>(() => props.state ?? 'idle')
 const asset = computed(() =>
-  props.tap ? resolveTap(props.tap) : resolveState(avatar.value, stateKey.value, props.ctx ?? 'window')
+  props.tap ? resolveTap(props.tap) : resolveState(avatar.value, seg.value, props.ctx ?? 'window')
 )
-/** 隐藏 / 离页时不挂动效类 —— 这是「0 通道」的硬保证，不是靠 animation-play-state */
-const animClass = computed(() => {
-  if (props.paused) return ''
-  return props.tap ? props.tap.anim : `is-${stateKey.value}`
-})
+/** 段名（日志/调试用） */
+const segName = computed(() => props.tap ? props.tap.key : String(seg.value))
 const alt = computed(() => `${avatar.value.name}（非官方 Q 版 AI 娘）`)
-
-/** 双缓冲切帧：新图先 decode，成功后才换显示层（避免闪白） */
-const shownSrc = ref('')
-let token = 0
-
-function preload (src: string): Promise<void> {
-  return new Promise((resolve) => {
-    const img = new Image()
-    img.onload = () => resolve()
-    img.onerror = () => resolve() // 解码失败也继续（降级为直切，不卡住）
-    img.src = src
-    if (typeof img.decode === 'function') img.decode().then(() => resolve()).catch(() => resolve())
-  })
-}
-
-watch(() => asset.value.src, async (src) => {
-  if (!src) return
-  if (!shownSrc.value) { shownSrc.value = src; return }   // 首帧：直接给（不留白）
-  const mine = ++token
-  await preload(src)
-  if (mine === token) shownSrc.value = src                // 只有最新一次才切（EX-33）
-}, { immediate: true })
 </script>
 
 <template>
   <div class="av-slot" :style="{ width: size + 'px', height: size + 'px' }">
-    <div v-if="asset.form === 'svg'" class="av-anim" :class="animClass" v-html="asset.src" />
     <PetAvatarMedia
-      v-else
-      :key="seq ?? 0"
       :form="asset.form"
-      :src="shownSrc"
-      :state="stateKey"
-      :paused="!!paused"
-      :anim-class="animClass"
+      :src="asset.src"
+      :seg="segName"
+      :loop="asset.loop"
+      :once="asset.once"
+      :seq="seq"
+      :paused="!!paused || !!asset.still"
+      :flip="!!asset.flip"
       :alt="alt"
     />
   </div>

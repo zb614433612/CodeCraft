@@ -10,7 +10,7 @@
  */
 import type { PetAvatarId } from './pet-avatars/types'
 
-/** 8 项本机设置（与 userData/pet-settings.json 一一对应，字段名不得改） */
+/** 8 项本机设置 + 第二版新增 3 项（共 11 项；watchGraceMs 是隐藏字段，不在设置对象里） */
 export interface PetSettings {
   enabled: boolean
   avatarId: PetAvatarId
@@ -20,6 +20,12 @@ export interface PetSettings {
   hideOnFullscreen: boolean
   position: { x: number; y: number } | null
   hintShown: boolean
+  /** 第二版：跟我说话（用用户配的模型） */
+  petLlmEnabled: boolean
+  /** 第二版：主动说短句 */
+  petProactiveEnabled: boolean
+  /** 第二版：下次进入值守的默认有效期 */
+  watchDefaultDurationMin: 15 | 30 | 60 | 120
 }
 
 /** 状态真值（主进程派生，见 pet-manager.js 的 deriveStatus） */
@@ -47,11 +53,94 @@ export interface PetStateSnapshot {
     renderScale: number
     designCanvas: number
     hitPad: number
+    /** 第二版：值守宽限窗（环境变量 / JSON 隐藏字段 / 3000；只读，不进 UI 开关） */
+    watchGraceMs: number
+    /** 第二版：窗口当前是否可聚焦（输入框期临时 true，关闭后 ≤100ms 恢复 false） */
+    focusable: boolean
+    /** 第二版：setFocusable 运行时切换是否可用（false → 输入框走降级） */
+    inputSupported: boolean
   }
+  /** 第二版：对话摘要 */
+  talk?: { inFlight: boolean; todayProactive: number; hourProactive: number }
+  /** 第二版：值守摘要 */
+  watch?: PetWatchSnapshot | null
+  /** 第二版：走动阶段（null = 没在走） */
+  walk?: { phase: string; x: number; y: number } | null
   /** 仅 DEV_MODE 有值（宠物窗上报的动画通道数，V-15 用） */
   debug?: { perf?: { animations: number; videos: number; paused: boolean; at: number } }
   session: { hiddenInSession: boolean; hiddenByFullscreen: boolean; fullscreenOverride: boolean }
 }
+
+/** 第二版：值守卡片 8 态（主进程算好的，渲染进程只读不推导） */
+export type PetWatchUiState =
+  'confirm' | 'watching' | 'grace' | 'approved' | 'failed' | 'rejected' | 'paused' | 'expired'
+
+export interface PetWatchSnapshot {
+  active: boolean
+  watchId: string | null
+  paused: boolean
+  pausedBy: 'user' | 'fullscreen' | null
+  scope: number[]
+  scopeTitles: string[]
+  startedAt: number
+  expiresAt: number
+  autoApprovedCount: number
+  failedCount: number
+  skippedByPause: number
+  rejectedByUserCount: number
+  handledCount: number
+  endedBy: 'expired' | 'manual' | 'exit' | null
+  uiState: PetWatchUiState
+  graceMs: number
+  pollActive: boolean
+  lastResult: { uuid: string; toolName: string | null; conversationTitle: string; at: number; ok: boolean; error: string | null } | null
+  pendingReview: {
+    uuid: string; conversationId: number; conversationTitle: string
+    toolName: string | null; summary: string; until: number
+  } | null
+}
+
+export interface PetPendingApproval {
+  uuid: string
+  conversationId: number
+  conversationTitle: string
+  askType: string
+  toolName: string | null
+  summary: string
+  question: string
+  createdAt: string
+  waitedSeconds: number
+  /** 只有 askType === 'permission' 才为 true（acp_* / clarification 一律 false） */
+  answerable: boolean
+}
+
+export interface PetWatchScope { conversationId: number; title: string; elapsedSec: number }
+
+export interface PetTalkSnapshot {
+  messages: Array<{ role: 'user' | 'pet'; text: string; at: number }>
+  inFlight: boolean
+  cooldownRemainingMs: number
+  todayProactive: number
+  hourProactive: number
+}
+
+export interface PetInputOpenResult {
+  ok: boolean
+  wa: PetRect
+  stage: PetRect
+  stage2: PetRect
+  stageX: number
+  input: PetRect
+  focusable: boolean
+  inputSupported?: boolean
+}
+
+/**
+ * 走动事件负载。★ BUG2-09：`dir` = 窗口移动方向（+1 向右 / -1 向左）
+ * —— 渲染层按它决定要不要 `scaleX(-1)` 镜像（素材原生朝向 = 朝左，见 sources 的 `WALK_FACING`）。
+ * 撞边折返时主进程会发 `phase:'turn'` 且 `dir` 取反 → 自然转身。
+ */
+export interface PetWalkStatePayload { phase: 'out' | 'back' | 'turn' | 'done' | 'aborted'; x: number; y: number; dir?: number }
 
 export interface PetSettingsResult { ok: boolean; error?: string; settings?: PetSettings }
 /**
@@ -90,6 +179,34 @@ export interface PetApi {
   reportPerf: (p: { animations: number; videos: number; paused: boolean }) => void
   onState: (cb: (s: PetStateSnapshot) => void) => () => void
   onNavigate: (cb: (route: string) => void) => () => void
+
+  // ── 第二版新增 23 个通道（19 invoke + 4 on*）─────────────────────────────────
+  setAuthToken: (token: string | null) => Promise<{ ok: boolean }>
+  chatSend: (arg: { text: string; scene?: 'chat' | 'proactive' }) =>
+    Promise<{ ok: boolean; reply?: string; degraded?: boolean; reason?: string | null; error?: string; cooldownRemainingMs?: number }>
+  chatSnapshot: () => Promise<PetTalkSnapshot>
+  chatClear: () => Promise<{ ok: boolean }>
+  reportActivity: (arg: { type: 'bubble' | 'interaction' }) => Promise<{ ok: boolean }>
+  proactiveGate: () => Promise<{ allow: boolean; reason?: string }>
+  getPendingApprovals: () =>
+    Promise<{ ok: boolean; count?: number; serverTime?: number; pending?: PetPendingApproval[]; error?: string }>
+  getWatchScopes: () => Promise<{ ok: boolean; scopes?: PetWatchScope[]; error?: string }>
+  watchStart: (arg: { scope: number[]; scopeTitles: string[]; durationMin: number }) =>
+    Promise<{ ok: boolean; watch?: PetWatchSnapshot; error?: string }>
+  watchStop: () => Promise<{ ok: boolean; watch?: PetWatchSnapshot }>
+  watchPause: () => Promise<{ ok: boolean; watch?: PetWatchSnapshot }>
+  watchResume: () => Promise<{ ok: boolean; watch?: PetWatchSnapshot }>
+  watchReject: (arg: { uuid: string }) => Promise<{ ok: boolean; watch?: PetWatchSnapshot; error?: string }>
+  watchReport: () => Promise<{ ok: boolean; watch?: PetWatchSnapshot; records?: unknown[] }>
+  getWatchAudit: () => Promise<{ ok: boolean; watches?: unknown[]; records?: unknown[] }>
+  walkStart: (arg: { distancePx: number }) => Promise<{ ok: boolean; dx?: number; phase?: string; error?: string }>
+  walkAbort: (arg: { reason: string }) => Promise<{ ok: boolean; position?: unknown }>
+  inputOpen: () => Promise<PetInputOpenResult | { ok: false; error: string }>
+  inputClose: () => Promise<{ ok: boolean; restored?: boolean; hitRectsRolledBack?: boolean; focusable?: boolean }>
+  onWatchState: (cb: (w: PetWatchSnapshot) => void) => () => void
+  onTalk: (cb: (p: { kind: 'reply' | 'proactive'; text: string; at: number }) => void) => () => void
+  onWalkState: (cb: (p: PetWalkStatePayload) => void) => () => void
+  focusChatInput: (cb: () => void) => () => void
 }
 
 /** 取主进程暴露的桌宠 API（浏览器环境返回 undefined） */
@@ -113,7 +230,10 @@ export const PET_DEFAULT_SETTINGS: PetSettings = {
   alwaysOnTop: true,
   hideOnFullscreen: true,
   position: null,
-  hintShown: false
+  hintShown: false,
+  petLlmEnabled: true,
+  petProactiveEnabled: true,
+  watchDefaultDurationMin: 30
 }
 
 /** 首帧空快照：getState 回来之前给个结构完整的初值（避免模板里空指针，同样不是校验） */
@@ -125,8 +245,12 @@ export function emptySnapshot (): PetStateSnapshot {
     fullscreenDetect: { supported: false, reason: 'not-probed' },
     effective: {
       size: 160, height: 216, bubbleReserve: 56, alwaysOnTop: true,
-      winW: 160, renderScale: 0.8, designCanvas: 200, hitPad: 4
+      winW: 160, renderScale: 0.8, designCanvas: 200, hitPad: 4,
+      watchGraceMs: 3000, focusable: false, inputSupported: true
     },
+    talk: { inFlight: false, todayProactive: 0, hourProactive: 0 },
+    watch: null,
+    walk: null,
     session: { hiddenInSession: false, hiddenByFullscreen: false, fullscreenOverride: false }
   }
 }
@@ -145,3 +269,29 @@ export const PET_BUBBLE_MS = 4000    // 首次气泡 4 秒（EX-01）
 export const PET_ST2_MS = 1200       // ST2 一次性时长（E-04）
 /** 菜单覆盖层心跳周期（BUG-05）：主进程租约 5s（MENU_OVERLAY_TIMEOUT_MS），这里 2s 一次续期 */
 export const PET_MENU_ALIVE_MS = 2000
+
+/* ── 第二版几何/时长常量（与 02 §3.2 / §6.5 一致）───────────────────────────── */
+export const PET_INPUT_W = 280
+export const PET_INPUT_H = 36
+export const PET_TEXT_MAX = 200
+export const PET_REPLY_MAX = 60
+export const PET_COOLDOWN_MS = 10000
+export const PET_PART_LINE_MS = 3500
+export const PET_REPLY_MS = 6000
+export const PET_DOUBLE_CLICK_MS = 300
+export const PET_WATCH_CARD_W = 240
+export const PET_MICRO_MIN_MS = 4000
+export const PET_MICRO_MAX_MS = 12000
+export const PET_WALK_MIN_MS = 60000
+export const PET_WALK_MAX_MS = 120000
+/**
+ * ★ S-10（动着节奏）：ST1-s 静止期（「回到静止」→ 下一次起播）。
+ * 口径（14 §2.2 唯一口径）：**从「回到静止」起算** → 标称 random(4.0, 6.0)s，判定容差 ±0.5s。
+ * 但判定复用 **1s 心跳**（不新增定时器）→ 实测值 = 标称 + 一顿量化（<
+ * 1s，四舍五入到下一个整秒）⇒ 为保证**实测静止期恒落 [3.5, 6.5]s** 内，
+ * 标称上限收到 **5.5s**（实测 ∈ [4.0, 6.5)），下界仍 4.0s。
+ * 派生：起播→起播 = 静止期 + idle 段时长（1.71~2.08s）⇒ 实测 ∈ [6, 8]s（PA2-42 允许 [5.0,9.5]）；
+ *     60s 内次数：最坏周期 8s → ≥7 次（PA2-42 要求 ≥6）。
+ */
+export const PET_IDLE_GAP_MIN_MS = 4000
+export const PET_IDLE_GAP_MAX_MS = 5500

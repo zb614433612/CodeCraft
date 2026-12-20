@@ -157,6 +157,53 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const listener = (_event, route) => callback(route)
       ipcRenderer.on('pet:navigate', listener)
       return () => ipcRenderer.removeListener('pet:navigate', listener)
+    },
+
+    // ==================== 第二版新增 23 个通道（19 invoke + 4 on*）====================
+    // v1 的 21 个成员全部保留、语义不变；下面这些与 05 §5.5 逐行对应。
+    /** 渲染进程推 token（主进程只存内存，不落盘、不打日志） */
+    setAuthToken: (token) => ipcRenderer.invoke('pet:setAuthToken', token),
+    chatSend: (arg) => ipcRenderer.invoke('pet:chatSend', arg || {}),
+    chatSnapshot: () => ipcRenderer.invoke('pet:chatSnapshot'),
+    chatClear: () => ipcRenderer.invoke('pet:chatClear'),
+    reportActivity: (arg) => ipcRenderer.invoke('pet:reportActivity', arg || {}),
+    proactiveGate: () => ipcRenderer.invoke('pet:proactiveGate'),
+    getPendingApprovals: () => ipcRenderer.invoke('pet:getPendingApprovals'),
+    getWatchScopes: () => ipcRenderer.invoke('pet:getWatchScopes'),
+    watchStart: (arg) => ipcRenderer.invoke('pet:watchStart', arg || {}),
+    watchStop: () => ipcRenderer.invoke('pet:watchStop'),
+    watchPause: () => ipcRenderer.invoke('pet:watchPause'),
+    watchResume: () => ipcRenderer.invoke('pet:watchResume'),
+    watchReject: (arg) => ipcRenderer.invoke('pet:watchReject', arg || {}),
+    watchReport: () => ipcRenderer.invoke('pet:watchReport'),
+    getWatchAudit: () => ipcRenderer.invoke('pet:getWatchAudit'),
+    walkStart: (arg) => ipcRenderer.invoke('pet:walkStart', arg || {}),
+    walkAbort: (arg) => ipcRenderer.invoke('pet:walkAbort', arg || {}),
+    inputOpen: () => ipcRenderer.invoke('pet:inputOpen'),
+    inputClose: () => ipcRenderer.invoke('pet:inputClose'),
+    /** 值守状态变化（两个渲染进程都订阅）；返回取消监听函数 */
+    onWatchState: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('pet:watchState', listener)
+      return () => ipcRenderer.removeListener('pet:watchState', listener)
+    },
+    /** 主进程把回复/主动短句推给两个渲染进程（A 与 B 同时看到同一条）；返回取消监听函数 */
+    onTalk: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('pet:onTalk', listener)
+      return () => ipcRenderer.removeListener('pet:onTalk', listener)
+    },
+    /** 走动阶段与位置；返回取消监听函数 */
+    onWalkState: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('pet:walkState', listener)
+      return () => ipcRenderer.removeListener('pet:walkState', listener)
+    },
+    /** 降级路径用：主窗口 /pet 收到后聚焦对话框输入框；返回取消监听函数 */
+    focusChatInput: (callback) => {
+      const listener = () => callback()
+      ipcRenderer.on('pet:focusChatInput', listener)
+      return () => ipcRenderer.removeListener('pet:focusChatInput', listener)
     }
   },
 

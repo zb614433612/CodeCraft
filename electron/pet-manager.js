@@ -22,6 +22,9 @@ const { app, BrowserWindow, ipcMain, screen } = require('electron')
 const { spawn } = require('child_process')
 const path = require('path')
 const fs = require('fs')
+const { initPetApi } = require('./pet-api')
+const { initPetWatch } = require('./pet-watch')
+const { initPetTalk } = require('./pet-talk')
 
 // ── 常量（唯一真值；前端通过 pet:getState.effective 拿副本，不自己算）──────────────
 const DESIGN_CANVAS = 200        // 02 §5.6：所有形象等比缩放同一份 200×200 设计画布
@@ -41,6 +44,24 @@ const FS_POLL_FALLBACK_MS = 500     // 全屏探针看门狗周期：该有探�
 const FS_RESTART_MIN_GAP_MS = 2000  // 看门狗重启探针的最小间隔（防「探针起不来」时 500ms 一次重启风暴）
 const FS_ENTER_CONFIRM = 2      // 进入全屏需连续 2 次确认（≈1.0~1.5s，退出 1 次即恢复）
 const FS_FIRST_LINE_TIMEOUT_MS = 3000
+// ── 第二版新增常量（走动 / 输入框 / 值守宽限窗）─────────────────────────────────
+const WALK_TICK_MS = 16          // 走动位移步进：瞬态定时器（不计入常驻预算）
+const WALK_SPEED_PX_S = 60        // 速度 60px/s（去程与回程同速）
+const WALK_EDGE_PAD = 8           // 贴边留 8px
+const WALK_MIN_RANGE_PX = 80      // 可用宽度 <80 → 本次不走（跨屏/贴边）
+const WALK_MAX_RANGE_PX = 320
+// ★ BUG2-07：原 WALK_SETTLE_PX（回程残余 ≤20px 直接归位）已删除 —— 回程改为**同样 60px/s 匀速走回**
+const WALK_MAX_MS = 20000         // 单次走动上限
+const INPUT_W = 320               // 输入框期窗口宽
+const INPUT_BOX = { x: 20, y: 8, w: 280, h: 36 }   // 复用顶部 bubbleReserve 带 → 窗口高度不变
+// ★ BUG2-01 修正：这是**失联 / 失焦兑底窗口**（3s），**不是「打开即计时」**：
+//   只有「窗口失焦且未再获焦」或「渲染进程失联 / 无响应」时才起这 3s；
+//   用户任何输入（before-input-event）或重新获焦立刻清零 → 空闲 30s 不敲字输入框也仍在。
+//   原意图（窗口不得钉在 320 宽且可聚焦）保留：失联/隐藏/销毁时仍在 3s 内复原 bounds + focusable:false。
+const INPUT_WATCHDOG_MS = 3000
+const WATCH_GRACE_DEFAULT_MS = 3000
+const WATCH_GRACE_MIN_MS = 500
+const WATCH_GRACE_MAX_MS = 60000
 const DEFAULTS = {
   enabled: true,
   avatarId: 'dafeiyu',
@@ -49,7 +70,11 @@ const DEFAULTS = {
   alwaysOnTop: true,
   hideOnFullscreen: true,
   position: null,
-  hintShown: false
+  hintShown: false,
+  // ↓ 第二版新增 3 项（watchGraceMs 是隐藏字段：不在 DEFAULTS / SETTING_KEYS 里，只能改 JSON 或环境变量）
+  petLlmEnabled: true,
+  petProactiveEnabled: true,
+  watchDefaultDurationMin: 30
 }
 
 // ── 模块级状态（单例；只存在于主进程内存）──────────────────────────────────────
@@ -61,6 +86,7 @@ let petWin = null
 let hitRects = []                // 窗口本地 CSS px；rects[0] 恒为本体命中矩形（D-5 顺序契约）
 let hitMode = 'pet'              // 'pet' | 'overlay'
 let lastHit = null
+let lastHitCount = -1             // BUG2-03 复核：hitRects 条数变化时落一条日志（取证用）
 let dragging = false
 let dragOrigin = null
 let dragTimer = null
@@ -81,6 +107,18 @@ let perf = null
 let lastDragEnd = { ok: true, position: null }
 let ipcRegistered = false
 let displayListenersBound = false
+// ── 第二版新增模块级状态 ────────────────────────────────────────────────
+let walk = null                  // { origin:{x,y}, x, y, dir, remaining, phase, startedAt, timer }
+let inputStage = null            // 输入框打开前的 stage bounds（close 时复原）
+let hitRectsSnapshot = null      // open 时快照 hitRects，close 时回滚（不依赖渲染进程重报）
+let inputWatchdog = null         // 输入框失联/失焦兑底定时器（BUG2-01：非「打开即计时」）
+let inputWatchdogWhy = null      // 兑底原因：blur | unresponsive | open-unfocused
+let inputLivenessBound = false   // webContents / 窗口事件是否已绑（只绑一次）
+let inputSupported = true        // setFocusable 能否运行时切换（实机判定；false → 渲染进程走降级）
+let hiddenWatchGraceMs = null    // 只从盘上 JSON 解析；不进 settings 对象、不进 UI
+let watchApi = null              // pet-watch 实例
+let talkApi = null               // pet-talk 实例
+let petApi = null                // pet-api 实例
 
 // ── 小工具 ────────────────────────────────────────────────────────────────
 function isFiniteNum (v) { return typeof v === 'number' && Number.isFinite(v) }
@@ -107,7 +145,12 @@ function sanitizeSettings (raw) {
     alwaysOnTop: typeof s.alwaysOnTop === 'boolean' ? s.alwaysOnTop : DEFAULTS.alwaysOnTop,
     hideOnFullscreen: typeof s.hideOnFullscreen === 'boolean' ? s.hideOnFullscreen : DEFAULTS.hideOnFullscreen,
     position,
-    hintShown: typeof s.hintShown === 'boolean' ? s.hintShown : DEFAULTS.hintShown
+    hintShown: typeof s.hintShown === 'boolean' ? s.hintShown : DEFAULTS.hintShown,
+    // 第二版新增 3 项；watchGraceMs 故意不在这里（它不进 UI 白名单，红线 8）
+    petLlmEnabled: typeof s.petLlmEnabled === 'boolean' ? s.petLlmEnabled : DEFAULTS.petLlmEnabled,
+    petProactiveEnabled: typeof s.petProactiveEnabled === 'boolean' ? s.petProactiveEnabled : DEFAULTS.petProactiveEnabled,
+    watchDefaultDurationMin: [15, 30, 60, 120].includes(s.watchDefaultDurationMin)
+      ? s.watchDefaultDurationMin : DEFAULTS.watchDefaultDurationMin
   }
 }
 
@@ -116,12 +159,15 @@ function loadSettings () {
   const file = settingsPath()
   if (!fs.existsSync(file)) {
     settings = { ...DEFAULTS }
+    hiddenWatchGraceMs = null
     readFailed = false
     return
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
     settings = sanitizeSettings(parsed)
+    // 隐藏字段只在这里解析（不进 sanitizeSettings 白名单，UI 改不了它；见 05 §9.1）
+    hiddenWatchGraceMs = isObj(parsed) && isFiniteNum(parsed.watchGraceMs) ? parsed.watchGraceMs : null
     readFailed = false
   } catch (e) {
     console.warn('[pet] 读取本机设置失败，已回落默认值: ' + (e && e.message))
@@ -135,7 +181,12 @@ function writeSettings (next) {
   const file = settingsPath()
   const tmp = file + '.tmp'
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...next }, null, 2), 'utf8')
+    // ★ 必须把隐藏字段带回去（D5-03）：sanitizeSettings 会丢掉白名单外字段，
+    // 若只写 {version, ...next}，用户改一次设置就会把注入的 watchGraceMs 洗掉。
+    const payload = hiddenWatchGraceMs == null
+      ? { version: 1, ...next }
+      : { version: 1, ...next, watchGraceMs: hiddenWatchGraceMs }
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8')
     fs.renameSync(tmp, file)   // 原子替换，避免半截 JSON
     readFailed = false
     return { ok: true }
@@ -184,9 +235,21 @@ function snapshot () {
       winW: g.winW,
       renderScale: g.renderSize / DESIGN_CANVAS,   // kv = 0.6 / 0.8 / 1.0
       designCanvas: DESIGN_CANVAS,
-      hitPad: HIT_PAD
+      hitPad: HIT_PAD,
+      // 第二版新增（06 断言注入生效 / 实机判定 setFocusable 是否可用）
+      watchGraceMs: resolveWatchGraceMs(),
+      focusable: petWin && !petWin.isDestroyed() ? petWin.isFocusable() : false,
+      inputSupported
     },
-    session: { ...session }
+    session: { ...session },
+    // 第二版新增：对话与值守的摘要（供 /pet 与宠物窗读）
+    talk: talkApi ? {
+      inFlight: talkApi.snapshot().inFlight,
+      todayProactive: talkApi.snapshot().todayProactive,
+      hourProactive: talkApi.snapshot().hourProactive
+    } : { inFlight: false, todayProactive: 0, hourProactive: 0 },
+    watch: watchApi ? watchApi.snapshot() : null,
+    walk: walk ? { phase: walk.phase, x: Math.round(walk.x), y: Math.round(walk.y) } : null
   }
   if (ctx && ctx.devMode && perf) snap.debug = { perf: { ...perf } }
   return snap
@@ -344,6 +407,9 @@ function wireWindowEvents (win) {
 function destroyPetWindow () {
   clearTimeout(windowReadyTimer); windowReadyTimer = null
   clearTimeout(menuTimer); menuTimer = null
+  // BUG2-01：窗口销毁时把输入框的失联兑底定时器一并清掉，下次重建重新绑事件
+  clearInputWatchdog()
+  inputLivenessBound = false
   stopCursorPoll()
   stopProbe()
   clearDragTimers()
@@ -386,6 +452,11 @@ function stopPerfLog () {
 function dispose () {
   stopFsWatchdog()
   stopPerfLog()
+  // 第二版：先停新增模块，再销毁窗口（顺序不能反：watch 依赖可见性回调）
+  if (walk) finishWalk('dispose')
+  if (inputStage) finishInput('dispose')
+  if (watchApi) watchApi.dispose()
+  if (talkApi) talkApi.dispose()
   destroyPetWindow()
   if (displayListenersBound) {
     screen.removeListener('display-added', onDisplayChange)
@@ -682,6 +753,9 @@ function onFullscreen (detected) {
     if (dragging) finishDrag('fullscreen')
     if (petWin && !petWin.isDestroyed()) petWin.hide()   // 不销毁窗口（EX-40）
     stopCursorPoll()
+    // ★ BUG2-14：全屏让位**要走与 applyWindowVisibility 同一条值守通知**——
+    //   不得自己 hide 完就不管（否则 watchApi 不知道，paused/pausedBy 不置位、卡片文案不对）
+    if (watchApi) watchApi.onVisibility(false, 'fullscreen')
     // ★ 不 stopProbe()：隐藏期间仍要听 fs=0，否则永远等不到「退出全屏」（BUG-04）
     broadcast()
   } else {
@@ -701,6 +775,10 @@ function onFullscreen (detected) {
           ensurePetWindow()
         }
         startCursorPoll()
+        // ★ BUG2-15：退出全屏也要通知值守（onVisibility(true) → syncPollTimer）——
+        //   否则 pollTimer 一关再也回不来（只能 watchStop+watchStart 才好）。
+        //   注意：因 paused 保持（EX2-81），退出后仍为暂停，用户点「恢复自动批准」才续跑
+        if (watchApi) watchApi.onVisibility(true)
       } catch (e) {
         console.warn('[pet] 全屏恢复失败: ' + (e && e.message))
         try { ensurePetWindow() } catch { /* 尽力而为，不改状态 */ }
@@ -727,8 +805,12 @@ function applyWindowVisibility () {
   if (st !== 'visible') {
     menuCloseIfOpen()
     if (dragging) finishDrag('hide')
+    if (walk) finishWalk('hidden')          // 走动：隐藏即中断（不写盘）
+    if (inputStage) finishInput('hidden')
     if (petWin && !petWin.isDestroyed() && petWin.isVisible()) petWin.hide()
     stopCursorPoll()
+    // 值守：不可见立刻关闸（停表 + 取消宽限窗 + paused/pausedBy）
+    if (watchApi) watchApi.onVisibility(false, st === 'hiddenFullscreen' ? 'fullscreen' : 'hidden')
     syncProbe()
     return
   }
@@ -740,12 +822,15 @@ function applyWindowVisibility () {
     petWin.setBounds({ x: pos.x, y: pos.y, width: g.winW, height: g.winH })
     if (!petWin.isVisible()) petWin.showInactive()      // 只 showInactive（红线 3）
     startCursorPoll()
+    if (watchApi) watchApi.onVisibility(true)            // 恢复可见：paused 保持不变（EX2-81）
   }
   syncProbe()
 }
 
 // ── 设置变更 + 连带动作（pet:setSettings 的唯一实现）──────────────────────────────
-const SETTING_KEYS = ['enabled', 'avatarId', 'scale', 'opacity', 'alwaysOnTop', 'hideOnFullscreen', 'position', 'hintShown']
+const SETTING_KEYS = ['enabled', 'avatarId', 'scale', 'opacity', 'alwaysOnTop', 'hideOnFullscreen', 'position', 'hintShown',
+  // 第二版新增 3 项（watchGraceMs 故意不在白名单 → pet:setSettings 传它无效，红线 8）
+  'petLlmEnabled', 'petProactiveEnabled', 'watchDefaultDurationMin']
 
 function applySettingsPatch (rawPatch) {
   const patch = isObj(rawPatch) ? rawPatch : {}
@@ -868,6 +953,11 @@ function registerIpc () {
     ).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h })) : []
     hitRects = rects                                        // 只用于命中判定，不参与定位
     hitMode = p.mode === 'overlay' ? 'overlay' : 'pet'
+    // BUG2-03 复核取证：条数变了就落一条（能直接看出卡片命中矩形到底有没有报上来）
+    if (rects.length !== lastHitCount) {
+      lastHitCount = rects.length
+      console.log('[pet] hitRects n=' + rects.length + ' ' + JSON.stringify(rects))
+    }
     refreshMouseIgnore()
   })
   safeOn('pet:pointerPing', () => refreshMouseIgnore())
@@ -889,13 +979,323 @@ function registerIpc () {
       at: Date.now()
     }
   })
+
+  // ── 第二版新增 19 个 invoke（见 05 §5.5）────────────────────────────
+  safeHandle('pet:setAuthToken', (token) => petApi.setAuthToken(token))
+  safeHandle('pet:chatSend', async (arg) => {
+    const r = await talkApi.chatSend(arg || {})
+    if (r.ok && !r.degraded && r.reply) {
+      sendToAll('pet:onTalk', { kind: (arg && arg.scene === 'proactive') ? 'proactive' : 'reply', text: r.reply, at: Date.now() })
+    } else if (r.ok && r.degraded && arg && arg.scene === 'proactive' && arg.text) {
+      // ★ BUG2-13 / AC-8：LLM 不可用时主动短句也要冒（用渲染层选好的预设句）——
+      //   否则降级时“一声不出”与“回落预设句库”的硬约束不符（降级不计数、不写上下文）
+      sendToAll('pet:onTalk', { kind: 'proactive', text: arg.text, at: Date.now() })
+    }
+    return r
+  })
+  safeHandle('pet:chatSnapshot', () => talkApi.snapshot())
+  safeHandle('pet:chatClear', () => talkApi.clear())
+  safeHandle('pet:reportActivity', (arg) => talkApi.reportActivity(arg || {}))
+  safeHandle('pet:proactiveGate', () => talkApi.proactiveGate())
+  safeHandle('pet:getPendingApprovals', async () => petApi.pendingApprovals({ maxAgeMs: 0 }))
+  safeHandle('pet:getWatchScopes', async () => petApi.watchScopes())
+  safeHandle('pet:watchStart', (arg) => watchApi.start(arg || {}))
+  safeHandle('pet:watchStop', () => watchApi.stop('manual'))
+  safeHandle('pet:watchPause', () => watchApi.pause('user'))
+  safeHandle('pet:watchResume', () => watchApi.resume())
+  safeHandle('pet:watchReject', (arg) => watchApi.reject((arg && arg.uuid) || ''))
+  safeHandle('pet:watchReport', () => watchApi.report())
+  safeHandle('pet:getWatchAudit', () => ({ ok: true, ...watchApi.auditSnapshot() }))
+  safeHandle('pet:walkStart', (arg) => walkStart(arg))
+  safeHandle('pet:walkAbort', (arg) => walkAbort((arg && arg.reason) || 'manual'))
+  safeHandle('pet:inputOpen', () => inputOpen())
+  safeHandle('pet:inputClose', () => inputClose())
 }
 
-// ── 对外接口 ────────────────────────────────────────────────────────────────
+// ── 第二版：watchGraceMs 解析 / 走动 / 输入框 ──────────────────────────────────────
+/**
+ * watchGraceMs 的**唯一常量来源**（红线 7）：
+ *   CC_PET_WATCH_GRACE_MS（环境变量）→ pet-settings.json 的隐藏字段 → 3000，clamp(500, 60000)。
+ * 不进 UI（不在 SETTING_KEYS / sanitizeSettings 里）—— 它只是 07/08 造用例用的注入点。
+ */
+function resolveWatchGraceMs () {
+  const rawEnv = process.env.CC_PET_WATCH_GRACE_MS
+  const env = Number(rawEnv)
+  let raw = WATCH_GRACE_DEFAULT_MS
+  if (rawEnv !== undefined && rawEnv !== '' && Number.isFinite(env) && env > 0) {
+    raw = env
+  } else if (isFiniteNum(hiddenWatchGraceMs) && hiddenWatchGraceMs > 0) {
+    raw = hiddenWatchGraceMs
+  }
+  return Math.round(clamp(raw, WATCH_GRACE_MIN_MS, WATCH_GRACE_MAX_MS))
+}
+
+function sendToAll (channel, payload) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w || w.isDestroyed() || !w.webContents) continue
+    try { w.webContents.send(channel, payload) } catch { /* 窗口正在销毁：忽略 */ }
+  }
+}
+
+function pushWalk (phase, x, y) {
+  // ★ BUG2-09：带上**移动方向 dir**（+1 = 向右 / -1 = 向左）—— 渲染层要按它做 mirror（scaleX(-1)），
+  //   否则素材自带朝向（大肥鱼侧身朝左）向右走时看着就是「倒退」。撞边折返时 dir 也会变 → 自然转身。
+  sendToAll('pet:walkState', { phase, x: Math.round(x), y: Math.round(y), dir: walk ? walk.dir : 1 })
+}
+
+// ── 走动（D2-10/D2-11：窗口位移，不是 CSS 平移）───────────────────────
+function walkStart (arg) {
+  if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return { ok: false, error: 'NOT_VISIBLE' }
+  if (walk) return { ok: false, error: 'WALKING' }               // 已在走动 → 忽略
+  if (dragging || menuStage || inputStage) return { ok: false, error: 'BLOCKED' }
+  const b = petWin.getBounds()
+  const wa = currentWorkArea(b)
+  const availLeft = Math.max(0, b.x - wa.x - WALK_EDGE_PAD)
+  const availRight = Math.max(0, wa.x + wa.w - (b.x + b.width) - WALK_EDGE_PAD)
+  const avail = Math.min(WALK_MAX_RANGE_PX, Math.max(availLeft, availRight))
+  if (avail < WALK_MIN_RANGE_PX) {
+    console.log('[pet] walk skip: 可用宽度 ' + avail + 'px < 80')
+    return { ok: false, error: 'NO_SPACE' }
+  }
+  const want = isFiniteNum(arg && arg.distancePx) ? arg.distancePx : WALK_MIN_RANGE_PX
+  const dist = Math.min(Math.max(want, WALK_MIN_RANGE_PX), avail)
+  const dir = availRight >= availLeft ? 1 : -1
+  walk = {
+    origin: { x: b.x, y: b.y },
+    x: b.x,
+    y: b.y,
+    dir,
+    remaining: dist,
+    phase: 'out',
+    startedAt: Date.now(),
+    lastTickAt: Date.now(),
+    timer: null
+  }
+  walk.timer = setInterval(walkTick, WALK_TICK_MS)               // 16ms 瞬态定时器
+  console.log('[pet] walk start dx=' + (dist * dir))
+  pushWalk('out', walk.x, walk.y)
+  return { ok: true, dx: dist * dir, phase: 'out' }
+}
+
+function walkTick () {
+  if (!walk || !petWin || petWin.isDestroyed()) { finishWalk('aborted'); return }
+  const now = Date.now()
+  if (now - walk.startedAt > WALK_MAX_MS) { finishWalk('timeout'); return }
+  // ★ BUG2-07（速度）：步进改成**按真实经过时间 dt 算**（不再是「每 tick 固定 0.96px」）。
+  //   Windows 上 16ms 定时器实测只跑到 ~36 tick/s → 固定步进只得 34.5px/s（规格 60±10）。
+  //   按 dt 算后无论定时器怎么挑，位移速度恒为 WALK_SPEED_PX_S；dt 封顶 100ms 防睡眠/卡顿跳步。
+  const dt = Math.min(100, Math.max(0, now - (walk.lastTickAt || now)))
+  walk.lastTickAt = now
+  const step = WALK_SPEED_PX_S * dt / 1000
+  if (step <= 0) return
+  const b = petWin.getBounds()
+  const wa = currentWorkArea(b)
+
+  // ★ BUG2-07（回程）：不再“一跳归位”，而是与去程同速、逐帧匀速走回原点（phase='back'）。
+  if (walk.phase === 'back') {
+    const toOrigin = walk.origin.x - walk.x
+    if (Math.abs(toOrigin) <= step + 0.5) {
+      walk.x = walk.origin.x
+      petWin.setPosition(Math.round(walk.x), Math.round(walk.y))
+      finishWalk('done')
+      return
+    }
+    walk.x += Math.sign(toOrigin) * step
+    petWin.setPosition(Math.round(walk.x), Math.round(walk.y))
+    return
+  }
+
+  const nx = walk.x + walk.dir * step
+  // 撞边界（留 8px）→ 方向取反、位置连续不瞬移（渲染进程播 E-24 转身）
+  const hitLeft = nx <= wa.x + WALK_EDGE_PAD
+  const hitRight = nx + b.width >= wa.x + wa.w - WALK_EDGE_PAD
+  if (hitLeft || hitRight) {
+    walk.dir = hitLeft ? 1 : -1
+    walk.phase = 'turn'
+    pushWalk('turn', walk.x, walk.y)
+    return
+  }
+  walk.x = nx
+  petWin.setPosition(Math.round(walk.x), Math.round(walk.y))
+  walk.remaining -= step
+  if (walk.remaining <= 0) {
+    // 去程走完 → 转回程（phase 非终态，渲染层继续播 walk 段）
+    walk.phase = 'back'
+    // ★ BUG2-09：回程也带有「前进方向」—— 回程朝 origin 走 → dir 取回程方向
+    //   （不更新的话渲染层会按去程方向镜像 → 回程看着倒退）
+    walk.dir = walk.origin.x >= walk.x ? 1 : -1
+    pushWalk('back', walk.x, walk.y)
+  }
+}
+
+/**
+ * ★ 走动唯一出口（红线 11）：正常 / 超时 / 中断 / 隐藏 / dispose 全部走这里。
+ * 正常或超时 → 精确回原位且 **不写 settings.position**（PA2-06）；中断 → 停在当前位置并写盘（F19）。
+ */
+function finishWalk (outcome) {
+  if (!walk) return { ok: false }
+  clearInterval(walk.timer)
+  const w = walk
+  walk = null
+  if (!petWin || petWin.isDestroyed()) return { ok: true, outcome }
+  if (outcome === 'done' || outcome === 'timeout') {
+    petWin.setPosition(w.origin.x, w.origin.y)            // 精确回原位（±1px）
+    // ★ 不写盘：走动是“出去看看再回来”，position 不应被改变
+  } else if (outcome === 'aborted') {
+    const clamped = clampPos(petWin.getBounds())
+    petWin.setPosition(clamped.x, clamped.y)
+    settings = { ...settings, position: clamped }
+    writeSettings(settings)                                // 中断才写盘
+    console.log('[pet] walk abort → 落位 ' + JSON.stringify(clamped))
+  }
+  pushWalk(outcome === 'done' ? 'done' : 'aborted', w.x, w.y)
+  refreshMouseIgnore()
+  broadcast()
+  return { ok: true, outcome }
+}
+
+function walkAbort (reason) {
+  if (!walk) return { ok: false, position: null }
+  const outcome = reason === 'hidden' ? 'hidden' : 'aborted'
+  finishWalk(outcome)
+  return { ok: true, position: settings.position }
+}
+
+// ── 输入框（D2-12：临时扩窗 + 临时可聚焦 + hitRects 快照/回滚）───────────────────
+function currentWorkArea (bounds) {
+  const b = bounds || (petWin && !petWin.isDestroyed() ? petWin.getBounds() : null)
+  if (!b) return toPetRect(screen.getPrimaryDisplay().workArea)
+  const c = { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }
+  return toPetRect(screen.getDisplayNearestPoint(c).workArea)
+}
+
+function inputPayload () {
+  const stage = toPetRect(inputStage)
+  const g = geometry(settings.scale)
+  return {
+    ok: true,
+    wa: currentWorkArea(),
+    stage,
+    stage2: toPetRect(petWin.getBounds()),
+    stageX: (INPUT_W - g.renderSize) / 2,          // md 档 = 80
+    input: { ...INPUT_BOX },
+    focusable: petWin.isFocusable(),
+    inputSupported
+  }
+}
+
+function inputOpen () {
+  if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return { ok: false, error: 'NOT_VISIBLE' }
+  if (inputStage) return inputPayload()                        // 幂等
+  menuCloseIfOpen()
+  if (dragging) finishDrag('input')
+  if (walk) finishWalk('aborted')
+  const stage = petWin.getBounds()
+  const g = geometry(settings.scale)
+  const center = petCenter(stage, g)
+  const wa = currentWorkArea(stage)
+  const w = INPUT_W
+  const h = stage.height                                        // ★ 高度不变（D5-04）
+  const x = Math.round(clamp(center.x - w / 2, wa.x, wa.x + wa.w - w))
+  const next = { x, y: stage.y, width: w, height: h }            // new.x + 160 === old.x + stage.width/2
+  inputStage = stage
+  hitRectsSnapshot = hitRects.map(r => ({ ...r }))
+  hitMode = 'overlay'
+  lastHit = null
+  petWin.setBounds(next)
+  try {
+    petWin.setFocusable(true)
+    petWin.focus()
+  } catch (e) {
+    inputSupported = false
+    console.warn('[pet] setFocusable 不可用，降级：' + (e && e.message))
+  }
+  refreshMouseIgnore()
+  // ★ BUG2-01：不再「一打开就 3s 硬计时」——那会把正在打字的窗口关掉（4/4 可复现）。
+  //   改为失联/失焦兑底：绑一次事件，并立即清零定时器。
+  bindInputLiveness()
+  clearInputWatchdog()
+  console.log('[pet] input open bounds=' + JSON.stringify(next) + ' focusable=' + petWin.isFocusable())
+  return inputPayload()
+}
+
+/**
+ * 输入框的「失联 / 失焦」兑底（BUG2-01 修法）：
+ *   · 渲染进程 gone   → 立即复原（不用等 3s）
+ *   · unresponsive   → 起 3s 兑底（超时没人理 → finishInput('watchdog')）
+ *   · 窗口 blur       → 起 3s 兑底（正常路径下渲染进程 300ms 失焦自关，这里是它挂了时的兼底）
+ *   · 任何键盘输入 / 重新获焦 / responsive → 清零（续期）
+ * 只在 inputStage 存在时才生效，绑一次。
+ */
+function bindInputLiveness () {
+  if (inputLivenessBound || !petWin || petWin.isDestroyed()) return
+  inputLivenessBound = true
+  const wc = petWin.webContents
+  wc.on('render-process-gone', () => { if (inputStage) finishInput('renderer-gone') })
+  wc.on('unresponsive', () => { if (inputStage) armInputWatchdog('unresponsive') })
+  wc.on('responsive', () => { clearInputWatchdog() })
+  // 用户一敲键就续期：正在打字的窗口永远不会被兑底关掉
+  wc.on('before-input-event', () => { clearInputWatchdog() })
+  petWin.on('blur', () => { if (inputStage) armInputWatchdog('blur') })
+  petWin.on('focus', () => { clearInputWatchdog() })
+}
+
+function armInputWatchdog (why) {
+  clearInputWatchdog()
+  inputWatchdogWhy = why
+  inputWatchdog = setTimeout(() => {
+    inputWatchdog = null
+    if (!inputStage) return
+    console.log('[pet] input watchdog(' + inputWatchdogWhy + ') → 兑底复原')
+    finishInput('watchdog')
+  }, INPUT_WATCHDOG_MS)
+}
+
+function clearInputWatchdog () {
+  if (inputWatchdog) { clearTimeout(inputWatchdog); inputWatchdog = null }
+  inputWatchdogWhy = null
+}
+
+/** ★ 输入框单一出口：close / 看门狗 / 隐藏 / dispose 全部走这里 */
+function finishInput (note) {
+  if (!inputStage) return { ok: true, restored: false, hitRectsRolledBack: false, focusable: false }
+  clearInputWatchdog()
+  const stage = inputStage
+  inputStage = null
+  hitRects = hitRectsSnapshot || hitRects                     // ★ 回滚（不依赖渲染进程重报）
+  hitRectsSnapshot = null
+  hitMode = 'pet'
+  lastHit = null
+  if (petWin && !petWin.isDestroyed()) {
+    petWin.setBounds(stage)                                    // 复原 bounds
+    try { petWin.setFocusable(false) } catch { /* 不支持就算了 */ }
+    refreshMouseIgnore()                                       // 同一 tick 重算穿透（≤100ms 硬断言）
+  }
+  broadcast()
+  console.log('[pet] input close(' + note + ') restored=' + JSON.stringify(toPetRect(stage)))
+  return { ok: true, restored: true, hitRectsRolledBack: true, focusable: false }
+}
+
+function inputClose () {
+  return finishInput('close')
+}
+
 function initPetManager (c) {
   ctx = c
   loadSettings()
   registerIpc()
+  // 第二版：三个新模块（HTTP 出口 / 值守引擎 / 对话状态）
+  petApi = initPetApi({ getBackendUrl: () => ctx.backendUrl, log: (m) => console.log(m) })
+  watchApi = initPetWatch({
+    api: petApi,
+    isVisibleNow: () => deriveStatus() === 'visible',
+    getVisibleReason: () => (session.hiddenByFullscreen ? 'fullscreen' : 'hidden'),
+    getGraceMs: () => resolveWatchGraceMs(),
+    getAuditDir: () => app.getPath('userData'),
+    pushState: () => { if (watchApi) sendToAll('pet:watchState', watchApi.snapshot()) },
+    log: (m) => console.log(m)
+  })
+  talkApi = initPetTalk({ api: petApi, log: (m) => console.log(m) })
   if (!displayListenersBound) {
     screen.on('display-added', onDisplayChange)
     screen.on('display-removed', onDisplayChange)
@@ -913,7 +1313,7 @@ function initPetManager (c) {
     onMainWindowReady,
     destroyPetWindow,
     dispose,
-    debugState: () => ({ ...snapshot(), hitRects, dragging, fullscreen, hitMode, menuStage })
+    debugState: () => ({ ...snapshot(), hitRects, dragging, fullscreen, hitMode, menuStage, walk, inputStage })
   }
 }
 

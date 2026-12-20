@@ -2,7 +2,7 @@
 
 # agent domain — agents (config · cross-agent delegation · forked sub-agents)
 
-> Version: v5.1.8 ｜ Updated: 2026-12-19
+> Version: v5.2.0 ｜ Updated: 2026-12-20
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `agent` row of `ModuleDependencyMatrix` (code)
 
 ---

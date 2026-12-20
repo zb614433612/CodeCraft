@@ -8,23 +8,36 @@
   · 不 import 任何 CSS（样式在 assets/pet-window.css）
 -->
 <script setup lang="ts">
+import { computed } from 'vue'
+
 interface MenuItem {
   key: string
   label: string
   danger?: boolean
+  /** 第二版：禁用态（跟我说话…/结束值守） */
+  disabled?: boolean
   /** 14×14 线性图标路径（stroke: currentColor） */
   path: string
 }
 
-defineProps<{ leaving?: boolean }>()
+const props = defineProps<{ leaving?: boolean; llmEnabled?: boolean; watching?: boolean }>()
 const emit = defineEmits<{ (e: 'pick', key: string): void }>()
 
-const GROUPS: Array<{ title: string; items: MenuItem[] }> = [
+/* 第二版：5 项 3 组 → **7 项 4 组**（02 §6.7）：「桌宠」组插在「形象」与「显示」之间。
+ * 禁用态：跟我说话…（petLlmEnabled=false）/ 结束值守（非值守时）。 */
+const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
   {
     title: '形象',
     items: [
       { key: 'next', label: '换一个形象（下一个）', path: 'M4 8h9M10 4.5 13.5 8 10 11.5' },
       { key: 'choose', label: '选择形象…', path: 'M3 5.5h10v7H3zM5 9.5h6' }
+    ]
+  },
+  {
+    title: '桌宠',
+    items: [
+      { key: 'talk', label: '跟我说话…', disabled: props.llmEnabled === false, path: 'M3 4.5h10v6H6l-3 2.5v-8.5z' },
+      { key: 'watchStop', label: '结束值守', disabled: props.watching !== true, path: 'M4 4l8 8M12 4l-8 8' }
     ]
   },
   {
@@ -40,7 +53,7 @@ const GROUPS: Array<{ title: string; items: MenuItem[] }> = [
       { key: 'main', label: '打开主界面', path: 'M3 4.5h10v8H3zM5.5 8h5' }
     ]
   }
-]
+])
 
 function onPick (key: string) {
   emit('pick', key)
@@ -65,7 +78,8 @@ function onPick (key: string) {
         v-for="item in group.items"
         :key="item.key"
         class="pw-menu__item"
-        :class="{ 'is-danger': item.danger }"
+        :class="{ 'is-danger': item.danger, 'is-disabled': item.disabled }"
+        :disabled="item.disabled"
         role="menuitem"
         type="button"
         @click.stop="onPick(item.key)"

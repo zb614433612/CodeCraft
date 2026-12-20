@@ -2,7 +2,7 @@
 
 # llm domain — LLM provider integration
 
-> Version: v5.1.8 ｜ Updated: 2026-12-19
+> Version: v5.2.0 ｜ Updated: 2026-12-20
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `llm` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -172,4 +172,24 @@ Maps to the DeepSeek official error-code table (400 / 401 / 402 / 422 / 429 / 50
 - Never reintroduce switch-based dispatch in `LLMClientManager` or `LLMWebClientManager`.
 - Cost: no configured price → return null (no estimate); never fall back to a default price; peak/holiday data is offline-first, the billing path never goes online.
 - Stream safety: retries only at the response-header stage; never replay streamed data.
+
+## 9. One-shot short-text facade (`LlmQuickAskService`, v2)
+
+Desktop-pet speech (`POST /api/pet/chat`) goes through this facade — **its only semantics**: one-shot, non-streaming, tool-free, conversation-less short-text completion. Do not push streaming / tool loops / conversation context into it.
+
+| Class | Location | Responsibility |
+|---|---|---|
+| `LlmQuickAskService` / `LlmQuickAskServiceImpl` | `llm/service/`, `llm/service/impl/` | resolve provider → build body → `blockingChat` → extract text → parse usage; **never throws** (any failure is `success=false` + an `error` enum) |
+| `QuickAskCommand` | `llm/model/dto/` | `{systemPrompt, history[], userText, maxTokens, timeoutMs, temperature}` |
+| `QuickAskResultVO` | `llm/model/vo/` | `{success, content, error, provider, model, usage, elapsedMs}` |
+| `QuickAskUsageVO` | `llm/model/vo/` | usage / pricing snapshot DTO **owned by the llm domain** (the cross-domain decoupling point) |
+
+Must-know points:
+
+- **Provider resolution uses the real API**: `getFirstProviderCode()` decides "is any provider configured" (**never `getFirstClient()`** — with zero providers it fabricates a fallback DeepSeek client, so it cannot detect absence) → `getDefaultModel(code)` → `resolveClientByCode(code)`.
+- **State machine**: no provider / no default model → `NO_PROVIDER`; `blockingChat` throws → `TIMEOUT` (class name or message contains "timeout") or `UPSTREAM_ERROR`; empty content → `EMPTY_REPLY`; empty `userText` → `BAD_REQUEST`. **Nothing is thrown outwards.**
+- **No tools**: `buildRequestBody(messages, model, temperature, "non-thinking", false, null)` keeps `tools` as `null`; `max_tokens` is written explicitly.
+- **Dependency red line**: **new classes in this domain must not import `cost.*`** — the `llm` row of the dependency matrix only allows `ops + platform`, and R6 judges by the domain prefix of every import (no sub-package exemption). Reading usage fields is pushed down into the **already allowlisted** `TokenUsageParser.toQuickAskUsage(...)` (a new method on an exempt file, so **no new allowlist entry**); it calls the existing `toEntity(...)` and copies fields into the same-domain DTO.
+- **Who records usage**: the facade only returns the snapshot; **recording happens in the chat domain** (`PetChatServiceImpl` → `TokenUsageService.recordUsage`, `conversationId=null`, `turnId='pet:chat'|'pet:proactive'`) because `chat→cost` is in the matrix while `llm→cost` is not.
+- **Tests**: `LlmQuickAskServiceImplTest`.
 - Two stale statements in the `LLMClient` class header can be cleaned up when touching that file: ① "also update `docs/LLM_PROVIDER_SYSTEM.md` §9.1" — that doc is deleted; ② "this project uses main() + hand-written checks, pom has no junit dependency" — JUnit 5 `@Test` and `SelfCheckSuiteTest` exist now.

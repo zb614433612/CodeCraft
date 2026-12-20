@@ -2,7 +2,7 @@
 
 # chat domain — conversation engine
 
-> Version: v5.1.8 ｜ Updated: 2026-12-19
+> Version: v5.2.0 ｜ Updated: 2026-12-20
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `chat` row of `ModuleDependencyMatrix` (code)
 
 ---
@@ -109,3 +109,23 @@ chat is CodeCraft's **conversation engine and orchestrator**: it serves `/api/de
 - compaction must stay "cumulative summary + single watermark + one transaction"; do not split the persistence;
 - do not dispose the subscription when cancelling; reconnects rely on `cursor` — never replay everything;
 - read/write conversations, messages, compaction records and raw tool results through the conversation facade, never its mappers.
+
+## 9. Desktop pet capability (v2, REQ-20261219-001)
+
+> All three endpoints live in the chat domain; **no new tables, no SQL, no mapper changes**; cross-domain calls go through facades only (`llm.service` / `cost.service` / `conversation.service` / `agent.service`).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/pet/chat` | Pet speech: one-shot short-text completion (no tools, no task/code context). **Degraded responses still return HTTP 200**; the failure is expressed in `degraded / reason` (`NO_PROVIDER｜TIMEOUT｜EMPTY_REPLY｜UPSTREAM_ERROR`). Empty `text` or >200 chars → `ApiResponse.error(400)` |
+| GET | `/api/pet/approvals/pending` | All pending approvals of the current user (**no SSE, no conversation page needed**); `userId == null` → empty list |
+| GET | `/api/pet/watch-scopes` | Watch-scope candidates (running sessions from `AgentActivityService.snapshot`), and at the same time the **ownership allowlist** for `pet:watchStart.scope` |
+
+Must-know points before touching this domain:
+
+- **Ownership filtering (security invariant)**: `PetApprovalQueryServiceImpl.pending(userId)` calls `ConversationService.getOwnedConversation(cid, userId)` for every item and **drops** the ones that return `null` (nonexistent and not-yours are merged into the same answer); `cid == null` / `userId == null` are dropped too; **never use `getById`** (it does no ownership check). ⇒ **a uuid is only visible to its owner**; "global" means global for a single user.
+- **Side table for metadata**: `PendingQuestion` is all-final and holds the `future`, so rebuilding it would break the approval chain — tool name / ask type / summary live in a side `ConcurrentHashMap` inside `PendingQuestionStore`. Registration happens in `ToolLoopManager.createAskUserEvent` (the single `ask_user` factory; the 3-arg overload shares the implementation, so `permission` / `clarification` / `iteration_confirm` are all covered at once) plus the two sub-agent approval classes that already hold the store. **`DeepSeekServiceImpl` is untouched.**
+- **Summary normalisation exists in exactly one place**: `PendingQuestionStore.annotate(...)` strips leading markers (`#`/`>`/`-`/`•`/`**`), collapses whitespace, truncates to 120 chars and falls back to `"(no summary)"`. All four cleanup paths (`remove` / `removeByConversation` / `cleanup` / the TTL branch of `get`) prune the side table too.
+- **Only `askType=permission` may be answered automatically**: `answerable = "permission".equals(askType)`. The sub-agent external approvals **`acp_permission` / `acp_file` / `acp_terminal`** still show up in the list but stay `answerable=false` (fail-closed) — the watch engine never answers them.
+- **Single answer endpoint**: still the existing `POST /api/deepseek/answer`; `action` is hard-coded to `approve` by the caller (Electron main process `electron/pet-api.js`); `approve_all` is forbidden.
+- **Token accounting**: a successful call writes one `llm_token_usage` row with `conversationId=null` and `turnId='pet:chat'｜'pet:proactive'` (source distinguishable, never mixed into per-conversation numbers); if the provider returns no usage, nothing is written.
+- **Tests**: `PetChatServiceImplTest`, `PetApprovalQueryServiceImplTest`, `PetControllerTest`, `PendingQuestionStoreListTest`.
