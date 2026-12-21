@@ -82,10 +82,14 @@ export function usePetStage (deps: PetStageDeps) {
     clearTapRecycle()
     deps.activeTap.value = picked
     deps.tapSeq.value += 1
+    // ★ 必须拿「存进 ref 之后读出来的那个值」做身份对比：Vue 的 ref 会把对象包成 reactive 代理，
+    //   `activeTap.value` 读出来是 Proxy，与原始对象 `===` 永远不等 → 回收判断全失效
+    //   （5.2.4/5.2.5 的定时回收就死在这行的 `=== picked` 上：定时器到点跑了但没清掉）。
+    const mine = deps.activeTap.value
     const ms = picked.durationMs > 0 ? picked.durationMs : PET_ST2_MS
     tapRecycleTimer = window.setTimeout(() => {
       tapRecycleTimer = null
-      if (deps.activeTap.value === picked) deps.activeTap.value = null
+      if (deps.activeTap.value === mine) deps.activeTap.value = null
     }, ms)
   }
 

@@ -306,11 +306,14 @@ export function usePetWindow () {
     if (!tap) return
     clearTapTimer()                    // 旧计时器必须先清（不得提前把新动作打回 ST1）
     activeTap.value = tap
+    // ★ 用「存进 ref 后读出来的值」做身份对比：ref 会把对象包成 reactive 代理，
+    //   `activeTap.value === tap`（Proxy 对原始对象）永远为 false → 定时器到点也清不掉。
+    const mine = activeTap.value
     tapSeq.value += 1
     tapTimer = window.setTimeout(() => {
       tapTimer = null
       // 只清「当前仍是这一条」的动作：后起播的部位/说话动作（activeTap 已被覆盖）不能被它提前清掉
-      if (activeTap.value === tap) activeTap.value = null
+      if (activeTap.value === mine) activeTap.value = null
     }, tap.durationMs)
   }
 
