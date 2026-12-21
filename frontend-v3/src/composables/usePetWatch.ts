@@ -72,6 +72,17 @@ export function usePetWatch (opts?: { isVisible?: () => boolean }) {
       // 真进入值守了 → 确认卡本地态作废（避免卡片停在 confirm）
       if (w.active) clearConfirm()
     })
+    /*
+     * ★ 初始快照（否则「值守中」看不见、菜单「结束值守」永远灰）：
+     *   主进程只在「状态变化」时推 pet:watchState，**订阅本身不会补发一次** ——
+     *   桌宠窗 / /pet 页刚打开时 watch.value 一直是 null，哪怕主进程真的在值守，
+     *   菜单的 watching 永远是 false、面板徽标显示「未值守」。
+     *   这里用既有只读 IPC（watchReport）补一次当前快照（不改任何状态）；
+     *   若期间已有 push 先到（watch.value 非 null），不覆盖。
+     */
+    void api.watchReport().then((r) => {
+      if (r && r.watch && watch.value === null) watch.value = r.watch
+    }).catch(() => { /* 只读失败：保持 null，后续 push 会补齐 */ })
     // ★ BUG2-18（真因，第 12 轮）：这两行以前在 bind() 里**无条件**起了一个 1s interval（不走 startClock）
     //   → `clockNeeded` 那个闸根本管不到它；而 bind() 在 onMounted 才调，比 setup 里的 immediate 晚，
     //   所以「先停后起」→ 隐藏态永远剩这 1 个。现在不再自建表，交给 clockNeeded 的 vueWatch 统一管。

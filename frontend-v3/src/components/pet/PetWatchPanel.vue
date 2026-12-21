@@ -33,6 +33,9 @@ async function loadScopes () {
   if (!api) return
   const r = await api.getWatchScopes()
   scopes.value = r.ok && r.scopes ? r.scopes : []
+  // 范围是「当前运行中的会话」：已经结束的从已选里剔掉，否则开始时会 SCOPE_INVALID
+  const ids = new Set(scopes.value.map(s => s.conversationId))
+  picked.value = picked.value.filter(id => ids.has(id))
   if (!picked.value.length && scopes.value.length) picked.value = [scopes.value[0].conversationId]
 }
 
@@ -87,13 +90,25 @@ function fmt (v: unknown): string {
   return s.replace('T', ' ').slice(0, 19)
 }
 
+let scopesTimer: number | null = null
+
 onMounted(() => {
   w.bind()
   if (!supported) return
   void loadScopes()
   void loadAudit()
+  /*
+   * ★ 范围要定时刷新：以前只在 onMounted 拉一次 —— 打开本页的那一刻没有运行中任务的话，
+   *   scopes 永远是空 → 「开始值守」按钮一直灰着（只能退出重进），看起来就是「没办法值守」。
+   *   页面不可见时不拉（省请求）。
+   */
+  scopesTimer = window.setInterval(() => {
+    if (!document.hidden) void loadScopes()
+  }, 5000)
 })
-onUnmounted(() => { /* usePetWatch 内部已回收 */ })
+onUnmounted(() => {
+  if (scopesTimer !== null) { window.clearInterval(scopesTimer); scopesTimer = null }
+})
 void durations
 </script>
 

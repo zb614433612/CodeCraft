@@ -62,6 +62,12 @@ const INPUT_BOX = { x: 20, y: 8, w: 280, h: 36 }   // 复用顶部 bubbleReserve
 //   用户任何输入（before-input-event）或重新获焦立刻清零 → 空闲 30s 不敲字输入框也仍在。
 //   原意图（窗口不得钉在 320 宽且可聚焦）保留：失联/隐藏/销毁时仍在 3s 内复原 bounds + focusable:false。
 const INPUT_WATCHDOG_MS = 3000
+/**
+ * 置顶看门狗周期：Windows 上窗口的置顶位（WS_EX_TOPMOST）会被系统 / 窗口操作洗掉
+ * （showInactive、覆盖层进出、走动定位……）——一旦掉了，桌宠会被**任意普通窗口**盖住。
+ * 低频重新声明一次置顶（settings.alwaysOnTop=false 时什么都不做）。
+ */
+const TOPMOST_KEEPER_MS = 4000
 const WATCH_GRACE_DEFAULT_MS = 3000
 const WATCH_GRACE_MIN_MS = 500
 const WATCH_GRACE_MAX_MS = 60000
@@ -109,6 +115,8 @@ let fsFirstLineTimer = null
 let fsWatchdogTimer = null
 let fsNextRestartAt = 0
 let windowReadyTimer = null
+let topmostKeeperTimer = null
+let topmostLogAt = 0
 let perf = null
 let lastDragEnd = { ok: true, position: null }
 let ipcRegistered = false
@@ -489,6 +497,7 @@ function stopPerfLog () {
 function dispose () {
   stopFsWatchdog()
   stopPerfLog()
+  stopTopmostKeeper()
   // 第二版：先停新增模块，再销毁窗口（顺序不能反：watch 依赖可见性回调）
   if (walk) finishWalk('dispose')
   if (inputStage) finishInput('dispose')
@@ -816,6 +825,7 @@ function onFullscreen (detected) {
         //   否则 pollTimer 一关再也回不来（只能 watchStop+watchStart 才好）。
         //   注意：因 paused 保持（EX2-81），退出后仍为暂停，用户点「恢复自动批准」才续跑
         if (watchApi) watchApi.onVisibility(true)
+        reassertTopmost('fullscreen-exit')
       } catch (e) {
         console.warn('[pet] 全屏恢复失败: ' + (e && e.message))
         try { ensurePetWindow() } catch { /* 尽力而为，不改状态 */ }
@@ -834,6 +844,31 @@ function onDisplayChange () {
   const pos = displayPos(petWin.getBounds())
   petWin.setBounds({ x: pos.x, y: pos.y, width: g.winW, height: g.winH })
   refreshMouseIgnore()
+}
+
+// ── 置顶（alwaysOnTop）兜底─────────────────────────────────────────────────
+/**
+ * 重新声明置顶：仅在「设定了置顶 + 窗口在屏」时调 setAlwaysOnTop(true)。
+ * 调用点：每次显示后（visibility / 退出全屏 / windowReady）+ 看门狗。
+ */
+function reassertTopmost (why) {
+  if (!settings.alwaysOnTop) return
+  if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return
+  petWin.setAlwaysOnTop(true)
+  // 最多一分钟一条，避免看门狗把日志刷满（只为排查时能看到「保活」确实在跑）
+  if (Date.now() - topmostLogAt > 60000) {
+    topmostLogAt = Date.now()
+    console.log('[pet] 置顶重新声明（' + why + '）')
+  }
+}
+
+function startTopmostKeeper () {
+  if (topmostKeeperTimer) return
+  topmostKeeperTimer = setInterval(() => reassertTopmost('watchdog'), TOPMOST_KEEPER_MS)
+}
+
+function stopTopmostKeeper () {
+  if (topmostKeeperTimer) { clearInterval(topmostKeeperTimer); topmostKeeperTimer = null }
 }
 
 // ── 让窗口可见性跟上状态（enabled / 隐藏 / 恢复 都走这里）────────────────────────
@@ -861,6 +896,7 @@ function applyWindowVisibility () {
     startCursorPoll()
     if (watchApi) watchApi.onVisibility(true)            // 恢复可见：paused 保持不变（EX2-81）
   }
+  reassertTopmost('visibility')
   syncProbe()
 }
 
@@ -983,6 +1019,7 @@ function registerIpc () {
   safeOn('pet:windowReady', () => {
     if (windowReadyTimer) { clearTimeout(windowReadyTimer); windowReadyTimer = null }
     if (petWin && !petWin.isDestroyed() && !petWin.isVisible()) petWin.showInactive()
+    reassertTopmost('windowReady')
   })
   safeOn('pet:setHitRects', (payload) => {
     const p = isObj(payload) ? payload : {}
@@ -1372,6 +1409,7 @@ function initPetManager (c) {
     startFsWatchdog()   // BUG-04：探针看门狗（只在需要探针时起作用）
   }
   if (process.env.PET_PERF_LOG === '1') startPerfLog()   // 仅复测用（默认不启）
+  startTopmostKeeper()
   return {
     onMainWindowReady,
     destroyPetWindow,

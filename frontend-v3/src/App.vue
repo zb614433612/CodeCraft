@@ -2945,6 +2945,13 @@ function tryConsumePendingRefs() {
 // 消费语义是取走即清空，重复触发不会重复加文件。
 onMounted(() => {
   tryConsumePendingRefs()
+  /*
+   * ★ 头像兜底：头像只存在于 /user/profile（/user/login 与 /user/current 都不带），
+   *   快照里「有身份但没头像」时补拉一次 —— 兕住老版本引导页登录没回填、
+   *   或某次 /user/profile 网络抖动失败的情况（否则侧栏一直显示昵称首字，
+   *   而进个人信息面板又能看到原头像）。
+   */
+  if (userStore.userInfo && !userStore.userInfo.avatar) void refreshProfile()
   // 智能体互调活动：启动即拉一次，并跟随页面可见性暂停/恢复轮询
   void loadAgentActivity()
   document.addEventListener('visibilitychange', onAgentActivityVisibilityChange)

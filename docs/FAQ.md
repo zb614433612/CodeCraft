@@ -2,7 +2,7 @@
 
 # 常见问题 FAQ
 
-> 按当前代码（v5.2.6）的实际行为整理。
+> 按当前代码（v5.2.7）的实际行为整理。
 > 构建、运行、测试、打包的完整步骤见 [BUILD_AND_RUN.md](../BUILD_AND_RUN.md)；发版流程见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
 
 ---

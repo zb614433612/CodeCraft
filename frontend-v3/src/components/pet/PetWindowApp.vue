@@ -115,12 +115,17 @@ const hitCardRect = computed(() => ({
   h: Math.max(120, Math.round(snap.value.effective.height))
 }))
 
-/** 菜单项分流（PC-4 / PC-7，先关菜单再执行）：talk / watchStop 走既有唯一出口，不复制逻辑 */
+/** 菜单项分流（PC-4 / PC-7，先关菜单再执行）：talk / watchStart / watchStop 走既有唯一出口，不复制逻辑 */
 async function onMenuPick (key: string) {
-  reportInteraction()                                     // ⑤-b 选中任一项（7 个 key 统一 1 次）
+  reportInteraction()                                     // ⑤-b 选中任一项（8 个 key 统一 1 次）
   if (key === 'talk') {
     await menu.close(true)                                // ① 立即关菜单（不播 80ms 退场）
     await openInput()                                     // ② 既有唯一 openInput
+    return
+  }
+  if (key === 'watchStart') {
+    await menu.close(true)                                // ① 立即关菜单
+    void askWatchConfirm()                                // ② 与「说话命中值守意图」同一条路：取范围 → 确认卡
     return
   }
   if (key === 'watchStop') {
@@ -197,7 +202,13 @@ async function askWatchConfirm () {
   const api = getPetApi()
   if (!api) return
   const r = await api.getWatchScopes()
-  const list = r.ok && r.scopes ? r.scopes : []
+  // ★ 拉取失败（未登录 / 超时 / 后端没起）不得报成「没有在跑的任务」——
+  //   以前两种都走同一句气泡，明明有任务在跑也会被说成没任务
+  if (!r || r.ok !== true) {
+    pushBubble('part-line', ['值守范围拉取失败，请稍后再试'], 4000)
+    return
+  }
+  const list = r.scopes || []
   if (!list.length) {
     pushBubble('part-line', ['现在没有在跑的任务，等有任务再说一声'], 4000)
     return

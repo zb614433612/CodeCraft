@@ -5,6 +5,35 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.7] - 2026-12-21
+
+> **Four fixes: the avatar missing after a reinstall (the onboarding login never fetched the profile), mp4 dynamic background self-healing on stalls, keeping the pet on top, and the watch-mode entry / state snapshot**
+> The avatar only comes from the profile endpoint, which the reinstall onboarding login path forgot to call; the background video's failed play() was silently swallowed and stalls went unnoticed; the pet's topmost flag can be dropped by window operations. All three are defensive fills — the normal paths behave the same.
+
+### 🛠 Fixes
+
+- **Avatar not shown after a reinstall (while the profile panel still shows the original)**: the avatar only exists in `GET /api/user/profile` (`/user/login` does not return it). On reinstall the installer rewrites the onboarding marker, so onboarding runs again; its admin login (A1s) and the auto-login after account creation (A1) only did login + store write and **forgot the profile fetch the normal login page does** → the sidebar / chat bubble avatar was empty and fell back to the first character of the nickname, while the profile panel requests `/user/profile` itself and still showed the avatar. Fix: `useOnboardingSession.login()` and `useOnboardingBootstrap.submitAccount()` now `await ensureIdentity(true)` after a successful login (same path as the login page); `App.vue` adds one more safety net on mount — if there is an identity but no avatar, `refreshProfile()` once.
+- **mp4 dynamic background gets stuck (needs a restart)**: the old code only paused/played on `visibilitychange`, and a rejected `play()` (minimize/restore races produce an AbortError) was swallowed so it never played again; additionally, an mp4 decode/fetch hiccup freezes the picture while the element still thinks it is playing (`currentTime` stops advancing) and nothing recovers it. New `composables/useBackgroundVideo.ts` (wired into `AppShell`): pause when hidden / resume when visible, retry 300 ms after a rejected `play()`, and a 2 s sweep (visible but paused → resume; two ticks without progress → reload the source, at most once every 8 s).
+- **The pet can be covered by any window**: on Windows the topmost flag (WS_EX_TOPMOST) can be wiped by window operations (show/hide, overlay enter/exit, walk positioning, …), after which any normal window covers the pet; the old code only set topmost at window creation and on settings changes. Fix: `electron/pet-manager.js` gains `reassertTopmost()` — re-asserts topmost after every show (visibility restore / fullscreen exit / renderer ready) plus a low-frequency 4 s watchdog; it does nothing when the always-on-top setting is off.
+- **Watch mode unusable / the 结束值守 menu item is always grey**: watch state lives in the main process and `pet:watchState` is only pushed on changes — a freshly opened pet window (or /pet page) has no snapshot, so the menu's 结束值守 and the panel badge always treat it as not watching; meanwhile the /pet page's scope list (running conversations) was fetched once in onMounted and never refreshed, so if nothing was running at page open the 开始值守 button stayed disabled forever; and the context menu had no way to start a watch (only typing the right phrase in the input box did). Fixes: ① `usePetWatch.bind()` fetches an initial snapshot via the existing read-only watchReport IPC; ② the /pet panel refreshes scopes every 5 s and prunes ended selections; ③ a new 开始值守 item in the context menu (disabled while watching) reusing the same confirm-card flow; ④ a failed scope fetch no longer reports as no running tasks.
+
+### 🔢 Version sync
+
+- 5.2.6 → 5.2.7: code side, 7 files / 10 places + docs side, 36 files / 46 places (`pom.xml` line 13 only; lockfiles first 15 lines only; version header dates stay **2026-12-21**); leftover check: 5.2.6 remains only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.7 installer** and restart the app (the main-process changes ship inside the installer).
+- Overwrite install is fine; settings / onboarding state / data are untouched.
+- If the avatar still shows the nickname initial after installing, restart the app once (the `App.vue` safety net fetches the profile automatically).
+- An mp4 dynamic background that stalls will now recover within a few seconds — no more restarts needed.
+
+---
+
 ## [5.2.6] - 2026-12-21
 
 > **The real culprit behind the pet freezing for good after one click: Vue ref proxies are never `===` to the raw object, so the one-shot action recycle check had never worked**
