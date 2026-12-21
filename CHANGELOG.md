@@ -5,6 +5,43 @@
 
 ---
 
+## [5.2.6] - 2026-12-21
+
+> **桌宠「点一下就再也不动」的真凶：Vue ref 代理与原始对象 `===` 永假，一次性动作的定时回收判断从未生效**
+> 5.2.4/5.2.5 的「定时回收」判断写成了 `activeTap.value === picked` —— 但 Vue 的 ref 存对象后读出来是 reactive 代理（Proxy），与传入的原始对象 `===` 永远为 false。定时器确实到点跑了（隔离台插桩证实 SET 1210 → FIRE），但比较失败 → activeTap 永不清零 → 心跳一直认为「被占用」→ 待机自动动一下 / 走动 / 主动短句全部停摆。
+
+### 🛠 修复
+
+- **一次性动作回收判断失效（点一下桌宠 / 它回一句话之后就永久静止）**：`usePetStage.startOneShotTap` 与 `usePetWindow.playTap` 的回收回调都写成 `if (activeTap.value === picked / tap) activeTap.value = null`。Vue 的 `ref` 会把对象包成 reactive 代理，`activeTap.value` 读出来是 Proxy，与传入的原始对象比较永远不相等 —— 定时器到点确实触发了，但 `if` 永远走不进去，`activeTap` 一直非空，`behavior.getBlocked()` 恒为 true。**改为赋值后立刻取一次 `activeTap.value` 作为基准（`const mine = activeTap.value`），回收时与 `mine` 比较**。
+- 这一条同时解释了三个动作的现象：① 点击桌宠 → 卡住（就是它）；② 说一句话（「主动对话」的说话动作 `playTalkAction` 走同一个起播口，主动短句同理）→ 同样卡住；③ 打开 `/pet` 管理页本身无害，只是此时已经卡住了。
+
+### 🔬 定位过程（实测数据）
+
+- 实机 5.2.5：装好 30 分钟日志里一条 `[pet] chat` 都没有（主动短句被挡死）；背景换成静态壁纸后像素采样 18 秒 0 变化；点击桌宠 → tap 视频能播（说明可见性 / 视频管线正常，是 blocked）；之后 15 秒 idle 不回。
+- 隔离台（真实窗口参数 + 假 IPC 复刻桌宠窗）：模拟点一下 → `<video>` 的 `src` 一直停在 `tapXX.webm`（activeTap 未清零），idle 22 秒不回来 —— 稳定复现。
+- 给 `setTimeout / clearTimeout` 插桩：`SET ms=1210` 后确实 `FIRE ms=1210`（定时器没问题）→ 失效点就在回调里的比较表达式。
+
+### ✅ 修复后验证
+
+- 隔离台重跑：点击后 1 秒内回到 idle 视频，A8 / A14 / A20 起 idle 自动动作恢复（约每 6 秒一次）
+- `vue-tsc` 0 error；`vite build` 成功（v3-static 重建，bundle 哈希 `pet-H1MP4pnS.js` → `pet-CSXfUVvc.js`）
+
+### 🔢 版本号同步
+
+- 5.2.5 → 5.2.6：代码侧 7 文件 10 处（`pom.xml` **仅第 13 行项目版本** —— Apache POI `poi-ooxml` 的依赖版本恰好也是 5.2.5，已按行定位排除、未动；`frontend-v3/package.json`、`frontend-v3/package-lock.json` 头部 2 处、`electron/package.json`（版本 + `code-craft-5.2.6.jar`）、`electron/package-lock.json` 头部 2 处、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 46 处（`README` / `README_EN` 徽章各 2 处、`BUILD_AND_RUN` 各 4 处、`docs/ARCHITECTURE` / `FAQ` / `RELEASE_CHECKLIST` 各 1 处、`docs/domains` 26 份各 1 处，其中 `ops` 中英文另有 1 处 `SERVER_VERSION` 示例）；版本头日期保持 **2026-12-21**；残留校验：5.2.5 只剩 CHANGELOG 历史条目、POI 依赖版本、`usePetStage` 注释里的历史说明与 `.factorypath`（未入 git）。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 需**重新下载安装 5.2.6 安装包**（桌面端运行安装包内置 jar / asar），装好后重启应用。
+- 无需改任何设置；桌宠设置文件不受影响。
+- 装好后点一下桌宠再观察：应该在 6~7 秒内又能看到它自己动一下，之后每 60~120 秒会走一小段。
+
+---
+
 ## [5.2.5] - 2026-12-21
 
 > **桌宠自动动作「刚启动正常、过一会再也不动」的真正根因修复（减少动效锁死 / 走动撞边死循环 / 拖动态不复位）**

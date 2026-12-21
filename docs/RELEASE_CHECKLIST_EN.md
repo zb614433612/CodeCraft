@@ -2,7 +2,7 @@
 
 # Release Checklist
 
-> The full pipeline from code to users. Applies to v5.2.5+.
+> The full pipeline from code to users. Applies to v5.2.6+.
 > Build / run / test steps live in [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); this file covers **releasing** only.
 
 ---
