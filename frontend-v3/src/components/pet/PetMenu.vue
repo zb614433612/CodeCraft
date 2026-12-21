@@ -20,14 +20,32 @@ interface MenuItem {
   path: string
 }
 
-const props = defineProps<{ leaving?: boolean; llmEnabled?: boolean; watching?: boolean }>()
+const props = defineProps<{
+  leaving?: boolean
+  llmEnabled?: boolean
+  watching?: boolean
+  /** 「开始值守」第二级：非空时菜单内容切为「值守目标」清单（点哪个盯哪个，2026-12-21） */
+  scopes?: Array<{ id: number; title: string }>
+}>()
 const emit = defineEmits<{ (e: 'pick', key: string): void }>()
 
 /* 第二版：**7 项 4 组**（02 §6.7）：「桌宠」组插在「形象」与「显示」之间。
  * 禁用态：跟我说话…（petLlmEnabled=false）/ 结束值守（非值守时）。
  * ★ REQ-20261220-001：两项的禁用依据必须由父层**显式传 props**（Vue 对缺失的 Boolean prop 取 false，
  *   正是 D-1「两项恒灰」的成因）→ 严格判定 `!(x === true)`，禁止 `!== false` / 隐式真值。 */
-const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
+const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => {
+  // 2026-12-21：值守简化 —— 「开始值守」点下去把菜单内容换成「值守目标」清单（同一个覆盖层里直接选），
+  // 不再弹值守卡片/确认卡；选完就是一个 watchPick:<id> 的 key。
+  const scopes = props.scopes || []
+  if (scopes.length) {
+    return [
+      {
+        title: '值守目标',
+        items: scopes.map(s => ({ key: 'watchPick:' + s.id, label: s.title, path: 'M3.5 8.5l3 3 6-7' }))
+      }
+    ]
+  }
+  return [
   {
     title: '形象',
     items: [
@@ -56,7 +74,8 @@ const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
       { key: 'main', label: '打开主界面', path: 'M3 4.5h10v8H3zM5.5 8h5' }
     ]
   }
-])
+  ]
+})
 
 function onPick (key: string) {
   emit('pick', key)

@@ -23,6 +23,8 @@ export interface BubbleItem {
   at: number
   /** 单行 part-line 放不下（bubbleNeedsWrap 判定）→ 走折行分支（`.pw-bubble--wrap`） */
   wrap?: boolean
+  /** 2026-12-21：到点后先标 leaving（滄出 140ms）再移除 —— 以前是瞬间消失，过渡生硬 */
+  leaving?: boolean
 }
 
 const props = defineProps<{ items: BubbleItem[]; rect: PetRect }>()
@@ -78,8 +80,9 @@ onBeforeUnmount(() => { if (ro) { ro.disconnect(); ro = null } })
   <div v-if="top" class="pw-bubble-layer">
     <div
       ref="bubbleEl"
+      :key="top.id"
       class="pw-bubble"
-      :class="[`pw-bubble--${top.kind}`, { 'pw-bubble--multi': multi, 'pw-bubble--wrap': wrap }]"
+      :class="[`pw-bubble--${top.kind}`, { 'pw-bubble--multi': multi, 'pw-bubble--wrap': wrap, 'is-leaving': top.leaving === true }]"
       :style="bubbleStyle"
       @mousedown.stop="$emit('dismiss', top.id)"
     >

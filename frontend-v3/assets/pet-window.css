@@ -231,7 +231,17 @@ body,
 .pw-bubble.is-leaving { opacity: 0; transform: translateY(-2px); transition: opacity .16s ease, transform .16s ease; }
 
 /* ── 输入框（入口 A）：280×36，挂在顶部 bubbleReserve 带（窗口高度不变）──────────── */
-.pw-input-wrap { position: absolute; left: 0; top: 0; z-index: 32; pointer-events: auto; }
+/* 2026-12-21：输入框出现 / 收起都带一段淡入淡出（以前是瞬间消失，交接气泡很生硬） */
+.pw-input-wrap { position: absolute; left: 0; top: 0; z-index: 32; pointer-events: auto; animation: pw-input-in 160ms ease-out; }
+.pw-input-wrap.is-leaving { animation: pw-input-out 120ms ease-in forwards; pointer-events: none; }
+@keyframes pw-input-in {
+  from { opacity: 0; transform: translateY(4px) scale(.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes pw-input-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(4px) scale(.97); }
+}
 .pw-input {
   display: flex; align-items: center; gap: 6px;
   width: 280px; height: 36px; padding: 0 8px;

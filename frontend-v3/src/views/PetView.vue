@@ -203,10 +203,10 @@ function onRangeChange (e: Event) {
         <p class="cc-pet-note">不透明度只作用于宠物本体；右键菜单与提示气泡恒为 100% 不透明</p>
       </section>
 
-      <!-- ⑤ 跟我说话（第二版） -->
+      <!-- ⑤ 跟我说话（只看记录 + 开关 / 模型选择） -->
       <PetChatPanel :settings="settings" :patch="patch" />
 
-      <!-- ⑥ 授权值守（第二版） -->
+      <!-- ⑥ 值守记录（只看记录；值守在桌宠右键菜单里开始 / 结束） -->
       <PetWatchPanel :settings="settings" :patch="patch" />
 
       <!-- ⑦ 待处理授权（第二版） -->

@@ -245,6 +245,45 @@ public class AgentEventBus {
     }
 
     /**
+     * 通过主Agent的SSE事件通道发送 ask_user_answered 事件（2026-12-21 新增）。
+     *
+     * <p>为什么需要：ask_user 的答复不一定来自聊天页那一次点击 —— 桌宠「授权值守」会经
+     * {@code POST /api/deepseek/answer} 自动批准。此时页面上那张授权卡片自己永远等不到
+     * 用户点按钮，会一直挂到整轮结束（用户看到的「批准成功了但弹框还在」）。
+     * 这里在答复落定后广播一条 ask_user_answered（带 uuid），聊天页据此把对应卡片收掉。</p>
+     *
+     * @param conversationId 主Agent的会话ID
+     * @param uuid           被回答的问题UUID
+     * @return true 发送成功，false 发送失败（无事件通道 / 无会话）
+     */
+    public boolean emitAskUserAnswered(Long conversationId, String uuid) {
+        if (conversationId == null || uuid == null) {
+            return false;
+        }
+        Sinks.Many<TaskEventEnvelope> sink = getSink(conversationId);
+        if (sink == null) {
+            // 聊天页自己点击答复也走本方法（页面本来就自己清卡片）—— 没通道属正常，不必告警
+            return false;
+        }
+        try {
+            ObjectNode event = objectMapper.createObjectNode();
+            event.put("event", "ask_user_answered");
+            event.put("uuid", uuid);
+            String eventStr = objectMapper.writeValueAsString(event);
+            Sinks.EmitResult result = emit(conversationId, eventStr);
+            if (result != Sinks.EmitResult.OK) {
+                log.warn("发送 ask_user_answered 事件失败: conversationId={}, result={}", conversationId, result);
+                return false;
+            }
+            log.info("已发送 ask_user_answered 事件: conversationId={}, uuid={}", conversationId, uuid);
+            return true;
+        } catch (Exception e) {
+            log.error("创建 ask_user_answered 事件失败", e);
+            return false;
+        }
+    }
+
+    /**
      * 检查会话是否有注册的事件通道
      */
     public boolean hasSink(Long conversationId) {

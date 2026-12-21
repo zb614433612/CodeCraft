@@ -147,6 +147,11 @@ export type StreamChatEvent = {
   data: { uuid: string; question: string; askType?: string; toolName?: string; filePath?: string; fullDetail?: string }
   sessionId?: number
 } | {
+  /** ask_user 已被答复（可能是桌宠「授权值守」自动提交的）→ 聊天页据此收掉授权卡 */
+  type: 'ask_user_answered'
+  data: { uuid: string }
+  sessionId?: number
+} | {
   type: 'agent_event'
   data: AgentStreamEvent
   sessionId?: number
@@ -229,6 +234,10 @@ export class SseParser {
       // 处理 ask_user 事件
       if (parsed.event === 'ask_user') {
         return { type: 'ask_user', data: { uuid: parsed.uuid, question: parsed.question, askType: parsed.askType, toolName: parsed.toolName, filePath: parsed.filePath, fullDetail: parsed.fullDetail }, sessionId: this.sessionId }
+      }
+      // 2026-12-21：ask_user 已被答复（典型：桌宠值守自动批准）→ 前端收掉对应授权卡
+      if (parsed.event === 'ask_user_answered') {
+        return { type: 'ask_user_answered', data: { uuid: parsed.uuid }, sessionId: this.sessionId }
       }
       // 处理 tool_call_start 事件（工具调用开始，前端显示加载动画）
       if (parsed.event === 'tool_call_start') {
