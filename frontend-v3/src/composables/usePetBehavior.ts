@@ -32,7 +32,6 @@ export function usePetBehavior (opts: BehaviorOptions) {
   let timer: number | null = null
   let nextWalkAt = 0
   let walkCount = 0
-  let reduced = false
 
   function rand (lo: number, hi: number): number {
     return Math.round(lo + Math.random() * (hi - lo))
@@ -51,8 +50,11 @@ export function usePetBehavior (opts: BehaviorOptions) {
     // ★ BUG2-18：不可见了就**自己停表**（不依赖上层 watch 一定触发）——
     //   隐藏态渲染层常驻定时器归 0（TC2-106）；再次可见时由上层 `behavior.start()` 重新拉起
     if (!opts.isVisible()) { stop(); return }
-    // 减少动效偏好：不排走动（心跳只是空转一拍）
-    if (reduced || isReduced()) { reduced = true; return }
+    // 减少动效偏好：本拍不动。
+    // ★ 不得 latch（旧实现：`if (reduced || isReduced()) { reduced = true; return }`）——
+    //   一旦某拍读到 true 就永远为 true，系统设置来回切（或瞬时误报）后 idle / 走动 / 主动短句永久失效；
+    //   现在每拍动态判定，偏好恢复后自动继续。
+    if (isReduced()) { return }
     const now = Date.now()
     // ★ S-10：被接管（菜单/输入框/拖动/点击动作/走动）→ **不排走动、不排 idle 动**，
     //   但仍把这一拍给舞台（`blocked=true`）—— 它靠这一拍把正在播的 idle 段停掉并重排静止期
@@ -84,6 +86,6 @@ export function usePetBehavior (opts: BehaviorOptions) {
     stop,
     forceWalk: () => opts.onWalkDue(),
     /** S-9：微动作已下线 → 只剩 walkCount / reduced */
-    stats: () => ({ walkCount, reduced })
+    stats: () => ({ walkCount, reduced: isReduced() })
   }
 }
