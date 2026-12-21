@@ -2,7 +2,7 @@
 
 # ops 域 — 运维与平台接入（用户 · 配置 · 定时任务 · MCP · 备份 · 日志）
 
-> 版本：v5.2.4 ｜ 更新：2026-12-21
+> 版本：v5.2.5 ｜ 更新：2026-12-21
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`ops` 行）
 
 ---
@@ -101,7 +101,7 @@ ops 是**系统管理与平台接入域**：登录与 Token、用户 / 角色 / 
 - `CodeCraftMcpServer` 实现 `ServletContextInitializer`：在 `ServletContext` 初始化阶段把 `HttpServletStreamableServerTransportProvider` 注册进内嵌 Tomcat，**复用现有端口**（端点默认 `/mcp`，默认关闭）；
 - 必须 `registration.setAsyncSupported(true)`——Streamable HTTP 依赖 SSE 异步流，否则 `tools/list` 报 "A filter or servlet of the current chain does not support asynchronous operations"；
 - 工具白名单 `exposed-tools`：空 = 默认只读工具集，`"*"` = 暴露全部（危险）；`McpAuthFilter` 校验 `X-API-Key`，未配置 `auth-token` 时仅允许回环地址访问（并打告警）；
-- `SERVER_VERSION = "5.2.4"` 需随发版手工同步（见 `docs/RELEASE_CHECKLIST.md`）。
+- `SERVER_VERSION = "5.2.5"` 需随发版手工同步（见 `docs/RELEASE_CHECKLIST.md`）。
 
 ### 4.9 数据备份与重置（`DataTransferService` / `SystemController`）
 

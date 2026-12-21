@@ -5,6 +5,37 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.5] - 2026-12-21
+
+> **The real root causes of the desktop pet auto actions stopping for good a while after launch (reduced-motion latch / walk edge busy-loop / drag state not reset)**
+> v5.2.4's one-shot action timer only fixed the "plays once and never recycled" class; this release closes the other three ways the 1 s heartbeat could be killed for good, plus a walk watchdog.
+
+### 🛠 Fixes
+
+- **The reduced-motion preference was latched forever**: the 1 s heartbeat in `usePetBehavior` read `if (reduced || isReduced()) { reduced = true; return }` — once a single tick saw the system `prefers-reduced-motion` as true, `reduced` stayed true forever and every following tick returned right there: the idle auto-move (S-10), walking (S-9) and proactive lines **all died permanently**. The picture component reads that preference **dynamically**, so a manual click animation still played — hence "works right after launch, then never moves by itself again". It is now evaluated **per tick**, no latch.
+- **Walking into a screen edge spins in place for 20 s (hit at the default position every time)**: the default anchor sits against the right screen edge (here x=1692, width 228, screen 1920); `walkTick`'s edge branch only flipped the direction and **did not clamp the position back into the walkable range** → the next tick hit the same edge again → every 16 ms it pushed `turn` again and `walk.remaining` never decreased, until the 20 s `WALK_MAX_MS` timeout; during those 20 s the renderer's `walking=true` blocked the idle auto-move and proactive lines (and wasted 1250 walkState IPC messages). The edge branch now **clamps the position before turning** and takes one step in the new direction right away; a zero-width range finishes the walk immediately.
+- **`toIdle()` did not reset the drag state**: if the pet was hidden / avatar switched / scale changed mid-drag (all of which go through `toIdle()`), `pointerup` might never arrive → `dragging` stayed true forever → `isBusy()` in the heartbeat always true → auto actions blocked. `toIdle()` now also clears `dragging` and the drag heartbeat timer.
+
+### 🚨 Hardening
+
+- Walk watchdog: if `walking` is still true 25 s after it started without a terminal state from the main process (which always arrives within 20 s), it self-clears so a lost event can never block the pet forever.
+
+### 🔢 Version sync
+
+- 5.2.4 → 5.2.5: code side, 7 files / 10 places (`pom.xml`, `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `electron/package.json` (version plus `code-craft-5.2.5.jar`), `electron/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 46 places (`README` / `README_EN` badges 2 each, `BUILD_AND_RUN` 4 each, `docs/ARCHITECTURE` / `FAQ` / `RELEASE_CHECKLIST` 1 each, 26 files under `docs/domains` 1 each with an extra `SERVER_VERSION` example in `ops`), version header dates stay **2026-12-21**; leftover check: the old numbers remain only in historical CHANGELOG entries and 4 legacy static assets (unrelated strings).
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.5 installer** (the desktop app runs the bundled jar / asar) and restart the app afterwards.
+- No setting changes needed; the pet settings file is unaffected.
+- After installing, watch for 1~3 minutes: the pet should move every 6~7 s while idle and walk a short distance every 60~120 s.
+
+---
+
 ## [5.2.4] - 2026-12-21
 
 > **Two desktop pet fixes: a selectable chat model (multiple providers no longer limited to the first one) + auto actions getting stuck and stopping (one-shot actions were never recycled)**
