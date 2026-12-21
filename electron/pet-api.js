@@ -81,11 +81,15 @@ function initPetApi ({ getBackendUrl, log }) {
       return { hasToken: !!token, cacheAt: cache.at, pendingInFlight: !!inFlight }
     },
 
-    /** POST /api/pet/chat（8s；降级 body 仍 200） */
-    async chat ({ text, scene, history } = {}) {
+    /** POST /api/pet/chat（8s；降级 body 仍 200）
+     *  provider / model 来自桌宠设置里选中的模型（空 → 后端沿用默认） */
+    async chat ({ text, scene, history, provider, model } = {}) {
+      const body = { text: text || '', scene: scene || 'chat', history: history || [] }
+      if (provider) body.provider = provider
+      if (model) body.model = model
       const r = await request('/api/pet/chat', {
         method: 'POST',
-        body: { text: text || '', scene: scene || 'chat', history: history || [] },
+        body,
         timeoutMs: 8500
       })
       if (!r.ok) return r

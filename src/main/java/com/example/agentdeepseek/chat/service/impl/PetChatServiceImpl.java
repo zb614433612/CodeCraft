@@ -91,6 +91,9 @@ public class PetChatServiceImpl implements PetChatService {
             cmd.setMaxTokens(MAX_TOKENS);
             cmd.setTimeoutMs(TIMEOUT_MS);
             cmd.setTemperature(TEMPERATURE);
+            // 桌宠设置里选中的 Provider / 模型（空 → 后端沿用默认：第一个可用 Provider + 它的默认模型）
+            cmd.setProvider(req == null ? null : req.getProvider());
+            cmd.setModel(req == null ? null : req.getModel());
 
             QuickAskResultVO res = llmQuickAskService.ask(cmd);
             long elapsed = elapsed(start);

@@ -5,6 +5,33 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.4] - 2026-12-21
+
+> **Two desktop pet fixes: a selectable chat model (multiple providers no longer limited to the first one) + auto actions getting stuck and stopping (one-shot actions were never recycled)**
+> Everything since v5.2.3 comes from the working tree (no intermediate commits).
+
+### 🛠 Fixes
+
+- **Pet chat could only use the first provider, and stopped working entirely when that one was out of credit / unavailable**: the `/pet` page "跟我说话" section gains two dropdowns — **model source / model** (reads the enabled providers and their model lists, defaults to "自动（第一个可用）"; switching the source clears the model to avoid a cross-provider mismatch; when the list cannot be loaded it only shows a hint and never blocks chat). The choice is stored in the pet local settings `petLlmProvider` / `petLlmModel` (empty = auto) and the main process sends `provider` / `model` in the `POST /api/pet/chat` request body. The backend quick-ask resolution order is now: **use the requested provider only if it is currently enabled (present in the config cache)**, otherwise fall back to the first available provider — and **the model falls back with it** (sending provider A's model name to provider B's gateway returns 400); an empty model uses that provider's default model.
+- **Pet auto actions got stuck and then stopped working**: body-part clicks (`playPartAction`) and talk animations (`playTalkAction`) start a one-shot tap segment (`loop=false`), but **nothing ever cleared `activeTap` back to null after it finished** — `frameState` stayed pinned to the tap segment and `behavior.getBlocked()` / `stageBusy` stayed true, so the idle tick (S-10), the 60~120 s walk (S-9) and proactive lines were all blocked (the pet never moved again after one click or one reply; only dragging / switching avatar / hiding restored it). Both paths now go through `startOneShotTap`: **recycled on a timer equal to the segment's real duration (`durationMs`), only clearing the action that is still current** (so a later action is never wrongly cleared); entering a walk also clears the old timer.
+- **The legacy tap path's recycle timer could clear a later action**: `usePetWindow.playTap()`'s 1200 ms timer used to clear the action state unconditionally, cutting off a body-part action started 300 ms later by about 0.3 s — it now only clears its own entry.
+
+### 🔢 Version sync
+
+- 5.2.3 → 5.2.4: code side, 7 files / 10 places (`pom.xml`, `electron/package.json` (version plus `code-craft-5.2.4.jar`), `electron/package-lock.json` (first 2 header entries), `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 46 places (`README` / `README_EN` badges 2 each, `BUILD_AND_RUN` 4 each, `docs/ARCHITECTURE` / `FAQ` / `RELEASE_CHECKLIST` 1 each, 26 files under `docs/domains` 1 each with an extra `SERVER_VERSION` example in `ops`), version header dates stay **2026-12-21**; the leftover check confirms old version numbers remain only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.4 installer** (the desktop app runs the jar bundled inside the installer) and restart the app afterwards.
+- The pet settings file gains `petLlmProvider` / `petLlmModel` automatically (default empty = auto: first available provider); no manual action needed and existing settings are preserved.
+- If the pet cannot talk, pick a provider / model with available balance in the `/pet` page "跟我说话" section and retry.
+
+---
+
 ## [5.2.3] - 2026-12-21
 
 > **Desktop pet interaction and chat follow-up fixes (REQ-20261220-003): delayed body-part ruling / watch intents in the chat box / readable failure reasons**

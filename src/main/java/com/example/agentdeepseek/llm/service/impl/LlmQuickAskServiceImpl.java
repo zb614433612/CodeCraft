@@ -53,12 +53,27 @@ public class LlmQuickAskServiceImpl implements LlmQuickAskService {
               后者在"一个 provider 都没配"时会造一个兜底 DeepSeek 客户端（LLMClientManager:269-283），
               拿它判存在性会得出"有 provider"的错误结论。
             */
-            provider = llmClientManager.getFirstProviderCode();
+            // 调用方指定的 Provider（桌宠「模型选择」）：当前启用（configMap 中有）才用；
+            // 空 / 已停用 / 已删除 → 回退到第一个可用 Provider（与改动前行为一致）
+            String wantedProvider = trimToNull(cmd.getProvider(), 64);
+            boolean providerMatched = wantedProvider != null
+                    && llmClientManager.getProviderConfig(wantedProvider) != null;
+            if (providerMatched) {
+                provider = wantedProvider;
+            } else {
+                if (wantedProvider != null) {
+                    log.info("[llm] quick-ask 指定的 Provider[{}] 不可用（未启用或已删除），回退默认", wantedProvider);
+                }
+                provider = llmClientManager.getFirstProviderCode();
+            }
             if (provider == null || provider.isBlank()) {
                 log.warn("[llm] quick-ask 未配置任何 Provider");
                 return QuickAskResultVO.fail("NO_PROVIDER", null, null, elapsed(start));
             }
-            model = llmClientManager.getDefaultModel(provider);
+            // 指定模型优先；空 → 该 Provider 的默认模型。
+            // ⚠ 指定的 Provider 被回退时，它对应的模型名不能再沿用（跨 Provider 错配会直接 400）→ 一并回退默认。
+            String wantedModel = (wantedProvider == null || providerMatched) ? trimToNull(cmd.getModel(), 128) : null;
+            model = wantedModel != null ? wantedModel : llmClientManager.getDefaultModel(provider);
             if (model == null || model.isBlank()) {
                 log.warn("[llm] quick-ask Provider[{}] 无默认模型", provider);
                 return QuickAskResultVO.fail("NO_PROVIDER", provider, null, elapsed(start));
@@ -168,5 +183,17 @@ public class LlmQuickAskServiceImpl implements LlmQuickAskService {
 
     private static long elapsed(long start) {
         return System.currentTimeMillis() - start;
+    }
+
+    /** 去空白 + 截断到上限；空白 → null（长度上限是防恶意超长串，不参与业务语义） */
+    private static String trimToNull(String v, int maxLen) {
+        if (v == null) {
+            return null;
+        }
+        String t = v.trim();
+        if (t.isEmpty()) {
+            return null;
+        }
+        return t.length() > maxLen ? t.substring(0, maxLen) : t;
     }
 }

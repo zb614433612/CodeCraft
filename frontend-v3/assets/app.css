@@ -12746,6 +12746,11 @@ html.cc-code-layout .cc-titlebar { grid-template-columns: 1fr; }
 .cc-pet-chat__input-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
 .cc-pet-chat__input { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px;
   border: 1px solid var(--border); background: var(--card); color: var(--text-1); font-size: 12.5px; }
+/* 模型来源 / 模型选择（「跟我说话」区块） */
+.cc-pet-chat__llm { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 2px; }
+.cc-pet-chat__llm-row { display: flex; align-items: center; gap: 10px; }
+.cc-pet-chat__llm-label { flex: none; width: 60px; font-size: 12.5px; color: var(--text-2); }
+.cc-pet-chat__select { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 8px; font-size: 12.5px; }
 
 .cc-pet-watch__badge { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--card-2); color: var(--text-3); }
 .cc-pet-watch__badge.is-active { background: var(--ok-lt); color: var(--ok); }

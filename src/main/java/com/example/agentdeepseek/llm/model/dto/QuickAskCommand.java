@@ -20,6 +20,12 @@ public class QuickAskCommand {
     /** 本次用户输入（必填） */
     private String userText;
 
+    /** 指定 Provider 编码（可空）：空 / 未启用 / 已删除 → 沿用第一个可用 Provider */
+    private String provider;
+
+    /** 指定模型名（可空）：空 → 用该 Provider 的默认模型 */
+    private String model;
+
     /** 输出 token 上限 */
     private int maxTokens = 200;
 

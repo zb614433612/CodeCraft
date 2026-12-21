@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.llm.service.impl;
 
 import com.example.agentdeepseek.llm.model.dto.QuickAskCommand;
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.llm.model.vo.QuickAskResultVO;
 import com.example.agentdeepseek.llm.model.vo.QuickAskUsageVO;
 import com.example.agentdeepseek.llm.support.LLMClient;
@@ -167,5 +168,83 @@ class LlmQuickAskServiceImplTest {
         QuickAskCommand c = cmd();
         c.setUserText("   ");
         assertEquals("BAD_REQUEST", service.ask(c).getError());
+    }
+
+    /** 给指定 provider 接上客户端与模型（第一个 provider 不 stub → 走错分支会直接 NO_PROVIDER） */
+    private void wireProvider(String provider, String defaultModel) {
+        when(manager.getProviderConfig(provider)).thenReturn(new ProviderConfig());
+        when(manager.getDefaultModel(provider)).thenReturn(defaultModel);
+        when(manager.resolveClientByCode(provider)).thenReturn(client);
+        when(client.buildRequestBody(any(), anyString(), any(), anyString(), org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.isNull())).thenReturn(new java.util.HashMap<>());
+        when(client.blockingChat(any(), any())).thenReturn("{\"choices\":[{\"message\":{\"content\":\"在的\"}}]}");
+        when(client.getUsageProtocol()).thenReturn("openai");
+        when(client.extractContentFromBlockingResponse(anyString())).thenReturn("在的");
+    }
+
+    @Test
+    @DisplayName("⑨ 指定 Provider（已启用）→ 用它，而不是第一个 Provider；模型用它的默认模型")
+    void explicitProviderUsed() {
+        wireProvider("bailian", "qwen-max");
+        QuickAskCommand c = cmd();
+        c.setProvider(" bailian ");          // 前后空白要 trim
+
+        QuickAskResultVO vo = service.ask(c);
+
+        assertTrue(vo.isSuccess());
+        assertEquals("bailian", vo.getProvider());
+        assertEquals("qwen-max", vo.getModel());
+        org.mockito.Mockito.verify(manager).getDefaultModel("bailian");
+        org.mockito.Mockito.verify(manager, org.mockito.Mockito.never()).getFirstProviderCode();
+    }
+
+    @Test
+    @DisplayName("⑩ 指定模型 → 覆盖该 Provider 的默认模型")
+    void explicitModelUsed() {
+        wireProvider("bailian", "qwen-max");
+        QuickAskCommand c = cmd();
+        c.setProvider("bailian");
+        c.setModel(" qwen-plus ");
+
+        QuickAskResultVO vo = service.ask(c);
+
+        assertTrue(vo.isSuccess());
+        assertEquals("qwen-plus", vo.getModel());
+        org.mockito.Mockito.verify(manager, org.mockito.Mockito.never()).getDefaultModel("bailian");
+    }
+
+    @Test
+    @DisplayName("⑪ 指定 Provider 未启用/已删除 → 回退到第一个可用 Provider（行为同改动前）")
+    void unknownProviderFallsBack() {
+        when(manager.getProviderConfig("ghost")).thenReturn(null);
+        when(manager.getFirstProviderCode()).thenReturn("deepseek");
+        when(manager.getDefaultModel("deepseek")).thenReturn("deepseek-v4-pro");
+        when(manager.resolveClientByCode("deepseek")).thenReturn(client);
+        when(client.buildRequestBody(any(), anyString(), any(), anyString(), org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.isNull())).thenReturn(new java.util.HashMap<>());
+        when(client.blockingChat(any(), any())).thenReturn("{}");
+        when(client.getUsageProtocol()).thenReturn("openai");
+        when(client.extractContentFromBlockingResponse(anyString())).thenReturn("在的");
+
+        QuickAskCommand c = cmd();
+        c.setProvider("ghost");
+        c.setModel("ghost-model");
+
+        QuickAskResultVO vo = service.ask(c);
+
+        assertTrue(vo.isSuccess());
+        assertEquals("deepseek", vo.getProvider());
+        assertEquals("deepseek-v4-pro", vo.getModel());
+    }
+
+    @Test
+    @DisplayName("⑫ 模型串全是空白 → 当作未指定，用默认模型")
+    void blankModelFallsBackToDefault() {
+        wireProvider("bailian", "qwen-max");
+        QuickAskCommand c = cmd();
+        c.setProvider("bailian");
+        c.setModel("   ");
+
+        assertEquals("qwen-max", service.ask(c).getModel());
     }
 }

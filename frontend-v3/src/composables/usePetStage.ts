@@ -23,7 +23,7 @@ import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { getAvatar, getTapPool, talkActionKeys, WALK_NATIVE_FACING } from '../utils/pet-avatars'
 import type { PetAnimState, PetSegName, PetTapAsset } from '../utils/pet-avatars'
 import type { PetRect } from '../utils/pet'
-import { getPetApi, PET_IDLE_GAP_MIN_MS, PET_IDLE_GAP_MAX_MS } from '../utils/pet'
+import { getPetApi, PET_IDLE_GAP_MIN_MS, PET_IDLE_GAP_MAX_MS, PET_ST2_MS } from '../utils/pet'
 import { usePetPart } from './usePetPart'
 import { usePetBehavior } from './usePetBehavior'
 import { nextPreset } from './usePetTalk'
@@ -68,10 +68,34 @@ export function usePetStage (deps: PetStageDeps) {
 
   const parts = usePetPart({ getAvatarId: deps.avatarId, bboxLocal: () => deps.bboxLocal.value })
 
+  /* ── 一次性动作（部位点击 / 说话）的统一起播 + **定时回收** ──────────────────
+   * ★ 必须回收 activeTap：tap 段是 once（loop=false），播完若不把 activeTap 清回 null，
+   *   `frameState` 会永远钉在 tap 段，`behavior.getBlocked()` / `stageBusy` 恒为 true
+   *   → idle 自动动作（S-10）与走动（S-9）**永久失效**（点一下桌宠或说一句话之后就再也不动了）。
+   *   定时器按该段真实时长（durationMs）到期清；只清「当前仍是这一条」的，避免把后起播的误清。
+   */
+  let tapRecycleTimer: number | null = null
+  function clearTapRecycle (): void {
+    if (tapRecycleTimer !== null) { window.clearTimeout(tapRecycleTimer); tapRecycleTimer = null }
+  }
+  function startOneShotTap (picked: PetTapAsset): void {
+    clearTapRecycle()
+    deps.activeTap.value = picked
+    deps.tapSeq.value += 1
+    const ms = picked.durationMs > 0 ? picked.durationMs : PET_ST2_MS
+    tapRecycleTimer = window.setTimeout(() => {
+      tapRecycleTimer = null
+      if (deps.activeTap.value === picked) deps.activeTap.value = null
+    }, ms)
+  }
+
   /** 主进程告诉我们走动阶段（out/back/turn/done/aborted）—— 同时收 `dir`（+1 右 / -1 左） */
   function setWalking (on: boolean) {
     walking.value = on
-    if (on) deps.activeTap.value = null
+    if (on) {
+      clearTapRecycle()          // 走动接管：一次性动作被顶掉，旧回收定时器一并作废
+      deps.activeTap.value = null
+    }
   }
 
   // ★ BUG2-09：走动方向（来自 `pet:walkState.dir`）。素材原生朝左（WALK_NATIVE_FACING），
@@ -116,8 +140,7 @@ export function usePetStage (deps: PetStageDeps) {
     const key = parts.pickAction(part as Parameters<typeof parts.pickAction>[0])
     const picked = getTapPool(getAvatar(deps.avatarId())).find(t => t.key === key) || null
     if (picked) {
-      deps.activeTap.value = picked
-      deps.tapSeq.value += 1
+      startOneShotTap(picked)
       pushTapLog('part', picked.key)
     }
   }
@@ -150,8 +173,7 @@ export function usePetStage (deps: PetStageDeps) {
     talkLast = key
     const picked = getTapPool(av).find(t => t.key === key) || null
     if (picked) {
-      deps.activeTap.value = picked
-      deps.tapSeq.value += 1
+      startOneShotTap(picked)
       pushTapLog('talk', picked.key)          // 探针（SUG5-3）：ST5 说话动作 → kind='talk'
     }
   }

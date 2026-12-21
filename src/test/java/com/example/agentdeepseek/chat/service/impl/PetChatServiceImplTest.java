@@ -194,4 +194,33 @@ class PetChatServiceImplTest {
         verify(llmQuickAskService).ask(captor.capture());
         assertEquals(200, captor.getValue().getUserText().length());
     }
+
+    @Test
+    @DisplayName("⑩ 桌宠设置选中的 provider / model 透传到快速问答命令")
+    void providerAndModelForwarded() {
+        when(llmQuickAskService.ask(any())).thenReturn(ok("好"));
+        PetChatRequest r = req("在吗");
+        r.setProvider("bailian");
+        r.setModel("qwen-max");
+
+        service.chat(r);
+
+        ArgumentCaptor<QuickAskCommand> captor = ArgumentCaptor.forClass(QuickAskCommand.class);
+        verify(llmQuickAskService).ask(captor.capture());
+        assertEquals("bailian", captor.getValue().getProvider());
+        assertEquals("qwen-max", captor.getValue().getModel());
+    }
+
+    @Test
+    @DisplayName("⑪ 未选模型（provider/model 为空）→ 命令里也是 null（后端沿用默认）")
+    void providerModelAbsentStaysNull() {
+        when(llmQuickAskService.ask(any())).thenReturn(ok("好"));
+
+        service.chat(req("在吗"));
+
+        ArgumentCaptor<QuickAskCommand> captor = ArgumentCaptor.forClass(QuickAskCommand.class);
+        verify(llmQuickAskService).ask(captor.capture());
+        assertEquals(null, captor.getValue().getProvider());
+        assertEquals(null, captor.getValue().getModel());
+    }
 }
