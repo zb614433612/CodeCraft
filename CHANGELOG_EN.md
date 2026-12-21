@@ -5,6 +5,49 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.8] - 2026-12-21
+
+> **Four fixes + a simpler watch mode: screenshots no longer push the pet below other windows, watch only keeps start (pick a target) / stop, the approval card closes as soon as the watch approves it, and chat bubble / input transitions are smoother**
+> On a real DingTalk screenshot (Ctrl+Shift+A) the overlay clears the topmost flag of every other window and keeps suppressing it; watch is now started/stopped only from the pet context menu, with no watch card shown on the pet; the chat ask_user card also dismisses after a watch auto-approval.
+
+### 🛠 Fixes
+
+- **Pet covered by windows after a DingTalk screenshot (Ctrl+Shift+A)**: the screenshot overlay clears `WS_EX_TOPMOST` of other topmost windows first and keeps suppressing it for the whole capture — any `setAlwaysOnTop(true)` is immediately pushed back; the old 4 s watchdog also only looked every 4 s (and called blindly), so it could stay covered for up to 4 s after the overlay closed. Fix: `reassertTopmost` checks `isAlwaysOnTop()` first (Electron 33 reads the real OS `WS_EX_TOPMOST`) and only sets when actually lost; watchdog 4 s → 1 s; new `browser-window-focus` hook re-asserts immediately on regaining focus.
+- **Chat approval card stays after the watch auto-approves**: answering only cleared the backend pending queue; the chat card was only cleared by the user clicking a button or by the end of the turn. Fix: after the answer settles, broadcast a new SSE event `ask_user_answered` (with the uuid); the chat page clears the matching card by `pendingUuidMap` (uuid mismatch ignored, so a new round card is not hit).
+- **Undismissable watch-expired notice**: that notice was the expired state of the watch card, now removed together with the card.
+- **Clicking the pet did nothing while watching** (found in the pre-release review): after deleting the card, `onWinUp` still kept the card-on-screen early return (`cardVisible` is still true while watching) → part taps / double-click-to-open-input were all dead while watching. The guard is removed; also fixed a small race between the input fade-out and reopening (`inputGen` token).
+
+### ✨ Simpler watch interaction
+
+- The pet window no longer shows a watch card (`PetWatchCard.vue` deleted): no watch state, grace, expiry or report info at all (this also fixes the undismissable watch-expired notice).
+- Watch keeps only two actions, both in the context menu:
+  - 开始值守 (start) → the menu content becomes a target list of running conversations → pick one and it starts → short bubble 开始值守了;
+  - 结束值守 (stop, enabled while watching) → short bubble 值守已结束;
+  - a spoken watch intent starts watching every running conversation directly (no confirm card any more);
+  - a successful auto-approval → a short bubble 已自动批准：<tool> for 4 s (failures are silent).
+- `/pet` page: section ⑤ loses the input/send/clear/try buttons and keeps only the switches + model source/model select + the last 20 chat records (read-only); section ⑥ loses scope/duration/start/stop/pause/resume/report and the status badge, keeping only the watch records table.
+
+### 🎨 Chat transition polish
+
+- Bubble layer: a new bubble remounts and replays the entry animation (no more abrupt text swap); on expiry it fades out for 140 ms before removal.
+- Input box: fades in on open, fades out for 120 ms before unmount.
+
+### 🔢 Version sync
+
+- 5.2.7 → 5.2.8: code side, 7 files / 10 places + docs side, 36 files / 46 places (`pom.xml` line 13 only; lockfiles first 15 lines only; version header dates stay **2026-12-21**); leftover check: 5.2.7 remains only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.8 installer** and restart the app (main process + backend + frontend all changed).
+- Overwrite install is fine; settings / onboarding state / data are untouched.
+- Watch start/stop moved to the pet context menu; the `/pet` page only shows records.
+
+---
+
 ## [5.2.7] - 2026-12-21
 
 > **Four fixes: the avatar missing after a reinstall (the onboarding login never fetched the profile), mp4 dynamic background self-healing on stalls, keeping the pet on top, and the watch-mode entry / state snapshot**
