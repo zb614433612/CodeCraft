@@ -302,7 +302,8 @@ export function usePetWindow () {
     tapSeq.value += 1
     tapTimer = window.setTimeout(() => {
       tapTimer = null
-      activeTap.value = null           // 播完直切 ST1（E-04z）
+      // 只清「当前仍是这一条」的动作：后起播的部位/说话动作（activeTap 已被覆盖）不能被它提前清掉
+      if (activeTap.value === tap) activeTap.value = null
     }, tap.durationMs)
   }
 

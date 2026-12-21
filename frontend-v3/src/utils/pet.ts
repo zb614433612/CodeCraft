@@ -11,7 +11,7 @@
 import type { PetAvatarId } from './pet-avatars/types'
 import { clearAuthToken, readRevokedFlag } from './http-client'
 
-/** 8 项本机设置 + 第二版新增 3 项（共 11 项；watchGraceMs 是隐藏字段，不在设置对象里） */
+/** 8 项本机设置 + 第二版新增 3 项 + 桌宠对话模型选择 2 项（共 13 项；watchGraceMs 是隐藏字段，不在设置对象里） */
 export interface PetSettings {
   enabled: boolean
   avatarId: PetAvatarId
@@ -27,6 +27,10 @@ export interface PetSettings {
   petProactiveEnabled: boolean
   /** 第二版：下次进入值守的默认有效期 */
   watchDefaultDurationMin: 15 | 30 | 60 | 120
+  /** 桌宠对话用哪个 Provider（空串 = 自动：第一个可用 Provider） */
+  petLlmProvider: string
+  /** 桌宠对话用哪个模型（空串 = 自动：该 Provider 的默认模型） */
+  petLlmModel: string
 }
 
 /** 状态真值（主进程派生，见 pet-manager.js 的 deriveStatus） */
@@ -298,7 +302,9 @@ export const PET_DEFAULT_SETTINGS: PetSettings = {
   hintShown: false,
   petLlmEnabled: true,
   petProactiveEnabled: true,
-  watchDefaultDurationMin: 30
+  watchDefaultDurationMin: 30,
+  petLlmProvider: '',
+  petLlmModel: ''
 }
 
 /** 首帧空快照：getState 回来之前给个结构完整的初值（避免模板里空指针，同样不是校验） */

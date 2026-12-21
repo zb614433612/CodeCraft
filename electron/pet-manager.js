@@ -77,7 +77,10 @@ const DEFAULTS = {
   // ↓ 第二版新增 3 项（watchGraceMs 是隐藏字段：不在 DEFAULTS / SETTING_KEYS 里，只能改 JSON 或环境变量）
   petLlmEnabled: true,
   petProactiveEnabled: true,
-  watchDefaultDurationMin: 30
+  watchDefaultDurationMin: 30,
+  // 桌宠对话用哪个 Provider / 模型（空串 = 自动：第一个可用 Provider + 它的默认模型）
+  petLlmProvider: '',
+  petLlmModel: ''
 }
 
 // ── 模块级状态（单例；只存在于主进程内存）──────────────────────────────────────
@@ -153,7 +156,12 @@ function sanitizeSettings (raw) {
     petLlmEnabled: typeof s.petLlmEnabled === 'boolean' ? s.petLlmEnabled : DEFAULTS.petLlmEnabled,
     petProactiveEnabled: typeof s.petProactiveEnabled === 'boolean' ? s.petProactiveEnabled : DEFAULTS.petProactiveEnabled,
     watchDefaultDurationMin: [15, 30, 60, 120].includes(s.watchDefaultDurationMin)
-      ? s.watchDefaultDurationMin : DEFAULTS.watchDefaultDurationMin
+      ? s.watchDefaultDurationMin : DEFAULTS.watchDefaultDurationMin,
+    // 桌宠对话模型选择（空串 = 自动）；去空白 + 截断防脏数据
+    petLlmProvider: typeof s.petLlmProvider === 'string'
+      ? s.petLlmProvider.trim().slice(0, 64) : DEFAULTS.petLlmProvider,
+    petLlmModel: typeof s.petLlmModel === 'string'
+      ? s.petLlmModel.trim().slice(0, 128) : DEFAULTS.petLlmModel
   }
 }
 
@@ -858,8 +866,9 @@ function applyWindowVisibility () {
 
 // ── 设置变更 + 连带动作（pet:setSettings 的唯一实现）──────────────────────────────
 const SETTING_KEYS = ['enabled', 'avatarId', 'scale', 'opacity', 'alwaysOnTop', 'hideOnFullscreen', 'position', 'hintShown',
-  // 第二版新增 3 项（watchGraceMs 故意不在白名单 → pet:setSettings 传它无效，红线 8）
-  'petLlmEnabled', 'petProactiveEnabled', 'watchDefaultDurationMin']
+  // 第二版新增 3 项 + 桌宠对话模型选择 2 项（watchGraceMs 故意不在白名单 → pet:setSettings 传它无效，红线 8）
+  'petLlmEnabled', 'petProactiveEnabled', 'watchDefaultDurationMin',
+  'petLlmProvider', 'petLlmModel']
 
 function applySettingsPatch (rawPatch) {
   const patch = isObj(rawPatch) ? rawPatch : {}
@@ -1012,7 +1021,12 @@ function registerIpc () {
   // ── 第二版新增 19 个 invoke（见 05 §5.5）────────────────────────────
   safeHandle('pet:setAuthToken', (token) => petApi.setAuthToken(token))
   safeHandle('pet:chatSend', async (arg) => {
-    const r = await talkApi.chatSend(arg || {})
+    // 桌宠对话模型选择（主进程设置是唯一真值）：空串 = 后端沿用默认
+    const r = await talkApi.chatSend({
+      ...(arg || {}),
+      provider: settings.petLlmProvider,
+      model: settings.petLlmModel
+    })
     if (r.ok && !r.degraded && r.reply) {
       sendToAll('pet:onTalk', { kind: (arg && arg.scene === 'proactive') ? 'proactive' : 'reply', text: r.reply, at: Date.now() })
     } else if (r.ok && r.degraded && arg && arg.scene === 'proactive' && arg.text) {

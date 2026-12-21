@@ -2,7 +2,7 @@
 
 # CodeCraft Architecture Panorama
 
-> Version: v5.2.3 ｜ Updated: 2026-12-21
+> Version: v5.2.4 ｜ Updated: 2026-12-21
 > This is the single entry point for the architecture overview and key flows; the cross-domain dependency matrix's source of truth is code (`ModuleDependencyMatrix` under `src/test/java/.../architecture/`); per-domain documents go to `docs/domains/<domain>.md` (all 13 domains complete).
 > Build / run: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md); FAQ: [FAQ_EN.md](./FAQ_EN.md); release: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 

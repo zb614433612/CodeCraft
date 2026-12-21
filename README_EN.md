@@ -6,7 +6,7 @@
   <p>Drive it in natural language: read code, edit files, run commands, manage Git, search the web, operate browsers and the desktop</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-5.2.3-7C5CFC" alt="v5.2.3">
+    <img src="https://img.shields.io/badge/version-5.2.4-7C5CFC" alt="v5.2.4">
     <img src="https://img.shields.io/badge/Java-17%2B-blue?logo=openjdk" alt="Java 17+">
     <img src="https://img.shields.io/badge/Spring%20Boot-3.4-brightgreen?logo=springboot" alt="Spring Boot 3.4">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vuedotjs" alt="Vue 3.5">

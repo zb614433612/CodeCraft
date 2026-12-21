@@ -5,6 +5,33 @@
 
 ---
 
+## [5.2.4] - 2026-12-21
+
+> **桌宠两个问题的修复：对话可选模型（多 Provider 不再只能用第一个）+ 自动动作失效（一次性动作播完不回收）**
+> 自 v5.2.3 以来的改动全部来自工作区（无中间提交）。
+
+### 🛠 修复
+
+- **桌宠对话只能用第一个 Provider，第一个欠费 / 不可用时彻底说不了话**：`/pet` 页「跟我说话」新增**模型来源 / 模型**两个下拉（读已启用的 Provider 与其模型清单，默认「自动（第一个可用）」；换来源会自动清空模型避免跨 Provider 错配；清单读不到时只提示一句、不阻断对话）。选择结果写进桌宠本机设置 `petLlmProvider` / `petLlmModel`（空串 = 自动），由主进程在 `POST /api/pet/chat` 请求体里带上 `provider` / `model`。后端 quick-ask 解析顺序改为：**指定的 Provider 当前启用（在配置缓存里）才采用**，否则回退到第一个可用 Provider —— 且**此时模型也一并回退**（把 A 家的模型名发给 B 家网关会直接 400）；指定的模型为空则用该 Provider 的默认模型。
+- **桌宠自动动作会「卡住」然后彻底失效**：部位点击（`playPartAction`）与说话动作（`playTalkAction`）起播的是一次性 tap 段（`loop=false`），但**播完之后没有任何地方把 `activeTap` 清回 null** —— `frameState` 永远钉在 tap 段、`behavior.getBlocked()` 与 `stageBusy` 恒为 true，于是待机自动动一下（S-10）、每 60~120 秒走动（S-9）与主动短句全部被挡死（点一下桌宠或说一句话之后就再也不动了，只有拖动 / 换形象 / 隐藏才会恢复）。现在两条路径统一走 `startOneShotTap`：**按该段真实时长（`durationMs`）定时回收，且只清「当前仍是这一条」的动作**（避免把后起播的误清）；走动接管时一并清掉旧定时器。
+- **老的整点击路径的回收定时器会误清后起的动作**：`usePetWindow.playTap()` 的 1200ms 定时器原先无条件清空动作状态，会把 300ms 后起播的部位动作提前约 0.3s 打断 —— 改为只清自己抽的那一条。
+
+### 🔢 版本号同步
+
+- 5.2.3 → 5.2.4：代码侧 7 文件 10 处（`pom.xml`、`electron/package.json`（版本 + `code-craft-5.2.4.jar`）、`electron/package-lock.json` 头部 2 处、`frontend-v3/package.json`、`frontend-v3/package-lock.json` 头部 2 处、`CodeCraftMcpServer.SERVER_VERSION`、`AcpClientHandshake` 的 `clientInfo.version`）+ 文档侧 36 文件 46 处（`README` / `README_EN` 徽章各 2 处、`BUILD_AND_RUN` 各 4 处、`docs/ARCHITECTURE` / `FAQ` / `RELEASE_CHECKLIST` 各 1 处、`docs/domains` 26 份各 1 处，其中 `ops` 中英文另有 1 处 `SERVER_VERSION` 示例），版本头日期保持 **2026-12-21**；残留校验旧版本号只留在 CHANGELOG 历史条目。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 需**重新下载安装 5.2.4 安装包**（桌面端运行安装包内置 jar），装好后重启应用。
+- 桌宠设置文件自动补 `petLlmProvider` / `petLlmModel` 两个字段（默认空 = 自动：第一个可用 Provider），无需手工处理，原有设置不会被清空。
+- 桌宠说不了话时，可到 `/pet` 页「跟我说话」选一个余额正常的来源 + 模型重试。
+
+---
+
 ## [5.2.3] - 2026-12-21
 
 > **桌宠交互与对话收尾修复（REQ-20261220-003）：部位点击延迟判决 / 对话框支持值守意图 / 失败原因可读化**

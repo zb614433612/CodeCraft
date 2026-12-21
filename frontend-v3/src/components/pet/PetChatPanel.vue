@@ -10,6 +10,7 @@ import { getPetApi, isPetSupported, PET_TEXT_MAX } from '../../utils/pet'
 import type { PetSettings, PetTalkSnapshot } from '../../utils/pet'
 import { nextPreset, intentOf, usePetTalk } from '../../composables/usePetTalk'
 import { usePetWatch } from '../../composables/usePetWatch'
+import { usePetLlmPicker } from '../../composables/usePetLlmPicker'
 import { buildReportLines, failLine, failCodeOf, shouldExplain } from '../../utils/pet-report'
 
 const props = defineProps<{ settings: PetSettings; patch: (p: Partial<PetSettings>) => Promise<void> }>()
@@ -32,6 +33,14 @@ const full = computed(() => text.value.length >= PET_TEXT_MAX)
 const canSend = computed(() => supported && !busy.value && text.value.trim().length > 0)
 /** 每小时配额满（阈值取主进程 snapshot().proactiveMaxPerHour，渲染层不另算配额）→ 按钮禁用 + 提示 */
 const hourFull = computed(() => snap.value.hourProactive >= (snap.value.proactiveMaxPerHour ?? 6))
+
+/** 桌宠对话的模型来源 / 模型选择（写在 settings.petLlmProvider / petLlmModel） */
+const {
+  provider: llmProvider, model: llmModel,
+  providerOptions: llmProviderOptions, models: llmModels,
+  loading: llmLoading, loadFailed: llmLoadFailed,
+  load: loadLlm, onProviderChange, onModelChange
+} = usePetLlmPicker({ settings: () => props.settings, patch: props.patch })
 
 async function refresh () {
   const api = getPetApi()
@@ -125,6 +134,7 @@ function onTalkPushed () { void refresh() }
 
 onMounted(() => {
   void refresh()
+  void loadLlm()                             // 读 Provider 清单（失败不阻断对话）
   w.bind()                                  // 订阅值守广播（仅用于展示；**active 判定不用它** —— BL5-1）
   const api = getPetApi()
   if (api) off = api.onTalk(onTalkPushed)
@@ -170,6 +180,37 @@ void props
           <label class="cc-pet-chat__switch-label" for="pet-proactive-enabled">主动说短句</label>
         </div>
         <div class="cc-pet-chat__note">关闭「跟我说话」后不会打开输入框；主动短句仍可用预设句库</div>
+
+        <!-- 模型来源 / 模型：多 Provider 时可选别的（默认自动 = 第一个可用 Provider） -->
+        <div class="cc-pet-chat__llm">
+          <div class="cc-pet-chat__llm-row">
+            <span class="cc-pet-chat__llm-label">模型来源</span>
+            <select
+              class="cc-select cc-pet-chat__select"
+              :value="llmProvider"
+              :disabled="!supported || llmLoading"
+              aria-label="桌宠对话的模型来源"
+              @change="onProviderChange"
+            >
+              <option value="">自动（第一个可用）</option>
+              <option v-for="o in llmProviderOptions" :key="o.code" :value="o.code">{{ o.name }}</option>
+            </select>
+          </div>
+          <div v-if="llmProvider" class="cc-pet-chat__llm-row">
+            <span class="cc-pet-chat__llm-label">模型</span>
+            <select
+              class="cc-select cc-pet-chat__select"
+              :value="llmModel"
+              :disabled="!supported || !llmModels.length"
+              aria-label="桌宠对话的模型"
+              @change="onModelChange"
+            >
+              <option value="">默认（该来源的默认模型）</option>
+              <option v-for="m in llmModels" :key="m" :value="m">{{ m }}</option>
+            </select>
+          </div>
+          <div v-if="llmLoadFailed" class="cc-pet-chat__note">模型清单没读到（未登录或网络问题），当前仍按默认来源说话</div>
+        </div>
         <div class="cc-pet-chat__btns">
           <button class="cc-btn" :disabled="!supported || busy || hourFull" @click="tryProactive">试说一句</button>
           <span v-if="hourFull" class="cc-pet-chat__note">这一小时说够啦</span>

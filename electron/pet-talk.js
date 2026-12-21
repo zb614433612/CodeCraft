@@ -57,7 +57,8 @@ function initPetTalk ({ api, log = () => {}, now = () => Date.now() } = {}) {
     return messages.map(m => ({ role: m.role === 'pet' ? 'assistant' : 'user', content: m.text }))
   }
 
-  async function chatSend ({ text, scene } = {}) {
+  /** provider / model：桌宠设置里选中的模型（可空 → 后端沿用默认） */
+  async function chatSend ({ text, scene, provider, model } = {}) {
     const t = String(text == null ? '' : text).trim()
     if (!t) return { ok: false, error: 'EMPTY' }
     if (t.length > 200) return { ok: false, error: 'TEXT_TOO_LONG' }
@@ -68,7 +69,7 @@ function initPetTalk ({ api, log = () => {}, now = () => Date.now() } = {}) {
     inFlight = true
     cooldownUntil = now() + COOLDOWN_MS
     try {
-      const r = await api.chat({ text: t, scene: scene || 'chat', history: toHistory() })
+      const r = await api.chat({ text: t, scene: scene || 'chat', history: toHistory(), provider, model })
       if (!r || !r.ok) {
         return { ok: false, error: (r && r.code) || 'UPSTREAM' }
       }
