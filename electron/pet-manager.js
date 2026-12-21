@@ -1148,14 +1148,34 @@ function walkTick () {
     return
   }
 
+  const minX = wa.x + WALK_EDGE_PAD
+  const maxX = Math.max(minX, wa.x + wa.w - WALK_EDGE_PAD - b.width)
   const nx = walk.x + walk.dir * step
   // 撞边界（留 8px）→ 方向取反、位置连续不瞬移（渲染进程播 E-24 转身）
-  const hitLeft = nx <= wa.x + WALK_EDGE_PAD
-  const hitRight = nx + b.width >= wa.x + wa.w - WALK_EDGE_PAD
+  const hitLeft = nx <= minX
+  const hitRight = nx >= maxX
   if (hitLeft || hitRight) {
+    // ★ BUG2-21：撞边必须**先把位置夹回可走区间**再掉头。原实现只改 dir 不夹位置 →
+    //   窗口贴在屏幕边缘（默认锚点就在右缘）时，下一拍 nx 仍命中同一 hit 条件 →
+    //   每 16ms 原地空推一次 turn、walk.remaining 永不减，直到 20s 超时才结束
+    //   （期间渲染层 walking 长期为 true → 待机自动动作与主动短句全被挡）。
+    walk.x = Math.min(Math.max(walk.x, minX), maxX)
     walk.dir = hitLeft ? 1 : -1
     walk.phase = 'turn'
     pushWalk('turn', walk.x, walk.y)
+    const nx2 = Math.min(Math.max(walk.x + walk.dir * step, minX), maxX)
+    if (nx2 === walk.x) {               // 可走区间宽度为 0（窗口比可用区还宽）→ 直接收尾，不原地空转
+      finishWalk('done')
+      return
+    }
+    walk.x = nx2
+    petWin.setPosition(Math.round(walk.x), Math.round(walk.y))
+    walk.remaining -= step
+    if (walk.remaining <= 0) {
+      walk.phase = 'back'
+      walk.dir = walk.origin.x >= walk.x ? 1 : -1
+      pushWalk('back', walk.x, walk.y)
+    }
     return
   }
   walk.x = nx

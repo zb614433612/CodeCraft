@@ -256,6 +256,13 @@ export function usePetWindow () {
     clearTapTimer()
     activeTap.value = null
     animState.value = 'st1'
+    // ★ BUG2-22：拖动态必须一并复位。旧实现只在 onPointerUp 里把 dragging 置 false ——
+    //   拖动中若被隐藏 / 切形象 / 改尺寸（这些路径都走 toIdle），pointerup 可能再也不会来，
+    //   dragging 永久为 true → isBusy() 恒真 → 待机自动动作 / 走动 / 主动短句全被挡。
+    if (dragging) {
+      dragging = false
+      if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null }
+    }
   }
 
   /** 换形象 → 池子重置（E-04x：不得沿用上一套的洗牌顺序/历史） */

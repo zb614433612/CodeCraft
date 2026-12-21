@@ -90,7 +90,9 @@ export function usePetStage (deps: PetStageDeps) {
   }
 
   /** 主进程告诉我们走动阶段（out/back/turn/done/aborted）—— 同时收 `dir`（+1 右 / -1 左） */
+  let walkingSince = 0
   function setWalking (on: boolean) {
+    if (on && !walking.value) walkingSince = Date.now()
     walking.value = on
     if (on) {
       clearTapRecycle()          // 走动接管：一次性动作被顶掉，旧回收定时器一并作废
@@ -225,6 +227,9 @@ export function usePetStage (deps: PetStageDeps) {
   }
   /** 1s 心跳里的 ST1 判定（不新增定时器） */
   function idleTick (now: number, blocked: boolean) {
+    // ★ BUG2-23：走动看门狗。主进程 WALK_MAX_MS=20s 必结束走动并推终态（done/aborted）；
+    //   若 25s 还没收到终态（事件丢失等）→ 自行解除 walking，避免永久 blocked。
+    if (walking.value && now - walkingSince > 25000) setWalking(false)
     // 被接管（走动 / 拖动 / 点击动作 / 菜单 / 输入框 / 值守卡片）→ 停播 + 静止期重排（PA2-44 走动后重排、PA2-45 不播）
     if (blocked || overlayOnScreen()) {
       idlePlaying.value = false

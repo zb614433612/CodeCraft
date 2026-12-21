@@ -2,7 +2,7 @@
 
 # llm domain — LLM provider integration
 
-> Version: v5.2.4 ｜ Updated: 2026-12-21
+> Version: v5.2.5 ｜ Updated: 2026-12-21
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `llm` row of `ModuleDependencyMatrix` (code)
 
 ---
