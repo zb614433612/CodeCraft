@@ -3,7 +3,7 @@
   ----------------------------------------------------------------------------
   · 定位与宽度由父层的 `:style="menuStyle"` 传入（组件自身不接 top/left/visible）
   · 是否渲染由父层 `v-if="menuVisible"` 决定；退场动画用 `leaving` 类
-  · 顺序定稿（02 §6.7 / UI-AC46，7 项 4 组）：形象（换一个形象（下一个）/ 选择形象…）｜ 桌宠（跟我说话… / 结束值守）｜ 显示（隐藏（本次运行） / 关闭桌宠）｜ 主界面（打开主界面）
+  · 顺序定稿（02 §6.7 / UI-AC46，现 8 项 4 组；「开始值守」为 2026-12-21 新增入口）：形象（换一个形象（下一个）/ 选择形象…）｜ 桌宠（跟我说话… / 结束值守）｜ 显示（隐藏（本次运行） / 关闭桌宠）｜ 主界面（打开主界面）
   · 「关闭桌宠」是危险项（--pw-danger）
   · 不 import 任何 CSS（样式在 assets/pet-window.css）
 -->
@@ -39,6 +39,7 @@ const GROUPS = computed<Array<{ title: string; items: MenuItem[] }>>(() => [
     title: '桌宠',
     items: [
       { key: 'talk', label: '跟我说话…', disabled: !(props.llmEnabled === true), path: 'M3 4.5h10v6H6l-3 2.5v-8.5z' },
+      { key: 'watchStart', label: '开始值守', disabled: props.watching === true, path: 'M8 3.5v9M3.5 8h9' },
       { key: 'watchStop', label: '结束值守', disabled: !(props.watching === true), path: 'M4 4l8 8M12 4l-8 8' }
     ]
   },
