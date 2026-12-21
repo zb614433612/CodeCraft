@@ -170,24 +170,29 @@ async function openInput () {
   reportInteraction()                                     // ⑥ 输入框真的打开了（含右键 talk / 双击 / focusChatInput）
   cancelPendingPart()                                     // 挂起项清理时点④：输入框开（REQ-20261220-003）
   inputOpenCountValue += 1                                // 探针（PA-1 口径）：输入框成功打开次数
+  inputGen += 1
   inputRect.value = r.input
 }
 /** 输入框淡出标志（2026-12-21：收起前先播 120ms 淡出） */
 const inputLeaving = ref(false)
 let inputLeaveTimer: number | null = null
+/** 打开代号：淡出期间若又重新打开（双击/菜单），旧的 closeInput 不再收掉新输入框、也不调 inputClose */
+let inputGen = 0
 async function closeInput () {
   const api = getPetApi()
   if (inputRect.value && !inputLeaving.value) {
+    const myGen = inputGen
     inputLeaving.value = true
     if (inputLeaveTimer !== null) window.clearTimeout(inputLeaveTimer)
     await new Promise<void>((resolve) => {
       inputLeaveTimer = window.setTimeout(() => {
         inputLeaveTimer = null
         inputLeaving.value = false
-        inputRect.value = null
+        if (inputGen === myGen) inputRect.value = null      // 期间被重新打开则保留新框
         resolve()
       }, 120)
     })
+    if (inputGen !== myGen) return                          // 已被重新打开：不把新输入框关掉
   } else {
     inputRect.value = null
   }
@@ -311,7 +316,7 @@ let downPt: { x: number; y: number } | null = null
  *  按钮还没收到 click 就可能被动画/重绘抢掉。用 closest 按 target 拦截，与菜单的 BUG-11 修法一致。 */
 function inOverlayUi (e: Event): boolean {
   const t = e.target as (HTMLElement & { closest?: (s: string) => Element | null }) | null
-  return !!t && typeof t.closest === 'function' && !!t.closest('.pw-watchcard, .pw-input-wrap')
+  return !!t && typeof t.closest === 'function' && !!t.closest('.pw-input-wrap')
 }
 function onWinDown (e: PointerEvent) {
   if (inOverlayUi(e)) return
@@ -326,12 +331,9 @@ async function onWinUp (e: PointerEvent) {
   if (!d) return
   if (Math.hypot(e.screenX - d.x, e.screenY - d.y) >= 3) return
   if (win.animState.value === 'st3') return
-  // ★ BUG-01（PM Q6 / 09 缺陷单方案 B 的段 A 写法）：**值守卡片在屏 → 视同 isBusy 早退**
-  //   （不冒 part-line / 不播 tap / 不报 interaction / 不开框；**在 handlePartUp 之前** return → 不调 noteClick，不污染双击状态）
-  //   卡片收起后行为自动恢复。注：**未把 cardVisible 写进 usePetWindow.isBusy()** —— 那会连带改
-  //   stageBusy（ST1 idle 暂停）/ behavior.getBlocked（不走动 + proactiveTick 不跑）三条既有已验收行为，超出本单范围（06 §8）。
-  if (watch.cardVisible.value) return
   // ── 段 A（**同步判定**，REQ-20261220-003 · PC-1~PC-4）：不冒气泡、不起播 tap ─────────────
+  // ★ 2026-12-21：删掉了旧的「值守卡片在屏就早退」（watch.cardVisible）—— 卡片已经不存在，
+  //   但值守中 cardVisible 仍为 true，留着会让值守期间点桌宠（含双击开输入框）完全没反应。
   const { part, dbl } = handlePartUp(e)                  // = usePetStage 的 judgePartUp（**唯一 noteClick 调用点**）
   if (!part) return                                      // ★ 守卫①：未命中/被挡 → 不挂起、不冒、不上报
   reportInteraction()                                    // ★ 守卫②：仅 part != null，且**在 if (dbl) 之前**（双击也算一次交互）
