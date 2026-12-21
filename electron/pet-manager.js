@@ -66,8 +66,10 @@ const INPUT_WATCHDOG_MS = 3000
  * 置顶看门狗周期：Windows 上窗口的置顶位（WS_EX_TOPMOST）会被系统 / 窗口操作洗掉
  * （showInactive、覆盖层进出、走动定位……）——一旦掉了，桌宠会被**任意普通窗口**盖住。
  * 低频重新声明一次置顶（settings.alwaysOnTop=false 时什么都不做）。
+ * ★ 2026-12-21：钉钉截图（Ctrl+Shift+A，Qt 全屏遮罩）实测会把其它置顶窗口的 WS_EX_TOPMOST
+ *   清掉并在截图期间持续压制 → 心跳从 4s 压到 1s（只在真丢了的时候才 SetWindowPos，平时零开销）。
  */
-const TOPMOST_KEEPER_MS = 4000
+const TOPMOST_KEEPER_MS = 1000
 const WATCH_GRACE_DEFAULT_MS = 3000
 const WATCH_GRACE_MIN_MS = 500
 const WATCH_GRACE_MAX_MS = 60000
@@ -117,6 +119,7 @@ let fsNextRestartAt = 0
 let windowReadyTimer = null
 let topmostKeeperTimer = null
 let topmostLogAt = 0
+let topmostFocusBound = false
 let perf = null
 let lastDragEnd = { ok: true, position: null }
 let ipcRegistered = false
@@ -848,17 +851,25 @@ function onDisplayChange () {
 
 // ── 置顶（alwaysOnTop）兜底─────────────────────────────────────────────────
 /**
- * 重新声明置顶：仅在「设定了置顶 + 窗口在屏」时调 setAlwaysOnTop(true)。
- * 调用点：每次显示后（visibility / 退出全屏 / windowReady）+ 看门狗。
+ * 重新声明置顶：仅在「设定了置顶 + 窗口在屏 + 置顶位真的丢了」时调 setAlwaysOnTop(true)。
+ * 调用点：每次显示后（visibility / 退出全屏 / windowReady）+ 看门狗 + 我们的窗口重新得焦。
+ *
+ * ★ 2026-12-21 实测（钉钉截图 Ctrl+Shift+A）：截图工具的全屏遮罩会先把其它置顶窗口的
+ *   WS_EX_TOPMOST 清掉、并在截图期间持续压制 —— 期间任何 setAlwaysOnTop(true) 都会被立刻压回；
+ *   遮罩销毁后要等下一次心跳才回得来（旧 4s 心跳 = 最多被盖 4 秒）。
+ *   所以：心跳 1s（只在真丢了才 set，平时不产生 SetWindowPos）+ 窗口得焦时立刻补一次。
+ *   （Electron 33 的 isAlwaysOnTop() 读的是 OS 真实 WS_EX_TOPMOST：实测外部 SetWindowPos
+ *    NOTOPMOST 后它立刻返回 false，所以这个前置判断不会把「丢了」当成「没丢」。）
  */
 function reassertTopmost (why) {
   if (!settings.alwaysOnTop) return
   if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return
+  if (petWin.isAlwaysOnTop()) return              // 没丢：什么都不做
   petWin.setAlwaysOnTop(true)
-  // 最多一分钟一条，避免看门狗把日志刷满（只为排查时能看到「保活」确实在跑）
-  if (Date.now() - topmostLogAt > 60000) {
+  // 最多 10s 一条，避免被压制期间刷屏（但能看出「丢了→补回来」确实在跑）
+  if (Date.now() - topmostLogAt > 10000) {
     topmostLogAt = Date.now()
-    console.log('[pet] 置顶重新声明（' + why + '）')
+    console.log('[pet] 置顶被清 → 重新声明（' + why + '）')
   }
 }
 
@@ -1410,6 +1421,11 @@ function initPetManager (c) {
   }
   if (process.env.PET_PERF_LOG === '1') startPerfLog()   // 仅复测用（默认不启）
   startTopmostKeeper()
+  if (!topmostFocusBound) {
+    // 截图工具 / 其它全屏程序退出后，我们的窗口一得焦就立刻把置顶位要回来（不用等心跳）
+    topmostFocusBound = true
+    app.on('browser-window-focus', () => reassertTopmost('focus'))
+  }
   return {
     onMainWindowReady,
     destroyPetWindow,

@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.chat.service.impl;
 
 import com.example.agentdeepseek.chat.model.dto.PendingQuestion;
+import com.example.agentdeepseek.chat.service.AgentEventBus;
 import com.example.agentdeepseek.chat.service.DeepSeekService;
 import com.example.agentdeepseek.chat.service.PendingQuestionService;
 import com.example.agentdeepseek.chat.service.PendingQuestionStore;
@@ -23,11 +24,14 @@ public class PendingQuestionServiceImpl implements PendingQuestionService {
 
     private final PendingQuestionStore pendingQuestionStore;
     private final DeepSeekService deepSeekService;
+    private final AgentEventBus agentEventBus;
 
     public PendingQuestionServiceImpl(PendingQuestionStore pendingQuestionStore,
-                                      DeepSeekService deepSeekService) {
+                                      DeepSeekService deepSeekService,
+                                      AgentEventBus agentEventBus) {
         this.pendingQuestionStore = pendingQuestionStore;
         this.deepSeekService = deepSeekService;
+        this.agentEventBus = agentEventBus;
     }
 
     @Override
@@ -60,6 +64,12 @@ public class PendingQuestionServiceImpl implements PendingQuestionService {
         Long conversationId = pq.getConversationId();
         if (conversationId != null) {
             deepSeekService.clearPendingQuestion(conversationId);
+            /*
+             * 2026-12-21：广播「这条 ask_user 已被答复」—— 聊天页据此把授权卡收掉。
+             * 为什么：答复可能是桌宠「授权值守」自动提交的（POST /api/deepseek/answer），
+             * 聊天页那张卡片不是用户点的，不会自己消失，会一直挂到整轮结束。
+             */
+            agentEventBus.emitAskUserAnswered(conversationId, uuid);
         }
         log.info("用户回答了问题: uuid={}, action={}, answer={}, conversationId={}",
                 uuid, effectiveAction, answer, conversationId);

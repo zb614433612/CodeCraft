@@ -531,6 +531,20 @@ export function useChatStream(deps: ChatStreamDeps) {
           continue
         }
 
+        /*
+         * 2026-12-21：这条 ask_user 被别处答复了（典型：桌宠「授权值守」自动批准）。
+         * 用户没点页面上的按钮，卡片不会自己消失 → 一直挂到整轮结束。
+         * 后端在答复落定时广播 ask_user_answered（带 uuid），这里对着 uuid 把卡片收掉。
+         * uuid 对不上（旧卡片已经被下一轮新卡顶替）就不动，避免误收新卡。
+         */
+        if (event.type === 'ask_user_answered') {
+          if (deps.pendingUuidMap.get(key) === event.data.uuid) {
+            deps.pendingUuidMap.delete(key)
+            deps.setApproval(key, null)
+          }
+          continue
+        }
+
         if (event.type === 'task_error') {
           const err = event.data as { title?: string; message: string }
           assistant.streaming = false
