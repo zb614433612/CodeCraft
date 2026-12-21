@@ -2,7 +2,7 @@
 
 # chat 域 — 对话引擎
 
-> 版本：v5.2.5 ｜ 更新：2026-12-21
+> 版本：v5.2.6 ｜ 更新：2026-12-21
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`chat` 行）
 
 ---

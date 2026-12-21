@@ -5,6 +5,43 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.6] - 2026-12-21
+
+> **The real culprit behind the pet freezing for good after one click: Vue ref proxies are never `===` to the raw object, so the one-shot action recycle check had never worked**
+> The recycle check added in 5.2.4/5.2.5 was written as `activeTap.value === picked` — but Vue's ref wraps objects in a reactive proxy (Proxy) when assigned, so comparing with the raw object passed in is always false. The timer did fire on time (proven by instrumentation: SET 1210 → FIRE), but the comparison failed → activeTap never resets → the heartbeat always considers itself blocked → idle auto-move / walking / proactive lines all stop.
+
+### 🛠 Fixes
+
+- **The one-shot action recycle check never matched (pet freezes for good after one click / one reply)**: both `usePetStage.startOneShotTap` and `usePetWindow.playTap` wrote `if (activeTap.value === picked / tap) activeTap.value = null`. Vue's `ref` wraps assigned objects in a reactive proxy, so `activeTap.value` reads back a Proxy which is never `===` to the raw object — the timer fired but the `if` never ran, leaving `activeTap` non-null forever and `behavior.getBlocked()` always true. **The code now captures the stored value right after assignment (`const mine = activeTap.value`) and compares against `mine`.**
+- This explains all three observed actions: ① clicking the pet → stuck (this bug); ② saying something (the talk action `playTalkAction` shares the same start path, proactive lines too) → stuck the same way; ③ opening the `/pet` page is harmless by itself — the pet was already stuck by then.
+
+### 🔬 How it was found (measured data)
+
+- Real app on 5.2.5: no `[pet] chat` line in the log for 30 minutes after install (proactive lines blocked); pixel diff on a static background: 18 s with 0 change; clicking plays the tap video (visibility / video pipeline are fine — it is blocked) but idle never returns in the following 15 s.
+- Isolated harness (real window options + fake IPC): simulating a click leaves the `<video>` src stuck on `tapXX.webm` (activeTap not cleared) and idle never returns for 22 s — reproduced reliably.
+- Instrumenting `setTimeout / clearTimeout`: `SET ms=1210` is followed by `FIRE ms=1210` (the timer is fine) → the failure is inside the comparison in the callback.
+
+### ✅ Verified after the fix
+
+- Harness rerun: right after the click the src returns to the idle video, and idle auto-moves resume at A8 / A14 / A20 (about every 6 s)
+- `vue-tsc` 0 error; `vite build` succeeded (v3-static rebuilt, bundle hash `pet-H1MP4pnS.js` → `pet-CSXfUVvc.js`)
+
+### 🔢 Version sync
+
+- 5.2.5 → 5.2.6: code side, 7 files / 10 places (`pom.xml` **line 13 only** — the Apache POI `poi-ooxml` dependency version happens to be 5.2.5 as well; excluded by line targeting and left untouched; `frontend-v3/package.json`, `frontend-v3/package-lock.json` (first 2 header entries), `electron/package.json` (version plus `code-craft-5.2.6.jar`), `electron/package-lock.json` (first 2 header entries), `CodeCraftMcpServer.SERVER_VERSION`, `AcpClientHandshake`'s `clientInfo.version`) plus docs side, 36 files / 46 places (`README` / `README_EN` badges 2 each, `BUILD_AND_RUN` 4 each, `docs/ARCHITECTURE` / `FAQ` / `RELEASE_CHECKLIST` 1 each, 26 files under `docs/domains` 1 each with an extra `SERVER_VERSION` example in `ops`), version header dates stay **2026-12-21**; leftover check: 5.2.5 remains only in historical CHANGELOG entries, the POI dependency version, the historical note in the `usePetStage` comment and `.factorypath` (not in git).
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.6 installer** (the desktop app runs the bundled jar / asar) and restart the app afterwards.
+- No settings changes needed; the pet settings file is unaffected.
+- After installing, click the pet once and watch: it should start moving on its own again within 6~7 s, and walk a short distance every 60~120 s.
+
+---
+
 ## [5.2.5] - 2026-12-21
 
 > **The real root causes of the desktop pet auto actions stopping for good a while after launch (reduced-motion latch / walk edge busy-loop / drag state not reset)**

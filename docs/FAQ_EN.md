@@ -2,7 +2,7 @@
 
 # Frequently Asked Questions (FAQ)
 
-> Written against the current code (v5.2.5).
+> Written against the current code (v5.2.6).
 > Full build / run / test / packaging steps: [BUILD_AND_RUN_EN.md](../BUILD_AND_RUN_EN.md). Release process: [RELEASE_CHECKLIST_EN.md](./RELEASE_CHECKLIST_EN.md).
 
 ---
