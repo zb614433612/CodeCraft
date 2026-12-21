@@ -10,6 +10,7 @@ import { ref } from 'vue'
 import { bootstrapAccount } from '@/api/onboarding'
 import { ApiError, performLogin } from '../utils/http-client'
 import { useUserStore } from '@/store/user'
+import { ensureIdentity } from '../utils/session'
 import { refreshOnboardingStatus } from '../utils/onboarding'
 import { getOnboardingBridge } from './useOnboardingGuide'
 
@@ -57,6 +58,9 @@ export function useOnboardingBootstrap() {
     try {
       const result = await performLogin(username, password)
       useUserStore().saveLoginResponse({ code: 200, data: { ...result } })
+      // ★ 同登录页：/user/login 不带头像，补一次 /user/profile 把 nickname / avatar 回填到 store
+      //   （否则引导建号时上传的头像在侧栏 / 聊天气泡上不显示）
+      await ensureIdentity(true)
     } catch {
       // 自动登录失败/超时 → 交给下面这一次重算决定落点
     }

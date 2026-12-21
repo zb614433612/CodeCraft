@@ -83,14 +83,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import AppIcons from '../components/AppIcons.vue'
 import AppSidebar from '../components/AppSidebar.vue'
 import { APP_NAV_KEY } from '../components/ide/nav-injection'
 import type { AgentPickerItem } from '../components/ChatAgentPicker.vue'
 import type { AgentActivitySummary } from '../utils/agent-activity'
 import { useSettingsStore } from '../store/settings'
-import { bgMaskVars, isVideoBackground } from '../utils/appearance'
+import { bgMaskVars } from '../utils/appearance'
+import { useBackgroundVideo } from '../composables/useBackgroundVideo'
 import { resolveBase, resolveSkin } from '../utils/themes'
 import { normalizeFontId } from '../utils/fonts'
 import type { ConversationGroup } from '../menu.config'
@@ -332,9 +333,8 @@ function toggleTheme() {
   settings.setTheme(isDark.value ? 'light' : 'dark')
 }
 
-/** 背景 URL 是否为视频（渲染层据此选 video 元素还是样式铺图） */
-const isVideoBg = computed(() => isVideoBackground(settings.bgImageUrl))
-const bgVideoRef = ref<HTMLVideoElement | null>(null)
+/** 背景 URL 是否为视频（渲染层据此选 video 元素还是样式铺图）+ 视频背景的播放与自愈 */
+const { videoRef: bgVideoRef, isVideo: isVideoBg } = useBackgroundVideo(() => settings.bgImageUrl)
 
 /**
  * 背景层内联样式：图片 + 不透明度 + 模糊。
@@ -346,26 +346,11 @@ const bgStyle = computed(() => ({
   filter: !isVideoBg.value && settings.bgBlur ? `blur(${settings.bgBlur}px)` : 'none'
 }))
 
-/**
- * 视频背景的播放控制：
- *   · 窗口不可见时暂停（最小化后继续解码只是白耗电），回到前台自动续播；
- *   · play() 前再设一次 muted —— 个别环境标签属性晚于首帧生效，会使自动播放被拦。
+/*
+ * 视频背景的播放控制（窗口不可见暂停、回来续播、play() 被拒重试、卡帧自动重载）
+ * 已统一收到 composables/useBackgroundVideo —— 以前只靠 visibilitychange + 吞掉 play() 的拒绝，
+ * 一旦 play() 与 pause() 赶在一起（或解码抖一下）背景就永久停在某一帧，只能重启软件。
  */
-function syncBgVideoPlayback() {
-  const video = bgVideoRef.value
-  if (!video || !isVideoBg.value) return
-  if (document.hidden) {
-    video.pause()
-    return
-  }
-  video.muted = true
-  void video.play().catch(() => {
-    // 自动播放被拦：保留首帧画面，不打断界面
-  })
-}
-
-/** 切换背景后主动播一次（动态换 src 时仅靠 autoplay 属性不一定生效） */
-watch([isVideoBg, () => settings.bgImageUrl], () => nextTick(syncBgVideoPlayback))
 
 /** 主题变化（含 auto 下系统切换、皮肤切换）立即生效；同基底皮肤间切换时 isDark 不变，所以还要盯 theme 本身 */
 watch([isDark, () => settings.theme], syncTheme)
@@ -393,14 +378,11 @@ onMounted(() => {
   systemDark.value = media.matches
   media.addEventListener('change', onSystemThemeChange)
   syncTheme()
-  // 视频背景：切到后台暂停、回前台续播
-  document.addEventListener('visibilitychange', syncBgVideoPlayback)
 })
 
 onBeforeUnmount(() => {
   media?.removeEventListener('change', onSystemThemeChange)
   media = null
-  document.removeEventListener('visibilitychange', syncBgVideoPlayback)
   // 退出登录后 AppShell 会被卸载、换成 LoginView（没有侧栏，也没有背景图层）：
   // 这几个类名若留在 <html> 上，登录页顶部会误用「折叠宽度 / 半透明档位 / 单列标题栏」。
   if (typeof document !== 'undefined') {

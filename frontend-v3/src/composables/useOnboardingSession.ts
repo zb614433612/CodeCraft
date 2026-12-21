@@ -14,6 +14,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { performLogin, registerOnboardingGuard } from '../utils/http-client'
 import { useUserStore } from '@/store/user'
+import { ensureIdentity } from '../utils/session'
 
 const blocked = ref(false)
 const pending = ref(false)
@@ -55,6 +56,14 @@ export function useOnboardingSession() {
   async function login(username: string, password: string): Promise<void> {
     const result = await performLogin(username, password)
     useUserStore().saveLoginResponse({ code: 200, data: { ...result } })
+    /*
+     * ★ 与登录页同一条路径：`/user/login` 的回包不带头像（只有昵称等），
+     *   必须补一次 `ensureIdentity(true)` → GET /user/profile 回填 avatar。
+     *   走引导页登录（**重装后安装器会重写引导标记，重装后就是这条路**）时漏了这一步，
+     *   侧栏 / 聊天气泡的头像会一直显示昵称首字幕，而个人信息面板却能正常看到原头像
+     *   （面板自己请求 /user/profile）。
+     */
+    await ensureIdentity(true)
   }
 
   /** 自动重放被阻塞的那次提交（**只重放一次**） */
