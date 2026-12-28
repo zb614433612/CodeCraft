@@ -50,7 +50,7 @@
 
       <div class="cc-look-grid">
         <!-- ========== 主题 ========== -->
-        <section class="cc-look-card">
+        <section class="cc-look-card cc-look-card--lead">
           <div class="cc-look-card__head">
             <div class="cc-look-card__icon">
               <svg class="cc-i cc-i--sm"><use href="#i-sun" /></svg>
@@ -132,7 +132,7 @@
         </section>
 
         <!-- ========== 窗口 ========== -->
-        <section class="cc-look-card">
+        <section class="cc-look-card cc-look-card--side">
           <div class="cc-look-card__head">
             <div class="cc-look-card__icon">
               <svg class="cc-i cc-i--sm"><use href="#i-fold" /></svg>

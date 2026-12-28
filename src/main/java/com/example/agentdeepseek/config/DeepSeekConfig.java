@@ -187,14 +187,15 @@ public class DeepSeekConfig {
         private int protectRounds = 2;
 
         /**
-         * 每批压缩的最大轮数
+         * 一次性压缩请求的「摘要 token 上限」：写进提示词要求，并作为请求 max_tokens 硬限。
+         *
+         * <p><b>这里没有「压缩模型」配置了</b>：压缩请求必须与主对话共用同一份前缀（system + tools + messages）
+         * 与同一个模型，否则前缀缓存会全部失效（60 万 token 无缓存输入 = 费用与耗时都爆炸）。</p>
          */
-        private int batchSize = 10;
+        private int summaryMaxTokens = 8000;
 
-        /**
-         * 压缩使用的模型名称（用小模型节省成本，为空则用 defaultModel）
-         */
-        private String model = "";
+        /** 一次性压缩请求的超时（秒） */
+        private int timeoutSeconds = 180;
 
         /**
          * 是否启用异步预压缩（请求返回后后台压缩，下次请求直接使用）

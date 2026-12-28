@@ -222,7 +222,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     /**
      * 上下文整理（压缩）期间的心跳间隔：每 15 秒推一条轻量事件。
      *
-     * <p><b>为什么需要（2026-11-23）</b>：分批压缩可能耗时几十秒，期间只在开始时发过
+     * <p><b>为什么需要（2026-11-23）</b>：压缩（一次性调用）在慢 Provider 上也可能耗时几十秒，期间只在开始时发过
      * 一条「正在整理」事件。若前面有反向代理/网关配置了 60 秒读超时，会把这段「无数据」
      * 判定为空闲连接并断开 SSE，用户侧表现为「整理完却收不到回复」。
      * 用 {@code Flux.interval} 周期发一条 reasoning 事件，既保活又让用户看到进度。</p>
@@ -1077,7 +1077,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
         // ===== 统一上下文守卫：这里只「判断」，真正的压缩推迟到 Flux 首事件之后（2026-11-23）=====
         //
-        //  为什么不在 prepare 阶段直接压：压缩是同步阻塞（分批压缩可能几十秒），
+        //  为什么不在 prepare 阶段直接压：压缩是同步阻塞（一次性调用可能几十秒），
         //  而 SSE 流此时还没建立 —— 用户点发送后只会看到长时间「连接中」，以为卡死。
         //  现在把「是否需要压缩」在这里算好（口径 = system + 最新摘要 + 水位线之后的对话 +
         //  全部注入 + tools，与真正发出的请求体同源），真正的压缩放到 doStreamChat 的
@@ -1202,6 +1202,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 stream ? "流式" : "非流式", llmClient.getProviderCode(),
                 conversationId, effectiveModel, userMessage.length(), userId);
 
+            // 登记请求体快照：手动压缩（「立即整理上下文」）时用它复用同一段前缀（否则 60 万 token 无缓存输入）
+            compactionService.rememberRequestTemplate(storageConversationId, apiRequest);
             return new ConversationContext(conversationId, apiRequest, toolNames, storageConversationId, agentType, userId);
         } finally {
             // 恢复调用前的项目根目录（无论正常返回还是中间抛异常，都清理 ThreadLocal，避免线程池复用残留）
@@ -1259,6 +1261,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * @return 校准后估算与 raw（同源，raw 供在线校准当分母；比率变得再偏也能反推回真实值）
      */
     private ContextGuardOutcome enforceContextGuard(Long conversationId,
+                                                    Map<String, Object> apiRequest,
                                                     List<Map<String, Object>> messages,
                                                     List<Map<String, Object>> toolsList,
                                                     String providerCode,
@@ -1284,7 +1287,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
 
         log.info("请求前守卫触发：估算 {} tokens（raw={}，含 tools 与全部注入）> 上限 {} × {}，执行压缩：conversationId={}",
                 estimatedTokens, rawTokens, maxTokens, compactThreshold, conversationId);
-        int afterCompact = compactionService.compact(conversationId, messages, providerCode);
+        int afterCompact = compactionService.compact(conversationId, apiRequest);
         if (afterCompact > 0) {
             // compact 返回的是「不含 tools」的 messages 估算，这里按含 tools 口径重算，
             // 保证 _estimatedPromptTokens 与真正发送的请求体同源（否则校准会引入系统性偏差）。
@@ -1312,7 +1315,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     /**
      * 在 Flux 首部执行真正的上下文压缩（可阻塞，调用方必须放到 boundedElastic 线程）。
      *
-     * <p><b>为什么单独拆出来（2026-11-23）</b>：压缩可能调用多次 LLM（分批），耗时几十秒。
+     * <p><b>为什么单独拆出来（2026-11-23）</b>：压缩是一次性 LLM 调用（复用主对话前缀，
+     * 命中上下文缓存），但慢 Provider 上仍可能耗时几十秒。
      * 放在 SSE 首部且用 {@code subscribeOn(boundedElastic)} 执行，可以做到「先推一条
      * 整理中事件，再阻塞压缩」——既让用户看到反馈，又不占用 reactor 调度线程
      * （否则会拖慢同进程其他会话的 SSE 输出）。</p>
@@ -1332,7 +1336,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             String providerCode = ChatRequestFields.resolveProviderCode(apiRequest);
 
             ContextGuardOutcome guard = enforceContextGuard(
-                    context.storageConversationId(), messages, toolsList, providerCode,
+                    context.storageConversationId(), apiRequest, messages, toolsList, providerCode,
                     ChatRequestFields.readEnvelopeDigest(apiRequest));
             apiRequest.put("_estimatedPromptTokens", guard.estimatedTokens());
             apiRequest.put("_estimatedPromptRaw", guard.rawTokens());
@@ -1359,8 +1363,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      *       {@code takeUntilOther(完成信号)} 保证压缩一结束就停止，不会泄漏定时器。</li>
      * </ul>
      *
-     * <p>压缩通常在 15 秒内完成，此时心跳一条都不会发出（interval 首次触发在 15 秒），
-     * 只有在真正长耗时的分批压缩时才会保活。</p>
+     * <p>压缩通常很快完成，此时心跳一条都不会发出（interval 首次触发在 15 秒），
+     * 只有在压缩真正耗时较久时才会保活。</p>
      *
      * @param context 会话上下文（压缩会原地改写其中的 messages）
      * @return 只包含心跳事件的事件流（无心跳时为空流）
@@ -1493,7 +1497,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           ===== 上下文整理前置流（2026-11-23）=====
 
           为什么压缩放在这里：prepare 阶段压缩时 SSE 还没建立，用户点发送后只能干等
-          几十秒（分批压缩可能多次 LLM 往返），体感是「卡死」。现在改成：
+          几十秒（压缩要打一次大 prompt），体感是「卡死」。现在改成：
             ① sessionId 事件先发（前端立刻拿到会话 ID）
             ② 若需要整理，先推「正在整理上下文…」事件（用户看到明确反馈）
             ③ 在 boundedElastic 线程执行真正的压缩（不占用 reactor 线程）
@@ -1516,6 +1520,17 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 return startBackgroundTask(conversationId, storageConversationId, apiRequest);
             }).subscribeOn(Schedulers.boundedElastic()));
         } else {
+            /*
+              ★ 2026-12-28 修复（无工具路径：守卫压缩当轮不生效）
+
+              这里的出站请求体（requestBody / preparedBody）原本在「订阅前」就构造好了，
+              而守卫压缩（guardPrelude）要到订阅时才执行、改的是 apiRequest 里的 messages 原列表；
+              构造时 stripInternalMessageFields 已经把 messages 换成了新副本 → 压缩结果传不进去，
+              这一轮仍会发压缩前的全量（有工具分支因为构造在 Flux.defer 里所以没这个问题）。
+              现在同样把「构造 + 发请求」整体放进 Flux.defer：它排在 guardPrelude 之后执行，
+              preparedBody 拿到的就是压缩后的 messages。
+             */
+            return Flux.concat(sessionEvent, guardPrelude, Flux.defer(() -> {
             // 没有工具定义，使用原有流式逻辑
             // 收集响应内容，用于保存助手消息
             StringBuilder responseBuilder = new StringBuilder();
@@ -1559,14 +1574,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             if (ctxClient != null) {
                 ctxClient.getRequestHeaders().forEach(chatRequestSpec::header);
             }
-            // guardPrelude 先执行（含「整理中」事件 + 压缩），再订阅 WebClient 请求体流。
-            // WebClient 链是懒的（订阅时才真正发请求），所以这里不需要额外 defer；
-            // 压缩后 replaceInMemory 原地改写的正是 preparedBody.messages 引用的同一个 List。
-            // ★ 纯聊天路径同样要监控前缀：必须等压缩完成后才取消息，否则读到的是压缩前的旧内容
-            Flux<String> guardPreludeWithCheck = guardPrelude.doOnComplete(() ->
-                    contextFingerprint.checkMessages(conversationId, (String) apiRequest.get("_turnId"), 0,
-                            preparedBody.get("messages")));
-            return Flux.concat(sessionEvent, guardPreludeWithCheck, chatRequestSpec
+            // ★ 纯聊天路径同样要监控前缀：这里的 defer 排在 guardPrelude 之后执行，
+            //   取到的 preparedBody 已经是压缩后的 messages。
+            contextFingerprint.checkMessages(conversationId, (String) apiRequest.get("_turnId"), 0,
+                    preparedBody.get("messages"));
+            return chatRequestSpec
                     .bodyValue(preparedBody)
                     .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
                     .retrieve()
@@ -1620,7 +1632,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                          */
                         // 异步预压缩：提前压缩最早的历史，降低下次请求延迟
                         // （带上 tools raw，保证估算与真实请求同口径）
-                        compactionService.asyncPrecompress(conversationId, providerCode,
+                        compactionService.asyncPrecompress(conversationId, apiRequest,
                                 ChatRequestFields.readToolsRawTokens(apiRequest));
                     })
                     .onErrorResume(error -> {
@@ -1647,7 +1659,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                 ChatRequestFields.readEstimatedPromptBaseRaw(apiRequest),
                                 ChatRequestFields.readEnvelopeDigest(apiRequest),
                                 chatRequestStartedAt);
-                    }));
+                    });
+            }));
         }
     }
 
@@ -2098,7 +2111,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                             }
                             // 后台异步预压缩：提前压缩最早的历史，降低下次请求延迟
                             // （带上 tools raw，保证估算与真实请求同口径）
-                            compactionService.asyncPrecompress(conversationId, providerCode,
+                            compactionService.asyncPrecompress(conversationId, apiRequest,
                                     ChatRequestFields.readToolsRawTokens(apiRequest));
                             // 2026-09-21 双写修复：条件注销（仅当总线仍为本任务的 sink），防迟到清理误拆新任务通道
                             agentEventBus.unregisterIfSame(conversationId, sink);
@@ -2918,7 +2931,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 } else {
                     log.warn("工具循环上下文超限预警：估算 {} tokens（raw={}，tools 已计入）> 守卫上限 {}（provider={}），执行压缩（不裁剪）",
                             loopEstimatedTokens, loopRawTokens, toolLoopGuardLimit, loopProviderCode);
-                    int afterLoopCompact = compactionService.compact(storageConversationId, messages, loopProviderCode);
+                    Map<String, Object> loopGuardRequest = new HashMap<>(initialApiRequest);
+                    loopGuardRequest.put("messages", messages);
+                    int afterLoopCompact = compactionService.compact(storageConversationId, loopGuardRequest);
                     if (afterLoopCompact > 0) {
                         /*
                           compact 返回的是「不含 tools 的 messages 估算」，不能直接当守卫值用。

@@ -150,7 +150,7 @@ public class DeepSeekController {
         result.put("compacting", status.compacting());
         result.put("elapsedSec", status.elapsedSeconds());
         result.put("phase", status.phase() != null ? status.phase() : "");
-        // 批次进度（2026-12-05）：用户能把「在动」与「卡死」区分开；0 表示无批次信息
+        // 批次进度字段（一次性压缩后恒为 0；0 表示无批次信息，前端据此只显示已用秒数）
         result.put("batch", status.batch());
         result.put("totalBatches", status.totalBatches());
         return result;

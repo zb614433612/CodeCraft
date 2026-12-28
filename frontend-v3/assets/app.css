@@ -5641,6 +5641,9 @@ html[data-theme="dark"] .cc-log-toast { background: rgba(232, 230, 242, .94); co
   background: var(--card);
 }
 .cc-look-card--wide { grid-column: 1 / -1; }
+/* 左列主题卡跨两行（与右列「字体 + 窗口」等高），窗口卡固定右列，避免它单独掉在左下单行 */
+.cc-look-card--lead { grid-row: 1 / span 2; align-self: stretch; }
+.cc-look-card--side { grid-column: 2; }
 .cc-look-card__head { display: flex; align-items: center; gap: var(--sp-2); }
 .cc-look-card__icon {
   width: 30px;
@@ -11483,7 +11486,9 @@ body.cc-split-drag-v * { cursor: row-resize !important; user-select: none !impor
   .cc-set-grid { grid-template-columns: 1fr; }
   .cc-mp-panel__body { max-height: none; }
   .cc-mp-panel__head { flex-wrap: wrap; }
-  .cc-look-card--wide { grid-column: auto; }
+  .cc-look-card--wide,
+  .cc-look-card--side { grid-column: auto; }
+  .cc-look-card--lead { grid-row: auto; align-self: start; }
   .cc-look-themes { grid-template-columns: 1fr; }
   .cc-look-themes--skins { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cc-look-fonts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
