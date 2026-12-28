@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * 搭车式任务进度的「提取 → 更新 → 剥离」入口。
@@ -46,14 +47,19 @@ public class TaskProgressSupport {
     /** 清单 → 结构化 JSON（与任务工具共用，前端只认一种格式） */
     private final TaskListJson taskListJson;
 
+    /** 任务清单提醒（提示型检测：只提醒、不拦截） */
+    private final TaskProgressGuard guard;
+
     public TaskProgressSupport(TaskProgressStore store,
                                TaskLedgerService taskLedgerService,
                                TaskProgressConfig config,
-                               TaskListJson taskListJson) {
+                               TaskListJson taskListJson,
+                               TaskProgressGuard guard) {
         this.store = store;
         this.taskLedgerService = taskLedgerService;
         this.config = config;
         this.taskListJson = taskListJson;
+        this.guard = guard;
     }
 
     /**
@@ -92,6 +98,10 @@ public class TaskProgressSupport {
         TaskProgressStore.ApplyResult result = store.applyProgress(conversationId, markdown);
         if (result.applied()) {
             syncLedger(conversationId, result);
+            // 进度成功更新 → M 计数归零；清单全部完成时同时把 K 归零并清空残留清单
+            if (guard.onProgressApplied(conversationId, result.tasks())) {
+                store.putTasks(conversationId, List.of());
+            }
         }
         return new ConsumeResult(obj, buildAck(result));
     }
@@ -142,6 +152,39 @@ public class TaskProgressSupport {
         } catch (RuntimeException e) {
             log.debug("进度同步台账失败（已忽略）: {}", e.getMessage());
         }
+    }
+
+    /**
+     * 取本次工具结果应追加的任务清单提醒（提示型，不拦截任何执行）。
+     *
+     * <p>清单快照在此<b>锁外</b>读一次传进 Guard（Guard 不持 store）；若 Guard 判定「清单全部完成」，
+     * 则<b>先清空残留清单</b>再返回文本——清空发生在判定之后、调用方拼接提醒之前，
+     * 不影响本次判定所用的快照。</p>
+     *
+     * @return 提醒文本；null 表示本次不提醒
+     */
+    public String reminderFor(Long conversationId, String toolName, String toolCallId) {
+        if (conversationId == null || conversationId <= 0) {
+            return null;
+        }
+        List<TaskItem> tasks = store.getTasks(conversationId);
+        TaskProgressGuard.ReminderResult reminder =
+                guard.reminderFor(conversationId, toolName, toolCallId, tasks);
+        if (reminder.clearResidual()) {
+            // 旧清单全部完成却留在内存里，会让后续分支判定与面板快照都失真，这里顺手清掉
+            store.putTasks(conversationId, List.of());
+            log.debug("会话 {} 残留清单已全部完成，已清空", conversationId);
+        }
+        return reminder.text();
+    }
+
+    /**
+     * 记录本会话的工具授权结果（决定 K 分支提醒是否注入）。
+     *
+     * @param allowedTools 当前允许的工具名；null 视为放行（与执行器旧行为同口径）
+     */
+    public void noteAuthorization(Long conversationId, List<String> allowedTools) {
+        guard.noteAuthorization(conversationId, allowedTools);
     }
 
     /** 提取结果：处理后的参数 + 需要追加到工具结果末尾的回显行（可为 null） */

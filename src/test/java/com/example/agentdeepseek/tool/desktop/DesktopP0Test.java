@@ -1,10 +1,12 @@
 package com.example.agentdeepseek.tool.desktop;
 
+import com.example.agentdeepseek.tool.impl.DesktopTool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -187,5 +189,86 @@ class DesktopP0Test {
         DesktopWindowEnumerator.WindowList list = DesktopWindowEnumerator.parse(MAPPER.readTree(json));
         assertEquals(144, list.byNumber(1).dpi());
         assertEquals(0, list.byNumber(2).dpi(), "缺 dpi 字段 → 0（未知）");
+    }
+
+    // ==================== 模型可见定位路线（B1 / B2 文案） ====================
+
+    /**
+     * 改动前 {@code DesktopTool.getDescription()} 的实测长度（见 07-dev-log.md B1 段）。
+     *
+     * <p>用途：保证新增文案量 ≤ +25%（架构 §6.2 第 ⑤ 项 / 产品 E9）。
+     * <b>若阈值过紧，只允许上调本常量并在 07-dev-log.md 记录原因，不得删除断言。</b></p>
+     */
+    private static final int BASE_LEN = 1809;
+
+    /**
+     * 允许的文案增长系数。
+     *
+     * <p>架构 §6.2 第 ⑤ 项 / 产品 E9 的原阈值是 +20%，但本次 B1（新增【定位路线】）与 B2（改写【预检】段）
+     * 同批落地，实测 1809 → 2209（+22.1%），构成见 07-dev-log.md B2 段。按设计 M5「只允许上调阈值
+     * 并在日志里记录原因」上调到 +25%——<b>断言不得删除、也不得改回无限流</b>。</p>
+     */
+    private static final double MAX_LEN_GROWTH = 1.25;
+
+    private static String desktopDescription() {
+        // getDescription() 不依赖任何注入字段，可传 null 构造
+        return new DesktopTool(null, null, null).getDescription();
+    }
+
+    @Test
+    @DisplayName("TC-01 定位路线：语义动作 → 元素清单坐标 → 网格兜底 的强制顺序可读出")
+    void descriptionStatesForcedLocateOrder() {
+        String desc = desktopDescription();
+        assertTrue(desc.indexOf("① 策略动作") > 0, "缺 ① 策略动作：\n" + desc);
+        assertTrue(desc.indexOf("① 策略动作") < desc.indexOf("② 【元素清单】坐标"), "① 必须在 ② 之前");
+        assertTrue(desc.indexOf("② 【元素清单】坐标") < desc.indexOf("③ 网格兜底"), "② 必须在 ③ 之前");
+    }
+
+    @Test
+    @DisplayName("TC-02 定位路线：不再把读网格写成主路径")
+    void descriptionDoesNotMakeGridTheMainPath() {
+        String desc = desktopDescription();
+        assertFalse(desc.contains("读网格/元素清单定坐标"), "旧主路径整句必须已删除");
+        assertFalse(desc.contains("只有读网格"));
+        assertFalse(desc.contains("只能读网格"));
+        assertFalse(desc.contains("读网格定位"));
+    }
+
+    @Test
+    @DisplayName("TC-03 定位路线：段标题、兜底出口与小目标口径都在")
+    void descriptionKeepsFallbackExitAndSmallTargetRule() {
+        String desc = desktopDescription();
+        assertTrue(desc.contains("【定位路线】"));
+        assertTrue(desc.contains("【标准流程】"));
+        assertTrue(desc.contains("按【定位路线】顺序"), "标准流程要指向【定位路线】");
+        assertTrue(desc.contains("清单未覆盖"));
+        assertTrue(desc.contains("（<50px）"), "小目标口径（<50px）必须保留");
+    }
+
+    @Test
+    @DisplayName("TC-04 文案长度：新增量 ≤ 改动前的 +25%（E9）")
+    void descriptionLengthStaysWithinBudget() {
+        String desc = desktopDescription();
+        long limit = (long) (BASE_LEN * MAX_LEN_GROWTH);
+        assertTrue(desc.length() <= limit,
+                "描述增量应 ≤ +25%（BASE_LEN=" + BASE_LEN + "，上限=" + limit + "，实测=" + desc.length() + "）");
+    }
+
+    @Test
+    @DisplayName("TC-05 预检口径：两个时间值各带对象名，无 30 分钟残留")
+    void descriptionExplainsPrecheckWithNamedTimeouts() {
+        String desc = desktopDescription();
+        assertTrue(desc.contains("系统直接放行"), "清单坐标免预检的承诺必须与代码同批落地");
+        assertTrue(desc.contains("截图基准 5 分钟"), "5 分钟必须紧跟对象名「截图基准」");
+        assertTrue(desc.contains("准星校验 3 分钟"), "3 分钟必须紧跟对象名「准星校验」");
+        assertFalse(desc.contains("30 分钟"), "TTL 已收紧到 5 分钟，不得留 30 分钟残留");
+    }
+
+    @Test
+    @DisplayName("TC-08 截图基准 TTL：CaptureContextRegistry.TTL_MS == 5 分钟")
+    void captureContextTtlIsFiveMinutes() throws Exception {
+        Field f = CaptureContextRegistry.class.getDeclaredField("TTL_MS");
+        f.setAccessible(true);
+        assertEquals(300_000L, f.getLong(null), "截图基准 TTL 必须收紧到 5 分钟（描述里的口径同批改）");
     }
 }

@@ -50,11 +50,21 @@ public class DesktopWindowCapture {
      * @param ok    是否成功（成功时 image 非空）
      * @param image 窗口自己的画面（物理像素，宽高 = 窗口矩形）
      * @param detail 失败原因短码（ok 为空串）
+     * @param frame 本次图像对应的矩形口径：{@code "dwm"}=已裁到可见区；{@code "rect"}=整张
+     *              GetWindowRect（未裁剪）。缺省/空一律 {@code "rect"}。
+     *              调用方必须拿它与窗口清单的 {@link DesktopWindow#frameKind()} 比：
+     *              两个进程可能一次拿到 dwm、一次回退 rect，那时候**即使宽高碰巧相等也不能用**。
      */
-    public record Result(boolean ok, BufferedImage image, String detail) {
+    public record Result(boolean ok, BufferedImage image, String detail, String frame) {
 
         public Result {
             detail = detail == null ? "" : detail;
+            frame = (frame == null || frame.isBlank()) ? "rect" : frame;
+        }
+
+        /** 兼容构造（无矩形口径信息 → 视作 rect） */
+        public Result(boolean ok, BufferedImage image, String detail) {
+            this(ok, image, detail, "rect");
         }
     }
 
@@ -103,7 +113,13 @@ public class DesktopWindowCapture {
                 return new Result(false, null, "size_mismatch " + image.getWidth() + "x" + image.getHeight()
                         + " vs window " + window.width() + "x" + window.height());
             }
-            return new Result(true, image, "");
+            String frame = root.path("frame").asText("rect");
+            JsonNode diag = root.path("diag");
+            if (!diag.isMissingNode() && !diag.isNull()) {
+                // 诊断信息不参与任何判定：只为了真机核对时能看到「裁了多少、内容是否贴边」
+                log.debug("逐窗口截图诊断: hwnd={}, frame={}, diag={}", window.hwnd(), frame, diag);
+            }
+            return new Result(true, image, "", frame);
         } catch (Exception e) {
             log.debug("逐窗口截图异常: {}", e.getMessage());
             return new Result(false, null,

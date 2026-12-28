@@ -161,7 +161,10 @@ public class DesktopWindowEnumerator {
                     node.path("h").asInt(0),
                     node.path("minimized").asBoolean(false),
                     node.path("foreground").asBoolean(false),
-                    node.path("dpi").asInt(0)));
+                    node.path("dpi").asInt(0),
+                    // 矩形口径（dwm / rect）：缺字段 → 空串 → frameKind() 当 rect。
+                    // 不解析它，整套口径统一就白做：ctx 与本清单永远“相同”，frame 短路失效。
+                    node.path("frame").asText("")));
         }
         return new WindowList(windows, root.path("total").asInt(windows.size()),
                 root.path("capped").asBoolean(false), "");

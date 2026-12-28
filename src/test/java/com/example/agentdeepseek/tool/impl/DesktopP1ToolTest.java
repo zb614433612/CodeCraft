@@ -1,13 +1,22 @@
 package com.example.agentdeepseek.tool.impl;
 
+import com.example.agentdeepseek.tool.desktop.CaptureContext;
+import com.example.agentdeepseek.tool.desktop.DesktopActionSummary;
 import com.example.agentdeepseek.tool.desktop.DesktopAppCatalog;
+import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
+import com.example.agentdeepseek.tool.desktop.DesktopVerifyRegistry;
+import com.example.agentdeepseek.tool.desktop.DesktopVerifySupport;
 import com.example.agentdeepseek.tool.desktop.DetectedElement;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -87,5 +96,43 @@ class DesktopP1ToolTest {
 
         DesktopAppCatalog.ListResult failed = new DesktopAppCatalog.ListResult(false, List.of(), 0, false, "脚本超时");
         assertTrue(DesktopWindowTool.buildAppListText(failed, "").contains("应用目录不可用"));
+    }
+
+    // ==================== 预检放行（B2：元素清单坐标免预检） ====================
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    @DisplayName("TC-17 预检闸门：清单内坐标不再被拦，清单未覆盖的坐标仍被拦")
+    void pendingVerifyPointsSkipsCoveredCoordinates() throws Exception {
+        CaptureContext ctx = new CaptureContext(0, 0, 1000, 1000, 1000, 1000, "f", 10_000L);
+        DetectedElement element = new DetectedElement("确定", "Button", 100, 200, 60, 40);   // 中心 (130, 220)
+        DesktopElementRegistry.ElementSnapshot snapshot =
+                new DesktopElementRegistry.ElementSnapshot("snap", List.of(element), 10_005L);
+        // 前置钉死：全新空 registry——没有任何点做过 mark，
+        // 所以正例「返回空列表」只可能是 isCovered 命中，不可能被 isVerified 旁路而假绿
+        DesktopVerifyRegistry registry = new DesktopVerifyRegistry();
+
+        // ① 清单内元素中心 → 不再被拦
+        List<JsonNode> covered = DesktopActionSummary.extractActions(
+                MAPPER.readTree("{\"actions\":[{\"action\":\"mouse_click\",\"x\":130,\"y\":220}]}"));
+        assertTrue(DesktopVerifySupport.pendingVerifyPoints(true, ctx, snapshot, covered, 1L, registry).isEmpty(),
+                "清单内坐标应免准星预检");
+
+        // ② 清单未覆盖的坐标 → 仍被拦下（闸门没被永久打开）
+        List<JsonNode> uncovered = DesktopActionSummary.extractActions(
+                MAPPER.readTree("{\"actions\":[{\"action\":\"mouse_click\",\"x\":700,\"y\":700}]}"));
+        List<int[]> pending = DesktopVerifySupport.pendingVerifyPoints(true, ctx, snapshot, uncovered, 1L, registry);
+        assertEquals(1, pending.size(), "清单未覆盖的坐标仍要过预检");
+        assertArrayEquals(new int[]{700, 700}, pending.get(0));
+
+        // ③ mouse_drag 走同一入口（起点坐标同样判定）
+        List<JsonNode> drag = DesktopActionSummary.extractActions(MAPPER.readTree(
+                "{\"actions\":[{\"action\":\"mouse_drag\",\"fromX\":130,\"fromY\":220,\"toX\":300,\"toY\":300}]}"));
+        assertTrue(DesktopVerifySupport.pendingVerifyPoints(true, ctx, snapshot, drag, 1L, registry).isEmpty(),
+                "拖拽起点在清单内 → 同样免预检");
+
+        // ④ 无坐标基准（ctx=null）→ 不产生待校验点（旧行为：没有基准就没有预检可言）
+        assertTrue(DesktopVerifySupport.pendingVerifyPoints(true, null, snapshot, covered, 1L, registry).isEmpty());
     }
 }

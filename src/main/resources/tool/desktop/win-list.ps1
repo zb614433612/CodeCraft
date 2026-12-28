@@ -14,8 +14,14 @@
 #   {"total":<all top-level windows>,"capped":<bool>,
 #    "windows":[{"hwnd":<long>,"title":"...","cls":"...","pid":<int>,"proc":"notepad",
 #                "x":<int>,"y":<int>,"w":<int>,"h":<int>,"dpi":<int>,
-#                "minimized":<bool>,"foreground":<bool>}, ...]}
+#                "minimized":<bool>,"foreground":<bool>,"frame":"dwm|rect"}, ...]}
 #   Coordinates are PHYSICAL pixels (SetProcessDpiAwareness(2) below).
+#   x/y/w/h describe the VISIBLE window area (DWMWA_EXTENDED_FRAME_BOUNDS), which is the same
+#   space as the UIA element rects. "frame" says which rect we actually used:
+#     dwm  = DWM extended frame bounds (visible area, preferred)
+#     rect = GetWindowRect fallback (includes the invisible resize border, ~7-8px per side)
+#   Two independent script runs can disagree on that, so the caller must compare "frame" between
+#   win-list.ps1 and win-capture.ps1 instead of trusting the numbers to be equal.
 #   Order = top-level z-order (EnumWindows order) after filtering, foreground first.
 #
 # Filtering (what counts as a "real" user-facing window):
@@ -36,8 +42,11 @@ param(
 $ErrorActionPreference = 'Continue'
 
 # Physical-pixel coordinates (same space as java.awt.Robot screenshots and the UIA dump).
+# Guard: uia-worker is a long-lived PowerShell session and re-runs this script; a second Add-Type
+# for an already-loaded type throws, which the catch below would silently swallow.
 try {
-    Add-Type -TypeDefinition @"
+    if (-not ('CodeCraftWin' -as [type])) {
+        Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -56,6 +65,8 @@ public static class CodeCraftWin {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    // RECT overload for DWMWA_EXTENDED_FRAME_BOUNDS (attr 9, cbAttribute = sizeof(RECT) = 16).
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -74,16 +85,24 @@ public static class CodeCraftWin {
     }
 }
 "@ -ErrorAction Stop
+    }
 } catch { }
 
 # DPI awareness is a separate type so the win enum still works if shcore.dll is missing.
+# Same guard as above (re-run in a long-lived session must not re-add the type).
+# Note: without the guard the Add-Type throw would jump to the catch below and also skip
+# [void][CodeCraftDpi]::SetProcessDpiAwareness(2) further down -> from the 2nd call on the process
+# would silently stay DPI-unaware (logical pixels, no longer matching the screenshot space).
+# NOTE: the CodeCraftDpi class body below must stay identical to the copy in uia-dump.ps1 - change BOTH.
 try {
-    Add-Type -TypeDefinition @"
+    if (-not ('CodeCraftDpi' -as [type])) {
+        Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
 public static class CodeCraftDpi {
     [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
 }
 "@ -ErrorAction Stop
+    }
     [void][CodeCraftDpi]::SetProcessDpiAwareness(2)
 } catch { }
 
@@ -118,8 +137,25 @@ $callback = [CodeCraftWin+EnumWindowsProc]{
     $procId = 0
     [void][CodeCraftWin]::GetWindowThreadProcessId($hWnd, [ref]$procId)
 
+    # Window rect: prefer DWM extended frame bounds (= the area the user actually sees, and the
+    # same space as the UIA element rects). Fall back to GetWindowRect when DWM cannot answer,
+    # and record which one we used in "frame" so nobody mixes the two.
     $r = New-Object CodeCraftWin+RECT
     if (-not [CodeCraftWin]::GetWindowRect($hWnd, [ref]$r)) { return $true }
+    $frame = 'rect'
+    $iconic = $false
+    try { $iconic = [bool][CodeCraftWin]::IsIconic($hWnd) } catch { }
+    if (-not $iconic) {
+        # Minimized windows sit off-screen; DWM returns empty/garbage there, so only ask when not iconic.
+        try {
+            $ef = New-Object CodeCraftWin+RECT
+            $efHr = [CodeCraftWin]::DwmGetWindowAttribute($hWnd, 9, [ref]$ef, 16)
+            if ($efHr -eq 0 -and $ef.Right -gt $ef.Left -and $ef.Bottom -gt $ef.Top) {
+                $r = $ef
+                $frame = 'dwm'
+            }
+        } catch { }
+    }
     $w = $r.Right - $r.Left
     $h = $r.Bottom - $r.Top
     if ($w -le 0 -or $h -le 0) { return $true }
@@ -136,7 +172,8 @@ $callback = [CodeCraftWin+EnumWindowsProc]{
         y          = [int]$r.Top
         w          = [int]$w
         h          = [int]$h
-        minimized  = [bool][CodeCraftWin]::IsIconic($hWnd)
+        frame      = $frame
+        minimized  = $iconic
         foreground = ([bool]($hWnd -eq $script:foreground))
         dpi        = $script:dpiValue
     })
@@ -167,6 +204,7 @@ for ($i = 0; $i -lt $ordered.Count -and $i -lt $MaxWindows; $i++) {
         y         = $it.y
         w         = $it.w
         h         = $it.h
+        frame     = $it.frame
         minimized = $it.minimized
         foreground = $it.foreground
         dpi        = $it.dpi

@@ -44,7 +44,11 @@ package com.example.agentdeepseek.tool.desktop;
  * @param windowWidth      窗口截图时的窗口宽（失效校验用）
  * @param windowHeight     窗口截图时的窗口高（失效校验用）
  * @param dpi              窗口截图时的窗口 DPI（GetDpiForWindow；0=未知/不做校验）。
- *                         显示缩放变了但窗口矩形又凑巧没变时，坐标依然会偏，靠它兵住。
+ *                         显示缩放变了但窗口矩形又凑巧没变时，坐标依然会偏，靠它兜住。
+ * @param windowFrame      窗口矩形的取值口径：{@code "dwm"} = DWM 扩展边框（可见区）；
+ *                         {@code "rect"} = GetWindowRect；空串/未知一律视作 {@code "rect"}。
+ *                         基准校验要比它（不能只比数值）：两种矩形的数值可能碰巧相等，
+ *                         但口径已经变了，基准就不一样了。
  */
 public record CaptureContext(
         int physicalX,
@@ -61,23 +65,38 @@ public record CaptureContext(
         int windowY,
         int windowWidth,
         int windowHeight,
-        int dpi
+        int dpi,
+        String windowFrame
 ) {
 
     /** 字段规范化：null → 空串 */
     public CaptureContext {
         windowTitle = windowTitle == null ? "" : windowTitle;
+        windowFrame = windowFrame == null ? "" : windowFrame;
     }
 
     /**
-     * 兼容构造（无 DPI 记录）：窗口级字段照旧，DPI 记为 0（未知，不做 DPI 校验）。
+     * 兼容构造（无矩形口径信息）：沿用 DPI 但不带 {@code windowFrame} 的 15 参形态，
+     * {@code windowFrame} 记为空串（→ 视作 rect）。
+     */
+    public CaptureContext(int physicalX, int physicalY, int physicalWidth, int physicalHeight,
+                          int standardWidth, int standardHeight, String fileId, long capturedAtEpochMs,
+                          long windowHwnd, String windowTitle,
+                          int windowX, int windowY, int windowWidth, int windowHeight, int dpi) {
+        this(physicalX, physicalY, physicalWidth, physicalHeight, standardWidth, standardHeight,
+                fileId, capturedAtEpochMs, windowHwnd, windowTitle, windowX, windowY, windowWidth, windowHeight,
+                dpi, "");
+    }
+
+    /**
+     * 兼容构造（无 DPI / 无矩形口径记录）：窗口级字段照旧，DPI 记为 0（未知，不做 DPI 校验）。
      */
     public CaptureContext(int physicalX, int physicalY, int physicalWidth, int physicalHeight,
                           int standardWidth, int standardHeight, String fileId, long capturedAtEpochMs,
                           long windowHwnd, String windowTitle,
                           int windowX, int windowY, int windowWidth, int windowHeight) {
         this(physicalX, physicalY, physicalWidth, physicalHeight, standardWidth, standardHeight,
-                fileId, capturedAtEpochMs, windowHwnd, windowTitle, windowX, windowY, windowWidth, windowHeight, 0);
+                fileId, capturedAtEpochMs, windowHwnd, windowTitle, windowX, windowY, windowWidth, windowHeight, 0, "");
     }
 
     /**
@@ -92,6 +111,11 @@ public record CaptureContext(
     /** 本次截图是否为窗口级截图（坐标基准绑定到某个窗口） */
     public boolean isWindowScoped() {
         return windowHwnd != 0L;
+    }
+
+    /** 窗口矩形的取值口径：只有 {@code "dwm"} 例外，其余（含空串/未知）一律 {@code "rect"} */
+    public String windowFrameKind() {
+        return "dwm".equals(windowFrame) ? "dwm" : "rect";
     }
 
     /** 当时的窗口矩形（非窗口截图时退化为截图区域本身） */

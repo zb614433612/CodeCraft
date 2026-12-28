@@ -25,7 +25,13 @@ import java.util.Map;
 @Component
 public class DesktopElementRegistry {
 
-    /** 条目过期时间（毫秒）：30 分钟，与 {@link CaptureContextRegistry} 保持一致 */
+    /**
+     * 条目过期时间（毫秒）：30 分钟。
+     *
+     * <p>注意：截图基准 {@link CaptureContextRegistry} 的 TTL 已改为 5 分钟，本值（30 分钟）<b>不再</b>与它同值。
+     * 这种不对称是安全的——放行判据 {@code DesktopElementCoverage.isCovered} 里还有「快照时间戳 &gt;= 基准时间戳」
+     * 的比较，基准先过期就拿不到基准，旧快照不会被误放行。</p>
+     */
     private static final long TTL_MS = 30 * 60 * 1000L;
 
     /** 容量上限（会话数） */

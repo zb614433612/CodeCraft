@@ -7,6 +7,7 @@ import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
 import com.example.agentdeepseek.tool.desktop.ClickFeedbackSupport;
 import com.example.agentdeepseek.tool.desktop.DesktopActionSummary;
 import com.example.agentdeepseek.tool.desktop.DesktopBackgroundInput;
+import com.example.agentdeepseek.tool.desktop.DesktopDisplayCatalog;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
 import com.example.agentdeepseek.tool.desktop.DesktopElementOperator;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
@@ -35,8 +36,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.awt.GraphicsDevice;
-import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.Robot;
 import java.awt.Toolkit;
@@ -141,6 +140,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
     private final DesktopElementDetector elementDetector;
     /** 按住不放的键账本（key_down/key_up/release_held 用；可空=不记账） */
     private final DesktopHeldInputRegistry heldInputs;
+    /** 显示器几何（物理像素；win-display.ps1 + 60s 缓存 + 降级兜底）——不再用 AWT 取屏幕矩形 */
+    private final DesktopDisplayCatalog displayCatalog;
 
     public DesktopControlTool(DesktopConfig config,
                               CaptureContextRegistry captureContextRegistry,
@@ -156,7 +157,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
                               DesktopBackgroundInput backgroundInput,
                               DesktopUserActivity userActivity,
                               DesktopElementDetector elementDetector,
-                              DesktopHeldInputRegistry heldInputs) {
+                              DesktopHeldInputRegistry heldInputs,
+                              DesktopDisplayCatalog displayCatalog) {
         this.config = config;
         this.captureContextRegistry = captureContextRegistry;
         this.platformAdapter = platformAdapter;
@@ -172,6 +174,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         this.userActivity = userActivity;
         this.elementDetector = elementDetector;
         this.heldInputs = heldInputs;
+        this.displayCatalog = displayCatalog;
     }
 
     @Override
@@ -401,8 +404,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         // 5.5 预检闸门（先验证后执行）：click/drag 坐标未经准星校验时，先生成校验图（不执行任何动作）
         if (verifyRegistry != null && verifyPreviewRenderer != null) {
             List<int[]> pending = DesktopVerifySupport.pendingVerifyPoints(
-                    config.getControl().isVerifyBeforeClick(), captureContext != null,
-                    actions, conversationId, verifyRegistry);
+                    config.getControl().isVerifyBeforeClick(), captureContext,
+                    snapshotOf(conversationId), actions, conversationId, verifyRegistry);
             if (!pending.isEmpty()) {
                 String renderError = verifyPreviewRenderer.renderVerifyPreview(
                         conversationId, ToolContext.getUserId(), pending);
@@ -521,12 +524,28 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             if (actions.isEmpty()) {
                 return false;
             }
-            return !DesktopVerifySupport.pendingVerifyPoints(true, true, actions, conversationId, verifyRegistry)
-                    .isEmpty();
+            // ctx 已是「有截图坐标基准」的等价条件（:516 取到，:517-519 已拦掉 null），
+            // 所以把原来的硬编码 hasBaseline=true 换成 ctx 后行为不变：无基准时本方法早已 return false。
+            return !DesktopVerifySupport.pendingVerifyPoints(true, ctx, snapshotOf(conversationId),
+                    actions, conversationId, verifyRegistry).isEmpty();
         } catch (Exception e) {
             log.debug("预检免授权判定异常（走正常授权）: {}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * 取会话最近一次元素快照（无则 null）。
+     *
+     * <p><b>为什么收在这里</b>：预检闸门与授权豁免两个调用点<b>必须传同一组</b> ctx / 快照
+     * （见 {@link DesktopVerifySupport} 类注释「判定严格同源」）——一处把清单坐标放行、
+     * 另一处仍当无副作用拦截，会让授权层与实际执行不一致。共用本方法，避开两处各写一遍取值表达式。</p>
+     */
+    private DesktopElementRegistry.ElementSnapshot snapshotOf(Long conversationId) {
+        if (elementRegistry == null || conversationId == null) {
+            return null;
+        }
+        return elementRegistry.get(conversationId);
     }
 
     // ==================== 动作执行 ====================
@@ -979,12 +998,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         if (ctx != null && ctx.physicalWidth() > 0 && ctx.physicalHeight() > 0) {
             return new Rectangle(ctx.physicalX(), ctx.physicalY(), ctx.physicalWidth(), ctx.physicalHeight());
         }
-        Rectangle union = null;
-        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-            Rectangle bounds = device.getDefaultConfiguration().getBounds();
-            union = (union == null) ? bounds : union.union(bounds);
-        }
-        return union == null ? new Rectangle(0, 0, 1920, 1080) : union;
+        // 无基准时用全虚拟屏并集（数据源：DesktopDisplayCatalog，内建 AWT 主屏 → 1920×1080 三级兜底）
+        return displayCatalog.virtualScreen();
     }
 
     /** 把整数夹到 [min, max] */
@@ -1076,9 +1091,11 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         try {
             DesktopWindowEnumerator.WindowList current = windowEnumerator.list();
             if (!current.ok()) {
-                // 枚举失败（非 Windows / 脚本异常）：不归因于窗口，降级为不校验
-                log.debug("窗口基准校验时窗口枚举失败（跳过校验）: {}", current.error());
-                return null;
+                // 枚举失败（脚本异常 / 非 Windows）：无法确认窗口是否被挪动 → 拒执行，而不是放行。
+                // 拒绝不消耗状态（基准不失效），重枚举或重截即可恢复；文案里保留「改用全屏 capture」出口，
+                // 避免枚举长期失效时窗口级动作变成死路。
+                log.warn("窗口基准校验时窗口枚举失败（拒绝执行）: {}", current.error());
+                return DesktopWindowBaseline.buildUnavailableText(ctx, current.error());
             }
             DesktopWindowBaseline.CheckResult result =
                     DesktopWindowBaseline.check(ctx, current.windows());
@@ -1088,8 +1105,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
             log.info("窗口级基准失效: hwnd={}, status={}", ctx.windowHwnd(), result.status());
             return DesktopWindowBaseline.buildInvalidText(ctx, result);
         } catch (Exception e) {
-            log.debug("窗口基准校验异常（跳过校验）: {}", e.getMessage());
-            return null;
+            log.error("窗口基准校验异常（拒绝执行）", e);
+            return DesktopWindowBaseline.buildUnavailableText(ctx, e.getMessage());
         }
     }
 
@@ -1822,7 +1839,12 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
      * 会话是否存在活跃任务上下文（工具开始执行时的快照；辅助取消推断）
      */
     private boolean hasActiveContexts(Long conversationId) {
-        return conversationId != null && !taskContextRegistry.getByConversationId(conversationId).isEmpty();
+        // taskContextRegistry 可空（构造调用 / 单测可能不注入）：无注册表即视为「没有活跃任务上下文」，
+        // 不得因此 NPE 把整个 execute() 打挂（BUG-02）。
+        if (conversationId == null || taskContextRegistry == null) {
+            return false;
+        }
+        return !taskContextRegistry.getByConversationId(conversationId).isEmpty();
     }
 
     /**
@@ -1833,7 +1855,8 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
      * </ol>
      */
     private boolean isCancelled(Long conversationId, boolean hadContextsAtStart) {
-        if (conversationId == null) {
+        // 同 hasActiveContexts：注册表为空时视为「无取消信号」（BUG-02；不判空的话 NPE 只是从 :436 挪到下一行）。
+        if (conversationId == null || taskContextRegistry == null) {
             return false;
         }
         Set<TaskContext> contexts = taskContextRegistry.getByConversationId(conversationId);
@@ -1939,10 +1962,7 @@ public class DesktopControlTool implements InternalTool, SideEffectFreePreflight
         if (ctx.physicalWidth() <= 0 || ctx.physicalHeight() <= 0) {
             return null;
         }
-        Rectangle virtualBounds = new Rectangle();
-        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-            virtualBounds = virtualBounds.union(device.getDefaultConfiguration().getBounds());
-        }
+        Rectangle virtualBounds = displayCatalog.virtualScreen();
         Rectangle area = new Rectangle(ctx.physicalX(), ctx.physicalY(),
                 ctx.physicalWidth(), ctx.physicalHeight());
         if (!virtualBounds.intersects(area)) {

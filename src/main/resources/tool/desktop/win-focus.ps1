@@ -32,8 +32,12 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+# Guard: uia-worker is a long-lived PowerShell session and re-runs this script; a second Add-Type
+# for an already-loaded type throws, and the catch below would turn that into a permanent
+# win32_unavailable for every later focus call.
 try {
-    Add-Type -TypeDefinition @"
+    if (-not ('CodeCraftFocus' -as [type])) {
+        Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -77,6 +81,7 @@ public static class CodeCraftFocus {
     }
 }
 "@ -ErrorAction Stop
+    }
 } catch {
     $payload = [PSCustomObject]@{ ok = $false; reason = 'win32_unavailable'; hwnd = $Hwnd; title = '';
         x = 0; y = 0; w = 0; h = 0; foreground = $false; minimized = $false }

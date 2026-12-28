@@ -6,6 +6,7 @@ import com.example.agentdeepseek.asset.service.FileAssetService;
 import com.example.agentdeepseek.tool.InternalTool;
 import com.example.agentdeepseek.tool.desktop.CaptureContext;
 import com.example.agentdeepseek.tool.desktop.CaptureContextRegistry;
+import com.example.agentdeepseek.tool.desktop.DesktopDisplayCatalog;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDetector;
 import com.example.agentdeepseek.tool.desktop.DesktopElementDiff;
 import com.example.agentdeepseek.tool.desktop.DesktopElementRegistry;
@@ -34,7 +35,6 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
-import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
@@ -121,6 +121,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
     private final OcrTextDetector ocrDetector;
     /** 逐窗口截图（PrintWindow：不含遮挡窗口与光标；可空=只能按屏幕矩形抓） */
     private final DesktopWindowCapture windowCapture;
+    /** 显示器几何（物理像素；win-display.ps1 + 60s 缓存 + AWT 主屏兜底）——不再用 AWT 取屏幕矩形 */
+    private final DesktopDisplayCatalog displayCatalog;
 
     public ScreenCaptureTool(DesktopConfig config,
                              FileAssetService fileAssetService,
@@ -131,7 +133,8 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                              DesktopElementRegistry elementRegistry,
                              DesktopWindowRegistry windowRegistry,
                              OcrTextDetector ocrDetector,
-                             DesktopWindowCapture windowCapture) {
+                             DesktopWindowCapture windowCapture,
+                             DesktopDisplayCatalog displayCatalog) {
         this.config = config;
         this.fileAssetService = fileAssetService;
         this.captureContextRegistry = captureContextRegistry;
@@ -142,6 +145,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         this.windowRegistry = windowRegistry;
         this.ocrDetector = ocrDetector;
         this.windowCapture = windowCapture;
+        this.displayCatalog = displayCatalog;
     }
 
     @Override
@@ -410,14 +414,22 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         String captureSourceNote = "";
         if (targetWindow != null && windowCapture != null && config.getCapture().isWindowCapture()) {
             DesktopWindowCapture.Result windowShot = windowCapture.capture(targetWindow);
+            // 逐窗图必须与窗口清单用同一套矩形口径（dwm / rect）：两个脚本是两次独立调用，
+            // 可能一次拿到 DWM 可见区、一次回退 GetWindowRect——数值碰巧相等时尺寸校验看不出来。
+            boolean frameAligned = windowShot.ok() && sameFrame(windowShot.frame(), targetWindow.frameKind());
             // 尺寸必须和目标区域（窗口部分移出屏幕时会被裁剪）一致，否则后续坐标换算会错位
-            if (windowShot.ok() && windowShot.image().getWidth() == target.width
+            if (windowShot.ok() && frameAligned && windowShot.image().getWidth() == target.width
                     && windowShot.image().getHeight() == target.height) {
                 image = windowShot.image();
             } else {
-                String detail = windowShot.ok()
-                        ? "逐窗图尺寸与截图区域不一致（窗口有部分在屏幕外）"
-                        : windowShot.detail();
+                String detail;
+                if (!windowShot.ok()) {
+                    detail = windowShot.detail();
+                } else if (!frameAligned) {
+                    detail = "逐窗图与窗口清单的矩形口径不一致（dwm/rect）";
+                } else {
+                    detail = "逐窗图尺寸与截图区域不一致（窗口有部分在屏幕外）";
+                }
                 log.debug("逐窗口抓取不可用（回退屏幕矩形抓取）: {}", detail);
                 captureSourceNote = "· 【截图来源】窗口逐窗抓取不可用（" + detail
                         + "），本次按屏幕矩形抓取——若被其他窗口遮挡，画面上会出现遮挡物。"
@@ -491,6 +503,12 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
                 image = appendElementBadges(image, elements, target);
             }
         }
+        // 元素快照与坐标基准共用同一个起始时刻（一次 capture 只取这一次）：
+        // ctx.capturedAtEpochMs 取的是「快照写入之前的那一刻」，而快照时间戳取的是「写入那一刻」，
+        // 因此恒有 snapshot.capturedAtEpochMs() >= ctx.capturedAtEpochMs()——
+        // 预检放行判定（DesktopElementCoverage：豁免依据不得比坐标基准旧）在同一次 capture 内才能生效。
+        // 顺序不能改：本行必须在 elementRegistry.put(...) 之前。
+        long snapshotAt = System.currentTimeMillis();
         if (elementRegistry != null && conversationId != null) {
             // 空清单也写入：表示"本次截图没识别到元素"，避免上一轮的旧编号被继续误用。
             // 带 snapshotId：UIA 枚举的快照标识，语义动作据此直引 worker 里保留的控件引用；
@@ -565,7 +583,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         // 10. 记录会话级坐标映射（供 desktop_control / region 归一化换算）+ 登记 user 消息注入
         if (conversationId != null) {
             captureContextRegistry.put(conversationId, buildCaptureContext(
-                    target, standardWidth, standardHeight, asset.getFileId(), targetWindow));
+                    target, standardWidth, standardHeight, asset.getFileId(), targetWindow, snapshotAt));
         }
         ToolContext.addInjectUserFileAssetId(asset.getId());
 
@@ -677,14 +695,14 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         return DesktopElementDiff.diff(previous, current).text();
     }
 
-    /** 全虚拟屏合并矩形（所有显示器并集） */
-    private static Rectangle virtualScreenBounds() {
-        Rectangle union = null;
-        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-            Rectangle bounds = device.getDefaultConfiguration().getBounds();
-            union = (union == null) ? bounds : union.union(bounds);
-        }
-        return union;
+    /**
+     * 全虚拟屏合并矩形（所有显示器并集）。
+     *
+     * <p>数据源是 {@link DesktopDisplayCatalog}（{@code win-display.ps1} → 60s 缓存 → AWT 主屏 → 1920×1080），
+     * 不再直接问 AWT 要显示器列表；因此本方法<b>不再是 static</b>（走注入字段）。</p>
+     */
+    private Rectangle virtualScreenBounds() {
+        return displayCatalog.virtualScreen();
     }
 
     // ==================== 预检图渲染（M6 预检闸门复用） ====================
@@ -783,12 +801,19 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         } catch (Exception e) {
             return "校验图上传失败：" + e.getMessage();
         }
+        // 刷新基准时**复用原 ctx 的 capturedAtEpochMs**（BUG-01 / RT-04）：
+        // 预检图重截的是**同一个基准区域**（坐标语义未变），元素快照仍是那一份（这里不写新快照）。
+        // 若把 capturedAtEpochMs 刷成 now，则 DesktopElementCoverage 步 2「快照不得比基准旧」就会成立，
+        // 同一清单的其它坐标全部不再被放行 → 逐点退化为一轮预检/点（“预检循环”）。
+        // 复用原时刻后：snapshot.capturedAt >= ctx.capturedAt 仍成立（M1 时序不变量未被破坏），
+        // 同时 TTL 也从**原始截图**起算（与模型可见描述「截图基准 5 分钟内有效」一致）。
         captureContextRegistry.put(conversationId, new CaptureContext(
                 target.x, target.y, target.width, target.height,
                 standardWidth, standardHeight,
-                asset.getFileId(), System.currentTimeMillis(),
+                asset.getFileId(), ctx.capturedAtEpochMs(),
                 ctx.windowHwnd(), ctx.windowTitle(),
-                ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight(), ctx.dpi()));
+                ctx.windowX(), ctx.windowY(), ctx.windowWidth(), ctx.windowHeight(), ctx.dpi(),
+                ctx.windowFrame()));
         ToolContext.addInjectUserFileAssetId(asset.getId());
         log.info("预检校验图已生成: conversationId={}, marks={}, fileAssetId={}",
                 conversationId, normMarks.size(), asset.getId());
@@ -809,9 +834,9 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
      * @return 目标区域（含窗口级基准信息）；解析出的错误提示通过 {@link IllegalArgumentException} 抛出（消息可直接返回给模型）
      */
     private CaptureTarget resolveTarget(JsonNode arguments, JsonNode region, Long conversationId) {
-        GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
-        GraphicsDevice[] devices = ge.getScreenDevices();
-        if (devices.length == 0) {
+        // 一次请求只取一次显示器几何（DesktopDisplayCatalog 自带 60s 缓存，这里再存成局部变量供各分支复用）
+        List<Rectangle> monitors = displayCatalog.monitors();
+        if (monitors.isEmpty()) {
             throw new IllegalArgumentException("【错误类型】【截图失败】未检测到显示器设备。");
         }
 
@@ -871,21 +896,16 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         // 场景二：指定显示器
         if (hasScreen) {
             int screenIndex = arguments.path("screen").asInt(-1);
-            if (screenIndex < 0 || screenIndex >= devices.length) {
+            if (screenIndex < 0 || screenIndex >= monitors.size()) {
                 throw new IllegalArgumentException("【错误类型】【参数错误】screen=" + screenIndex
-                        + " 无效：当前检测到 " + devices.length + " 个显示器（序号 0-" + (devices.length - 1)
+                        + " 无效：当前检测到 " + monitors.size() + " 个显示器（序号 0-" + (monitors.size() - 1)
                         + "），请使用有效序号。");
             }
-            return new CaptureTarget(devices[screenIndex].getDefaultConfiguration().getBounds(), null);
+            return new CaptureTarget(monitors.get(screenIndex), null);
         }
 
         // 场景三：全虚拟屏合并区域
-        Rectangle union = null;
-        for (GraphicsDevice device : devices) {
-            Rectangle bounds = device.getDefaultConfiguration().getBounds();
-            union = (union == null) ? bounds : union.union(bounds);
-        }
-        return new CaptureTarget(union, null);
+        return new CaptureTarget(displayCatalog.virtualScreen(), null);
     }
 
     /**
@@ -927,11 +947,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         }
         // 窗口矩形需要 clamp 到虚拟屏（显示器拔插/窗口部分移出屏幕时的防御）
         Rectangle bounds = new Rectangle(window.x(), window.y(), window.width(), window.height());
-        Rectangle virtualScreen = null;
-        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-            Rectangle db = device.getDefaultConfiguration().getBounds();
-            virtualScreen = (virtualScreen == null) ? db : virtualScreen.union(db);
-        }
+        Rectangle virtualScreen = displayCatalog.virtualScreen();
         if (virtualScreen != null) {
             bounds = bounds.intersection(virtualScreen);
         }
@@ -944,6 +960,7 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
         // 「刚枚举到的完整窗口矩形」与 ctx.windowX/Y/W/H 对比，两边必须是同一空间（都是未裁剪的
         // 窗口矩形）才能比；若这里存裁剪后的，窗口只要有一部分在屏外就会永远被判成「已变化」。
         // 坐标基准（physical*）用 bounds（模型看到的图就是它），校验用未裁剪窗口——互不干扰。
+        // 且三者（target / ctx.window* / 枚举到的窗口）必须是同一个 frame 口径（dwm 或 rect 之一，不得混）。
         return new CaptureTarget(bounds, window);
     }
 
@@ -992,17 +1009,24 @@ public class ScreenCaptureTool implements InternalTool, VerifyPreviewRenderer {
      * @param target        本次截图物理区域（窗口截图时就是窗口矩形）
      * @param window        窗口截图命中的窗口（非窗口截图传 null）
      * @param fileId        截图关联的远端 file_id
+     * @param capturedAtEpochMs 坐标基准的起始时刻（一次 capture 内只取一次；必须早于或等于元素快照的写入时刻）
      */
     static CaptureContext buildCaptureContext(Rectangle target, int standardWidth, int standardHeight,
-                                             String fileId, DesktopWindow window) {
+                                             String fileId, DesktopWindow window, long capturedAtEpochMs) {
         if (window == null) {
             return new CaptureContext(target.x, target.y, target.width, target.height,
-                    standardWidth, standardHeight, fileId, System.currentTimeMillis());
+                    standardWidth, standardHeight, fileId, capturedAtEpochMs);
         }
         return new CaptureContext(target.x, target.y, target.width, target.height,
-                standardWidth, standardHeight, fileId, System.currentTimeMillis(),
+                standardWidth, standardHeight, fileId, capturedAtEpochMs,
                 window.hwnd(), window.title(),
-                window.x(), window.y(), window.width(), window.height(), window.dpi());
+                window.x(), window.y(), window.width(), window.height(), window.dpi(),
+                window.frameKind());
+    }
+
+    /** 两个矩形口径是否一致（未知/空一律视作 rect）。口径不同就不能混用同一窗口基准。 */
+    private static boolean sameFrame(String a, String b) {
+        return "dwm".equals(a) == "dwm".equals(b);
     }
 
     /**

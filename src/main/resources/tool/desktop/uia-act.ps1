@@ -108,13 +108,17 @@ if ($Action -eq '') {
 }
 
 # ---- 1) DPI awareness (keeps reported rectangles in physical pixels, same space as screenshots) ----
+# Guard: uia-worker is a long-lived PowerShell session and re-runs this script; a second Add-Type
+# for an already-loaded type throws, which the catch below would silently swallow.
 try {
-    Add-Type -TypeDefinition @"
+    if (-not ('CodeCraftDpiAct' -as [type])) {
+        Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
 public static class CodeCraftDpiAct {
     [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
 }
 "@ -ErrorAction Stop
+    }
     [void][CodeCraftDpiAct]::SetProcessDpiAwareness(2)
 } catch { }
 

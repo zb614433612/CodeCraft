@@ -2,7 +2,7 @@
 
 # asset domain — file assets (upload · cloud/local dual write · references · vision injection)
 
-> Version: v5.2.9 ｜ Updated: 2026-12-28
+> Version: v5.3.0 ｜ Updated: 2026-12-28
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `asset` row of `ModuleDependencyMatrix` (code)
 
 ---

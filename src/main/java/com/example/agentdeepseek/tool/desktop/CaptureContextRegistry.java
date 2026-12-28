@@ -18,8 +18,14 @@ import java.util.Map;
 @Component
 public class CaptureContextRegistry {
 
-    /** 条目过期时间（毫秒）：30 分钟。超过则视为失效（get 返回 null） */
-    private static final long TTL_MS = 30 * 60 * 1000L;
+    /**
+     * 条目过期时间（毫秒）：5 分钟。超过则视为失效（get 返回 null）。
+     *
+     * <p>与模型可见描述里的「截图基准 5 分钟内有效」保持一致（口径必须同源，不能一处写 5 分钟一处写 30 分钟）；
+     * 另注：准星校验的有效期是 3 分钟（{@code DesktopVerifyRegistry.DEFAULT_TTL_MS}），
+     * 两者是不同的对象，文案里必须各带对象名，不得并列两个裸数字。</p>
+     */
+    private static final long TTL_MS = 5 * 60 * 1000L;
 
     /** 容量上限（会话数） */
     private static final int MAX_ENTRIES = 200;

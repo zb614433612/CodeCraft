@@ -211,7 +211,8 @@ public class TaskProgressSupportTest {
     // ==================== 辅助 ====================
 
     private static TaskProgressSupport support(TaskProgressStore store) {
-        return new TaskProgressSupport(store, null, config(), new TaskListJson(new ObjectMapper()));
+        return new TaskProgressSupport(store, null, config(), new TaskListJson(new ObjectMapper()),
+                new TaskProgressGuard(config()));
     }
 
     private static TaskProgressConfig config() {

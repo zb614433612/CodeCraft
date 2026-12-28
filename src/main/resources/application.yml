@@ -750,6 +750,17 @@ codecraft:
     max-lines: 20
     # 单行最大字符数（超出截断）
     max-line-length: 120
+    # 任务清单提醒（提示型检测：只提醒、不拦截）
+    # 无 mode 开关、无提醒总开关；停用 = 把阈值调大，或把 push-tools 置空
+    guard:
+      # 无未完成清单时，每多少次“推进型工具调用”提醒一次建清单
+      k-threshold: 3
+      # 有未完成清单时，每多少次“推进型工具调用”提醒一次打勾
+      m-threshold: 6
+      # 静默超过该分钟数则计数归零（轻量“新一轮”边界）
+      idle-reset-minutes: 10
+      # 推进型工具名单（显式配置，不从权限元数据派生）
+      push-tools: [file_writer, command, git, desktop, browser, agent, agent_invoke, schedule_task]
 
   # ==================== 浏览器自动化（browser 工具）====================
   # 能力定位：DOM 级网页操作。与 web_fetch（只读正文）、screen_capture/desktop_control

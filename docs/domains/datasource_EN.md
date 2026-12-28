@@ -2,7 +2,7 @@
 
 # datasource domain — external DB connections (config · SQL execution · schema browsing)
 
-> Version: v5.2.9 ｜ Updated: 2026-12-28
+> Version: v5.3.0 ｜ Updated: 2026-12-28
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `datasource` row of `ModuleDependencyMatrix` (code)
 
 ---
