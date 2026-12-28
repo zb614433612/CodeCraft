@@ -5,6 +5,74 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.3.0] - 2026-12-28
+
+> **A big desktop-automation overhaul plus the task-checklist reminder: window rectangles unified to the DWM visible-area frame (kills the 7–8 px systematic offset), capture baseline tightened to 5 minutes, machine-computed element-list coordinates skip the crosshair pre-check, window-enumeration failure now refuses instead of passing through; also fixes the long-lived PowerShell session swallowing DPI awareness on a second Add-Type, background posting being off under high DPI, and the chat table's permanent right-side fade**
+
+### 🧭 Desktop location: three-step locate route + element-list coordinates skip the pre-check
+
+- **Model-visible locate route**: the desktop tool description gains a 【定位路线】 section with a forced order — ① semantic actions (no coordinates) → ② element-list coordinates (machine-computed, more accurate than eyeballing) → ③ grid fallback; 【标准流程】 points at it and the old main path sentence is gone. Description length 1809 → 2209 (+22.1%); the length budget constant was raised from +20% to +25% (assertions kept, the reason recorded in the constant).
+- **New coordinate-coverage rule**: a normalized coordinate counts as covered when it falls inside an element's centre neighbourhood (±2 normalized units ≈ ±0.2%) or anywhere inside a ≤50 px small element — covered coordinates skip the crosshair pre-check. Invariant: **the exemption evidence must never be older than the coordinate baseline** (snapshot timestamp ≥ baseline timestamp); stale snapshots from an earlier capture are never accepted; out-of-range / invalid / empty input falls back to the original pre-check.
+- **Pre-check gate**: `pendingVerifyPoints` now takes ctx directly instead of a separate hasBaseline flag (so it can never disagree with the baseline); covered coordinates are skipped, no-baseline still returns early; the gate and the authorization exemption share one snapshot accessor (both places must judge from the same data, otherwise authorization and execution diverge).
+- **Timing invariant**: one capture takes one timestamp, and ctx's timestamp is taken **before** the element snapshot is written → snapshot ≥ ctx always holds, so only the current capture's list is honoured; refreshing the baseline for a pre-check image **reuses the original capturedAtEpochMs** (stamping `now` would invalidate every other coordinate of the same list → one pre-check round per click).
+- **TTL aligned**: capture baseline 30 min → **5 min** (same value as the "5 minutes" in the model-visible text); element snapshot stays at 30 min (the baseline expires first, so old snapshots can never be accepted); crosshair verification stays at 3 min.
+
+### 📐 Window rectangles unified to the DWM visible area (dwm / rect)
+
+- **Root cause**: `win-list` used GetWindowRect while UIA element rects use the DWM visible area — 7–8 px difference per side, worse under high DPI, so the window baseline and the element coordinates lived in different spaces.
+- `win-list.ps1` now uses DWMWA_EXTENDED_FRAME_BOUNDS (attr 9, skipped for minimized windows), falls back to GetWindowRect, and reports `frame=dwm|rect` to mark which one was used.
+- `win-capture.ps1` paints the full window then crops to the visible area (`$enableCrop` is a plain script constant: not a param, not read from the environment), runs the black-frame check **again after cropping**, and reports `frame` plus `diag` (diagnostics only, never part of any decision).
+- `DesktopWindow` / `CaptureContext` gain a `frame` field + `frameKind()` (blank/unknown = rect) + compatibility constructors with the old arities; both the enumerator and the per-window capture parse it.
+- **Baseline check**: tolerance 8 px → **1 px** (DWM rounding jitters by ±1 px; the old value hid frame-boundary differences); a frame mismatch is MOVED even when the numbers happen to be identical (and the self-contradictory numeric comparison line is omitted); the DPI-change wording is kept intact and not swallowed by the frame branch.
+- **Enumeration failure no longer passes through**: new UNAVAILABLE status with a 【窗口基准校验失败】 message (reason → why it refuses → three exits: re-enumerate / re-capture / use full-screen), error summary flattened to one line and truncated to 120 chars; refusing does not consume the baseline.
+- `ScreenCaptureTool` requires the per-window image and the window list to use the same frame (otherwise it falls back to the screen-rect capture and says why).
+
+### 🖥 Monitor geometry from a new source (no more AWT)
+
+- Added `win-display.ps1` (EnumDisplayMonitors + GetMonitorInfo, DPI aware, completely silent on stdout) and `DesktopDisplayCatalog` (60 s cache; launching PowerShell costs ~300–500 ms, so a capture's multiple call sites run the script once).
+- Three-level fallback: script unavailable → Toolkit primary screen (whole block wrapped in try/catch so headless environments don't blow up) → 1920×1080; the virtual-screen union is never null.
+- `ScreenCaptureTool` / `DesktopControlTool` no longer query GraphicsEnvironment for screen rectangles or monitor counts.
+
+### 🩹 Script robustness in a long-lived PowerShell session
+
+- **Root cause**: uia-worker is a long-lived PowerShell session and re-runs the scripts; a second Add-Type for an already-loaded type throws and the outer catch swallowed it — `win-list` then also skipped `SetProcessDpiAwareness(2)`, so from the second call on the process silently stayed DPI-unaware (logical pixels, no longer the screenshot space).
+- Fix: `uia-act` / `uia-dump` / `win-focus` / `win-list` / `win-post` / `win-capture` now all check whether the type already exists before calling Add-Type.
+- `win-post.ps1` gained DPI awareness and scales posted coordinates for DPI UNAWARE receivers (only when the window is unaware and dpi > 96; at 100% scaling it is an exact identity); the JSON output gains a `scale` field (purely additive).
+
+### 🗒 Task-checklist reminder (advisory, never blocks)
+
+- New `TaskProgressGuard`: every 3 advancing tool calls reminder to create a checklist (K) when none exists, every 6 calls a reminder to tick items (M) when an unfinished checklist exists; a successful progress update resets M; an all-completed checklist resets K = M = 0 and clears the residual list; 10 minutes of silence resets counters; idempotent per tool_call_id (LRU 256); per-session state expires after 30 minutes with a 60 s throttled lazy sweep (no new timers, no new threads).
+- The reminder is appended **after** the tool-result size budget trimming (so it survives when a long result is trimmed); the executor records the session's authorization result to decide whether the K branch applies; a missing dependency is skipped silently (optional enhancement, never affects execution).
+- `TaskManagerTool`'s description ends with the opening rule (product-final wording, character-for-character); `application.yml` gains `codecraft.task-progress.guard.*` (k-threshold / m-threshold / idle-reset-minutes / push-tools, all with defaults).
+
+### 🛠 Fixes
+
+- **Permanent right-side fade on chat / document-preview tables**: the mask-image on the table was always active, so when a table was wider than the container the rightmost 8% of the text faded out letter by letter → the mask is removed, horizontal scrolling stays, and the scrollbar is thin with a stronger border colour to signal "there is more". Both the chat body and the document preview share this style.
+- **NPE when the task-context registry is absent**: the desktop control's "has active task context" and "is cancelled" helpers did not null-check (a constructor call or a test without that dependency crashed the whole execution) → they now return false, treating a missing registry as no active context and no cancellation signal.
+
+### 🧪 Tests
+
+- 4 new test classes: monitor geometry, coordinate coverage, capture-context timing, task-checklist reminder.
+- Extended: locate route and description length budget, capture-baseline TTL assertion, window tolerance 1 px / frame mismatch / verification unavailable / compatibility constructors, pre-check pass and block, authorization exemption, refusal on enumeration failure, no NPE with a null registry, script pure-ASCII plus win-display / win-post / DWM contracts.
+
+### 🔢 Version sync
+
+- 5.2.9 → 5.3.0: code side, 7 files / 10 places + docs side, 36 files / 46 places (header dates stay **2026-12-28**); excluded coincidental matches (`pom.xml` only line 13, lockfiles only the first 15 lines, the Safari UA and third-party dependency versions untouched); leftover check: 5.2.9 remains only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.3.0 installer** and restart the app (desktop tool backend + PowerShell scripts + model-visible descriptions all changed).
+- Overwrite install is fine; settings / onboarding state / data are untouched.
+- Behaviour changes: capture baseline validity 30 min → **5 min** (re-capture after that); window rectangle tolerance 8 px → **1 px**; when window enumeration fails, window-scoped coordinate actions are refused with a 【窗口基准校验失败】 message instead of passing through.
+- Config: new `codecraft.task-progress.guard` (defaults k-threshold=3 / m-threshold=6 / idle-reset-minutes=10 and 8 tools in push-tools); works without configuring anything. To disable the reminder, raise the thresholds or set push-tools to an empty list.
+- The checklist reminder appends one line to the tail of tool results (once per 3 / 6 advancing calls) and never affects tool execution.
+
+---
+
 ## [5.2.9] - 2026-12-28
 
 > **Context compaction rewritten as a single call that reuses the main conversation's request prefix — from 11 serial batches (measured: batch 5/11 at 339 s) to one call that hits the prompt cache; also fixes the guard compaction of the no-tools path not taking effect in the same turn, and aligns the two cards on the appearance page**

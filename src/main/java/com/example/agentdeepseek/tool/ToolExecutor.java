@@ -5,6 +5,7 @@ import com.example.agentdeepseek.knowledge.service.projectcontext.TaskLedgerServ
 import com.example.agentdeepseek.workspace.service.SnapshotService;
 import com.example.agentdeepseek.knowledge.service.lesson.LessonRecorder;
 import com.example.agentdeepseek.tool.task.TaskProgressConfig;
+import com.example.agentdeepseek.tool.task.TaskProgressGuard;
 import com.example.agentdeepseek.tool.task.TaskProgressSupport;
 import com.example.agentdeepseek.tool.permission.ToolExecutionPipeline;
 import com.example.agentdeepseek.tool.permission.ToolPermission;
@@ -574,6 +575,8 @@ public class ToolExecutor {
         //   当前请求允许的工具集由 DeepSeekServiceImpl 写入 ToolContext（= Agent 授权列表，技能不再扩展授权）。
         //   未设置白名单（null）时保持旧行为，兼容尚未接入白名单的执行入口。
         List<String> allowedTools = ToolContext.getAllowedTools();
+        // 记下本会话的授权结果：任务清单提醒据此决定要不要注入（null → 视为放行，与下面同口径）
+        taskProgressSupport.noteAuthorization(ToolContext.getConversationId(), allowedTools);
         if (allowedTools != null && !allowedTools.contains(toolName)) {
             log.warn("工具未授权，拒绝执行: tool={}, conversationId={}", toolName, ToolContext.getConversationId());
             return new ToolCallResult(toolCallId, toolName,
@@ -834,6 +837,16 @@ public class ToolExecutor {
             // 不能存档（无会话ID）时传 null 引用号：提示里不会承诺「原文已存档 + result_id」，
             // 避免模型照着提示调用 read_tool_result 却查不到（提示与实际不一致）
             String trimmed = toolResultBudget.apply(result.getToolName(), raw, canArchive ? tcId : null);
+            // 任务清单提醒（提示型）：拼在体积裁剪【之后】，超长结果被裁剪时提醒仍完整存在。
+            // 同一 tool_call_id 幂等（Guard 内 LRU）；无会话不计数、不提醒；不动 raw / result。
+            // 判空 taskProgressSupport：本类有「测试友好型 null 依赖」惯例（见 ReadToolResultToolTest
+            // 构造时该依赖传 null，但会带 conversationId 走本方法）；提醒是可选增强，缺依赖时静默跳过。
+            if (conversationId != null && conversationId > 0 && taskProgressSupport != null) {
+                String reminder = taskProgressSupport.reminderFor(conversationId, result.getToolName(), tcId);
+                if (reminder != null && !reminder.isBlank()) {
+                    trimmed = TaskProgressGuard.appendReminder(trimmed, reminder);
+                }
+            }
             message.put("content", trimmed);
             // 被截断过 → 把原文整份存档（不进上下文），供 read_tool_result 分页读取
             if (canArchive

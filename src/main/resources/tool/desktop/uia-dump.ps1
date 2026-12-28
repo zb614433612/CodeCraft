@@ -58,13 +58,18 @@ $ErrorActionPreference = 'Continue'
 $snapshotId = [guid]::NewGuid().ToString('N')
 
 # ---- 1) Per-Monitor DPI awareness (best effort; failure ignored) ----
+# Guard: uia-worker is a long-lived PowerShell session and re-runs this script; a second Add-Type
+# for an already-loaded type throws (CodeCraftDpi may already exist from win-list.ps1).
+# NOTE: this CodeCraftDpi class body must stay identical to the copy in win-list.ps1 - change BOTH.
 try {
-    Add-Type -TypeDefinition @"
+    if (-not ('CodeCraftDpi' -as [type])) {
+        Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
 public static class CodeCraftDpi {
     [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
 }
 "@ -ErrorAction Stop
+    }
     [void][CodeCraftDpi]::SetProcessDpiAwareness(2)   # 2 = PROCESS_PER_MONITOR_DPI_AWARE
 } catch { }
 

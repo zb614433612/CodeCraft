@@ -22,7 +22,13 @@ import java.util.Map;
 @Component
 public class DesktopWindowRegistry {
 
-    /** 条目过期时间（毫秒）：10 分钟（窗口比截图更容易变，比截图基准的 30 分钟短） */
+    /**
+     * 条目过期时间（毫秒）：10 分钟（窗口标题/位置比截图更容易变）。
+     *
+     * <p>注意：截图基准 {@link CaptureContextRegistry} 的 TTL 已改为 5 分钟，本值（10 分钟）现在反而<b>长于</b>
+     * 截图基准——因此不能靠「窗口清单比基准先过期」来做基准校验，窗口基准校验由 {@link DesktopWindowBaseline}
+     * 另行负责。</p>
+     */
     private static final long TTL_MS = 10 * 60 * 1000L;
 
     /** 容量上限（会话数） */

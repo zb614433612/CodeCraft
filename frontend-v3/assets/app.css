@@ -6791,10 +6791,16 @@ html[data-theme="dark"] .cc-md code {
   font-size: var(--fs-sm);
   display: block;
   overflow-x: auto;
-  /* 右侧渐隐：提示「还有内容」，而不是让人以为表格被裁掉了 */
-  mask-image: linear-gradient(to right, #000 92%, transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 92%, transparent);
+  /*
+    超宽时横向滚动，「还有内容」由滚动条提示即可。
+    不要用 mask-image 做右侧渐隐：常驻的 92% → transparent 会把最后一列末尾几个字洗成半透明
+    （表格一宽就直接看不清）。滚动条改成常显的细条，比渐隐更准确、也不会遮字。
+  */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
+.cc-md .cc-md-table::-webkit-scrollbar { height: 8px; }
+.cc-md .cc-md-table::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 .cc-md .cc-md-table th,
 .cc-md .cc-md-table td {
   padding: 7px 12px;

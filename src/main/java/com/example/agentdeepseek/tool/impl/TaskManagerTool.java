@@ -76,6 +76,15 @@ public class TaskManagerTool implements Tool {
         this.taskListJson = taskListJson;
     }
 
+    /**
+     * 开局规则（“3 步以上先建清单、每完成一步顺手打勾”）：产品定稿，逐字贴进工具描述，
+     * <b>不得改写任何字符</b>。放在工具 description 而不是系统提示里，
+     * 是因为工具定义每轮随请求下发，存量长会话也能读到；未授权 task_manager 的会话
+     * 该工具不下发，规则自然不存在。
+     */
+    public static final String OPENING_RULE =
+            "3 步以上的任务先 task_manager create 建清单；每完成一步用其它工具搭 task_progress 打勾（或 task_manager batch_complete 补记）；task_manager 不接受该字段。";
+
     @Override
     public String getName() {
         return "task_manager";
@@ -99,7 +108,8 @@ public class TaskManagerTool implements Tool {
                 + "不确定有哪些模块时先不传 domain 看总览。\n"
                 + "【三个文件】.codecraft/tasks/<模块>/：task_plan（阶段 + 决策）、progress（每轮做了什么 + 为什么）、findings（发现与错误），跨会话保留。\n"
                 + "【list 与 ledger】list 读本会话内存清单（换会话即空）；ledger 读磁盘记录（跨会话，含决策与历史）。\n"
-                + "【字段说明】priority（HIGH/MEDIUM/LOW）、depends_on（前置依赖）、group（同组可并行）、domain（模块名）";
+                + "【字段说明】priority（HIGH/MEDIUM/LOW）、depends_on（前置依赖）、group（同组可并行）、domain（模块名）\n"
+                + OPENING_RULE;
     }
 
     @Override

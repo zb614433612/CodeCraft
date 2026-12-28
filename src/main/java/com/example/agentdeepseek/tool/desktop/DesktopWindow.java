@@ -28,6 +28,13 @@ package com.example.agentdeepseek.tool.desktop;
  * @param foreground  是否当前前台窗口（后台投递时可能被它抢焦点影响）
  * @param dpi         窗口 DPI（GetDpiForWindow；0=未知）。窗口截图时记下它，动作前比对：
  *                    显示缩放变了但窗口矩形凑巧没变时，坐标依然会偏
+ * @param frame       窗口矩形的取值口径：{@code "dwm"} = DWM 扩展边框（窗口可见区，与 UIA
+ *                    元素矩形同源）；{@code "rect"} = GetWindowRect（含不可见的缩放边框）。
+ *                    空串/未知一律视作 {@code "rect"}（统一走 {@link #frameKind()}）。
+ *                    <p><b>为什么要记它</b>：win-list 与 win-capture 是两次独立脚本调用，
+ *                    可能一次拿到 dwm、另一次回退 rect（每边差 7~8px）。不标记就会出现
+ *                    「同一窗口两套基准」的隐性错配，所以基准校验要比 {@code frame}，
+ *                    不能只比数值。</p>
  */
 public record DesktopWindow(
         long hwnd,
@@ -41,7 +48,8 @@ public record DesktopWindow(
         int height,
         boolean minimized,
         boolean foreground,
-        int dpi
+        int dpi,
+        String frame
 ) {
 
     /** 字段规范化：null → 空串；非法尺寸视为 0（由调用方判无效） */
@@ -49,14 +57,29 @@ public record DesktopWindow(
         title = title == null ? "" : title;
         className = className == null ? "" : className;
         processName = processName == null ? "" : processName;
+        frame = frame == null ? "" : frame;
     }
 
     /**
-     * 兼容构造（无 DPI 信息，DPI 记为 0 = 未知）：供历史调用方与单测沿用 11 参形态。
+     * 兼容构造（无 DPI / 无矩形口径信息）：历史调用方与单测沿用的 11 参形态，
+     * DPI 记为 0（未知）、{@code frame} 记为空串（视作 rect）。
      */
     public DesktopWindow(long hwnd, String title, String className, int processId, String processName,
                          int x, int y, int width, int height, boolean minimized, boolean foreground) {
-        this(hwnd, title, className, processId, processName, x, y, width, height, minimized, foreground, 0);
+        this(hwnd, title, className, processId, processName, x, y, width, height, minimized, foreground, 0, "");
+    }
+
+    /**
+     * 兼容构造（无矩形口径信息）：沿用 DPI 但不带 {@code frame} 的 12 参形态，{@code frame} 记为空串（视作 rect）。
+     */
+    public DesktopWindow(long hwnd, String title, String className, int processId, String processName,
+                         int x, int y, int width, int height, boolean minimized, boolean foreground, int dpi) {
+        this(hwnd, title, className, processId, processName, x, y, width, height, minimized, foreground, dpi, "");
+    }
+
+    /** 窗口矩形的取值口径：只有 {@code "dwm"} 例外，其余（含空串/未知）一律 {@code "rect"} */
+    public String frameKind() {
+        return "dwm".equals(frame) ? "dwm" : "rect";
     }
 
     /** 窗口矩形是否有效（非最小化、有面积）——无效时不可作为坐标基准 */
