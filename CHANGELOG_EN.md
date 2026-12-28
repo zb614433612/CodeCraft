@@ -5,6 +5,46 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.2.9] - 2026-12-28
+
+> **Context compaction rewritten as a single call that reuses the main conversation's request prefix — from 11 serial batches (measured: batch 5/11 at 339 s) to one call that hits the prompt cache; also fixes the guard compaction of the no-tools path not taking effect in the same turn, and aligns the two cards on the appearance page**
+
+### ⚡ Context compaction: one call, reusing the main conversation's request prefix
+
+- **Why the old one was slow**: 150k-char batches, each carrying the cumulative summary, strictly one after another (measured: batch 5/11 at 339 s). Every batch was a standalone single-user prompt unrelated to the main conversation prefix → zero cache hits; and 11 batches each wrote 3,000 chars → ten-plus minutes in total.
+- **The new one**: send the main conversation's own request body (same model, same system, same tools, same messages) as-is and only append one compaction instruction at the very end of the message sequence. The common prefix is the entire main prompt → near-full prompt-cache hits; output drops from 11 summaries to 1; time drops to tens of seconds.
+- **Prefix consistency**: the outbound body is built in the same order as the main send path — strip `_` internal fields → `OutboundMessageNormalizer.reorder` → `ToolCallSequenceSanitizer` → `ensureReasoningContent`; the only addition is the trailing instruction. When the tail is user/assistant (without tool_calls) and the protocol is not strict-alternation (Anthropic), a new user message is appended (original prefix untouched, 100% hit); otherwise (tail is tool / assistant with tool_calls / Anthropic) the instruction is appended to the last message's content (message count and roles unchanged, loss limited to the last message).
+- **Compaction input is trimmed to before the compaction boundary** (before the protectRounds-th real user turn from the tail): the protected turns and the fresh user message (never sent to the API yet) never enter the compaction input — fewer uncached input tokens, summary range aligned with the watermark, and the double-user case is gone.
+- **Failure policy**: retry the same request 3 times (1 + 3 attempts, backoff 1.5 s / 3 s / 6 s); auth/balance errors fail fast; the final reason is shown in the context panel. No batch fallback (splitting would destroy the cached prefix).
+- **Config**: removed `compaction.batch-size` and `compaction.model` (compaction must use the main model to hit the cache); added `compaction.summary-max-tokens: 8000` (prompt guidance + request `max_tokens` hard limit) and `compaction.timeout-seconds: 180`.
+- **Cleanup**: removed resume-progress (`pendingProgress` + scheduled cleanup), `splitBatches`, halving retries, oversized-summary merging and the old single-batch prompt; `CompactionRuntimeStatus.batch/totalBatches` is always 0 (the UI already only shows batches when total > 0).
+- **Manual compaction** reuses the latest main-request snapshot (LRU 64) for the same prefix; without a snapshot it reports the reason instead of rebuilding the context.
+
+### 🛠 Fixes
+
+- **No-tools (pure chat) path: guard compaction did not take effect in the same turn**: that branch built its outbound body (requestBody / preparedBody) before subscribing, while the guard compaction (guardPrelude) runs on subscribe and mutates the original `apiRequest` message list; `stripInternalMessageFields` had already swapped in a copied list → the compaction result never reached the body, so that turn still sent the pre-compaction context. Fix: wrap "build body + send" in `Flux.defer` (after guardPrelude), matching the tools branch; the prefix fingerprint check that lived on `guardPrelude.doOnComplete` moved into the defer as well (still after compaction); the request-start timestamp is more accurate too.
+
+### ✨ Appearance page layout
+
+- Theme card spans two rows (`grid-row: 1 / span 2` + `align-self: stretch`) and the window card is pinned to the right column (`grid-column: 2`): left column theme, right column font + window stacked and aligned — no more lonely window card on the lower-left with empty space on the right; the narrow single-column breakpoint resets grid-row / grid-column to auto.
+
+### 🔢 Version sync
+
+- 5.2.8 → 5.2.9: code side, 7 files / 10 places (including the new clientInfo version in `ops/acp/client/AcpClientHandshake`) + docs side, 36 files / 46 places (header dates → **2026-12-28**); leftover check: 5.2.8 remains only in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- **Re-download and install the 5.2.9 installer** and restart the app (backend compaction + frontend styling both changed).
+- Overwrite install is fine; settings / onboarding state / data are untouched.
+- Config changes: added `compaction.summary-max-tokens` (default 8000) and `compaction.timeout-seconds` (default 180) — both have defaults; removed `compaction.batch-size` / `compaction.model`.
+- Compaction is now one large request with 3 retries; on tightly rate-limited plans you may see 压缩失败（请求限流/超时）with the reason shown in the context panel after 3 retries.
+
+---
+
 ## [5.2.8] - 2026-12-21
 
 > **Four fixes + a simpler watch mode: screenshots no longer push the pet below other windows, watch only keeps start (pick a target) / stop, the approval card closes as soon as the watch approves it, and chat bubble / input transitions are smoother**

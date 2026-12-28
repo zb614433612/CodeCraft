@@ -5,6 +5,46 @@
 
 ---
 
+## [5.2.9] - 2026-12-28
+
+> **上下文压缩重写为「一次性调用 + 复用主对话请求前缀」：从 11 批串行（实测第 5/11 批已用 339s）压到一次调用、命中上下文缓存；顺带修好无工具分支守卫压缩当轮不生效，并把外观设置页的两张卡片对齐**
+
+### ⚡ 上下文压缩重写：一次性调用 + 复用主对话请求前缀
+
+- **旧实现为什么慢**：按 15 万字符/批 + 每批带上一版累进摘要串行分批（实测「第 5/11 批 已用 339s」）—— 每批都是一份「单条 user」的独立新 prompt，与主对话前缀毫无关系 → 缓存一次都吃不到；11 批还要各写 3000 字，总耗时十几分钟。
+- **新实现**：直接把主对话那份请求体（同一 model、同一 system、同一 tools、同一份 messages）原样发出，只在消息序列尾部补一句压缩指令；公共前缀 = 主对话整个 prompt → 上下文缓存命中接近满，输出也从「11 份」变「1 份」，耗时降到几十秒量级。
+- **前缀一致性**：出站构造与主对话发送出口同序 —— 去 `_` 内部字段 → `OutboundMessageNormalizer.reorder` → `ToolCallSequenceSanitizer` → `ensureReasoningContent`，唯一新增只有末端指令。末条是 user/assistant（无 tool_calls）且非 Anthropic 时追加一条新 user（原前缀 0 改动，100% 命中）；末条是 tool / 带 tool_calls / Anthropic 严格交替时改为把指令尾注到末条 content（不改消息数/角色，命中损失只限最后一条）。
+- **压缩输入截断到压缩上界之前**（倒数第 protectRounds 条真实用户提问之前）：保护带（最近 2 轮）与用户刚发、还没请求过 API 的新消息不进压缩输入（不在压缩区间、也没被 API 请求过）—— 相比全量带着它们少花未命中 token，摘要覆盖范围与水位线对齐，也顺手消除了「两条连续 user」。
+- **失败策略**：同一份请求体重试 3 次（1 次 + 3 次，退避 1.5s / 3s / 6s）；认证/余额类不可重试直接结束；最终失败把原因写进上下文面板。**不降级、不拆批**（拆批会让缓存前缀断掉）。
+- **配置**：删 `compaction.batch-size` 与 `compaction.model`（压缩必须与主对话同模型才会命中缓存）；新增 `compaction.summary-max-tokens: 8000`（提示词要求 + 请求 `max_tokens` 硬限）、`compaction.timeout-seconds: 180`。
+- **清理**：断点续跑（`pendingProgress` 与 `@Scheduled` 清理）、`splitBatches`、减半重试、旧摘要分批归并、旧单批 prompt 全部删除；`CompactionRuntimeStatus.batch/totalBatches` 恒为 0（前端本来就按「总批数 > 0」才显示，无需改）。
+- **手动压缩**用「最近一次主对话请求体快照」（LRU 64）复用同一段前缀；没有快照就报原因（不重建上下文）。
+
+### 🛠 修复
+
+- **无工具（纯聊天）分支：请求前守卫压缩当轮不生效**：该分支的请求体（requestBody / preparedBody）原先在「订阅前」就构造好，而守卫压缩（guardPrelude）在订阅时才执行、改的是 `apiRequest` 里的 messages 原列表；构造时 `stripInternalMessageFields` 已把 messages 换成了新列表 → 压缩结果传不进去，这一轮仍发压缩前的全量（有工具分支因为构造在 `Flux.defer` 里所以没这个问题）。修法：把「构造请求体 + 发请求」整体放进 `Flux.defer`（排在 guardPrelude 之后），与有工具分支对齐；原来挂在 `guardPrelude.doOnComplete` 上的前缀指纹检查也挪进 defer（同样在压缩之后）；请求发起时刻时间戳顺便更准。
+
+### ✨ 外观设置页布局
+
+- 主题卡跨两行（`grid-row: 1 / span 2` + `align-self: stretch`）、窗口卡固定右列（`grid-column: 2`）：左列主题、右列「字体 + 窗口」上下堆叠对齐，不再是窗口卡孤零零掉在左下单行、右上留空；窄屏单列断点同步把 grid-row / grid-column 重置回 auto。
+
+### 🔢 版本号同步
+
+- 5.2.8 → 5.2.9：代码侧 7 文件 10 处（新增 `ops/acp/client/AcpClientHandshake` 的 clientInfo 版本 1 处）+ 文档侧 36 文件 46 处（版本头日期 → **2026-12-28**）；残留校验：5.2.8 只剩 CHANGELOG 历史条目。
+
+### 🗄 数据库变更
+
+无数据库结构变更。
+
+### ⚠️ 升级说明
+
+- 需**重新下载安装 5.2.9 安装包**并重启应用（后端压缩逻辑 + 前端样式都改了）。
+- 覆盖安装即可，设置 / 引导状态 / 数据不受影响。
+- 配置项变化：新增 `compaction.summary-max-tokens`（默认 8000）、`compaction.timeout-seconds`（默认 180），都有默认值可不配；旧 `compaction.batch-size` / `compaction.model` 已删除。
+- 压缩现在是一次性大请求 + 3 次重试；若套餐限速很严，可能看到「压缩失败（请求限流/超时）」—— 重试 3 次后把原因显示在上下文面板。
+
+---
+
 ## [5.2.8] - 2026-12-21
 
 > **四条修复 + 值守交互简化：截图不再把桌宠挤下去、值守只留「开始（选目标）/ 结束」、授权卡被值守批准后立即收起、对话气泡与输入框过渡更自然**

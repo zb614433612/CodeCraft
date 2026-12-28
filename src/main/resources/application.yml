@@ -394,14 +394,14 @@ deepseek:
     # iteration=0 首 token 劣化到 20 秒以上（实测 conversationId=257 比例=0.61174、TTFB=21679ms）。
     # 该故障的隐蔽点在于「配置看起来配了，实际没走到」——所以这里按 Provider 对称补齐。
     deepseek: 1000000
-  # 上下文智能压缩配置
+  # 上下文智能压缩配置（一次性压缩 · 复用主对话请求前缀）
   compaction:
     enabled: true              # 是否启用智能压缩
     warning-threshold: 0.7     # 黄色预警阈值（token 用量 > 70% 时标记）
     compact-threshold: 0.85    # 同步兜底阈值（> 85% 立即压缩；正常情况异步预压缩已在 60% 提前压掉）
     protect-rounds: 2          # 保护最近 2 轮提问不被压缩（每轮工具循环可能几十上百条消息，保护过多会撑爆窗口）
-    batch-size: 10             # 每次压缩内部最多合并 10 轮（配合代码内 15 万字符/批的上限）
-    model: ""                  # 压缩使用的模型（留空使用 default-model）
+    summary-max-tokens: 8000   # 压缩后摘要的 token 上限（提示词要求 + 请求 max_tokens 硬限）
+    timeout-seconds: 180       # 一次性压缩请求的超时（秒）
     async-precompress: true    # 是否启用异步预压缩（请求完成后后台压缩，下次请求零延迟）
   # 附件上传配置
   upload:
