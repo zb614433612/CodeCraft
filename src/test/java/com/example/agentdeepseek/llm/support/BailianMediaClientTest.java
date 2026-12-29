@@ -1,5 +1,6 @@
 package com.example.agentdeepseek.llm.support;
 
+import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,42 @@ class BailianMediaClientTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final BailianMediaClient client = new BailianMediaClient(mapper);
+
+    @Test
+    void endpointsContainApiV1ExactlyOnceForAllBaseUrlShapes() {
+        String[][] cases = {
+                {"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", "https://token-plan.maas.qianwenaiapi.com"},
+                {"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/", "https://token-plan.maas.qianwenaiapi.com"},
+                {"https://dashscope.aliyuncs.com/api/v1", "https://dashscope.aliyuncs.com"},
+                {"https://dashscope.aliyuncs.com/v1", "https://dashscope.aliyuncs.com"},
+                {"https://dashscope.aliyuncs.com", "https://dashscope.aliyuncs.com"}
+        };
+        for (String[] item : cases) {
+            String baseUrl = item[0];
+            String root = item[1];
+            ProviderConfig config = new ProviderConfig();
+            config.setBaseUrl(baseUrl);
+            String image = client.imageEndpoint(config);
+            String video = client.videoSynthesisEndpoint(config);
+            String task = client.videoTaskEndpoint(config, "task-1");
+            assertEquals(1, countOccurrences(image, "/api/v1"), "图像端点不应重复 /api/v1: " + image);
+            assertEquals(1, countOccurrences(video, "/api/v1"), "视频端点不应重复 /api/v1: " + video);
+            assertEquals(1, countOccurrences(task, "/api/v1"), "任务端点不应重复 /api/v1: " + task);
+            assertEquals(root + "/api/v1/services/aigc/multimodal-generation/generation", image);
+            assertEquals(root + "/api/v1/services/aigc/video-generation/video-synthesis", video);
+            assertEquals(root + "/api/v1/tasks/task-1", task);
+        }
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) != -1) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
 
     @Test
     void buildsTextToImageBodyWithoutParametersWhenAbsent() {
