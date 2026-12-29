@@ -635,8 +635,15 @@ public class ToolExecutor {
             String executionMode = ToolContext.getMode();
             Long conversationId = ToolContext.getConversationId();
             Long userId = ToolContext.getUserId();
-            String result = executionPipeline.execute(tool, toolName, arguments,
-                    executionMode, conversationId, userId);
+            String result;
+            // 当前工具调用信息：长耗时工具（图像/视频生成）执行期间上报进度时用它关联前端卡片
+            ToolContext.setCurrentTool(toolCallId, toolName);
+            try {
+                result = executionPipeline.execute(tool, toolName, arguments,
+                        executionMode, conversationId, userId);
+            } finally {
+                ToolContext.clearCurrentTool();
+            }
 
             // M5：读取工具登记的"注入 user 消息"文件资产ID（桌面截图等；读取即清空）
             List<Long> injectUserFileAssetIds = ToolContext.consumeInjectUserFileAssetIds();

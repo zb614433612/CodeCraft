@@ -55,4 +55,11 @@ class TokenAuthenticationFilterTest {
         assertTrue(TokenAuthenticationFilter.isExcludedPath("/api/avatar/file/abc.png"));
         assertFalse(TokenAuthenticationFilter.isExcludedPath("/api/user/login-logs"));
     }
+
+    @Test
+    @DisplayName("媒体流白名单：仅带票据的流端点匿名，票据申请端点必须鉴权")
+    void mediaStreamTicketBoundary() {
+        assertTrue(TokenAuthenticationFilter.isExcludedPath("/api/media/stream/abc123"));
+        assertFalse(TokenAuthenticationFilter.isExcludedPath("/api/media/ticket"));
+    }
 }

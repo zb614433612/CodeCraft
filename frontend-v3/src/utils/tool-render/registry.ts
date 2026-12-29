@@ -23,6 +23,7 @@ import {
   toolHistoryStrategy
 } from './strategies/admin'
 import { browserStrategy, desktopStrategy } from './strategies/gui'
+import { imageGenerateStrategy, videoGenerateStrategy } from './strategies/media'
 import { fallbackStrategy, mcpToolStrategy } from './strategies/fallback'
 
 /** 有明确展示策略的工具（顺序即匹配优先级，fallback 永远最后） */
@@ -48,7 +49,9 @@ const STRATEGIES: ToolStrategy[] = [
   attachmentStrategy,
   askStrategy,
   browserStrategy,
-  desktopStrategy
+  desktopStrategy,
+  imageGenerateStrategy,
+  videoGenerateStrategy
 ]
 
 /**

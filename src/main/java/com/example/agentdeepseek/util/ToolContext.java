@@ -1,6 +1,7 @@
 package com.example.agentdeepseek.util;
 
 import java.util.List;
+import java.util.function.BiConsumer;
 
 /**
  * 工具执行上下文（ThreadLocal）
@@ -51,6 +52,23 @@ public class ToolContext {
      * 返回「请自行决策」的提示而不是抛出提问标记（否则上层会挂起等待一个不会来的回答）。</p>
      */
     private static final ThreadLocal<Boolean> currentUnattended = new ThreadLocal<>();
+    /**
+     * 本轮用户消息携带的图片文件资产 ID 列表（媒体生成工具兜底用：
+     * 模型漏传 file_asset_id 时，若本轮只有 1 张图可直接采用）。
+     * 由 DeepSeekServiceImpl 在构造 apiRequest 时写入 {@code _turnImageAssetIds}，工具执行前同步进来。
+     */
+    private static final ThreadLocal<List<Long>> currentTurnImageAssetIds = new ThreadLocal<>();
+    /** 当前正在执行的工具调用编号（ToolExecutor 执行前设置；进度事件用它关联前端卡片） */
+    private static final ThreadLocal<String> currentToolCallId = new ThreadLocal<>();
+    /** 当前正在执行的工具名（同上） */
+    private static final ThreadLocal<String> currentToolName = new ThreadLocal<>();
+    /**
+     * 工具执行进度上报回调（参数 stage / message）。
+     *
+     * <p>由 DeepSeekServiceImpl 在工具执行前注入（转发到会话 SSE 瞬时事件），
+     * 媒体生成等长耗时工具在执行期间用它向前端推进度；未设置时调用为空操作。</p>
+     */
+    private static final ThreadLocal<BiConsumer<String, String>> currentProgressListener = new ThreadLocal<>();
 
     public static void set(String mode, Long conversationId) {
         currentExecutionMode.set(mode);
@@ -250,6 +268,76 @@ public class ToolContext {
         currentInjectKind.remove();
     }
 
+    /** 设置本轮用户图片文件资产 ID 列表（null/空 = 清除） */
+    public static void setTurnImageAssetIds(List<Long> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            currentTurnImageAssetIds.remove();
+        } else {
+            currentTurnImageAssetIds.set(List.copyOf(assetIds));
+        }
+    }
+
+    /** 本轮用户消息携带的图片文件资产 ID 列表（未设置返回空列表） */
+    public static List<Long> getTurnImageAssetIds() {
+        List<Long> ids = currentTurnImageAssetIds.get();
+        return ids == null ? List.of() : ids;
+    }
+
+    /** 设置当前正在执行的工具调用（ToolExecutor 在单个工具执行前后设置/清除） */
+    public static void setCurrentTool(String toolCallId, String toolName) {
+        if (toolCallId == null || toolCallId.isBlank()) {
+            currentToolCallId.remove();
+        } else {
+            currentToolCallId.set(toolCallId);
+        }
+        if (toolName == null || toolName.isBlank()) {
+            currentToolName.remove();
+        } else {
+            currentToolName.set(toolName);
+        }
+    }
+
+    /** 清除当前工具调用信息（ToolExecutor 在工具执行结束后调用） */
+    public static void clearCurrentTool() {
+        currentToolCallId.remove();
+        currentToolName.remove();
+    }
+
+    public static String getCurrentToolCallId() {
+        return currentToolCallId.get();
+    }
+
+    public static String getCurrentToolName() {
+        return currentToolName.get();
+    }
+
+    /** 设置工具进度上报回调（null/空 = 清除；由 DeepSeekServiceImpl 在工具执行前注入） */
+    public static void setProgressListener(BiConsumer<String, String> listener) {
+        if (listener == null) {
+            currentProgressListener.remove();
+        } else {
+            currentProgressListener.set(listener);
+        }
+    }
+
+    /**
+     * 上报工具执行进度（长耗时工具在关键节点调用；无监听者时为无操作）。
+     *
+     * @param stage   机器可读阶段名（如 generating / submitted / running）
+     * @param message 展示文案（前端卡片直接显示）
+     */
+    public static void reportProgress(String stage, String message) {
+        BiConsumer<String, String> listener = currentProgressListener.get();
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.accept(stage == null ? "" : stage, message == null ? "" : message);
+        } catch (Exception ignore) {
+            // 进度上报失败不得影响工具主流程
+        }
+    }
+
     public static void clear() {
         currentExecutionMode.remove();
         currentConversationId.remove();
@@ -265,5 +353,9 @@ public class ToolContext {
         currentInjectKind.remove();
         currentAllowedTools.remove();
         currentUnattended.remove();
+        currentTurnImageAssetIds.remove();
+        currentToolCallId.remove();
+        currentToolName.remove();
+        currentProgressListener.remove();
     }
 }

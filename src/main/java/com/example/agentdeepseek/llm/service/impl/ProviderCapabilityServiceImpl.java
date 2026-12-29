@@ -5,6 +5,7 @@ import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO;
 import com.example.agentdeepseek.llm.model.vo.ProviderCapabilityVO.CapabilityItem;
 import com.example.agentdeepseek.asset.support.FileVisionService;
+import com.example.agentdeepseek.llm.support.VisionFallbackSupport;
 import com.example.agentdeepseek.llm.profile.ProviderProfile;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.BalanceProvider;
 import com.example.agentdeepseek.llm.profile.ProviderProfile.FilesApiProvider;
@@ -266,6 +267,18 @@ public class ProviderCapabilityServiceImpl implements ProviderCapabilityService 
                 || FileVisionService.supportsVisionModel(code, modelName);
         boolean supported = supportedByTemplate && supportedByCode;
 
+        /*
+          2026-12-22：运行时「自动探测」结果优先于静态白名单 ——
+          真发过图且被上游拒收过的模型，直接按不支持展示（避免「界面说能发、实际被降级成纯文本」）。
+          规则表仍保留做预判，探测过的结论更准。
+        */
+        if (VisionFallbackSupport.isKnownUnsupported(code, modelName)
+                || VisionFallbackSupport.isKnownUnsupported(template, modelName)) {
+            return CapabilityItem.warn("图片识别",
+                    "已自动探测到默认模型「" + modelName + "」不支持图像理解，发图会自动按纯文本发送",
+                    List.of());
+        }
+
         if (supported) {
             return CapabilityItem.on("图片识别",
                     "当前默认模型（" + modelName + "）支持图片输入");
@@ -277,7 +290,7 @@ public class ProviderCapabilityServiceImpl implements ProviderCapabilityService 
                 : "该模型在视觉规则中未命中多模态关键词";
         return CapabilityItem.warn("图片识别",
                 "平台支持图片输入，但默认模型「" + modelName + "」" + reason + "。"
-                        + "发图前请切换多模态模型，否则后端会拦截该请求",
+                        + "发图时会自动尝试；若上游确实不支持，会自动剔掉图片按纯文本发送",
                 List.of());
     }
 

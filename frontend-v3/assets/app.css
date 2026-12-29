@@ -6363,6 +6363,13 @@ html.cc-electron .cc-toast-host { top: 44px; }
   background: var(--card);
   cursor: pointer;
 }
+/* 禁用态：阿里百炼 auto 模型的思考档位由平台自选，界面只读显示「自动」 */
+.cc-mpk__select .cc-select:disabled {
+  color: var(--text-3);
+  background: var(--card-2);
+  cursor: not-allowed;
+}
+.cc-mpk__select.is-disabled .cc-mpk__caret { opacity: .4; }
 .cc-mpk__caret {
   position: absolute;
   right: 10px;
@@ -8021,7 +8028,11 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
 }
 
 /* ---- 左侧：执行状态 + 耗时 + 补充需求 ---- */
-.cc-runbar__status { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/*
+ * 状态区占剩余宽度并允许收缩（flex:1 + min-width:0），长文案的收缩全部交给它；
+ * 右侧 ops 与各个胶囊/计时/速率一律 flex:none + nowrap，不被长状态文字挤成竖排。
+ */
+.cc-runbar__status { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .cc-runbar__pulse {
   flex: none;
   width: 6px;
@@ -8032,7 +8043,7 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   animation: cc-pulse 1.4s ease-in-out infinite;
 }
 /* keyframes cc-pulse 定义在 assets/motion.css（§2.2） */
-.cc-runbar__text { color: var(--text-2); font-weight: 500; }
+.cc-runbar__text { color: var(--text-2); font-weight: 500; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-runbar__text.is-idle { color: var(--text-4); font-weight: 400; }
 /*
  * 「N 个会话后台运行中」提示（多会话并行流）。
@@ -8073,7 +8084,7 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   margin-top: var(--sp-4);
   font-size: 12px;
 }
-.cc-runbar__elapsed { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+.cc-runbar__elapsed { font-family: var(--mono); font-size: 11px; color: var(--text-3); flex: none; white-space: nowrap; }
 /*
  * 实时输出速率（token/s）。
  * 用主色而不是灰字：它是「模型正在动」的活性指标，与旁边的总耗时不是一个语义层级；
@@ -8085,6 +8096,8 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   color: var(--accent);
   font-variant-numeric: tabular-nums;
   opacity: .85;
+  flex: none;
+  white-space: nowrap;
 }
 .cc-runbar__supp {
   display: inline-flex;
@@ -8098,13 +8111,15 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   background: var(--card);
   font-size: 11.5px;
   color: var(--text-2);
+  flex: none;
+  white-space: nowrap;
   transition: border-color var(--tr), color var(--tr), background var(--tr);
 }
 .cc-runbar__supp:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-lt); }
 .cc-runbar__supp-icon { font-size: 11px; line-height: 1; }
 
 /* ---- 右侧：任务 / 改动 ---- */
-.cc-runbar__ops { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.cc-runbar__ops { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
 .cc-runbar__btn {
   display: inline-flex;
   align-items: center;
@@ -8114,6 +8129,8 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   border-radius: var(--r-sm);
   font-size: var(--fs-xs);
   color: var(--text-3);
+  flex: none;
+  white-space: nowrap;
   transition: background var(--tr), color var(--tr);
 }
 .cc-runbar__btn:hover { background: var(--card-2); color: var(--text-1); }
@@ -8947,8 +8964,76 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
 .cc-tr__table th { position: sticky; top: 0; background: var(--card-2); color: var(--text-3); font-weight: 500; }
 .cc-tr__table td { color: var(--text-2); }
 
-/* 截图（browser / desktop） */
+/* 截图（browser / desktop）与生成图片 */
 .cc-tr__image { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--border); border-radius: var(--r-sm); }
+/* 生成视频（video_generate 产物） */
+.cc-tr__video { display: block; max-width: 100%; max-height: 360px; border: 1px solid var(--border); border-radius: var(--r-sm); background: #000; }
+/* 媒体资源不可用（文件被删除 / 被清理 / 无法访问） */
+.cc-tr__missing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  background: var(--card-2);
+}
+.cc-tr__missingIcon { font-size: 20px; line-height: 1; flex: none; }
+.cc-tr__missingBody { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cc-tr__missingTitle { font-size: var(--fs-sm); color: var(--text-2); font-weight: 500; }
+.cc-tr__missingText { font-size: var(--fs-xs); color: var(--text-3); line-height: 1.5; word-break: break-word; }
+
+/* ===== 正文区媒体生成卡片（图像 / 视频）：加载占位 → 完成后原地换真实资源 ===== */
+.cc-mgen-list { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0 0 var(--sp-3); }
+.cc-mgen { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--card); overflow: hidden; }
+.cc-mgen.is-running { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.cc-mgen.is-done { animation: cc-mgen-in 0.22s ease-out; }
+.cc-mgen.is-done .cc-tr { border: none; }
+.cc-mgen__head { display: flex; align-items: center; gap: 8px; }
+.cc-mgen__label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.cc-mgen__badge {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  background: var(--card-2);
+  white-space: nowrap;
+}
+.cc-mgen__status { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); min-width: 0; }
+.cc-mgen__statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-mgen__spinner {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: cc-mgen-spin 0.8s linear infinite;
+}
+.cc-mgen__skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--card-2);
+}
+.cc-mgen.is-image .cc-mgen__skeleton { height: 180px; }
+.cc-mgen.is-video .cc-mgen__skeleton { aspect-ratio: 16 / 9; max-height: 240px; width: 100%; }
+.cc-mgen__shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(128, 128, 128, 0.16) 40%, transparent 60%);
+  background-size: 200% 100%;
+  animation: cc-mgen-shimmer 1.5s linear infinite;
+}
+.cc-mgen__foot { display: flex; flex-wrap: wrap; gap: 8px; font-size: var(--fs-xs); color: var(--text-4); }
+.cc-mgen__notice { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.cc-mgen__noticeText { font-size: var(--fs-xs); color: var(--text-3); line-height: 1.5; }
+@keyframes cc-mgen-spin { to { transform: rotate(360deg); } }
+@keyframes cc-mgen-shimmer { from { background-position: 120% 0; } to { background-position: -80% 0; } }
+@keyframes cc-mgen-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 
 /* 错误建议行 */
 .cc-tr__errhint { font-size: var(--fs-xs); color: var(--text-3); }

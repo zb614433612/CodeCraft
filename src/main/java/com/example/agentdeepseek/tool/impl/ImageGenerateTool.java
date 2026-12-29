@@ -1,0 +1,290 @@
+package com.example.agentdeepseek.tool.impl;
+
+import com.example.agentdeepseek.asset.model.vo.FileAssetVO;
+import com.example.agentdeepseek.asset.service.FileAssetService;
+import com.example.agentdeepseek.asset.service.MediaGenerationService;
+import com.example.agentdeepseek.tool.Tool;
+import com.example.agentdeepseek.tool.permission.OperationCategory;
+import com.example.agentdeepseek.tool.permission.ToolPermission;
+import com.example.agentdeepseek.util.ToolContext;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 图像生成工具（阿里百炼专属，按 Credits 计费）。
+ *
+ * <p>固定使用最强图像模型 {@code qwen-image-3.0-pro}（支持文生图与图生图/编辑）；
+ * 只支持阿里百炼 Provider（Token Plan / 千问AI平台 / 按量百炼），
+ * 非百炼 Provider 在请求级被剔除（见 {@code DeepSeekServiceImpl}），执行级再兜底拒绝。</p>
+ *
+ * <p>聊天图片输入链路：用户在聊天中上传的图片会以文件资产落库，上下文里带有
+ * {@code [图片引用] ... file_asset_id=...} 标记；模型把该 ID 填进
+ * {@code ref_image_file_asset_id}，这里读取本地副本转 Base64 data URI 后传给模型
+ * （实测百炼接口直接接受 data URI，无需公网 URL / OSS）。</p>
+ */
+@Slf4j
+@Component
+@ToolPermission(category = OperationCategory.NETWORK, affectsData = true,
+        description = "图像生成（仅阿里百炼，Credits 计费）")
+public class ImageGenerateTool implements Tool {
+
+    private final ObjectMapper objectMapper;
+    private final MediaGenerationService mediaService;
+    private final FileAssetService fileAssetService;
+
+    public ImageGenerateTool(ObjectMapper objectMapper, MediaGenerationService mediaService,
+                             FileAssetService fileAssetService) {
+        this.objectMapper = objectMapper;
+        this.mediaService = mediaService;
+        this.fileAssetService = fileAssetService;
+    }
+
+    @Override
+    public String getName() {
+        return "image_generate";
+    }
+
+    @Override
+    public String getDescription() {
+        return "【适用场景】根据文字描述生成图片，或在用户上传图片的基础上做图生图编辑（改风格/换背景/局部修改）。"
+                + "固定使用阿里百炼最强图像模型 " + MediaGenerationService.IMAGE_MODEL + "（支持文生图与图生图编辑）。"
+                + "【可用条件】仅当当前 Provider 是阿里百炼（含 Token Plan / 千问AI平台镜像 / 按量百炼）时可用；其他 Provider 下本工具不会出现在工具列表中。"
+                + "【计费】按阿里百炼 Credits 计费（按次抵扣，非 token 计费），结果会明确标注 Credits 计费。"
+                + "【图片输入怎么传】① 用户本轮在聊天里上传的图片：上下文里有 [图片引用] 标记列出 file_asset_id，"
+                + "把该数字填入 ref_image_file_asset_id 即可；② 也支持 ref_image 传图片 URL 或本地路径。"
+                + "【与 image_generate 相关的产物】生成的图片会保存到工作区 .codecraft/generated-media/ 并登记为文件资产，"
+                + "返回的资产ID 可在后续调用里作为 ref_image_file_asset_id 继续编辑。"
+                + "【可选参数】size（如 1024*1024 / 1280*720）、negative_prompt、prompt_extend、watermark、seed。";
+    }
+
+    @Override
+    public JsonNode getParameters() {
+        ObjectNode parameters = objectMapper.createObjectNode();
+        parameters.put("type", "object");
+        parameters.put("description", "阿里百炼图像生成（qwen-image-3.0-pro，Credits 计费）");
+
+        ObjectNode properties = objectMapper.createObjectNode();
+
+        ObjectNode prompt = properties.putObject("prompt");
+        prompt.put("type", "string");
+        prompt.put("description", "【必填】图片描述或编辑指令（例如「一只白色背景上的红色苹果，扁平插画风格」/「把图中的红色方块改成蓝色」）");
+
+        ObjectNode refAssetId = properties.putObject("ref_image_file_asset_id");
+        refAssetId.put("type", "integer");
+        refAssetId.put("description", "【可选】参考图文件资产 ID（图生图/编辑）。用户本轮聊天上传的图片可从上下文 [图片引用] 里的 file_asset_id 取；与 ref_image 二选一");
+
+        ObjectNode refImage = properties.putObject("ref_image");
+        refImage.put("type", "string");
+        refImage.put("description", "【可选】参考图 URL / 本地文件路径 / data URI；与 ref_image_file_asset_id 二选一");
+
+        ObjectNode size = properties.putObject("size");
+        size.put("type", "string");
+        size.put("description", "【可选】输出尺寸，格式「宽*高」（如 1024*1024、1280*720、720*1280）；不传则由模型默认（约 2048*2048）");
+
+        ObjectNode negative = properties.putObject("negative_prompt");
+        negative.put("type", "string");
+        negative.put("description", "【可选】反向提示词，描述不希望出现的内容（如「模糊，低清晰度」）");
+
+        ObjectNode promptExtend = properties.putObject("prompt_extend");
+        promptExtend.put("type", "boolean");
+        promptExtend.put("description", "【可选】是否开启提示词智能改写（默认由平台决定）");
+
+        ObjectNode watermark = properties.putObject("watermark");
+        watermark.put("type", "boolean");
+        watermark.put("description", "【可选】是否在图片上添加水印（默认 false）");
+
+        ObjectNode seed = properties.putObject("seed");
+        seed.put("type", "integer");
+        seed.put("description", "【可选】随机种子，便于复现同一张图");
+
+        parameters.set("properties", properties);
+        parameters.putArray("required").add("prompt");
+        return parameters;
+    }
+
+    @Override
+    public String execute(JsonNode arguments) {
+        // 执行级兜底：仅阿里百炼可用（防子 Agent / 技能 / 历史旧调用绕过请求级过滤）
+        if (mediaService == null || !mediaService.isAvailable(ToolContext.getProviderCode())) {
+            return "【不支持】当前 Provider 不是阿里百炼，无法调用图像生成（image_generate 仅支持阿里百炼 / Token Plan / 千问AI平台）。"
+                    + "请改用其他方式，或让用户切换到阿里百炼 Provider 后重试。";
+        }
+
+        String prompt = text(arguments, "prompt");
+        if (prompt.isEmpty()) {
+            return "【参数缺失】请提供 prompt（图片描述或编辑指令）。";
+        }
+        if (hasField(arguments, "ref_image_file_asset_id")
+                && optionalLong(arguments, "ref_image_file_asset_id") == null) {
+            return "【参数错误】ref_image_file_asset_id 必须是整数文件资产 ID（上下文 [图片引用] 里的 file_asset_id）。";
+        }
+        if (hasField(arguments, "seed") && optionalLong(arguments, "seed") == null) {
+            return "【参数错误】seed 必须是整数。";
+        }
+
+        String referenceImage = null;
+        try {
+            referenceImage = resolveReferenceImage(arguments);
+        } catch (IllegalArgumentException e) {
+            return "【参数错误】" + e.getMessage();
+        }
+
+        String size = text(arguments, "size");
+        if (!size.isEmpty() && !size.matches("\\d+\\*\\d+")) {
+            return "【参数错误】size 格式应为「宽*高」，例如 1024*1024。";
+        }
+
+        MediaGenerationService.ImageRequest request = new MediaGenerationService.ImageRequest(
+                prompt,
+                referenceImage,
+                size.isEmpty() ? null : size,
+                textOrNull(arguments, "negative_prompt"),
+                optionalBoolean(arguments, "prompt_extend"),
+                optionalBoolean(arguments, "watermark"),
+                optionalLong(arguments, "seed")
+        );
+
+        MediaGenerationService.ImageResult result;
+        try {
+            String brief = prompt.length() > 30 ? prompt.substring(0, 30) + "…" : prompt;
+            ToolContext.reportProgress("generating",
+                    (referenceImage == null ? "正在绘制：" : "正在编辑图片：") + brief);
+            result = mediaService.generateImage(ToolContext.getProviderCode(), request);
+        } catch (RuntimeException e) {
+            log.error("图像生成失败: provider={}, promptLen={}", ToolContext.getProviderCode(), prompt.length(), e);
+            return "【图像生成失败】" + e.getMessage();
+        }
+
+        // 立即下载（结果 URL 约 24 小时过期）
+        ToolContext.reportProgress("downloading", "图片已生成，正在保存…");
+        byte[] bytes;
+        try {
+            bytes = mediaService.downloadBytes(result.imageUrl());
+        } catch (RuntimeException e) {
+            log.error("下载生成图片失败", e);
+            return "【图像下载失败】图片已生成但下载失败：" + e.getMessage() + "（临时地址：" + result.imageUrl() + "）";
+        }
+        String mime = MediaInputSupport.detectImageMime(bytes);
+        String ext = MediaInputSupport.imageExtension(mime);
+
+        Path dir = MediaInputSupport.generatedDir();
+        String filename = "image-" + MediaInputSupport.timestamp() + "-" + MediaInputSupport.shortId() + ext;
+        Path file = dir.resolve(filename);
+        try {
+            Files.write(file, bytes);
+        } catch (Exception e) {
+            return "【图像保存失败】保存生成的图片失败：" + e.getMessage();
+        }
+
+        // 登记为文件资产（聊天内可预览、后续可作参考图）；失败不影响主结果
+        Long assetId = null;
+        if (fileAssetService != null && ToolContext.getUserId() != null) {
+            try {
+                FileAssetVO vo = fileAssetService.uploadLocalBytes(
+                        bytes, filename, ToolContext.getUserId(), ToolContext.getProviderCode(), "image_generate");
+                if (vo != null) {
+                    assetId = vo.getId();
+                }
+            } catch (Exception e) {
+                log.warn("登记生成图片为文件资产失败（已落盘，不影响结果）: {}", e.getMessage());
+            }
+        }
+
+        String relPath = MediaInputSupport.displayPath(file);
+        StringBuilder sb = new StringBuilder();
+        sb.append("【图像生成成功】\n");
+        sb.append("模型：").append(MediaGenerationService.IMAGE_MODEL).append("\n");
+        sb.append("提示词：").append(prompt.length() > 200 ? prompt.substring(0, 200) + "…" : prompt).append("\n");
+        if (referenceImage != null) {
+            sb.append("输入图片：").append(referenceImage.startsWith("data:") ? "已按 Base64 传入（1 张）" : referenceImage).append("\n");
+        }
+        sb.append("文件：").append(relPath).append("\n");
+        sb.append("绝对路径：").append(file.toAbsolutePath()).append("\n");
+        Map<String, Object> usage = result.usage();
+        Object w = usage.get("output_width");
+        Object h = usage.get("output_height");
+        if (w != null && h != null) {
+            sb.append("尺寸：").append(w).append("×").append(h).append("\n");
+        }
+        if (size != null && !size.isEmpty()) {
+            sb.append("请求尺寸：").append(size).append("\n");
+        }
+        if (assetId != null) {
+            sb.append("资产ID：").append(assetId).append("\n");
+            sb.append("预览：/api/files/").append(assetId).append("/preview\n");
+        }
+        sb.append("计费：阿里百炼 Credits（按次抵扣，非 token 结算）\n");
+        if (assetId != null) {
+            sb.append("下一步：如需继续编辑这张图，把 资产ID=").append(assetId)
+                    .append(" 填进 ref_image_file_asset_id 再次调用本工具即可。");
+        }
+        log.info("图像生成工具完成: assetId={}, file={}, size={}x{}", assetId, relPath, w, h);
+        return sb.toString();
+    }
+
+    /**
+     * 解析参考图片：file_asset_id 优先 → ref_image（URL/路径/data URI）→ 本轮唯一用户图片自动兜底。
+     */
+    private String resolveReferenceImage(JsonNode arguments) {
+        Long refAssetId = optionalLong(arguments, "ref_image_file_asset_id");
+        if (refAssetId != null) {
+            return MediaInputSupport.assetToDataUri(fileAssetService, refAssetId, ToolContext.getUserId());
+        }
+        String raw = text(arguments, "ref_image");
+        if (!raw.isEmpty()) {
+            return MediaInputSupport.resolveImageInput(raw);
+        }
+        // 兜底：本轮用户只发了 1 张图，模型没显式传 ID 时直接用它
+        List<Long> turnImages = ToolContext.getTurnImageAssetIds();
+        if (turnImages != null && turnImages.size() == 1) {
+            return MediaInputSupport.assetToDataUri(fileAssetService, turnImages.get(0), ToolContext.getUserId());
+        }
+        return null;
+    }
+
+    private static String text(JsonNode args, String field) {
+        if (args == null) return "";
+        return args.path(field).asText("").trim();
+    }
+
+    /** 字段存在且非 null（空字符串视为未传） */
+    private static boolean hasField(JsonNode args, String field) {
+        if (args == null || !args.has(field) || args.get(field).isNull()) return false;
+        JsonNode node = args.get(field);
+        return !(node.isTextual() && node.asText("").trim().isEmpty());
+    }
+
+    private static String textOrNull(JsonNode args, String field) {
+        String v = text(args, field);
+        return v.isEmpty() ? null : v;
+    }
+
+    private static Boolean optionalBoolean(JsonNode args, String field) {
+        if (args == null || !args.has(field) || args.get(field).isNull()) return null;
+        return args.path(field).asBoolean(false);
+    }
+
+    private static Long optionalLong(JsonNode args, String field) {
+        if (args == null || !args.has(field) || args.get(field).isNull()) return null;
+        JsonNode node = args.get(field);
+        if (node.isTextual()) {
+            String v = node.asText("").trim();
+            if (v.isEmpty()) return null;
+            try {
+                return Long.parseLong(v);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (node.isNumber()) return node.asLong();
+        return null;
+    }
+}

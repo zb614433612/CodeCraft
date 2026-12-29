@@ -324,6 +324,8 @@ export interface AgentProviderOption {
   models: string[]
   defaultModel?: string
   isDefault?: boolean
+  /** 请求模板（bailian / qwen / dashscope / tongyi = 阿里百炼适配器）；聊天页据此识别 auto 模型 */
+  template?: string
 }
 
 const props = withDefaults(

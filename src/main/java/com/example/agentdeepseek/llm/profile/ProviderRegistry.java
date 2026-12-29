@@ -932,6 +932,11 @@ public final class ProviderRegistry {
           ⚠️ 前端 utils/provider-capability.ts 持有同一份名单，改一处必须同步另一处。
         */
         vision.setIncludeModels(list(
+                // 2026-12-21：百炼 Token Plan 的 auto（智能模式自动档位）实测可识图 ——
+                // 64×64 纯色图 → 模型答「红色」，用量里出现 image_tokens: 66。
+                // 官方模型页只写「推理模型、文本生成」未提视觉，按实测放行（保守拦截会直接把图挡在本地）。
+                // ⚠️ 前端 utils/provider-capability.ts 持有同一份名单，改一处必须同步另一处。
+                "auto",
                 "qwen4-max",
                 "qwen3.8-max",
                 "qwen3.8-flash",

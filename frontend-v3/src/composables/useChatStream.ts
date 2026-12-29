@@ -356,6 +356,35 @@ export function useChatStream(deps: ChatStreamDeps) {
           continue
         }
 
+        /*
+         * 媒体生成进度（media_progress）：图像/视频生成执行期间的阶段文案（如「任务已提交」
+         * 「视频生成中 · 已等待 12 秒」）。按 callId 落到对应工具条目上，正文区的加载卡片
+         * 据此实时刷新；生成完成后 tool_result 到达，卡片原地换成真实资源。
+         */
+        if (event.type === 'media_progress') {
+          const p = event.data
+          let entry = p.callId
+            ? tools.find(t => t.key === p.callId || t.callId === p.callId)
+            : undefined
+          if (!entry && p.name) entry = tools.find(t => t.state === 'running' && t.name === p.name)
+          if (!entry) {
+            const fallbackKey = p.callId || `${p.name || 'media'}#${tools.length}`
+            tools.push({
+              key: fallbackKey,
+              callId: p.callId || undefined,
+              name: p.name || '媒体生成',
+              summary: '',
+              state: 'running'
+            })
+            entry = tools.find(t => t.key === fallbackKey)
+          }
+          if (entry) {
+            entry.mediaProgress = { stage: p.stage, message: p.message, at: Date.now() }
+          }
+          refreshLabel()
+          continue
+        }
+
         if (event.type === 'tool_call_start') {
           const payload = event.data as {
             tools?: string[]

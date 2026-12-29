@@ -18,6 +18,7 @@ export type ChatAttachment = Attachment & {
 import type { ApprovalPayload } from '../views/ChatView.vue'
 import type { StreamChatEvent } from '../utils/sse-client'
 import { toast } from '../utils/toast'
+import { refreshCapabilities } from '../utils/provider-capability'
 
 /**
  * 聊天页「发送 / 停止」编排（从 App.vue 拆出，2026-12-05，T4 容器化收尾）。
@@ -283,6 +284,8 @@ export function useChatSend(deps: ChatSendDeps) {
         loadChatBalance 里的「同一 Provider 已查过」挡掉。
       */
       void deps.loadChatBalance(true)
+      // 视觉能力可能在本轮被「自动探测」更新（发图被上游拒收 → 记为不支持），刷新能力缓存让徽章跟上
+      void refreshCapabilities()
       // 每轮对话结束后都刷新侧栏：后端按 updated_at 排序，刷新后最新活跃的会话重新置顶
       // force=true：本轮写入改变了 updated_at，必须拿到最新排序，不能复用飞行中的旧请求
       if (convId) await deps.loadConversations(true)

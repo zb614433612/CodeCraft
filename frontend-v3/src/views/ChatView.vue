@@ -479,7 +479,8 @@
         <div class="cc-runbar__status">
           <template v-if="isStreaming">
             <span class="cc-runbar__pulse" />
-            <span class="cc-runbar__text">{{ streamStatusText }}</span>
+            <!-- 长文案（如带文件路径的「正在生成工具参数 …」）单行省略，悬停看完整内容 -->
+            <span class="cc-runbar__text" :title="streamStatusText">{{ streamStatusText }}</span>
             <span v-if="elapsedMs > 0" class="cc-runbar__elapsed">{{ elapsedText }}</span>
             <!--
               实时输出速率（token/s）：只统计模型正在吐字的时段。

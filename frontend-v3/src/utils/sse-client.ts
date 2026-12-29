@@ -56,6 +56,22 @@ export interface ToolCallProgressData {
 }
 
 /**
+ * 媒体生成进度（后端 media_progress JSON 事件，2026-12-29 新增）。
+ *
+ * <p>图像/视频生成执行期间的瞬时进度：只推当下、不落库、重连不重放。
+ * 前端据此把正文区加载卡片的文案换成真实阶段（如「视频生成中 · 已等待 12 秒」）。</p>
+ */
+export interface MediaProgressData {
+  /** 工具调用编号（与 tool_call_start / tool_result 的 callId 对应） */
+  callId?: string
+  name?: string
+  /** 机器可读阶段：submitting / submitted / generating / running / downloading 等 */
+  stage?: string
+  /** 展示文案 */
+  message?: string
+}
+
+/**
  * 结构化工具结果（tool_result 事件，2026-12-07）。
  *
  * <p>status 由后端 {@code ToolCallResult.isError()} 等权威判据给出，
@@ -164,6 +180,10 @@ export type StreamChatEvent = {
   data: ToolCallProgressData
   sessionId?: number
 } | {
+  type: 'media_progress'
+  data: MediaProgressData
+  sessionId?: number
+} | {
   type: 'tool_result'
   data: ToolResultData
   sessionId?: number
@@ -262,6 +282,19 @@ export class SseParser {
             action: typeof parsed.action === 'string' ? parsed.action : undefined,
             target: typeof parsed.target === 'string' ? parsed.target : undefined,
             chars: typeof parsed.chars === 'number' ? parsed.chars : 0
+          },
+          sessionId: this.sessionId
+        }
+      }
+      // 处理媒体生成进度事件（media_progress：图像/视频生成中的阶段与等待文案）
+      if (parsed.event === 'media_progress') {
+        return {
+          type: 'media_progress',
+          data: {
+            callId: typeof parsed.callId === 'string' && parsed.callId ? parsed.callId : undefined,
+            name: typeof parsed.name === 'string' ? parsed.name : '',
+            stage: typeof parsed.stage === 'string' ? parsed.stage : undefined,
+            message: typeof parsed.message === 'string' ? parsed.message : undefined
           },
           sessionId: this.sessionId
         }

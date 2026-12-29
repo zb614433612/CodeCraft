@@ -231,6 +231,15 @@
       </div>
     </div>
 
+    <!-- 媒体生成（图像 / 视频）：生成中显示加载卡片，完成后原地替换为真实资源 -->
+    <div v-if="mediaTools.length" class="cc-mgen-list">
+      <MediaGenerationCard
+        v-for="(mt, mi) in mediaTools"
+        :key="mt.key || mt.callId || `${mt.name}#${mi}`"
+        :tool="mt"
+      />
+    </div>
+
     <!-- 正文（markdown） -->
     <div class="cc-msg-ai__body" :class="{ 'is-streaming': message.streaming }">
       <div class="cc-md" v-html="renderedContent" />
@@ -316,6 +325,7 @@ import {
   getFilePreviewBlobUrl
 } from '../api/file-asset'
 import ToolResultCard from './ToolResultCard.vue'
+import MediaGenerationCard from './MediaGenerationCard.vue'
 
 export interface ProcessItem {
   /** 标签：目前只有「思考」，保留字段便于后续扩展（如子 Agent 事件） */
@@ -357,6 +367,8 @@ export interface ToolCallItem {
   progressChars?: number
   /** 参数里提前解析出的目标（文件路径 / 命令 / URL） */
   target?: string
+  /** 媒体生成进度（media_progress 瞬时事件：阶段 / 文案 / 时间） */
+  mediaProgress?: { stage?: string; message?: string; at?: number }
 }
 
 /**
@@ -882,6 +894,10 @@ function toggleProcess() {
 const openTools = ref<Set<number>>(new Set())
 
 const tools = computed(() => props.message.tools ?? [])
+
+/** 媒体生成工具名（正文区专属卡片：生成中 loading，完成后直接展示图片/播放器） */
+const MEDIA_TOOL_NAMES = new Set(['image_generate', 'video_generate'])
+const mediaTools = computed(() => tools.value.filter(t => MEDIA_TOOL_NAMES.has(t.name)))
 
 /**
  * 折叠态摘要（每个工具一条）。

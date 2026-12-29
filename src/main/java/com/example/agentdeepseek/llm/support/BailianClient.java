@@ -4,10 +4,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 阿里云百炼（Model Studio / Bailian）LLMClient 实现 —— 通义千问适配器的<b>彻底重写版</b>。
@@ -73,6 +76,22 @@ import java.util.Map;
  *       {@code data:image/png;base64,...}，单文件 ≤10MB）；{@code image_url.detail} 百炼未声明，剔除。</li>
  * </ul>
  *
+ * <h3>auto 模型（Token Plan 的自动路由档位）</h3>
+ * <p>实测 2026-12-21（{@code token-plan.cn-beijing.maas.aliyuncs.com} 与
+ * {@code token-plan.maas.qianwenaiapi.com} 两端点行为一致，同一把 {@code sk-sp-} Key 通用）：</p>
+ * <ul>
+ *   <li><b>不支持（下发即 400）</b>：{@code temperature} / {@code top_p} / {@code stop} /
+ *       {@code presence_penalty} / {@code thinking_budget} —— 报错原文
+ *       「auto does not support parameter(s): …; please remove them from your request」；</li>
+ *   <li><b>可用</b>：{@code tools} / {@code tool_choice}（{@code none} 真实生效）/ {@code parallel_tool_calls} /
+ *       {@code enable_thinking}（非流式也放行）/ {@code reasoning_effort} / {@code frequency_penalty} /
+ *       {@code seed} / {@code max_tokens} / {@code response_format} / 图片（{@code image_url}，边长需 &gt; 10px）/
+ *       流式 {@code stream_options.include_usage}；</li>
+ *   <li>响应 {@code model} 恒回显 {@code auto}，不告知实际档位；</li>
+ *   <li><b>裁剪点</b>：{@link #customizeRequest}（构建期）与 {@link #ensureReasoningContent}
+ *       （发送前兜底 —— 主链路 / 工具循环 / 压缩都走它）—— 只在模型名是 auto 时动手。</li>
+ * </ul>
+ *
  * <h3>thinkingMode 映射</h3>
  * <table>
  *   <tr><td>non-thinking</td><td>→ enable_thinking=false</td></tr>
@@ -97,6 +116,28 @@ public class BailianClient extends AbstractLLMClient {
 
     /** thinking_max 且未配置 budget 时使用的思考上限 */
     private static final int DEFAULT_MAX_THINKING_BUDGET = 8192;
+
+    /**
+     * 百炼「自动路由」模型名（Token Plan 的 {@code auto}，智能模式自动档位）：
+     * 平台按任务复杂度在 经济 / 均衡 / 性能 之间自动选档。
+     */
+    private static final Set<String> AUTO_MODELS = Set.of("auto");
+
+    /**
+     * {@code auto} 模型<b>不支持</b>、下发即 400 的请求参数（2026-12-21 实测，两个 Token Plan 端点一致）。
+     *
+     * <p>报错原文：{@code auto does not support parameter(s): stop, top_p, temperature,
+     * presence_penalty; please remove them from your request}。</p>
+     *
+     * <p>⚠️ 不要把 {@code tool_choice} 加进来：官方文档写「不支持」，但实测<b>可用且生效</b>
+     * （设为 {@code none} 真的不发工具调用）；{@code tools} / {@code enable_thinking} /
+     * {@code reasoning_effort} 同样可用。</p>
+     */
+    private static final List<String> AUTO_UNSUPPORTED_PARAMS =
+            List.of("temperature", "top_p", "stop", "presence_penalty", "thinking_budget");
+
+    /** auto 参数裁剪只在首次记 info（之后 debug），避免每个请求刷屏 */
+    private final AtomicBoolean autoStripLogged = new AtomicBoolean(false);
 
     private final String chatEndpoint;
 
@@ -213,6 +254,46 @@ public class BailianClient extends AbstractLLMClient {
         return params;
     }
 
+    // ==================== auto 模型参数裁剪 ====================
+
+    /** 是否百炼 auto（自动路由）模型：去空白 + 大小写不敏感比较 */
+    static boolean isAutoModel(String model) {
+        return model != null && AUTO_MODELS.contains(model.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 把 auto 模型不支持的参数从请求体里剔除（copy-on-write：有剔除才返回副本，不改入参）。
+     *
+     * @param request 请求体（{@code model} 字段已在其中）
+     * @return 剔除后的请求体；非 auto 或无需剔除时返回入参本身
+     */
+    private Map<String, Object> stripAutoUnsupportedParams(Map<String, Object> request) {
+        if (request == null) {
+            return null;
+        }
+        Object model = request.get("model");
+        if (!isAutoModel(model == null ? null : String.valueOf(model))) {
+            return request;
+        }
+        List<String> removed = new ArrayList<>();
+        for (String key : AUTO_UNSUPPORTED_PARAMS) {
+            if (request.containsKey(key)) {
+                removed.add(key);
+            }
+        }
+        if (removed.isEmpty()) {
+            return request;
+        }
+        Map<String, Object> copy = new HashMap<>(request);
+        removed.forEach(copy::remove);
+        if (autoStripLogged.compareAndSet(false, true)) {
+            log.info("[{}] auto 模型不支持 {}，已从请求体剔除（下发即 400）", getProviderCode(), removed);
+        } else {
+            log.debug("[{}] auto 模型已剔除不支持参数：{}", getProviderCode(), removed);
+        }
+        return copy;
+    }
+
     /**
      * 阿里云百炼的 OpenAI 兼容模式<b>默认不返回</b>流式用量，
      * 官方文档要求显式设置 {@code stream_options={"include_usage": true}}，
@@ -266,6 +347,15 @@ public class BailianClient extends AbstractLLMClient {
         // ===== 4. 清理其他 Provider 的残留参数（百炼用 max_tokens） =====
         request.remove("max_completion_tokens");
 
+        // ===== 5. auto 模型：剔除它明确不支持的参数（下发即 400） =====
+        //  实测 2026-12-21（Token Plan 两端点一致）：temperature / top_p / stop / presence_penalty /
+        //  thinking_budget 会被 400 拒绝；tools / tool_choice / enable_thinking / reasoning_effort 可用，保持下发。
+        //  注意：customizeRequest 只看得到构建期的参数，发送前才被写回的那些参数由
+        //  ensureReasoningContent（发送前最后一道兜底）再裁一次。
+        if (isAutoModel(model)) {
+            AUTO_UNSUPPORTED_PARAMS.forEach(request::remove);
+        }
+
         // ★ 这里【不要】改动 assistant 消息的 reasoning_content：
         //   百炼把历史思考链当作多轮上下文的一部分（preserve_thinking 只决定模型读不读，默认值看型号），
         //   删掉它模型就看不到自己上一轮的推理。缺失时的兜底由 requiresReasoningPadding() 负责。
@@ -295,5 +385,20 @@ public class BailianClient extends AbstractLLMClient {
     @Override
     protected boolean requiresReasoningPadding() {
         return true;
+    }
+
+    /**
+     * 发送前最后一道兜底：在基类的 reasoning_content 补齐之上，追加 <b>auto 模型参数裁剪</b>。
+     *
+     * <p>为什么不能只在 {@link #customizeRequest} 裁：主对话首轮、工具循环续跑、上下文压缩都是
+     * 「自己改完请求体再直接 {@code bodyValue} 发送」，<b>不走</b> {@code buildRequestBody}，
+     * 只有这个钩子能覆盖到发送前才写回去的参数（工具集刷新写的 {@code tool_choice}、压缩写的参数等）。</p>
+     *
+     * @param requestBody 原始请求体
+     * @return 裁剪后的副本；无需改动时返回入参本身（copy-on-write，不改调用方持有的请求体）
+     */
+    @Override
+    public Map<String, Object> ensureReasoningContent(Map<String, Object> requestBody) {
+        return stripAutoUnsupportedParams(super.ensureReasoningContent(requestBody));
     }
 }
