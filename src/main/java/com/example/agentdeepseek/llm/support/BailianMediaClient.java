@@ -56,9 +56,9 @@ import java.util.Map;
 @Component
 public class BailianMediaClient {
 
-    private static final String IMAGE_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
-    private static final String VIDEO_SYNTHESIS_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
-    private static final String TASK_PREFIX = "/api/v1/tasks/";
+    private static final String IMAGE_PATH = "/services/aigc/multimodal-generation/generation";
+    private static final String VIDEO_SYNTHESIS_PATH = "/services/aigc/video-generation/video-synthesis";
+    private static final String TASK_PATH = "/tasks/";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
     private static final Duration IMAGE_TIMEOUT = Duration.ofSeconds(240);
@@ -87,6 +87,23 @@ public class BailianMediaClient {
                 .build();
     }
 
+    // ==================== 端点拼接（包级可见，供单测锁定） ====================
+
+    /** 图像生成端点：resolveApiV1Base 已含 /api/v1，路径常量不得再带 /api/v1（否则 404） */
+    String imageEndpoint(ProviderConfig config) {
+        return BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + IMAGE_PATH;
+    }
+
+    /** 视频提交端点（同上，路径不得重复 /api/v1） */
+    String videoSynthesisEndpoint(ProviderConfig config) {
+        return BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + VIDEO_SYNTHESIS_PATH;
+    }
+
+    /** 视频任务查询端点（同上，路径不得重复 /api/v1） */
+    String videoTaskEndpoint(ProviderConfig config, String taskId) {
+        return BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + TASK_PATH + taskId;
+    }
+
     // ==================== 图像生成（同步） ====================
 
     /** 图像生成请求（referenceImage 为 data URI 或公网 URL） */
@@ -100,7 +117,7 @@ public class BailianMediaClient {
 
     /** 调用百炼图像生成（文生图 / 图生图编辑） */
     public ImageResult generateImage(ProviderConfig config, ImageRequest request) {
-        String endpoint = BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + IMAGE_PATH;
+        String endpoint = imageEndpoint(config);
         ObjectNode body = buildImageBody(request);
         String json = post(config, endpoint, body, IMAGE_TIMEOUT, null);
         ImageResult result = parseImageResponse(json);
@@ -184,7 +201,7 @@ public class BailianMediaClient {
 
     /** 提交视频生成任务（异步，立即返回 taskId） */
     public VideoSubmitResult submitVideo(ProviderConfig config, VideoRequest request) {
-        String endpoint = BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + VIDEO_SYNTHESIS_PATH;
+        String endpoint = videoSynthesisEndpoint(config);
         ObjectNode body = buildVideoBody(request);
         String json = post(config, endpoint, body, VIDEO_SUBMIT_TIMEOUT, Map.of("X-DashScope-Async", "enable"));
         try {
@@ -208,7 +225,7 @@ public class BailianMediaClient {
 
     /** 查询视频任务状态 */
     public VideoTaskResult queryVideoTask(ProviderConfig config, String taskId) {
-        String endpoint = BailianMediaSupport.resolveApiV1Base(config.getBaseUrl()) + TASK_PREFIX + taskId;
+        String endpoint = videoTaskEndpoint(config, taskId);
         String json = get(config, endpoint, VIDEO_QUERY_TIMEOUT);
         return parseVideoTaskResponse(json, taskId);
     }

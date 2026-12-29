@@ -3,6 +3,45 @@
 
 This document records all important version changes of the CodeCraft project.
 
+---
+
+## [5.5.1] - 2026-12-29
+
+> **Fixes for the 5.5.0 media generation and chat display: complete the default tool group, remove the duplicated /api/v1 in Bailian media endpoints, show images/videos with their original aspect ratio, open generated images in a zoomable lightbox, and drop the redundant launching text on the splash screen**
+
+### 🛠 Fixes
+
+- **Image/video tools invisible to the model**: the agent edit page builds the "all tools" view from the 28 tools in `/api/tools` (so they look checked) and saves an empty list; at runtime an empty list falls back to the static default tool group in `application.yml`, which only listed 26 tools and missed `image_generate` / `video_generate` → the model never received their declarations. Fix: append both tools to the end of the default tool group (existing order and prefix-cache behaviour preserved), aligning it with the 28 public tools; non-Bailian Providers still get them removed at request time.
+- **Bailian media API returned 404**: `resolveApiV1Base` already outputs `https://host/api/v1`, while the image/video/task path constants each carried `/api/v1` again, producing `/api/v1/api/v1/...`. Fix: make the path constants relative to `/api/v1` (`/services/...` and `/tasks/`), centralize endpoint assembly in helper methods, and add assertions over five baseUrl shapes (`compatible-mode/v1`, trailing slash, `/api/v1`, `/v1`, bare host) so `/api/v1` appears exactly once.
+- **Stretched images/videos in chat**: the tool card `.cc-tr` is a column flex container whose default `align-items: stretch` stretches media to the container width; combined with `max-height` this clamps the height and breaks the aspect ratio. Fix: use `align-self: flex-start` + `width/height: auto` for both images and videos, keeping only `max-width` / `max-height` limits with `object-fit: contain` so they scale proportionally.
+- **Extra splash-screen text**: hide the old static "启动中…" line during normal startup (only the progress bar and stage message remain); it is shown as "启动失败" only on failure (it was not added by the auto-restart feature).
+
+### ✨ Added
+
+- **Click a generated image to view the original**: images in tool result cards now open the global image lightbox (`ImageLightbox`), supporting zoom-in/zoom-out buttons, mouse-wheel zoom, drag to pan, double-click or `1:1` reset, ESC to close and download original; the cursor shows a zoom-in hint.
+
+### 🧪 Tests
+
+- Added/adjusted regressions: `DefaultToolGroupTest` locks both media tools into the default tool group; `BailianMediaClientTest` locks the three media endpoints to contain `/api/v1` exactly once for each baseUrl shape; `BailianMediaSupportTest` and `MediaGenerateToolsTest` pass; frontend typecheck and build passed during local verification and the release was verified by the user locally.
+
+### 🔢 Version sync
+
+- 5.5.0 → 5.5.1: code side 6 files / 9 places + docs side 36 files / 46 places (header dates stay **2026-12-29**); false positives avoided (pom only the project version on line 13, lockfiles only the first 15 lines, Safari UA and third-party dependency versions untouched); residual check: 5.5.0 only remains in historical CHANGELOG entries.
+- Also restored the missing top separator line above the 5.5.0 CHANGELOG entry.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- Download and install the 5.5.1 package and restart the app (backend config/media endpoints, frontend styling and interactions, and the Electron splash screen are all updated).
+- In-place install is fine; settings / onboarding state / data are unaffected; no new configuration keys.
+- Agents whose tool list is "all tools (empty)" do not need to be re-saved; after installing 5.5.1, new sessions on a Bailian Provider will see the image/video generation tools. If an agent uses fine-grained authorization with an explicit list that omits them, tick them on the agent edit page and save.
+- Media generation is only available when the current Provider is Alibaba Bailian (including Token Plan and the Qianwen AI platform mirror) and is billed in Credits.
+
+---
+
 ## [5.5.0] - 2026-12-29
 
 > **Bailian image/video generation plus automatic vision-capability detection with fallback, Bailian auto smart-routing support, and automatic desktop backend crash restart: two Bailian-only generation tools (fixed best image/video models, Credits labelling, chat image pass-through, in-body progress card and streaming video player); unsupported-image errors now strip images and retry once and feed the detected result back into the capability panel; auto model strips unsupported parameters automatically; also fixes the cramped status bar layout**

@@ -8964,10 +8964,36 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
 .cc-tr__table th { position: sticky; top: 0; background: var(--card-2); color: var(--text-3); font-weight: 500; }
 .cc-tr__table td { color: var(--text-2); }
 
-/* 截图（browser / desktop）与生成图片 */
-.cc-tr__image { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--border); border-radius: var(--r-sm); }
-/* 生成视频（video_generate 产物） */
-.cc-tr__video { display: block; max-width: 100%; max-height: 360px; border: 1px solid var(--border); border-radius: var(--r-sm); background: #000; }
+/* 截图（browser / desktop）与生成图片
+ * 注意：.cc-tr 是纵向 flex 容器，默认 align-items: stretch 会把图片/视频的宽度拉满容器，
+ * 再叠上 max-height 就会把高度裁死、宽高比失效（图被拉宽/压扁）。
+ * 这里用 align-self: flex-start + width/height: auto 让浏览器按固有宽高比缩放，
+ * max-width/max-height 只做上限约束（contain 兜底），不强制固定盒子尺寸。 */
+.cc-tr__image {
+  display: block;
+  align-self: flex-start;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  cursor: zoom-in;
+}
+/* 生成视频（video_generate 产物）：同上，避免纵向视频/16:9 视频被拉成固定比例的盒子 */
+.cc-tr__video {
+  display: block;
+  align-self: flex-start;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: #000;
+}
 /* 媒体资源不可用（文件被删除 / 被清理 / 无法访问） */
 .cc-tr__missing {
   display: flex;
