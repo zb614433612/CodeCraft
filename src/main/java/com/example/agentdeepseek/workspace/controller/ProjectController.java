@@ -231,6 +231,9 @@ public class ProjectController {
         if (lower.endsWith(".ico")) return MediaType.parseMediaType("image/x-icon");
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return MediaType.IMAGE_JPEG;
         if (lower.endsWith(".pdf")) return MediaType.APPLICATION_PDF;
+        // 生成视频（image/video 生成工具产物）预览用
+        if (lower.endsWith(".mp4")) return MediaType.parseMediaType("video/mp4");
+        if (lower.endsWith(".webm")) return MediaType.parseMediaType("video/webm");
         return MediaType.APPLICATION_OCTET_STREAM;
     }
 

@@ -2,7 +2,7 @@
 
 # conversation 域 — 会话与消息
 
-> 版本：v5.3.0 ｜ 更新：2026-12-28
+> 版本：v5.5.0 ｜ 更新：2026-12-29
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`conversation` 行）
 
 ---

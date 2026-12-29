@@ -9,6 +9,7 @@ import com.example.agentdeepseek.conversation.service.ConversationService;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
+import com.example.agentdeepseek.llm.support.VisionFallbackSupport;
 import com.example.agentdeepseek.util.HistorySummaryFormat;
 import com.example.agentdeepseek.util.OutboundMessageNormalizer;
 import com.example.agentdeepseek.util.TokenEstimator;
@@ -772,7 +773,24 @@ public class CompactionService {
         }
 
         try {
-            String responseBody = client.blockingChat(body, compactTimeout());
+            String responseBody;
+            try {
+                responseBody = client.blockingChat(body, compactTimeout());
+            } catch (Exception firstError) {
+                /*
+                  2026-12-22：压缩模板是从主对话请求体复制的，可能带图片块；
+                  不吃图的模型会在这里 400。剔掉图片块重试一次（只一次），其余错误原样上报。
+                */
+                Map<String, Object> stripped = VisionFallbackSupport.isUnsupportedImageError(firstError)
+                        ? VisionFallbackSupport.copyWithImagesStripped(body)
+                        : null;
+                if (stripped == null) {
+                    throw firstError;
+                }
+                log.warn("压缩请求含图片块被上游拒收，已剔图重试一次: provider={}, err={}",
+                        providerCode, firstError.getMessage());
+                responseBody = client.blockingChat(stripped, compactTimeout());
+            }
             String content = client.extractContentFromBlockingResponse(responseBody);
             if (content == null || content.isBlank()) {
                 log.warn("压缩第 {} 次尝试：模型返回空摘要", attemptNo);

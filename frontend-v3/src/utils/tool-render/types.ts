@@ -46,6 +46,7 @@ export type ToolViewKind =
   | 'json'
   | 'text'
   | 'image'
+  | 'video'
   | 'task'
   | 'error'
   | 'raw'
@@ -97,7 +98,8 @@ export interface ToolModel {
   json?: unknown
   tasks?: ToolTaskRow[]
   error?: { title: string; message: string; hint?: string }
-  image?: { src: string; alt?: string }
+  image?: { src?: string; assetId?: number; path?: string; alt?: string }
+  video?: { src?: string; path?: string; alt?: string }
 }
 
 /** 策略输入 */

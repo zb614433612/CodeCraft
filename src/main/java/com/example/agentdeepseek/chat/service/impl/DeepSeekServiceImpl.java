@@ -12,13 +12,13 @@ import com.example.agentdeepseek.chat.support.ChatResultParsing;
 import com.example.agentdeepseek.chat.support.LessonTracker;
 import com.example.agentdeepseek.chat.support.TaskEventEnvelope;
 import com.example.agentdeepseek.config.DeepSeekConfig;
+import com.example.agentdeepseek.llm.support.BailianMediaSupport;
 import com.example.agentdeepseek.llm.support.LLMClientManager;
 import com.example.agentdeepseek.llm.support.LLMClient;
 import com.example.agentdeepseek.llm.support.ToolCallSequenceSanitizer;
+import com.example.agentdeepseek.llm.support.VisionFallbackSupport;
 import com.example.agentdeepseek.llm.support.LLMErrorFormatter;
 import com.example.agentdeepseek.llm.support.TokenUsageParser;
-import com.example.agentdeepseek.llm.profile.ProviderProfile;
-import com.example.agentdeepseek.llm.profile.ProviderRegistry;
 import com.example.agentdeepseek.cost.service.TokenUsageService;
 import com.example.agentdeepseek.cost.model.entity.LlmTokenUsage;
 import com.example.agentdeepseek.util.ContextFingerprint;
@@ -32,7 +32,6 @@ import com.example.agentdeepseek.conversation.model.entity.Conversation;
 import com.example.agentdeepseek.conversation.model.entity.ConversationMessage;
 import com.example.agentdeepseek.asset.model.entity.FileAsset;
 import com.example.agentdeepseek.conversation.model.entity.MessageRole;
-import com.example.agentdeepseek.llm.model.entity.ProviderConfig;
 import com.example.agentdeepseek.knowledge.model.entity.Skill;
 
 import com.example.agentdeepseek.agent.service.AgentInvokeService;
@@ -1012,7 +1011,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // ===== M3：图像理解注入（file 内容块）=====
         // 顺序铁律：必须在所有字符串注入（技能/附件提示/语言指令）之后、buildRequestBody 之前执行——
         // 上述注入均以 (String) msg.get("content") 强转拼接，数组化后再调用会 ClassCastException。
-        // 模型防线：带图但模型不支持 vision → 明确报错（指引切换模型；M4 前端拦截的兜底）。
+        // 模型防线：带图默认照发；上游以「不支持图文」报错时由发送出口剔图重发一次（见 VisionFallbackSupport）。
         // M7：仅对"图片类"资产构建（imageAssetIds 已在上方按 mime 分流；纯文档不触发 vision 检查）
         List<Map<String, Object>> visionBlocks = List.of();
         if (!imageAssetIds.isEmpty()) {
@@ -1035,14 +1034,17 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 ③ 两个键都判一次，任一判为不支持即拦截（宁可多拦一次并提示换模型，
                    也不要让图片被无声丢弃）。
              */
-            String visionTemplate = resolveVisionTemplateKey(visionProviderCode);
-            boolean supportedByTemplate = FileVisionService.supportsVisionModel(visionTemplate, effectiveModel);
-            boolean supportedByCode = visionProviderCode == null || visionProviderCode.isBlank()
-                    || FileVisionService.supportsVisionModel(visionProviderCode, effectiveModel);
-            if (!supportedByTemplate || !supportedByCode) {
-                throw new IllegalStateException("当前模型（" + effectiveModel
-                        + "）不支持图像理解，请切换至支持视觉的模型（如 deepseek-flash）后再发送图片");
-            }
+            /*
+              ★ 2026-12-22 视觉改成「自动探测 + 失败降级」，不再用硬白名单拦（原来的 T12 判定键逻辑随之作废）：
+              带图先照发；上游以「不支持图文」报错时由发送出口剔图重发一次并记住该模型
+              （见 VisionFallbackSupport 与主链路/工具循环的 onErrorResume）。
+              这里只做一件事：已经探测出「不吃图」的模型，直接跳过注入（省掉一次注定失败的请求）。
+            */
+            if (VisionFallbackSupport.isKnownUnsupported(
+                    visionProviderCode, llmClient.getChatEndpoint(), effectiveModel)) {
+                log.info("[vision] 该模型已探测为不支持图像，跳过图片注入: provider={}, model={}",
+                        visionProviderCode, effectiveModel);
+            } else {
             try {
                 FileVisionService.FileBlocksResult visionResult =
                         fileVisionService.buildFileBlocks(imageAssetIds, userId, visionProviderCode);
@@ -1063,9 +1065,23 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             } catch (Exception e) {
                 log.warn("图像块构建失败（不影响发送）: {}", e.getMessage());
             }
+            }
         }
 
         // ===== 构建工具列表（提前构建，供 buildRequestBody 使用）=====
+        /*
+          ★ 媒体生成工具（image_generate / video_generate）仅阿里百炼可用：
+            百炼原生媒体接口不在 OpenAI 兼容协议内，换到其他 Provider 调用必报错。
+            这里在请求准备阶段就把它们从本轮工具集剔除：模型看不到 schema（不占 token、不会乱调），
+            且下方 _allowedToolNames 同步不含它 → 执行期授权白名单会硬拦任何绕过调用；
+            工具 execute 首行还有一层兜底（防子 Agent / 技能 / 历史旧 tool_call）。
+        */
+        int removedMediaTools = BailianMediaSupport.removeUnsupportedMediaTools(
+                filteredToolNames, llmClientManager, llmClient.getProviderCode());
+        if (removedMediaTools > 0) {
+            log.info("当前 Provider [{}] 非阿里百炼，已从本轮工具集剔除 {} 个媒体生成工具",
+                    llmClient.getProviderCode(), removedMediaTools);
+        }
         JsonNode toolDefinitions = toolExecutor.buildToolDefinitions(filteredToolNames);
         List<Map<String, Object>> toolsList = null;
         if (toolDefinitions != null && toolDefinitions.size() > 0) {
@@ -1192,6 +1208,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // M3：保存图像块到 API 请求中（内部使用，供工具循环重建消息时复用；防重复 IO/编码）
         if (!visionBlocks.isEmpty()) {
             apiRequest.put("_imageBlocks", visionBlocks);
+        }
+        // 本轮用户图片资产 ID（媒体生成工具兜底：模型漏传 file_asset_id 且本轮只有 1 张图时可直接采用）
+        if (!imageAssetIds.isEmpty()) {
+            apiRequest.put("_turnImageAssetIds", new ArrayList<>(imageAssetIds));
         }
 
         // ★ 修复（P0 工具授权）：将「最终允许的工具集」存入隐藏字段，供工具执行前的授权白名单校验使用
@@ -1485,8 +1505,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                     callerAgentConfigId, callerConversationId, conversationId, trustChain);
         }
 
-        // 检查是否有工具定义，使用提示词中指定的工具组
-        JsonNode toolDefinitions = toolExecutor.buildToolDefinitions(context.toolNames());
+        // 检查是否有工具定义（用「已按 Provider 过滤后的最终白名单」而不是 agent 原始配置：
+        // 非百炼 Provider 下媒体生成工具会被剔除，只剩媒体工具的智能体应走无工具路径）
+        JsonNode toolDefinitions = toolExecutor.buildToolDefinitions(extractAllowedToolNames(apiRequest));
         boolean hasTools = toolDefinitions != null && toolDefinitions.size() > 0;
 
         // send sessionId event so frontend gets the real conversation ID
@@ -1567,22 +1588,31 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // 峰谷计价：记录「请求发起时刻」（落库发生在 doFinally，可能已跨过 12:00/18:00 的峰谷边界，
             // 而 Provider 按发起时刻计费；跨边界时用落库时刻会算成另一档价）
             final java.time.ZonedDateTime chatRequestStartedAt = java.time.ZonedDateTime.now();
-            WebClient.RequestBodySpec chatRequestSpec = activeWebClient.post()
-                    .uri(ctxClient != null ? ctxClient.getChatEndpoint() : "/v1/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON);
-            // Provider 必需头（如 Anthropic 的 anthropic-version），直连发送不会自动带上
-            if (ctxClient != null) {
-                ctxClient.getRequestHeaders().forEach(chatRequestSpec::header);
-            }
             // ★ 纯聊天路径同样要监控前缀：这里的 defer 排在 guardPrelude 之后执行，
             //   取到的 preparedBody 已经是压缩后的 messages。
             contextFingerprint.checkMessages(conversationId, (String) apiRequest.get("_turnId"), 0,
                     preparedBody.get("messages"));
-            return chatRequestSpec
-                    .bodyValue(preparedBody)
-                    .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
-                    .retrieve()
-                    .bodyToFlux(String.class)
+            /**
+             * ★ 2026-12-22 视觉自动探测（无工具路径）：带图先照发；上游以「不支持图文」报错时，
+             * 剔掉图片块重发一次并记住该模型（见 visionRetryWithoutImages）。只重试一次，
+             * 其它错误原样抛出；重试发生在首包之前，所以不会重复落库、也不会多记一条 usage。
+             */
+            java.util.function.Function<Map<String, Object>, Flux<String>> chatSender = body -> {
+                WebClient.RequestBodySpec spec = activeWebClient.post()
+                        .uri(ctxClient != null ? ctxClient.getChatEndpoint() : "/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON);
+                // Provider 必需头（如 Anthropic 的 anthropic-version），直连发送不会自动带上
+                if (ctxClient != null) {
+                    ctxClient.getRequestHeaders().forEach(spec::header);
+                }
+                return spec.bodyValue(body)
+                        .accept(MediaType.TEXT_EVENT_STREAM) // 接受text/event-stream
+                        .retrieve()
+                        .bodyToFlux(String.class);
+            };
+            return chatSender.apply(preparedBody)
+                    .onErrorResume(error -> visionRetryWithoutImages(error, preparedBody, apiRequest, chatSender,
+                            providerCode, ctxClient != null ? ctxClient.getChatEndpoint() : null, chatUsageModel))
                     // ★ 2026-12-17 修复：流式空闲超时兜底（无工具路径，超时走下方 onErrorResume → task_error + [DONE]）
                     .timeout(STREAM_IDLE_TIMEOUT)
                     .doOnNext(chunk -> {
@@ -2574,6 +2604,10 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             List<String> latest = resolveToolNamesFromAgentConfig(configId, initialApiRequest);
 
             List<String> merged = ToolSetMerge.stableMerge(previous, latest);
+            // 媒体生成工具仅阿里百炼可用：刷新后的工具集也必须按当前 Provider 过滤，防止重新加回
+            LLMClient gateClient = (LLMClient) initialApiRequest.get("_llmClient");
+            BailianMediaSupport.removeUnsupportedMediaTools(merged, llmClientManager,
+                    gateClient == null ? null : gateClient.getProviderCode());
             if (ToolSetMerge.sameSet(previous, merged) && sameOrder(previous, merged)) {
                 return;
             }
@@ -2629,6 +2663,50 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             return names;
         }
         return new ArrayList<>();
+    }
+
+    /**
+     * 媒体生成工具的进度事件（瞬时、不落库、重连不重放）。
+     *
+     * <p>前端 tool_call_start 已先立「执行中」的媒体卡片；这里按当前工具调用编号
+     * 把阶段/文案实时推给前端（如视频已提交、已等待 N 秒），生成完成后由 tool_result 落地真实资源。</p>
+     */
+    private void emitMediaProgress(Long conversationId, String stage, String message) {
+        try {
+            String toolName = ToolContext.getCurrentToolName();
+            if (conversationId == null || toolName == null
+                    || !("image_generate".equals(toolName) || "video_generate".equals(toolName))) {
+                return;
+            }
+            ObjectNode event = objectMapper.createObjectNode();
+            event.put("event", "media_progress");
+            String callId = ToolContext.getCurrentToolCallId();
+            if (callId != null && !callId.isBlank()) {
+                event.put("callId", callId);
+            }
+            event.put("name", toolName);
+            if (stage != null && !stage.isBlank()) {
+                event.put("stage", stage);
+            }
+            if (message != null && !message.isBlank()) {
+                event.put("message", message);
+            }
+            agentEventBus.emitEphemeral(conversationId, event.toString());
+        } catch (Exception e) {
+            // 进度事件只是体验增强，失败不影响工具主流程
+            log.debug("发射媒体生成进度事件失败: {}", e.getMessage());
+        }
+    }
+
+    /** 把 apiRequest 里的本轮用户图片资产 ID 同步到 ToolContext（媒体生成工具兜底用） */
+    @SuppressWarnings("unchecked")
+    private static void syncTurnImageAssetIds(Map<String, Object> apiRequest) {
+        Object raw = apiRequest.get("_turnImageAssetIds");
+        if (raw instanceof List<?> list) {
+            ToolContext.setTurnImageAssetIds((List<Long>) list);
+        } else {
+            ToolContext.setTurnImageAssetIds(null);
+        }
     }
 
     /** 按最新智能体配置解析工具清单（配置为空/解析失败回退默认工具组） */
@@ -4283,21 +4361,29 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 ? ctxClient.getUsageProtocol() : TokenUsageParser.PROTOCOL_OPENAI;
         final String usageModel = (String) apiRequest.get("model");
 
-        WebClient.RequestBodySpec requestSpec = activeWebClient.post()
-                .uri(ctxClient != null ? ctxClient.getChatEndpoint() : "/v1/chat/completions")
-                .contentType(MediaType.APPLICATION_JSON);
-        // ★ Provider 必需头（如 Anthropic 的 anthropic-version）：
-        //   本方法用 webClient 直连发送、不经 AbstractLLMClient#streamChat，
-        //   WebClient 又只注入了认证头，缺必需头会直接 400（端点对、请求被拒）。
-        if (ctxClient != null) {
-            ctxClient.getRequestHeaders().forEach(requestSpec::header);
-        }
+        /*
+          ★ 2026-12-22 视觉自动探测（工具循环路径）：与无工具路径同款 ——
+          带图先照发，上游以「不支持图文」报错时剔图重发一次并记住该模型。
+        */
+        java.util.function.Function<Map<String, Object>, Flux<String>> toolSender = body -> {
+            WebClient.RequestBodySpec spec = activeWebClient.post()
+                    .uri(ctxClient != null ? ctxClient.getChatEndpoint() : "/v1/chat/completions")
+                    .contentType(MediaType.APPLICATION_JSON);
+            // ★ Provider 必需头（如 Anthropic 的 anthropic-version）：
+            //   本方法用 webClient 直连发送、不经 AbstractLLMClient#streamChat，
+            //   WebClient 又只注入了认证头，缺必需头会直接 400（端点对、请求被拒）。
+            if (ctxClient != null) {
+                ctxClient.getRequestHeaders().forEach(spec::header);
+            }
+            return spec.bodyValue(body)
+                    .accept(MediaType.TEXT_EVENT_STREAM)
+                    .retrieve()
+                    .bodyToFlux(String.class);
+        };
 
-        return requestSpec
-                .bodyValue(preparedBody)
-                .accept(MediaType.TEXT_EVENT_STREAM)
-                .retrieve()
-                .bodyToFlux(String.class)
+        return toolSender.apply(preparedBody)
+                .onErrorResume(error -> visionRetryWithoutImages(error, preparedBody, apiRequest, toolSender,
+                        usageProvider, ctxClient != null ? ctxClient.getChatEndpoint() : null, usageModel))
                 // ★ 2026-12-17 修复：流式空闲超时兜底（详见 STREAM_IDLE_TIMEOUT / guardStreamIdleTimeout）
                 .transform(flux -> guardStreamIdleTimeout(flux, STREAM_IDLE_TIMEOUT,
                         () -> !shouldContinue.get(),
@@ -5001,6 +5087,9 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 ((LLMClient) apiRequest.get("_llmClient")) != null
                         ? ((LLMClient) apiRequest.get("_llmClient")).getProviderCode()
                         : null);
+        syncTurnImageAssetIds(apiRequest);
+        // 工具执行期进度上报（图像/视频生成等长耗时工具）：转发为会话 SSE 瞬时事件
+        ToolContext.setProgressListener((stage, message) -> emitMediaProgress(conversationId, stage, message));
         // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
         ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
         // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
@@ -5112,6 +5201,8 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             // ★ 让 fork/评委跟随主Agent的Provider选择
             LLMClient tempCli = (LLMClient) apiRequest.get("_llmClient");
             ToolContext.setProviderCode(tempCli != null ? tempCli.getProviderCode() : null);
+            syncTurnImageAssetIds(apiRequest);
+            ToolContext.setProgressListener((stage, message) -> emitMediaProgress(conversationId, stage, message));
             // Phase 19：同步信任链（供 agent_invoke 多级委托传递）
             ToolContext.setTrustChain((List<Long>) apiRequest.get("_trustChain"));
             // 2026-09-21：同步当前任务 id（agent_invoke 记录 callerTaskId，供任务级精确级联取消）
@@ -5570,67 +5661,40 @@ public class DeepSeekServiceImpl implements DeepSeekService {
     }
 
     /**
-     * 取视觉判定使用的「主判定键」—— 优先 {@code requestTemplate}，拿不到时才用 {@code code}。
+     * 视觉自动探测的「失败降级」：上游以「不支持图像」报错时，把图片块剔掉重发一次（只一次）。
      *
-     * <h3>为什么不能直接用 providerCode（T12 修复的真实 BUG）</h3>
-     * <p>
-     * 视觉规则按<b>平台名</b>注册（{@code deepseek} / {@code volcengine,ark,doubao} /
-     * {@code bailian,qwen,dashscope,tongyi} …），而 {@code providerCode} 是用户自起的。
-     * 典型反例：火山方舟配成 {@code code=huoshan} + {@code requestTemplate=volcengine}。
-     * </p>
-     * <p>
-     * 此时 {@code findVisionRule("huoshan")} 精确不中、前缀也不中（没有别名以 {@code huoshan} 开头）
-     * → 返回 {@code null} → 落到全局 {@code defaultAllowVision=true} → 判定「支持」→ <b>放行</b>。
-     * 于是 {@code deepseek-v4-pro} / {@code v4-flash}（纯文本）下用户发图不报错，
-     * 图片被<b>静默丢弃</b>，日志里没有任何痕迹 —— 最难排查的那类失败。
-     * </p>
+     * <p>返回 {@code Flux.error(error)} 表示错误原样抛出（不是图像错误，或压根没有图片块可剔）；
+     * 命中时同时把该模型记进内存缓存（后续直接跳过图片注入，不再浪费一次失败往返），
+     * 并把共享请求体里的图片块也剔掉 —— 工具循环后续迭代、压缩模板都从它复制，不剔会继续报错。</p>
      *
-     * <h3>为什么调用方还额外用 code 判一次</h3>
-     * <p>
-     * 因为 {@code code} 反映的是「后端实际拦截点会拿到的键」，两者取严可以保证
-     * 「界面显示的严格程度不低于实际行为」。这里只负责返回主键，取严逻辑在调用点完成。
-     * </p>
-     *
-     * @param providerCode Provider 编码（可能为用户自起的名字，如 huoshan）
-     * @return 判定键：优先模板，其次原编码
+     * <p><b>不落库</b>：这次重试发生在首包之前，失败那次没有任何消费记录/消息落库；
+     * 数据库里用户消息存的始终是图片占位文本，不是图片块。</p>
      */
-    private String resolveVisionTemplateKey(String providerCode) {
-        if (providerCode == null || providerCode.isBlank()) {
-            return providerCode;
+    private Flux<String> visionRetryWithoutImages(
+            Throwable error,
+            Map<String, Object> failedBody,
+            Map<String, Object> sharedApiRequest,
+            java.util.function.Function<Map<String, Object>, Flux<String>> sender,
+            String providerCode,
+            String endpoint,
+            String model) {
+        if (!VisionFallbackSupport.isUnsupportedImageError(error)) {
+            return Flux.error(error);
         }
-        try {
-            ProviderConfig config = llmClientManager.getProviderConfig(providerCode);
-            if (config == null) {
-                return providerCode;
-            }
-            /*
-              审查补强：改用 ProviderRegistry.resolveFor（模板 → 前缀 → code → baseUrl 域名兜底），
-              并返回<b>档案主名</b>作判定键。
-
-              为什么比「直接返回 requestTemplate 字符串」更准：
-                ① 视觉规则的 key 就是「档案主名 + 别名」（见 ModelCapabilityConfig#defaultVisionRules，
-                  如 "volcengine,ark,doubao"），主名必然精确命中；
-                ② 用户把 template 也起成 my-gateway / 我的中转 这类名字时，
-                   旧代码返回 "my-gateway" → findVisionRule 落空 → defaultAllowVision=true → 放行
-                   → 纯文本模型（v4-pro）下图片被<b>静默丢弃</b>。
-                   新代码即使名字识别不出，也能靠 baseUrl 域名认出火山并套用其模型级规则。
-             */
-            ProviderProfile profile = ProviderRegistry.resolveFor(
-                    config.getRequestTemplate(), config.getCode(), config.getBaseUrl());
-            if (profile != null && profile.getTemplate() != null) {
-                return profile.getTemplate();
-            }
-            // 档案识别不出（全新平台）：退回模板字符串，仍可经前缀匹配或全局兜底判定
-            String template = config.getRequestTemplate();
-            if (template == null || template.isBlank()) {
-                return providerCode;
-            }
-            return template;
-        } catch (Exception e) {
-            // 查配置失败不应阻断发图，退回原编码（等价于旧行为，至少不会更糟）
-            log.debug("解析视觉判定模板失败，回退使用 code [{}]: {}", providerCode, e.getMessage());
-            return providerCode;
+        Map<String, Object> strippedBody = VisionFallbackSupport.copyWithImagesStripped(failedBody);
+        if (strippedBody == null) {
+            return Flux.error(error);   // 没有图片块可剔 → 不是视觉问题，不改写错误
         }
+        VisionFallbackSupport.markUnsupported(providerCode, endpoint, model);
+        // 共享请求体也剔掉：工具循环后续迭代 / 压缩模板都从它复制
+        if (sharedApiRequest != null) {
+            VisionFallbackSupport.stripImageBlocksFromMessages(sharedApiRequest.get("messages"));
+            // 图像块引用也清掉：否则工具循环若再重建消息，会从 `_imageBlocks` 把图片重新注入回来
+            sharedApiRequest.remove("_imageBlocks");
+        }
+        log.warn("[vision] 上游拒收图片，已剔掉图片块重发一次: provider={}, endpoint={}, model={}, err={}",
+                providerCode, endpoint, model, error.getMessage());
+        return sender.apply(strippedBody);
     }
 
     /**

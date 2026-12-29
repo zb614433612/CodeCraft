@@ -83,12 +83,45 @@
     <pre v-else-if="model.kind === 'json'" class="cc-tr__pre is-code">{{ jsonText }}</pre>
 
     <!-- 图片 -->
-    <img v-else-if="model.kind === 'image' && image" class="cc-tr__image" :src="image.src" :alt="image.alt || ''" />
+    <img
+      v-else-if="model.kind === 'image' && imageSrc"
+      class="cc-tr__image"
+      :src="imageSrc"
+      :alt="image?.alt || ''"
+      @error="onImageElementError"
+    />
+
+    <!-- 视频 -->
+    <video
+      v-else-if="model.kind === 'video' && videoSrc"
+      class="cc-tr__video"
+      :src="videoSrc"
+      controls
+      playsinline
+      preload="metadata"
+      @error="onVideoElementError"
+    ></video>
+
+    <!-- 媒体资源不可用（文件被删除 / 被清理 / 无法访问） -->
+    <div v-else-if="model.kind === 'image' && imageError" class="cc-tr__missing">
+      <span class="cc-tr__missingIcon" aria-hidden="true">🖼️</span>
+      <div class="cc-tr__missingBody">
+        <span class="cc-tr__missingTitle">图片资源不可用</span>
+        <span class="cc-tr__missingText">{{ imageError }}</span>
+      </div>
+    </div>
+    <div v-else-if="model.kind === 'video' && videoError" class="cc-tr__missing">
+      <span class="cc-tr__missingIcon" aria-hidden="true">🎬</span>
+      <div class="cc-tr__missingBody">
+        <span class="cc-tr__missingTitle">视频资源不可用</span>
+        <span class="cc-tr__missingText">{{ videoError }}</span>
+      </div>
+    </div>
 
     <!-- 等宽正文（code / term / tree / text / raw） -->
     <pre v-else-if="bodyText" class="cc-tr__pre" :class="`is-${model.kind}`">{{ bodyText }}</pre>
 
-    <div v-else class="cc-tr__empty">{{ model.kind === 'list' ? '没有匹配结果' : '没有可展示的内容' }}</div>
+    <div v-else class="cc-tr__empty">{{ emptyText }}</div>
 
     <!-- 原始输出（非纯文本才有，排查用） -->
     <details v-if="model.kind !== 'text' && detail" class="cc-tr__raw">
@@ -99,8 +132,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { renderToolModel, type ToolModel } from '../utils/tool-render'
+import { getFilePreviewBlobUrl } from '../api/file-asset'
+import { getProjectFileBlobUrl } from '../api/project'
+import { createMediaStreamUrl } from '../api/media'
 
 const props = withDefaults(
   defineProps<{
@@ -144,6 +180,115 @@ const jsonText = computed(() => {
     return String(model.value.json)
   }
 })
+
+/** 媒体类空态：地址还在异步加载时不说「没有内容」 */
+const emptyText = computed(() => {
+  if (model.value.kind === 'list') return '没有匹配结果'
+  if (model.value.kind === 'image' || model.value.kind === 'video') return '正在加载媒体…'
+  return '没有可展示的内容'
+})
+
+/* ---- 图片 / 视频预览地址：图片需鉴权拉 blob；视频走短时票据流式播放（支持 Range 拖动） ---- */
+const imageSrc = ref('')
+const videoSrc = ref('')
+const imageError = ref('')
+const videoError = ref('')
+let objectUrl = ''
+let loadSeq = 0
+
+function revokeObjectUrl(): void {
+  if (objectUrl) {
+    URL.revokeObjectURL(objectUrl)
+    objectUrl = ''
+  }
+}
+
+/** 把加载异常转成用户能看懂的提示（区分「文件被删/被清理」与其它失败） */
+function describeMediaError(err: unknown, kind: '图片' | '视频'): string {
+  const raw = err instanceof Error ? err.message : ''
+  if (/不存在|已删除|清理|404/i.test(raw)) {
+    return `${kind}文件不存在或已被删除（可能已被清理，生成记录仍保留）`
+  }
+  return raw ? `${kind}加载失败：${raw}` : `${kind}加载失败（文件可能已被删除或无法访问）`
+}
+
+function onImageElementError(): void {
+  imageSrc.value = ''
+  imageError.value = '图片文件不存在或已被删除（可能已被清理）'
+}
+
+function onVideoElementError(): void {
+  videoSrc.value = ''
+  videoError.value = '视频文件不存在或已被删除（可能已被清理），或文件已损坏无法播放'
+}
+
+watch(
+  [() => model.value.kind, () => model.value.image, () => model.value.video],
+  async () => {
+    const seq = ++loadSeq
+    revokeObjectUrl()
+    imageSrc.value = ''
+    videoSrc.value = ''
+    imageError.value = ''
+    videoError.value = ''
+
+    const img = model.value.image
+    if (model.value.kind === 'image' && img) {
+      let lastError: unknown = null
+      // ① 优先文件资产预览（带鉴权）；失败则回退到生成工具输出的绝对路径（资产记录没了但文件还在时仍可显示）
+      if (img.assetId) {
+        try {
+          const url = await getFilePreviewBlobUrl(img.assetId)
+          if (seq === loadSeq) imageSrc.value = url
+        } catch (err) {
+          lastError = err
+        }
+      }
+      if (seq === loadSeq && !imageSrc.value && img.path) {
+        try {
+          const url = await getProjectFileBlobUrl(img.path)
+          if (seq !== loadSeq) {
+            URL.revokeObjectURL(url)
+            return
+          }
+          objectUrl = url
+          imageSrc.value = url
+        } catch (err) {
+          lastError = err
+        }
+      }
+      if (seq !== loadSeq) return
+      if (!imageSrc.value) {
+        if (img.src) {
+          imageSrc.value = img.src
+        } else if (lastError !== null) {
+          imageError.value = describeMediaError(lastError, '图片')
+        }
+      }
+    }
+
+    const vid = model.value.video
+    if (model.value.kind === 'video' && vid) {
+      try {
+        if (vid.path) {
+          // 视频不走整段 blob：后端签发短时票据，video 标签直接按 Range 分段流式加载
+          const url = await createMediaStreamUrl(vid.path)
+          if (seq === loadSeq) videoSrc.value = url
+        } else if (vid.src) {
+          videoSrc.value = vid.src
+        }
+      } catch (err) {
+        if (seq === loadSeq) {
+          videoSrc.value = ''
+          videoError.value = describeMediaError(err, '视频')
+        }
+      }
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(revokeObjectUrl)
 
 function isTaskDone(status: string): boolean {
   return status === 'completed' || status === 'done'

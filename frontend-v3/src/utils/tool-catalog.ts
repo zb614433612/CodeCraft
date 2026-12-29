@@ -217,7 +217,10 @@ export const FALLBACK_TOOL_GROUPS: ToolGroup[] = [
       { key: 'web_search', label: '网络搜索', description: '网络搜索', group: 'NETWORK', risk: 'low' },
       { key: 'check_network', label: '检查网络连通性', description: '检查网络连通性', group: 'NETWORK', risk: 'low' },
       { key: 'http_request', label: '发送HTTP请求', description: '发送HTTP请求', group: 'NETWORK', risk: 'low' },
-      { key: 'web_fetch', label: '获取网页内容', description: '获取网页内容', group: 'NETWORK', risk: 'low' }
+      { key: 'web_fetch', label: '获取网页内容', description: '获取网页内容', group: 'NETWORK', risk: 'low' },
+      // 媒体生成：仅阿里百炼 Provider 可用（其他 Provider 下请求级自动隐藏），按 Credits 计费
+      { key: 'image_generate', label: '图像生成', description: '图像生成（仅阿里百炼，Credits 计费）', group: 'NETWORK', risk: 'medium' },
+      { key: 'video_generate', label: '视频生成', description: '视频生成（仅阿里百炼，Credits 计费）', group: 'NETWORK', risk: 'medium' }
     ]
   },
   {

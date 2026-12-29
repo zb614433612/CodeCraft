@@ -38,7 +38,9 @@ const agentProviderOptions = computed<AgentProviderOption[]>(() =>
     name: p.name,
     models: p.parsedModelList?.length ? p.parsedModelList : parseModelList(p.modelList),
     defaultModel: p.defaultModel,
-    isDefault: p.isDefault === 1
+    isDefault: p.isDefault === 1,
+    // 请求模板（bailian / qwen / …）：聊天页靠它识别「阿里百炼适配器 + auto 模型」的只读思考模式
+    template: p.requestTemplate
   }))
 )
 

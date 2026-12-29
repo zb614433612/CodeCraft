@@ -95,6 +95,13 @@ public class ToolDetailServiceImpl implements ToolDetailService {
             case "desktop" -> metaDesktop(arguments);
             case "word_edit" -> metaWord(arguments);
             case "excel_edit" -> metaExcel(arguments);
+            case "image_generate" -> meta("generate", str(arguments, "prompt"), "图像生成（Credits 计费）");
+            case "video_generate" -> {
+                String taskId = str(arguments, "task_id");
+                yield taskId.isBlank()
+                        ? meta("generate", str(arguments, "prompt"), "视频生成（Credits 计费）")
+                        : meta("query", taskId, "查询视频任务");
+            }
             default -> null;
         };
     }

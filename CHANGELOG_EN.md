@@ -3,6 +3,65 @@
 
 This document records all important version changes of the CodeCraft project.
 
+## [5.5.0] - 2026-12-29
+
+> **Bailian image/video generation plus automatic vision-capability detection with fallback, Bailian auto smart-routing support, and automatic desktop backend crash restart: two Bailian-only generation tools (fixed best image/video models, Credits labelling, chat image pass-through, in-body progress card and streaming video player); unsupported-image errors now strip images and retry once and feed the detected result back into the capability panel; auto model strips unsupported parameters automatically; also fixes the cramped status bar layout**
+
+### 🎨 Image / video generation (Bailian extension APIs)
+
+- New image generation tool (fixed qwen-image-3.0-pro: text-to-image plus image-to-image editing) and video generation tool (fixed happywan: text/image/video/audio reference, edit/extend, audio output); model selection is intentionally not exposed.
+- Optional parameters: image size, negative prompt, prompt extend, watermark, seed; video resolution (480P/720P/1080P/4K), aspect ratio (16:9/9:16/1:1/4:3/3:4/21:9/adaptive), duration (-1 or 2–45 s), audio on/off, reference task type (auto/reference/edit/extend), max wait seconds; async tasks can be queried later by task ID.
+- Image input is always converted to a Base64 data URI: images uploaded in chat are read from the local copy via the file_asset_id in the context [图片引用] marker (with an automatic fallback when exactly one image was sent this turn); URL/local paths are also accepted. Verified that both image editing and video first-frame accept data URIs directly — no image host required.
+- Available only when the current Provider is Alibaba Bailian, with two gates: the request-preparation phase removes the tools from the tool list (schema invisible to the model and excluded from the authorization whitelist), the tool-set refresh path filters them too, and each tool checks again at execution start; detection relies only on official hosts (aliyuncs.com and the qianwenaiapi.com mirror) plus a valid API key, not on template names.
+- Credits billing is labelled separately in the tool description, result text, frontend card and tool registry (Credits per call, not token-based).
+- Async video flow: poll the task after submit; async parameter-validation failures bubble up the upstream message; timeouts return the task ID; result URLs expire in 24 hours so files are downloaded immediately into the workspace .codecraft/generated-media/.
+- Generation progress: the tool execution context gains a progress callback; image (drawing/saving) and video (submitting/queued/generating every 10 s/downloading) emit ephemeral conversation events; a new in-body media card shows a skeleton, stage text and elapsed seconds, then swaps in place to the real resource card when done.
+- Video streaming playback: a ticket endpoint (authenticated, absolute paths only, mp4/webm only, 2-hour TTL) and a stream endpoint (Range support: 200/206/416, random access + 64 KB buffer, no full-file load); the frontend video card uses a native player with seeking.
+- Deleted-resource display: images try the file-asset preview first and fall back to the absolute path in the tool output; if both fail the card shows "图片资源不可用（文件不存在或已被删除）"; missing videos or player errors show "视频资源不可用"; aborted/unauthorized tasks show cancelled/no-result notices instead of an empty card.
+- Domain boundary: the tool domain never touches the llm domain directly — it goes through the asset-domain facade to the llm-domain facade (no new module-boundary exemptions).
+
+### 👁 Automatic vision-capability detection and fallback
+
+- Removed the pre-send hard block; new vision fallback support recognises upstream "images not supported" errors (message list, 400/415/422 status codes, fallback regexes and negative guards so size/format errors are not misclassified), strips image blocks (image_url / Anthropic image / Ollama images) and retries once.
+- Both the no-tool chat path and the tool loop wire in the fallback retry; context compaction requests also strip images and retry once.
+- Detection results are cached by Provider|model: the capability API shows the warning "已自动探测到默认模型不支持图像理解，发图会自动按纯文本发送" first; the frontend refreshes capabilities after each turn and the hint now reads "发图时会自动探测，不支持则按纯文本发送".
+- The Bailian auto model is added to the vision allowlist (verified image understanding on Token Plan).
+
+### 🤖 Bailian auto smart-routing support
+
+- The auto model rejects temperature / top_p / stop / presence_penalty / thinking_budget (400 when sent), so they are stripped both at request build time and in the pre-send fallback; tools / tool_choice / enable_thinking / reasoning_effort are kept (verified working, not removed by mistake).
+- The frontend model picker disables the thinking-mode dropdown for the auto model and shows "自动 · 由平台自动选择".
+
+### 🖥 Electron: automatic backend crash restart
+
+- When the backend process exits unexpectedly after becoming ready (not an intentional stop, not app quit, not dev mode): rebuild the splash window (progress and message reset to "本地服务意外退出，正在自动重启…"), destroy the main window and restart the backend; the browser bridge and pet window are kept during recovery, and a crash during recovery is queued rather than lost.
+- Closing the window, Cmd+Q and stopping the backend before an in-place update never trigger a restart; an externally reused backend has no exit event and is not auto-recovered.
+
+### 🎨 Style fix
+
+- The run status bar no longer squeezes status text, rate, supplement button or round diff into vertical columns when narrow: status text is single-line ellipsis (full text in title), right-side badges and buttons are non-shrinking and nowrap.
+
+### 🧪 Tests
+
+- 8 new test classes: Bailian auto parameter stripping, auto vision allowlist, vision fallback support (message list/status codes/regexes/negative guards/dual index cache), Bailian media detection and endpoint derivation, media client request body and parsing, media generation tools (success/pending/failure/param validation/progress reporting), media facade adaptation, media stream Range and tickets; plus expanded login-whitelist boundary assertions.
+- Related regressions: module-boundary guard 0 violations, chat main flow, tool definition injection, tool detail tests pass; frontend typecheck and build pass.
+
+### 🔢 Version sync
+
+- 5.3.0 → 5.5.0: code side 6 files / 9 places + docs side 36 files / 46 places (header dates → 2026-12-29); false positives avoided (pom only the project version on line 13, lockfiles only the first 15 lines, Safari UA and third-party dependency versions untouched); residual check: 5.3.0 only remains in historical CHANGELOG entries.
+
+### 🗄 Database changes
+
+No database schema changes.
+
+### ⚠️ Upgrade notes
+
+- Download and install the 5.5.0 package and restart the app (backend gains new endpoints, tools and events; frontend assets are rebuilt).
+- In-place install is fine; settings / onboarding state / data are unaffected; no new configuration keys.
+- The image/video generation tools appear only when the current Provider is Alibaba Bailian (including Token Plan and the Qianwen AI platform mirror) and are billed in Credits; auto mode runs them directly, manual mode asks for approval before generating.
+- No manual parameter cleanup is needed for the Bailian auto model (the client strips them); if an image is sent to a non-vision model, images are stripped and retried once and the capability panel notes it.
+- Generated files are saved under the workspace .codecraft/generated-media/; if deleted, the historical message card shows a resource-unavailable notice.
+
 ---
 
 ## [5.3.0] - 2026-12-28

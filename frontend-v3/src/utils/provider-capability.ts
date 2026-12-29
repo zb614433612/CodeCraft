@@ -182,7 +182,9 @@ function visionStateOf(key: string, model: string): CapabilityState | null {
       反过来不能把 max / flash 加进正则：qwen3.7-max 与百炼的 qwen-max 确实是纯文本。
       与后端 ModelCapabilityRules.includeModels 保持同一份名单，改一处必须同步另一处。
     */
-    if (/^(qwen4-max|qwen3\.8-max|qwen3\.8-flash|qwen3\.6-flash|qwen3\.8-omni-flash|deepseek-v4\.1-flash)/.test(model)) return 'on'
+    // 2026-12-21：百炼 Token Plan 的 auto（自动路由档位）实测可识图（用量里出现 image_tokens），
+    // 与后端 ProviderRegistry.includeModels 同步 —— 改一处必须同步另一处。
+    if (/^(auto|qwen4-max|qwen3\.8-max|qwen3\.8-flash|qwen3\.6-flash|qwen3\.8-omni-flash|deepseek-v4\.1-flash)/.test(model)) return 'on'
     return /-vl|vl-|omni|vision|plus/.test(model) ? 'on' : 'warn'
   }
   if (key === 'ollama') {
@@ -527,7 +529,7 @@ export function visionHint(state: CapabilityState, model?: string | null): strin
   if (state === 'on') return `当前默认模型${name ? '（' + name + '）' : ''}支持图片输入`
   if (state === 'warn') {
     return name
-      ? `平台支持图片，但默认模型「${name}」不支持图像理解，发图前请切换多模态模型`
+      ? `平台支持图片，但默认模型「${name}」可能不支持图像理解（发图时会自动探测，不支持则按纯文本发送）`
       : '平台支持图片，但未配置默认模型，无法判断是否可发图'
   }
   return '该平台协议不支持图片输入'

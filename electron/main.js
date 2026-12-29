@@ -134,6 +134,23 @@ const BACKEND_URL = `http://${BACKEND_HOST}:${PORT}`
 let mainWindow = null
 let javaProcess = null
 
+/*
+  运行期「后端意外退出 → 提示 + 自动重启 + 重载页面」的状态位（2026-12-29）：
+
+  · backendReady：start() 里 waitForBackend 成功后才置 true。启动阶段的退出由 waitForBackend
+    走 failStartup 弹窗，不能在这里抢着重启（否则会陷入「起不来→又拉起」循环，用户看不到错误）；
+  · intentionalStop：主动 kill（关窗退出 / 覆盖安装前）前置 true，此时 exit 事件不触发自动重启；
+  · appQuitting：before-quit 置 true（Cmd+Q / 菜单退出），同理；
+  · backendAutoRestarting：自动重启流程进行中，防重入；
+  · pendingBackendCrash：恢复/启动流程进行中又发生了一次后端口退出（exit 事件被路由到这里），
+    由流程收尾时的 drainPendingBackendCrash() 补一次恢复，避免事件被丢弃后界面永久停在死后端上。
+*/
+let backendReady = false
+let intentionalStop = false
+let appQuitting = false
+let backendAutoRestarting = false
+let pendingBackendCrash = false
+
 // ── 启动画面（Splash）状态 ──
 let splashWindow = null
 let splashReady = false          // loading.html 是否已完成加载（完成后才补发缓存进度）
@@ -195,6 +212,14 @@ function createSplashWindow () {
   splashWindow = win
   splashReady = false
   splashShownAt = Date.now()
+  /*
+    每次新建启动画面都把进度归零：updateSplashProgress 是「只升不降」（Math.max），
+    上一次启动成功后 percent 会停在 100。不重置的话，「后端意外退出→自动重启」时新建的画面
+    一出现就是满条，后续 12/45/75 等锚点进度全部被 max 吃掉，看起来像卡死在 100%。
+  */
+  splashProgress.percent = 0
+  splashProgress.message = '正在准备启动'
+  splashProgress.error = false
 
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) win.showInactive()
@@ -951,6 +976,8 @@ function backendAlive () {
  * 停止后端进程（关闭窗口 / 退出应用 / 覆盖安装前调用）
  */
 function stopBackend () {
+  // 主动停止：标记后 exit 事件不会触发「意外退出→自动重启」
+  intentionalStop = true
   if (!javaProcess) {
     closeBackendConsole()
     return
@@ -1166,6 +1193,9 @@ async function startBackend() {
   javaExited = false
   backendExitReason = ''
   externalBackend = false   // 本次由自己拉起，退出时需由自己负责 stop
+  // 新一轮 spawn：清掉主动停止标记与就绪标记（就绪要等 waitForBackend 成功后才置 true）
+  intentionalStop = false
+  backendReady = false
 
   // 记录本次启动的关键参数：用户反馈「启动超时」时，这几行就能先排除版本 / 路径 / 平台类问题
   appendBackendConsole(
@@ -1248,9 +1278,25 @@ async function startBackend() {
       backendExitReason = `后端进程意外退出（退出码 ${code}${signal ? `，信号 ${signal}` : ''}）`
     }
     javaExited = true
+    const wasReady = backendReady
+    backendReady = false
     javaProcess = null
     externalBackend = false
     closeBackendConsole()
+    /*
+      运行期意外退出：界面还能点，但所有接口请求都会打向一个没人监听的端口（页面与接口同源），
+      前端只能报「网络连接失败」——不处理的话用户只能重启软件。
+      这里自动兜底：提示 → 重新拉起后端 → 重建窗口重载页面。
+      启动阶段（wasReady=false）不在此列：由 waitForBackend 走 failStartup 弹窗，避免反复拉起。
+    */
+    if (wasReady && !DEV_MODE && !intentionalStop && !appQuitting) {
+      if (backendAutoRestarting || starting) {
+        // 恢复/启动流程正在进行中（例：新后端刚就绪就再次崩）：先记账，等流程收尾时再兜底重启
+        pendingBackendCrash = true
+      } else {
+        recoverFromBackendCrash(code, signal)
+      }
+    }
   })
 
   // 没有可用归档时，等后端稳定运行后再在后台生成（延迟 20s 避开启动高峰，
@@ -1263,6 +1309,61 @@ async function startBackend() {
   }
 
   return true
+}
+
+/**
+ * 运行期本地服务意外退出后的自动恢复：提示 → 重新拉起后端 → 重建窗口重载页面。
+ *
+ * <p><b>为什么需要它</b>：桌面端页面与接口同源（BACKEND_URL），页面加载完就留在渲染进程内存里，
+ * 后端进程退出后界面照样能点、能新建会话，但每个 /api 请求都会在网络层直接失败
+ * （前端只能翻成「网络连接失败，请检查网络连接」）。旧实现给后端挂的 exit 事件只记录原因，
+ * 既不提示也不重启，用户侧表现就是「报一次错之后所有会话都发不出去，只有重启软件才恢复」。</p>
+ *
+ * <p><b>顺序讲究</b>：必须先建启动画面、再销毁主窗口。反过来在 Windows/Linux 上销毁最后一个窗口会
+ * 触发 window-all-closed → app.quit()，应用直接退出而不是重启（与 recoverFromLoadFailure 同一约束）。</p>
+ */
+async function recoverFromBackendCrash (code, signal) {
+  if (backendAutoRestarting) return
+  // 没有主窗口（macOS 关窗后仍在后台）：不主动弹窗口，等用户激活时 handleActivate 走完整启动流程
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  backendAutoRestarting = true
+  try {
+    console.warn(`[recover] 本地服务意外退出（code=${code} signal=${signal || 'none'}），正在自动重启并重载界面`)
+    if (splashWindow && !splashWindow.isDestroyed()) closeSplashWindow(true)
+    createSplashWindow()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.destroy()
+    }
+    mainWindow = null
+    /*
+      提示文案通过参数传给 start()：它有「刚建好画面就 updateSplashProgress(3, '正在启动本地服务')」
+      无条件覆写文案的动作，这里先设再调 start 会被它立即盖掉（之前就是这个问题）。
+    */
+    await start('本地服务意外退出，正在自动重启…')
+  } catch (e) {
+    console.error('[recover] 自动重启本地服务失败:', e && e.message)
+  } finally {
+    backendAutoRestarting = false
+    drainPendingBackendCrash()
+  }
+}
+
+/**
+ * 启动/恢复流程收尾时兜底：流程进行中若又发生「后端意外退出」（例如新后端刚就绪就又崩），
+ * exit 事件会被记到 pendingBackendCrash（因为当时 backendAutoRestarting/starting 为 true），
+ * 这里补一次自动恢复。没这个兜底，事件被丢弃后界面会永久停在死后端上，又回到「只能重启软件」。
+ */
+function drainPendingBackendCrash () {
+  if (!pendingBackendCrash) return
+  if (DEV_MODE || intentionalStop || appQuitting) {
+    pendingBackendCrash = false
+    return
+  }
+  // 后端已就绪 / 另有流程在跑：不在这里抢（后者收尾时还会再调本函数）
+  if (backendReady || backendAutoRestarting || starting) return
+  pendingBackendCrash = false
+  console.warn('[recover] 恢复流程期间后端再次退出，继续自动恢复')
+  recoverFromBackendCrash(0, null)
 }
 
 // 防止「加载失败 → 恢复 → 又失败」递归触发
@@ -1508,9 +1609,17 @@ function createWindow() {
     // 否则任务栏会残留一个孤立的网页窗口，用户不知道它属于谁。
     // macOS 不走这里（关主窗口只是收起来，Cmd+Q 才真退出）——保留浏览器窗口是合理的。
     if (!IS_MAC) {
-      try { stopBrowserBridge() } catch { /* 已停过就忽略 */ }
-      // 桌宠窗必须在这同步销毁：否则窗口数不归 0 → 'window-all-closed' 永不触发 → 应用退不出去
-      try { petManager && petManager.destroyPetWindow() } catch { /* 已销毁就忽略 */ }
+      /*
+        自动恢复路径（recoverFromBackendCrash）会销毁主窗口再重建：此时不能停 AI 浏览器桥
+        （停了新后端就再也没握手文件可用，浏览器工具会永久不可用），桌宠窗也不必毁掉
+        （留着，新主窗口 ready-to-show 的 onMainWindowReady 是幂等的）。
+        只有「用户真的关窗退出」才走清理。
+      */
+      if (!backendAutoRestarting && !recovering) {
+        try { stopBrowserBridge() } catch { /* 已停过就忽略 */ }
+        // 桌宠窗必须在这同步销毁：否则窗口数不归 0 → 'window-all-closed' 永不触发 → 应用退不出去
+        try { petManager && petManager.destroyPetWindow() } catch { /* 已销毁就忽略 */ }
+      }
     }
   })
 }
@@ -1926,7 +2035,7 @@ let starting = false
 /**
  * 应用启动流程
  */
-async function start() {
+async function start(splashMessage) {
   if (starting) {
     console.log('[lifecycle] 启动流程已在进行中，忽略重复调用')
     return
@@ -1942,7 +2051,8 @@ async function start() {
       if (!splashWindow || splashWindow.isDestroyed()) {
         createSplashWindow()
       }
-      updateSplashProgress(3, '正在启动本地服务')
+      // 自动恢复场景会传自定义文案（如「本地服务意外退出，正在自动重启…」），保留提示
+      updateSplashProgress(3, splashMessage || '正在启动本地服务')
 
       // 启动后端进程（失败时提前终止，不进入无意义的等待）
       if (!(await startBackend())) {
@@ -1959,6 +2069,8 @@ async function start() {
 
       try {
         await waitForBackend()
+        // 后端已就绪：此后若进程意外退出，exit 事件会走自动重启（见 recoverFromBackendCrash）
+        backendReady = true
         updateSplashProgress(100, '启动完成')
       } catch (err) {
         // 启动画面只能显示单行：首行用作标题，完整诊断信息放原生错误框（支持换行）
@@ -1978,6 +2090,8 @@ async function start() {
     createWindow()
   } finally {
     starting = false
+    // 启动期间若后端就绪后又立刻崩（exit 事件被记成 pending），这里补抓一波
+    drainPendingBackendCrash()
   }
 }
 
@@ -1988,6 +2102,8 @@ async function start() {
  * 最多等待 3 秒，超时也继续（安装器自身也会关闭旧实例）。
  */
 async function stopBackendForUpdate () {
+  // 覆盖安装前主动停止：标记后不会触发「意外退出→自动重启」
+  intentionalStop = true
   if (!javaProcess) return
   try {
     javaProcess.kill()
@@ -2129,6 +2245,8 @@ app.on('activate', () => {
 })
 
 app.on('before-quit', () => {
+  // 应用正在退出：exit 事件不要再触发「意外退出→自动重启」
+  appQuitting = true
   // 清理启动画面（若退出时仍在显示）
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.destroy()

@@ -79,14 +79,20 @@
           <!-- 3. 思考模式 / 执行模式 -->
           <div class="cc-mpk__row">
             <div class="cc-mpk">
-              <div class="cc-mpk__label">思考模式</div>
-              <div class="cc-mpk__select">
-                <select v-model="draftThinking" class="cc-select">
-                  <option value="">默认</option>
-                  <option value="thinking_low">浅思考</option>
-                  <option value="thinking">思考</option>
-                  <option value="thinking_max">深度思考</option>
-                  <option value="non-thinking">关闭思考</option>
+              <div class="cc-mpk__label">
+                思考模式
+                <span v-if="isAutoBailianModel" class="cc-mpk__sub">由平台自动选择</span>
+              </div>
+              <div class="cc-mpk__select" :class="{ 'is-disabled': isAutoBailianModel }">
+                <select v-model="draftThinking" class="cc-select" :disabled="isAutoBailianModel">
+                  <option v-if="isAutoBailianModel" value="">自动</option>
+                  <template v-else>
+                    <option value="">默认</option>
+                    <option value="thinking_low">浅思考</option>
+                    <option value="thinking">思考</option>
+                    <option value="thinking_max">深度思考</option>
+                    <option value="non-thinking">关闭思考</option>
+                  </template>
                 </select>
                 <svg class="cc-i cc-i--sm cc-mpk__caret"><use href="#i-chev" /></svg>
               </div>
@@ -115,6 +121,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { QWEN_TEMPLATES } from '../utils/provider-capability'
 
 /** Provider 选项（与 App.vue 的 AgentProviderOption 结构兼容，只取本弹层需要的字段） */
 export interface ModelPickerProvider {
@@ -123,6 +130,8 @@ export interface ModelPickerProvider {
   models?: string[]
   defaultModel?: string
   isDefault?: boolean
+  /** 请求模板（bailian / qwen / dashscope / tongyi = 阿里百炼适配器） */
+  template?: string
 }
 
 const props = withDefaults(
@@ -173,6 +182,25 @@ const activeProvider = computed(() => props.providers.find(p => p.code === draft
 const activeProviderName = computed(() => activeProvider.value?.name || '')
 
 /**
+ * 当前选中的是不是「阿里百炼适配器 + 模型 auto」。
+ *
+ * <p>auto 是百炼 Token Plan 的自动路由档位（平台自己按任务复杂度选 经济 / 均衡 / 性能），
+ * 没有可挑的思考档：思考模式只读显示「自动」，提交时传空串（后端视为不限制，交给平台默认策略）。</p>
+ *
+ * <p>判定同时看 template 与 code：providerCode 是用户自起的，template 才是适配器的真相源
+ * （与后端 ProviderRegistry 的前缀语义保持一致）。</p>
+ */
+const isAutoBailianModel = computed(() => {
+  const model = String(draftModel.value || '').trim().toLowerCase()
+  if (model !== 'auto') return false
+  const provider = activeProvider.value
+  const keys = [provider?.template, provider?.code, draftProvider.value]
+    .map(key => String(key || '').trim().toLowerCase())
+    .filter(Boolean)
+  return keys.some(key => QWEN_TEMPLATES.some(tpl => key === tpl || key.startsWith(tpl)))
+})
+
+/**
  * 模型候选：
  *   1) 当前 Provider 配置了 modelList → 只列它（切 Provider 就等于换模型集）
  *   2) Provider 没配置 → 回退全部 Provider 合集（props.models）
@@ -208,10 +236,16 @@ watch(
     if (!open) return
     draftProvider.value = props.providerCode || props.providers[0]?.code || ''
     draftModel.value = props.model || props.models[0] || ''
-    draftThinking.value = props.thinkingMode || ''
+    // auto 模型没有可挑的思考档：清成空串（= 自动），别把历史配置里的思考档位带进来
+    draftThinking.value = isAutoBailianModel.value ? '' : props.thinkingMode || ''
     draftExecution.value = props.executionMode || 'auto'
   }
 )
+
+// 切换 Provider / 模型后如果落在 auto 上，同样要把思考档位清成「自动」
+watch(isAutoBailianModel, auto => {
+  if (auto) draftThinking.value = ''
+})
 
 function close() {
   emit('update:open', false)
@@ -221,7 +255,8 @@ function apply() {
   emit('apply', {
     providerCode: draftProvider.value,
     model: draftModel.value,
-    thinkingMode: draftThinking.value,
+    // auto 模型：思考档位交给平台 → 传空串（select 被禁用后残留的旧值也不会带出去）
+    thinkingMode: isAutoBailianModel.value ? '' : draftThinking.value,
     executionMode: draftExecution.value
   })
   close()
