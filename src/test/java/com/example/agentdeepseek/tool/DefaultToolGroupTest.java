@@ -41,6 +41,18 @@ class DefaultToolGroupTest {
                 "application.yml 的 " + DEFAULT_GROUP + " 工具组缺少 agent_config_manager");
     }
 
+    @Test
+    @DisplayName("默认工具组必须包含 image_generate / video_generate（未限定工具的智能体靠它拿到声明；非百炼在请求级剔除）")
+    void defaultToolGroupContainsMediaGenerationTools() {
+        List<String> tools = loadDefaultToolGroup();
+        assertTrue(tools.contains("image_generate"),
+                "application.yml 的 " + DEFAULT_GROUP + " 工具组缺少 image_generate："
+                        + "默认/未限定工具的智能体即使使用百炼也看不到生图工具");
+        assertTrue(tools.contains("video_generate"),
+                "application.yml 的 " + DEFAULT_GROUP + " 工具组缺少 video_generate："
+                        + "默认/未限定工具的智能体即使使用百炼也看不到视频工具");
+    }
+
     @SuppressWarnings("unchecked")
     private List<String> loadDefaultToolGroup() {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("application.yml")) {
