@@ -95,8 +95,9 @@
       }
     }
 
-    /* ── 启动中… ── */
+    /* ── 启动中…（仅在失败时展示「启动失败」标题；正常启动只保留进度条 + 阶段文案，避免多一行重复文案） ── */
     .launching {
+      display: none;
       margin-top: 22px;
       font-size: 17px;
       font-weight: 500;
@@ -176,7 +177,7 @@
       box-shadow: 0 0 12px rgba(248, 113, 113, 0.75);
     }
     body.error .progress-num { color: #ffc9c9; }
-    body.error .launching   { color: #ffc9c9; }
+    body.error .launching   { display: block; color: #ffc9c9; }
     body.error .dots        { display: none; }
     body.error .stage-msg   { color: #ffb4b4; }
     body.error .halo-purple {

@@ -8979,6 +8979,7 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   object-fit: contain;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
+  cursor: zoom-in;
 }
 /* 生成视频（video_generate 产物）：同上，避免纵向视频/16:9 视频被拉成固定比例的盒子 */
 .cc-tr__video {

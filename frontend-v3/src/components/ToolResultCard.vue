@@ -82,12 +82,14 @@
     <!-- JSON -->
     <pre v-else-if="model.kind === 'json'" class="cc-tr__pre is-code">{{ jsonText }}</pre>
 
-    <!-- 图片 -->
+    <!-- 图片（点击可打开全站灯箱看原图，支持放大/缩小/拖拽） -->
     <img
       v-else-if="model.kind === 'image' && imageSrc"
       class="cc-tr__image"
       :src="imageSrc"
       :alt="image?.alt || ''"
+      title="点击查看原图"
+      @click="openImageLightbox"
       @error="onImageElementError"
     />
 
@@ -137,6 +139,7 @@ import { renderToolModel, type ToolModel } from '../utils/tool-render'
 import { getFilePreviewBlobUrl } from '../api/file-asset'
 import { getProjectFileBlobUrl } from '../api/project'
 import { createMediaStreamUrl } from '../api/media'
+import { openLightbox } from '../utils/lightbox'
 
 const props = withDefaults(
   defineProps<{
@@ -215,6 +218,17 @@ function describeMediaError(err: unknown, kind: '图片' | '视频'): string {
 function onImageElementError(): void {
   imageSrc.value = ''
   imageError.value = '图片文件不存在或已被删除（可能已被清理）'
+}
+
+/** 点击图片打开全站灯箱：支持放大/缩小、滚轮缩放、拖拽、下载与 ESC 关闭 */
+function openImageLightbox(): void {
+  if (!imageSrc.value) return
+  openLightbox([
+    {
+      src: imageSrc.value,
+      name: image.value?.alt || model.value.target || '图片预览'
+    }
+  ])
 }
 
 function onVideoElementError(): void {
