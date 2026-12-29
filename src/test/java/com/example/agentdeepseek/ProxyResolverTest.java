@@ -125,7 +125,16 @@ public class ProxyResolverTest {
 
             boolean first = r.isProxyActive();
             close(server);                              // 代理"下线"
-            boolean cached = r.isProxyActive();         // 仍命中缓存
+            /*
+              Linux 上假服务器的 accept 线程若正阻塞在 accept()，close(listener) 返回后监听 fd
+              仍可能被阻塞中的系统调用持有到尾（短时间仍可 connect），直接拿原端口探活会偶发仍命中。
+              改用一个确定无监听的空闲端口（freePort 无 accept 线程，close 后立即释放）验证
+              「invalidate 后重新探测」：缓存命中阶段不应去看新端口，失效后探测它得到直连。
+            */
+            int closedPort = freePort();
+            c.getProxy().setPort(closedPort);
+            c.getProxy().setCandidatePorts(new ArrayList<>(List.of(closedPort)));
+            boolean cached = r.isProxyActive();         // 仍命中缓存（不探测）
             r.invalidate();                             // 强制复检
             boolean refreshed = r.isProxyActive();      // 探测不到 → 直连
             return first && cached && !refreshed;

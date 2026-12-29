@@ -23,6 +23,7 @@
 ### 🧪 测试
 
 - 新增/调整回归：`DefaultToolGroupTest` 锁定默认工具组必须包含两个媒体工具；`BailianMediaClientTest` 锁定三条媒体端点在各 baseUrl 形态下都只出现一次 `/api/v1`；`BailianMediaSupportTest`、`MediaGenerateToolsTest` 全部通过；前端 typecheck 与构建在本地验证中通过，并已完成用户实测。
+- 修复自检 `ProxyResolverTest` 缓存用例的 Linux 偶发失败：假服务器阻塞在 accept 时 close 监听的 fd 可能短时间仍可连接，改用确定无监听的空闲端口验证 invalidate 后重新探测，本地连续运行 3 次均通过。
 
 ### 🔢 版本号同步
 

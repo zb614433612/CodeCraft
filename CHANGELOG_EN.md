@@ -23,6 +23,7 @@ This document records all important version changes of the CodeCraft project.
 ### 🧪 Tests
 
 - Added/adjusted regressions: `DefaultToolGroupTest` locks both media tools into the default tool group; `BailianMediaClientTest` locks the three media endpoints to contain `/api/v1` exactly once for each baseUrl shape; `BailianMediaSupportTest` and `MediaGenerateToolsTest` pass; frontend typecheck and build passed during local verification and the release was verified by the user locally.
+- Fixed the intermittent Linux failure in the `ProxyResolverTest` cache case: when the fake server is blocked in accept, closing the listening fd may leave the port connectable briefly; the test now uses a definitely-unbound free port to verify re-detection after invalidate (3 consecutive local runs passed).
 
 ### 🔢 Version sync
 
