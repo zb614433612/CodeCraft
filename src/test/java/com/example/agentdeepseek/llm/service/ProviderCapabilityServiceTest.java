@@ -123,8 +123,8 @@ public class ProviderCapabilityServiceTest {
         check("B2 火山 v4-pro → warn（平台支持但模型不行）", "warn", proVo.getVision().getState());
         check("B2 v4-pro 平台仍标记为支持（可换模型修复）",
                 true, proVo.getVision().isPlatformSupported());
-        check("B2 v4-pro hint 提示会被后端拦截",
-                true, proVo.getVision().getHint().contains("拦截"));
+        check("B2 v4-pro hint 提示发图会自动尝试、不支持则按纯文本发送",
+                true, proVo.getVision().getHint().contains("按纯文本发送"));
 
         // B3 未配置默认模型 → warn（后端宽松放行，但无法判断）
         ProviderConfig noModel = provider("nomodel", "deepseek",
