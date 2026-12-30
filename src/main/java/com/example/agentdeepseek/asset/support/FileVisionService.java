@@ -28,7 +28,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@link #buildFileBlocks}：fileAssetIds → 内容块（支持 Files API → {@code file} 块；
  *       不支持 → 本地副本 base64 降级 {@code image_url} 块）；含数量/大小限额与缓存</li>
  *   <li>{@link #injectBlocksIntoTurnUserMessage}：把块注入<b>本轮那条</b>用户消息（content 数组化，幂等）</li>
- *   <li>{@link #appendVisionWarnings}：失效/跳过项的文本提示（不静默丢图）</li>
+ *   <li>{@link #appendVisionWarnings}：失效/跳过项的文本提示（不静默丢图）；拼进首个 text 块，
+ *       配合 {@link #plainTextForDb} 保证内存态与库内纯文本一致</li>
  *   <li>{@link #supportsVisionModel}：模型 vision 能力判定（后端防线，M4 前端拦截的兜底）</li>
  * </ol>
  *
@@ -299,7 +300,14 @@ public class FileVisionService {
     /**
      * 把图片处理警告以文本提示形式附加到<b>本轮那条用户消息</b>（不静默丢图）
      *
-     * <p>兼容 content 为 String（尾部追加）与数组（追加 text 块）两种形态。</p>
+     * <p>兼容 content 为 String（尾部追加）与数组（拼进首个 text 块）两种形态。</p>
+     *
+     * <p><b>数组形态为什么必须拼进首个 text 块、不能再新增一个块（2026-12-30）</b>：
+     * DB 里存的是纯文本，重建时 {@code buildHistoryUserContent} 只会拼「DB 文本 + 图片块」。
+     * 独立块只存在于内存 → 下一轮重建时那段警告文本根本不存在 → 该条起跳轮前缀断裂
+     * （而带图消息的 content 在重建阶段就已经是数组了，这条路径几乎必踩）。
+     * 并入首个 text 块后，{@link #plainTextForDb} 能取出完整文本回写 DB，
+     * 内存态与重建态逐字一致。</p>
      *
      * <p><b>返回是否改写成功</b>：调用方拿这个结果决定要不要同步回库。改写与落库必须同锚点，
      * 否则会出现「内存改的是 A、库里更新的是 B」这种比断裂更糟的内容串行。</p>
@@ -332,13 +340,45 @@ public class FileVisionService {
         }
         if (content instanceof List<?> list) {
             List<Object> parts = (List<Object>) list;
+            for (Object item : parts) {
+                if (item instanceof Map<?, ?> block && "text".equals(block.get("type"))) {
+                    // 这些块由 ContextBuilder / 本类用 LinkedHashMap 构造，键恒为 String
+                    Map<String, Object> mutable = (Map<String, Object>) block;
+                    Object origin = mutable.get("text");
+                    mutable.put("text", (origin == null ? "" : String.valueOf(origin)) + text);
+                    return true;
+                }
+            }
+            // 一个 text 块都没有（只有图块）：只能独立追加，但这条文本无表可回写，会丢
             Map<String, Object> block = new LinkedHashMap<>();
             block.put("type", "text");
             block.put("text", text);
             parts.add(block);
-            return true;
+            log.warn("[vision] 本轮用户消息没有 text 块，警告只能独立追加（无法同步落库，下轮会丢）");
+            return false;
         }
         return false;
+    }
+
+    /**
+     * 取一条消息 content 的「可落库纯文本」形态。
+     *
+     * <p>给同步落库用：String 直接返回；数组取首个 text 块（图片块本来就不进库，
+     * 由 {@code file_reference} 重建）；没有 text 块时返回 {@code null}，调用方应拒写。</p>
+     */
+    public static String plainTextForDb(Object content) {
+        if (content instanceof String s) {
+            return s;
+        }
+        if (content instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> block && "text".equals(block.get("type"))) {
+                    Object t = block.get("text");
+                    return t == null ? "" : String.valueOf(t);
+                }
+            }
+        }
+        return null;
     }
 
     /**

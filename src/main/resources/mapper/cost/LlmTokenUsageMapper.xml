@@ -59,9 +59,11 @@
             #{createdAt})
     </insert>
 
-    <!-- 降级写入：老库缺 turn_id 列时使用，代价只是「本轮无法按轮展示」
-         ⚠️ 本语句刻意不写 response_model：走到这里说明库是老 schema，
-         新列同样不存在，多写一个列名会让整条 insert 再次失败 → 降级通道失去意义。 -->
+    <!-- 降级写入：老库缺 turn_id 列时使用，代价只是「本轮无法按轮展示」。
+         本语句同样不写 response_model，但这并不意味着「老库还留着旧列」——读路径的
+         usageColumns / recentColumns 已经把 response_model 写进列清单，真到了迁移没跑成的
+         那一步，先暴露的是读路径（latestUsage 等调用没有 try-catch），不是这里。
+         降级通道少写这一列，代价只是那条记录不参与「实际路由」展示，不会掩盖问题。 -->
     <insert id="insertWithoutTurn" useGeneratedKeys="true" keyProperty="id"
             parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
         INSERT INTO llm_token_usage (conversation_id, message_id, iteration, provider, model,

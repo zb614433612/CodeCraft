@@ -593,8 +593,16 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 continue;
             }
             Object content = msg.get("content");
-            if (!(content instanceof String text)) {
-                log.warn("同步 user content 跳过：content 已数组化（含图片块），messageId={}", messageId);
+            /*
+              数组形态也要能回写（2026-12-30）：带图消息在重建阶段就已被数组化，
+              旧实现遇到非 String 直接跳过落库 → 警告文本只活在内存，下一轮重建根本不存在
+              → 该条起跳轮断裂。现在取首个 text 块的完整纯文本回写（图片块本来就不进库，
+              由 file_reference 重建），内存态与库内文本逐字一致。
+             */
+            String text = FileVisionService.plainTextForDb(content);
+            if (text == null) {
+                log.warn("同步 user content 跳过：content 里没有 text 块，无纯文本可回写, messageId={}",
+                        messageId);
                 return;
             }
             // 锚点不匹配 → 这条不是本次改写的那条，绝不能把它的正文写到 messageId 上
@@ -1080,10 +1088,24 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                         syncLastUserContentToDb(userMessageId, historyMessages, userContentToSave);
                     }
                 }
-                if (!visionResult.blocks().isEmpty()
-                        && FileVisionService.injectBlocksIntoTurnUserMessage(
-                                historyMessages, visionResult.blocks(), userContentToSave)) {
-                    visionBlocks = visionResult.blocks();
+                if (!visionResult.blocks().isEmpty()) {
+                    if (FileVisionService.injectBlocksIntoTurnUserMessage(
+                            historyMessages, visionResult.blocks(), userContentToSave)) {
+                        visionBlocks = visionResult.blocks();
+                    } else {
+                        /*
+                          2026-12-30 补可见提示：锚点失配时放弃注入是对的（宁可不发图，
+                          也不能把块塞进系统注入消息造成跳轮断裂），但「放弃」对用户是静默的——
+                          他以为图发出去了，模型其实只看到文字。这里补一条提示并走同一条
+                          同步通道落库（此时 content 仍是纯文本，可直接回写）。
+                         */
+                        if (FileVisionService.appendVisionWarnings(historyMessages, List.of(
+                                        "本轮图片未能送达模型（未定位到本轮用户消息），"
+                                                + "请重新发送该图片，或改用文字描述。"),
+                                userContentToSave)) {
+                            syncLastUserContentToDb(userMessageId, historyMessages, userContentToSave);
+                        }
+                    }
                 }
             } catch (Exception e) {
                 log.warn("图像块构建失败（不影响发送）: {}", e.getMessage());
@@ -5465,7 +5487,15 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         Object guardObj = apiRequest.get("_incompleteTipPersistGuard");
         if (guardObj instanceof java.util.concurrent.atomic.AtomicBoolean guard
                 && !guard.compareAndSet(false, true)) {
-            // 更内层已经落过同一条：再追一次会让模型看到重复提示，且库里多出一条无主消息
+            /*
+              更内层已经落过同一条：再追一次会让模型看到重复提示，且库里多出一条无主消息。
+
+              ⚠️ 该守卫是 <b>turn 级</b>而非 iteration 级（initialApiRequest 在同一 turn 的各
+              递归层/各迭代之间共享）：同一轮里模型连着两次把参数写坏，第二次不会再落这条
+              提示。这是刻意取舍——宁可少一条提示，也不要堆积重复片段；模型仍能从紧随其后的
+              续写指令得知「上一发没执行、请重新发起」。以后若有人把它当 bug 改成逐轮落库，
+              请先回看 2026-12-08 「一次中断写出 10 条残片」那个实测。
+             */
             log.debug("中断提示已由更深层落库，跳过本次追加: len={}", messageContent.length());
             return;
         }

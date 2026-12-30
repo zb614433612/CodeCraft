@@ -11,6 +11,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -143,5 +145,69 @@ class FileVisionServiceAnchorTest {
         assertFalse(FileVisionService.appendVisionWarnings(
                 messages, List.of("超限"), ANCHOR), "失配时必须回报 false");
         assertEquals("别的历史消息", only.get("content"));
+    }
+
+    @Test
+    @DisplayName("数组形态：警告拼进首个 text 块，不再新增独立块（否则重建读不到、跨轮断裂）")
+    void warningsMergeIntoFirstTextBlockWhenContentIsArray() {
+        Map<String, Object> turnUser = new HashMap<>();
+        turnUser.put("role", "user");
+        List<Object> parts = new ArrayList<>();
+        Map<String, Object> textBlock = new HashMap<>();
+        textBlock.put("type", "text");
+        textBlock.put("text", ANCHOR);
+        parts.add(textBlock);
+        parts.add(imageBlock("data:image/png;base64,EEE"));
+        turnUser.put("content", parts);
+        List<Map<String, Object>> messages = new ArrayList<>(List.of(turnUser));
+
+        assertTrue(FileVisionService.appendVisionWarnings(
+                messages, List.of("图片「shot.png」本地副本缺失，已跳过"), ANCHOR),
+                "带图消息在重建阶段就已数组化，这条路径必须支持");
+        assertEquals(2, parts.size(), "不得新增第三个块——独立块只活在内存，重建时读不到");
+        assertTrue(String.valueOf(textBlock.get("text")).contains("图片处理警告"),
+                "警告必须并入首个 text 块，才能随纯文本一起落库");
+    }
+
+    @Test
+    @DisplayName("plainTextForDb：数组取首个 text 块、字符串原样、无 text 块回报 null")
+    void plainTextForDbCoversBothShapes() {
+        assertEquals("纯文本正文", FileVisionService.plainTextForDb("纯文本正文"));
+
+        List<Object> parts = new ArrayList<>();
+        Map<String, Object> textBlock = new HashMap<>();
+        textBlock.put("type", "text");
+        textBlock.put("text", ANCHOR);
+        parts.add(textBlock);
+        parts.add(imageBlock("data:image/png;base64,FFF"));
+        assertEquals(ANCHOR, FileVisionService.plainTextForDb(parts),
+                "数组形态应取首个 text 块的完整文本（图片块本来就不进库）");
+
+        List<Object> imageOnly = new ArrayList<>(List.of(imageBlock("data:image/png;base64,GGG")));
+        assertNull(FileVisionService.plainTextForDb(imageOnly),
+                "没有 text 块时回报 null，调用方据此拒写而不是编一个内容");
+    }
+
+    @Test
+    @DisplayName("闭环：数组形态追加警告后，取出的纯文本已含警告 → 回写 DB 即可与重建一致")
+    void warningIsRecoverableFromDbText() {
+        Map<String, Object> turnUser = new HashMap<>();
+        turnUser.put("role", "user");
+        List<Object> parts = new ArrayList<>();
+        Map<String, Object> textBlock = new HashMap<>();
+        textBlock.put("type", "text");
+        textBlock.put("text", ANCHOR);
+        parts.add(textBlock);
+        parts.add(imageBlock("data:image/png;base64,HHH"));
+        turnUser.put("content", parts);
+
+        FileVisionService.appendVisionWarnings(
+                new ArrayList<>(List.of(turnUser)), List.of("格式不支持"), ANCHOR);
+
+        String dbText = FileVisionService.plainTextForDb(turnUser.get("content"));
+        assertNotNull(dbText, "必须能取出可落库的纯文本");
+        assertTrue(dbText.startsWith(ANCHOR), "原文前缀不变，锚点匹配依旧成立");
+        assertTrue(dbText.contains("格式不支持"),
+                "警告随纯文本一起回写 → 下一轮重建出的首个 text 块与内存逐字一致");
     }
 }

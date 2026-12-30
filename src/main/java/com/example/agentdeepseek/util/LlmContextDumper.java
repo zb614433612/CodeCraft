@@ -127,10 +127,12 @@ public final class LlmContextDumper {
                     .append("  请求体=").append(requestBodyChars).append(" 字符")
                     .append("  消息数=").append(messages.size())
                     .append('\n');
-            sb.append("工具定义=").append(describeTools(toolsObj));
+            // 工具集只序列化一次：哈希既进描述行，也用于相邻迭代对比（dump 在主链路上每请求跑一次，
+            // 而 tools 定义有上百 KB，算两遍纯属浪费）
+            String toolSig = toolsObj == null ? "" : toolSignature(toolsObj);
+            sb.append("工具定义=").append(describeTools(toolsObj, toolSig));
             // 工具集在相邻迭代之间变了，直接标出来：这类断裂是设计取舍（媒体工具按 Provider 增删、
             // MCP 随时连断），不是消息被改写，没这个标注就只能靠猜
-            String toolSig = toolsObj == null ? "" : toolSignature(toolsObj);
             String lastToolSig = LAST_TOOL_SIGS.get(turnKey);
             if (!toolSig.isEmpty() && lastToolSig != null && !lastToolSig.equals(toolSig)) {
                 sb.append("  ⚠️ 与上次迭代不同（上次哈希=").append(lastToolSig)
@@ -367,8 +369,10 @@ public final class LlmContextDumper {
      * 明确），增减一个工具、甚至只改变顺序都会让整段缓存作废。但这类断裂是<b>设计取舍</b>的结果
      * （媒体生成工具按 Provider 能力增删、MCP 服务器随时连断），不是消息被改写的 bug。
      * 旧档案只写「数量=28（schema 不落盘）」，两种断裂长得一模一样，只能靠猜。</p>
+     *
+     * @param sig 预先算好的工具集签名（调用方还要用它做迭代间对比，不重复序列化）
      */
-    private static String describeTools(Object toolsObj) {
+    private static String describeTools(Object toolsObj, String sig) {
         if (!(toolsObj instanceof Collection<?> collection)) {
             return toolsObj == null ? "null" : "type=" + toolsObj.getClass().getSimpleName();
         }
@@ -383,8 +387,7 @@ public final class LlmContextDumper {
             }
             names.append(name);
         }
-        return "数量=" + collection.size() + " 哈希=" + toolSignature(toolsObj)
-                + " 名单=[" + names + "]";
+        return "数量=" + collection.size() + " 哈希=" + sig + " 名单=[" + names + "]";
     }
 
     /** 从单个 tool 定义里取函数名（兼容 {function:{name}} 与平铺 {name} 两种结构） */
