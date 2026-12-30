@@ -2,7 +2,7 @@
 
 # tool domain — AI tools (executor · permissions · post-edit · built-in tools)
 
-> Version: v5.5.1 ｜ Updated: 2026-12-29
+> Version: v5.5.2 ｜ Updated: 2026-12-30
 > Parent: [Architecture panorama](../ARCHITECTURE_EN.md) ｜ Matrix: `tool` row of `ModuleDependencyMatrix` (code)
 
 ---
