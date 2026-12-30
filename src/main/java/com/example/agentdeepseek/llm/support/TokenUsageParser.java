@@ -257,7 +257,24 @@ public class TokenUsageParser {
                 case PROTOCOL_OLLAMA -> parseOllamaFrame(previous, sseData);
                 default -> {
                     UsageSnapshot snap = parse(sseData);
-                    yield snap != null ? snap : previous;
+                    // 逐帧尝试抓 model：usage 帧不保证回 model，而正文帧几乎都带
+                    String frameModel = extractFrameModel(sseData);
+                    if (snap == null) {
+                        // 该帧没有有效 usage，但可能带 model → 只补 model，不新建快照
+                        if (frameModel != null && previous != null && isBlank(previous.getResponseModel())) {
+                            previous.setResponseModel(frameModel);
+                        }
+                        yield previous;
+                    }
+                    if (isBlank(snap.getResponseModel())) {
+                        snap.setResponseModel(frameModel != null ? frameModel
+                                : (previous != null ? previous.getResponseModel() : null));
+                    }
+                    // 图片 token 同理：只有带 image_tokens 的帧给得出，跨帧继承避免被后续帧冲掉
+                    if (snap.getImageTokens() <= 0 && previous != null && previous.getImageTokens() > 0) {
+                        snap.setImageTokens(previous.getImageTokens());
+                    }
+                    yield snap;
                 }
             };
         } catch (Exception e) {
@@ -336,7 +353,31 @@ public class TokenUsageParser {
         snapshot.setCacheCreationTokens(0);
         snapshot.setReasoningTokens(reasoningTokens);
         snapshot.setCacheDataAvailable(cacheDataAvailable);
+        // ===== 实际路由模型与图片 token（2026-12-30 新增，auto 换池可观测）=====
+        snapshot.setResponseModel(root.path("model").asText(""));
+        JsonNode promptDetails = usage.path("prompt_tokens_details");
+        if (promptDetails.hasNonNull("image_tokens")) {
+            snapshot.setImageTokens(promptDetails.path("image_tokens").asInt(0));
+        }
         return snapshot;
+    }
+
+    /**
+     * 从一帧 OpenAI 兼容 SSE 里只取顶层 {@code model}（不含 usage 的帧也能取到）。
+     *
+     * @return 模型名；该帧没有 model 时返回 {@code null}
+     */
+    private String extractFrameModel(String sseData) {
+        JsonNode root = readJsonPayload(sseData);
+        if (root == null) {
+            return null;
+        }
+        String model = root.path("model").asText("");
+        return model.isEmpty() ? null : model;
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isEmpty();
     }
 
     // ==================== 协议二：Anthropic Messages ====================
@@ -622,6 +663,8 @@ public class TokenUsageParser {
         entity.setCacheHitTokens(snapshot.getCacheHitTokens());
         entity.setCacheMissTokens(snapshot.getCacheMissTokens());
         entity.setReasoningTokens(snapshot.getReasoningTokens());
+        // 响应实际模型：与上面的 model（请求下发值）不同即说明平台换了后端档位（auto 场景）
+        entity.setResponseModel(snapshot.getResponseModel());
 
         // 一次解析拿到「金额 + 时段 + 生效单价」（null = 不可估算：未配单价 / 套餐制 / 本地免费）
         // 前端据此隐藏金额，而不是显示一个错的价格或 ¥0
@@ -762,5 +805,24 @@ public class TokenUsageParser {
         private int reasoningTokens;
         /** Provider 是否真的返回了缓存明细（false 时 hit/miss 为保守估算值） */
         private boolean cacheDataAvailable;
+
+        /**
+         * 响应体里的<b>实际</b>模型名（{@code root.model}），与请求体下发的 {@code model} 区分。
+         *
+         * <p>存在的意义：百炼 Token Plan 的 {@code auto} 由平台按任务复杂度在 经济/均衡/性能
+         * 之间自动选档，而官方文档明确「缓存数据存在模型间隔离，不会共享」——一旦某次请求被
+         * 路由到另一个后端模型，整段前缀缓存按未命中重新 prefill（实测一次 54 万 token、
+         * TTFB 33 秒）。不记这个字段，「换池」与「前缀被改写」在日志里长得一模一样，无法归因。</p>
+         */
+        private String responseModel;
+
+        /**
+         * 图片 token（{@code prompt_tokens_details.image_tokens}）。
+         *
+         * <p>百炼多模态会把图片单独折算（文档示例一张 JPEG ≈ 2500 token），与 {@code text_tokens}
+         * 分列。用来判断「这次未命中是图片本身新增的量，还是换池导致的全量重算」。
+         * 非多模态 Provider 不给该字段，恒为 0。</p>
+         */
+        private int imageTokens;
     }
 }

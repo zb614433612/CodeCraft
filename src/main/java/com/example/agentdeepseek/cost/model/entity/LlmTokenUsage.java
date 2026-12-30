@@ -49,8 +49,20 @@ public class LlmTokenUsage {
     /** Provider 编码，如 deepseek / openai / anthropic */
     private String provider;
 
-    /** 模型名，如 deepseek-v4-pro */
+    /** 模型名，如 deepseek-v4-pro（<b>请求下发</b>的模型） */
     private String model;
+
+    /**
+     * 响应返回的<b>实际</b>模型名（2026-12-30 新增）。
+     *
+     * <p>与 {@link #model} 不同即说明平台换了后端档位——百炼 Token Plan 的 {@code auto}
+     * 由平台按任务复杂度自动选档，而官方文档明确「缓存数据存在模型间隔离，不会共享」，
+     * 换档那一发整段前缀按未命中重新 prefill。没有这个字段，「换池」与「前缀被改写」
+     * 在日志里长得一模一样，无法归因。</p>
+     *
+     * <p>可空：Provider 未回 model、或本条走的是 usage 帧丢失的兜底通道。</p>
+     */
+    private String responseModel;
 
     /** 输入 token 总数（命中 + 未命中） */
     private int promptTokens;

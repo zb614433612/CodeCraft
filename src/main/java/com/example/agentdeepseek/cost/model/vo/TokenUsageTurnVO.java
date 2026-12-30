@@ -74,4 +74,14 @@ public class TokenUsageTurnVO {
      * 而同一会话通常固定用一个 Provider，取会话级结论足够且只需一次查询。</p>
      */
     private String pricingMode = "TOKEN";
+
+    /**
+     * 本轮被平台实际路由到的模型清单（按请求顺序去重）。
+     *
+     * <p><b>只在请求下发的是自动路由档位（如百炼 {@code auto}）时填充</b>：那种模式下
+     * 平台会按任务复杂度换后端模型，而缓存按模型隔离不共享——清单出现第二个模型名，就意味着
+     * 本轮发生过一次「换池」，那发的整段前缀是按未命中重新 prefill 的。指定固定模型时本字段
+     * 为空，前端不渲染（用户不需要看见一个恒定不变的值）。</p>
+     */
+    private java.util.List<String> routedModels;
 }

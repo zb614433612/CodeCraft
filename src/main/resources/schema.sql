@@ -733,7 +733,8 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
   message_id BIGINT COMMENT '关联的 assistant 消息ID（可空：落库时尚未生成消息ID）',
   iteration INT DEFAULT 0 COMMENT '工具循环迭代轮次（0=非工具循环或未知）',
   provider VARCHAR(50) COMMENT 'Provider编码，如 deepseek / openai / anthropic',
-  model VARCHAR(100) COMMENT '模型名，如 deepseek-v4-pro',
+  model VARCHAR(100) COMMENT '模型名，如 deepseek-v4-pro（请求下发的模型）',
+  response_model VARCHAR(100) COMMENT '响应返回的实际模型名：与 model 不同即说明平台换了后端档位（百炼 auto 自动选档），而缓存按模型隔离不共享，换档那一发整段前缀重算；可空=Provider 未回 model 或 usage 帧丢失',
   prompt_tokens INT DEFAULT 0 COMMENT '输入 token 总数（命中+未命中）',
   prompt_raw_tokens INT COMMENT '该次请求发出前的上下文 raw 计数（messages+tools，未乘比率）——上下文锥点：与 prompt_tokens 成对，重启后用它重建「锥点+增量」计量',
   prompt_base_raw INT COMMENT '同一次请求的「可持久化表面」raw（剔除 latest_reminder 行与图片/文件块）：展示端从 DB 只能重建这部分，与 prompt_raw_tokens 成对供展示端算同口径增量',
@@ -802,6 +803,19 @@ ALTER TABLE llm_token_usage ADD COLUMN prompt_base_raw INT;
 --      历史数据为 NULL → 不校验指纹（与旧行为一致）。
 ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS prompt_envelope_digest VARCHAR(64);
 ALTER TABLE llm_token_usage ADD COLUMN prompt_envelope_digest VARCHAR(64);
+
+-- ============================================================
+-- 老库迁移：llm_token_usage 增加 response_model（响应实际模型，2026-12-30）
+-- 背景：百炼 Token Plan 的 auto 由平台按任务复杂度在 经济/均衡/性能 之间自动选档，
+--      而官方文档明确「缓存数据存在模型间隔离，不会共享」——换档那一发整段前缀按未命中
+--      重新 prefill（实测 54 万 token / TTFB 33 秒）。原表只有请求下发的 model，
+--      导不出「换池」，使「auto 换档」与「上下文被改写」两类断裂在日志里无法区分。
+--      历史数据为 NULL → 前端不显示路由信息（不影响其他统计）。
+-- 说明：H2 支持 IF NOT EXISTS；MySQL/MariaDB 不支持时该句报错由 continue-on-error 容忍，
+--      下一句不带 IF NOT EXISTS 的写法作为 MySQL 兜底。
+-- ============================================================
+ALTER TABLE llm_token_usage ADD COLUMN IF NOT EXISTS response_model VARCHAR(100);
+ALTER TABLE llm_token_usage ADD COLUMN response_model VARCHAR(100);
 
 -- ============================================================
 -- 新增 SYSTEM 菜单：成本看板（LLM 用量与费用统计，只读页面）

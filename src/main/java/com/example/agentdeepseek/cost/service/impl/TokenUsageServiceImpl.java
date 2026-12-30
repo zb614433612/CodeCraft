@@ -24,6 +24,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -189,13 +190,61 @@ public class TokenUsageServiceImpl implements TokenUsageService {
          */
         String pricingMode = resolveEffectivePricingMode(
                 collectProvidersInRange(null, conversationId)).name();
+
+        /*
+          本轮实际路由到的模型（2026-12-30）。
+
+          判据刻意用「响应模型 ≠ 下发模型」而不是「下发模型是不是 auto」：
+          前者不需要知道哪些名字算自动路由（那份名单属于 llm 域的 BailianClient，
+          cost 域按边界规则不得引用他域 support），又天然覆盖任何「下发 A 实际走 B」的情形；
+          而固定模型且响应一致时集为空 → 前端不渲染，符合「非自动路由不打扰」。
+        */
+        Map<String, LinkedHashSet<String>> routedModels = collectRoutedModels(conversationId);
+
         for (TokenUsageTurnVO vo : list) {
             long denom = vo.getCacheHitTokens() + vo.getCacheMissTokens();
             vo.setCacheHitRate(denom > 0 ? (double) vo.getCacheHitTokens() / denom : -1d);
             vo.setCostEstimate(round6(vo.getCostEstimate()));
             vo.setPricingMode(pricingMode);
+            LinkedHashSet<String> models = routedModels.get(vo.getTurnId());
+            if (models != null && !models.isEmpty()) {
+                vo.setRoutedModels(List.copyOf(models));
+            }
         }
         return list;
+    }
+
+    /**
+     * 组装「轮次 → 实际路由模型」映射（只收与下发模型不同的那些，按请求顺序去重）。
+     *
+     * <p>查询失败（老库没有 response_model 列等）时返回空映射：路由信息是增强展示，
+     * 不能让整个成本面板报错。</p>
+     */
+    private Map<String, LinkedHashSet<String>> collectRoutedModels(Long conversationId) {
+        List<LlmTokenUsage> rows;
+        try {
+            rows = usageMapper.selectTurnResponseModels(conversationId);
+        } catch (Exception e) {
+            log.debug("路由模型明细不可用（老库缺列等）: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+            return Map.of();
+        }
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, LinkedHashSet<String>> result = new LinkedHashMap<>();
+        for (LlmTokenUsage row : rows) {
+            if (row == null || row.getTurnId() == null) {
+                continue;
+            }
+            String requested = row.getModel() == null ? "" : row.getModel().trim();
+            String actual = row.getResponseModel() == null ? "" : row.getResponseModel().trim();
+            if (actual.isEmpty() || actual.equals(requested)) {
+                continue;
+            }
+            result.computeIfAbsent(row.getTurnId(), k -> new LinkedHashSet<>()).add(actual);
+        }
+        return result;
     }
 
     // ==================== 内部方法 ====================

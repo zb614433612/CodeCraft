@@ -17,6 +17,7 @@
         <result property="iteration" column="iteration"/>
         <result property="provider" column="provider"/>
         <result property="model" column="model"/>
+        <result property="responseModel" column="response_model"/>
         <result property="promptTokens" column="prompt_tokens"/>
         <result property="promptRawTokens" column="prompt_raw_tokens"/>
         <result property="promptBaseRawTokens" column="prompt_base_raw"/>
@@ -35,30 +36,32 @@
 
     <!-- 全字段列清单（含 turn_id） -->
     <sql id="usageColumns">
-        id, conversation_id, turn_id, message_id, iteration, provider, model,
+        id, conversation_id, turn_id, message_id, iteration, provider, model, response_model,
         prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
         reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
     </sql>
 
     <!-- 最近明细列清单（不含 turn_id，与迁移前的显式列一致） -->
     <sql id="recentColumns">
-        id, conversation_id, message_id, iteration, provider, model,
+        id, conversation_id, message_id, iteration, provider, model, response_model,
         prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
         reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at
     </sql>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id"
             parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
-        INSERT INTO llm_token_usage (conversation_id, turn_id, message_id, iteration, provider, model,
+        INSERT INTO llm_token_usage (conversation_id, turn_id, message_id, iteration, provider, model, response_model,
             prompt_tokens, prompt_raw_tokens, prompt_base_raw, prompt_envelope_digest, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens,
             reasoning_tokens, cost_estimate, pricing_period, pricing_version, unit_price_snapshot, created_at)
-        VALUES (#{conversationId}, #{turnId}, #{messageId}, #{iteration}, #{provider}, #{model},
+        VALUES (#{conversationId}, #{turnId}, #{messageId}, #{iteration}, #{provider}, #{model}, #{responseModel},
             #{promptTokens}, #{promptRawTokens}, #{promptBaseRawTokens}, #{promptEnvelopeDigest}, #{completionTokens}, #{totalTokens}, #{cacheHitTokens}, #{cacheMissTokens},
             #{reasoningTokens}, #{costEstimate}, #{pricingPeriod}, #{pricingVersion}, #{unitPriceSnapshot},
             #{createdAt})
     </insert>
 
-    <!-- 降级写入：老库缺 turn_id 列时使用，代价只是「本轮无法按轮展示」 -->
+    <!-- 降级写入：老库缺 turn_id 列时使用，代价只是「本轮无法按轮展示」
+         ⚠️ 本语句刻意不写 response_model：走到这里说明库是老 schema，
+         新列同样不存在，多写一个列名会让整条 insert 再次失败 → 降级通道失去意义。 -->
     <insert id="insertWithoutTurn" useGeneratedKeys="true" keyProperty="id"
             parameterType="com.example.agentdeepseek.cost.model.entity.LlmTokenUsage">
         INSERT INTO llm_token_usage (conversation_id, message_id, iteration, provider, model,
@@ -181,6 +184,20 @@
         FROM llm_token_usage
         WHERE conversation_id = #{conversationId} AND turn_id IS NOT NULL
         GROUP BY turn_id ORDER BY MIN(id) ASC
+    </select>
+
+    <!--
+      本轮 auto 实际路由到的模型明细（聊天页每条 AI 回复下方展示）
+
+      为什么不写进 summarizeByTurn：那需要 GROUP_CONCAT / LISTAGG，H2 与 MySQL 的
+      函数名和分隔符写法不一致，而本表要同时跑 H2 / MySQL / PostgreSQL。
+      改成「取明细 + service 层按 turnId 组装」：跨库零语法风险，一个会话一次查询。
+    -->
+    <select id="selectTurnResponseModels" resultMap="tokenUsageResultMap">
+        SELECT turn_id, model, response_model, id
+        FROM llm_token_usage
+        WHERE conversation_id = #{conversationId} AND turn_id IS NOT NULL AND response_model IS NOT NULL
+        ORDER BY id ASC
     </select>
 
     <select id="selectRecentByConversationId" resultMap="tokenUsageResultMap">

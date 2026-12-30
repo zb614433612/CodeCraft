@@ -265,6 +265,14 @@
         <span v-if="message.usage.requestCount && message.usage.requestCount > 1" class="cc-msg-ai__usage-rounds">
           {{ message.usage.requestCount }} 次请求
         </span>
+        <!--
+          自动路由换池提示（2026-12-30）：只在后端发现「响应模型 ≠ 下发模型」时渲染。
+          指定固定模型时 routedModels 为空，整段不出现——用户不需要看见一个恒定不变的值。
+        -->
+        <template v-if="usageRoutedModels">
+          <span class="cc-msg-ai__usage-dot" />
+          <span class="cc-msg-ai__usage-rounds">路由 {{ usageRoutedModels }}</span>
+        </template>
       </span>
 
       <div class="cc-msg-ai__actions">
@@ -499,6 +507,12 @@ export interface TurnUsage {
    * 说成「未配置单价」会让用户去找一个不存在的配置项。</p>
    */
   pricingMode?: 'TOKEN' | 'QUOTA' | 'FREE'
+  /**
+   * 本轮被平台实际路由到的模型（按请求顺序去重）。
+   * <p>只在「响应模型 ≠ 下发模型」时非空——即自动路由档位（百炼 auto 等）换了后端模型。
+   * 缓存按模型隔离不共享，出现第二个名字就意味着本轮发生过一次换池。指定固定模型时不填。</p>
+   */
+  routedModels?: string[]
 }
 
 const props = withDefaults(
@@ -612,6 +626,20 @@ const usageCost = computed(() =>
 const usageHitRate = computed(() => formatHitRate(props.message.usage?.cacheHitRate))
 const usageTokens = computed(() => formatUsageTokens(props.message.usage?.totalTokens))
 
+/**
+ * 本轮实际路由到的模型（2026-12-30）。
+ *
+ * <p>百炼 auto 这类自动路由档位由平台按任务复杂度换后端模型，而缓存按模型隔离——
+ * 出现第二个名字就意味着那一发的整段前缀按未命中重算过。超过 3 个折叠成「+N」，
+ * 避免长会话里一行放不下。</p>
+ */
+const usageRoutedModels = computed(() => {
+  const list = props.message.usage?.routedModels
+  if (!list?.length) return ''
+  const shown = list.slice(0, 3).join(' → ')
+  return list.length > 3 ? `${shown} +${list.length - 3}` : shown
+})
+
 /** 悬停说明：把「构成」讲清楚，避免用户把轮次数当成消息条数 */
 const usageTitle = computed(() => {
   const u = props.message.usage
@@ -626,6 +654,9 @@ const usageTitle = computed(() => {
   ]
   if (u.requestCount && u.requestCount > 1) {
     parts.push(`本轮 ${u.requestCount} 次模型请求计入成本统计（未返回 usage 的请求不计入）`)
+  }
+  if (usageRoutedModels.value) {
+    parts.push(`本轮平台实际路由：${usageRoutedModels.value}（缓存按模型隔离，换档那一发整段前缀按未命中重算）`)
   }
   return parts.join('\n')
 })

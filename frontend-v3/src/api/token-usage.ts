@@ -121,6 +121,14 @@ export interface TokenUsageTurn {
    * FREE=本地模型无费用、TOKEN=才是未配置单价。</p>
    */
   pricingMode?: 'TOKEN' | 'QUOTA' | 'FREE'
+  /**
+   * 本轮被平台实际路由到的模型（按请求顺序去重）。
+   *
+   * 只在「响应模型 ≠ 下发模型」时非空——即自动路由档位（百炼 auto 等）换了后端模型。
+   * 缓存按模型隔离不共享，出现第二个名字就意味着本轮发生过一次换池，那发的整段前缀
+   * 是按未命中重新 prefill 的。指定固定模型时后端不填，聊天页不渲染。
+   */
+  routedModels?: string[]
 }
 
 export type UsageRange = 'today' | '7d' | '30d' | 'all'

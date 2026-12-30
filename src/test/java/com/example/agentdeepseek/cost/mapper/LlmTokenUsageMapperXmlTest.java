@@ -60,6 +60,7 @@ class LlmTokenUsageMapperXmlTest {
                     + "iteration INT DEFAULT 0,"
                     + "provider VARCHAR(50),"
                     + "model VARCHAR(100),"
+                    + "response_model VARCHAR(100),"
                     + "prompt_tokens INT DEFAULT 0,"
                     + "prompt_raw_tokens INT,"
                     + "prompt_base_raw INT,"
@@ -91,7 +92,7 @@ class LlmTokenUsageMapperXmlTest {
     }
 
     @Test
-    @DisplayName("XML 映射：15 条语句全部可执行（insert / 聚合 / 明细 / 删除）")
+    @DisplayName("XML 映射：16 条语句全部可执行（insert / 聚合 / 明细 / 路由明细 / 删除）")
     void allStatementsWork() {
         LocalDateTime now = LocalDateTime.now();
         try (SqlSession session = factory.openSession(true)) {
@@ -99,6 +100,8 @@ class LlmTokenUsageMapperXmlTest {
 
             // ---- 写入 ----
             LlmTokenUsage first = usage(1L, "turn-a", "deepseek-v4-pro", 100, 50, 0.5, now);
+            // 模拟自动路由换档：下发 deepseek-v4-pro，响应实际是另一个模型
+            first.setResponseModel("qwen3.8-flash");
             assertEquals(1, mapper.insert(first), "insert 应影响 1 行");
             assertNotNull(first.getId(), "insert 必须回填自增主键（useGeneratedKeys）");
 
@@ -116,6 +119,12 @@ class LlmTokenUsageMapperXmlTest {
             assertNotNull(latest, "selectLatestUsage 应有结果");
             assertEquals("deepseek-v4-flash", latest.getModel(), "最新一条按 id DESC 取");
             assertNull(latest.getTurnId(), "最新一条是降级写入的，turn_id 应为 null");
+            // 降级通道不写 response_model（老库可能连列都没有），读回来应为 null
+            assertNull(latest.getResponseModel(), "insertWithoutTurn 不应写 response_model");
+
+            // 新列必须能写能读：成本行与聊天页的「实际路由」全靠这一列
+            assertEquals("qwen3.8-flash", mapper.selectByConversationId(1L).get(0).getResponseModel(),
+                    "response_model 应随 insert 落库并映射回实体");
 
             var recent = mapper.selectRecentByConversationId(1L, 1);
             assertEquals(1, recent.size(), "selectRecentByConversationId 应按 limit 截断");
@@ -132,6 +141,16 @@ class LlmTokenUsageMapperXmlTest {
                     "summarizeByTimeRange 应有结果");
             assertEquals(1, mapper.selectDistinctProviders(now.minusDays(1), now.plusDays(1)).size(),
                     "两条记录的 provider 相同，去重后应为 1 条");
+
+            /*
+              路由明细：只应返回「turn_id 非空且 response_model 非空」的那一条。
+              第二条既无 turn_id 也无 response_model（走的降级通道），必须被过滤掉。
+             */
+            var routed = mapper.selectTurnResponseModels(1L);
+            assertEquals(1, routed.size(), "只有带 turn_id 与 response_model 的记录应入选");
+            assertEquals("turn-a", routed.get(0).getTurnId(), "路由明细应带回 turn_id 供 service 组装");
+            assertEquals("deepseek-v4-pro", routed.get(0).getModel(),
+                    "必须同时带回下发模型，service 层靠它判断是否真的换了档");
 
             // ---- 删除 ----
             assertEquals(2, mapper.deleteByConversationId(1L), "按会话删除应清掉 2 条");

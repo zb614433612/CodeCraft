@@ -94,6 +94,15 @@ public interface LlmTokenUsageMapper {
      */
     List<TokenUsageTurnVO> summarizeByTurn(@Param("conversationId") Long conversationId);
 
+    /**
+     * 会话内「轮次 → 响应实际模型」明细（只取 turn_id / response_model / id 三列）。
+     *
+     * <p>用于聊天页展示 auto 本轮到底被平台路由到了哪些模型。刻意不做 SQL 聚合：
+     * {@code GROUP_CONCAT} / {@code LISTAGG} 在 H2、MySQL、PostgreSQL 写法不一致，
+     * 而本表要同时跑三种库，取明细后在 service 层组装更稳。</p>
+     */
+    List<LlmTokenUsage> selectTurnResponseModels(@Param("conversationId") Long conversationId);
+
     /** 会话内最近 N 条明细（倒序） */
     List<LlmTokenUsage> selectRecentByConversationId(@Param("conversationId") Long conversationId,
                                                      @Param("limit") int limit);
