@@ -573,13 +573,20 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * <p>只处理 {@code String} 形态：一旦 content 已数组化（含图片块），纯文本回写会丢失块信息，
      * 因此直接跳过并告警。正常调用顺序（先 warning、后注入块）不会走到该分支。</p>
      *
-     * @param messageId 被改写消息的 DB 主键；{@code null} 时跳过
-     * @param messages  当前消息列表
+     * <p><b>锚点同源（2026-12-30）</b>：旧实现倒序找「最后一条 user」取 content，却用传入的
+     * {@code messageId} 写库——两者不是同一条时，会把 A 的正文写进 B 的行（内容串行，
+     * 比前缀断裂更难查）。现在按 {@code anchorText} 定位，定位不上就拒写并告警。</p>
+     *
+     * @param messageId  被改写消息的 DB 主键；{@code null} 时跳过
+     * @param messages   当前消息列表
+     * @param anchorText 锚点：本轮用户消息落库正文（为空时退化为「倒序第一条 user」）
      */
-    private void syncLastUserContentToDb(Long messageId, List<Map<String, Object>> messages) {
+    private void syncLastUserContentToDb(Long messageId, List<Map<String, Object>> messages,
+                                         String anchorText) {
         if (messageId == null || messages == null || messages.isEmpty()) {
             return;
         }
+        String anchor = anchorText == null ? "" : anchorText.trim();
         for (int i = messages.size() - 1; i >= 0; i--) {
             Map<String, Object> msg = messages.get(i);
             if (!"user".equals(msg.get("role"))) {
@@ -588,6 +595,12 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             Object content = msg.get("content");
             if (!(content instanceof String text)) {
                 log.warn("同步 user content 跳过：content 已数组化（含图片块），messageId={}", messageId);
+                return;
+            }
+            // 锚点不匹配 → 这条不是本次改写的那条，绝不能把它的正文写到 messageId 上
+            if (!anchor.isEmpty() && !text.startsWith(anchor)) {
+                log.warn("同步 user content 拒写：倒序命中的消息不是本轮用户消息（锚点不匹配）,"
+                        + " messageId={}, 当前条长度={}", messageId, text.length());
                 return;
             }
             try {
@@ -1049,17 +1062,27 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 FileVisionService.FileBlocksResult visionResult =
                         fileVisionService.buildFileBlocks(imageAssetIds, userId, visionProviderCode);
                 if (!visionResult.warnings().isEmpty()) {
-                    FileVisionService.appendVisionWarnings(historyMessages, visionResult.warnings());
                     /*
-                     * ★ 必须同步落库（2026-12-01）：appendVisionWarnings 是「改写已落库的 user 消息」——
-                     *   把警告文本拼到最后一条 user 的 content 尾部。只改内存不更新 DB，
-                     *   下一轮 buildMessagesFromHistory 重建出的 content 会短一段，
-                     *   前缀缓存从该条起整段失效。
+                      ★ 改写与落库必须同锚点（2026-12-30）：旧实现 appendVisionWarnings 倒序找
+                      「最后一条 user」拼接文本，syncLastUserContentToDb 却按传入的 userMessageId 写库
+                      —— 两个锚点不是同一条时，会把 A 的正文写进 B 的行（比断裂更糟）。
+                      现在两边都按本轮用户消息正文定位，定位失败就整段放弃（宁丢一次警告）。
                      */
-                    syncLastUserContentToDb(userMessageId, historyMessages);
+                    boolean warned = FileVisionService.appendVisionWarnings(
+                            historyMessages, visionResult.warnings(), userContentToSave);
+                    if (warned) {
+                        /*
+                         * ★ 必须同步落库（2026-12-01）：appendVisionWarnings 是「改写已落库的 user 消息」——
+                         *   把警告文本拼到本轮用户消息的 content 尾部。只改内存不更新 DB，
+                         *   下一轮 buildMessagesFromHistory 重建出的 content 会短一段，
+                         *   前缀缓存从该条起整段失效。
+                         */
+                        syncLastUserContentToDb(userMessageId, historyMessages, userContentToSave);
+                    }
                 }
-                if (!visionResult.blocks().isEmpty()) {
-                    FileVisionService.injectBlocksIntoLastUserMessage(historyMessages, visionResult.blocks());
+                if (!visionResult.blocks().isEmpty()
+                        && FileVisionService.injectBlocksIntoTurnUserMessage(
+                                historyMessages, visionResult.blocks(), userContentToSave)) {
                     visionBlocks = visionResult.blocks();
                 }
             } catch (Exception e) {
@@ -1208,6 +1231,11 @@ public class DeepSeekServiceImpl implements DeepSeekService {
         // M3：保存图像块到 API 请求中（内部使用，供工具循环重建消息时复用；防重复 IO/编码）
         if (!visionBlocks.isEmpty()) {
             apiRequest.put("_imageBlocks", visionBlocks);
+            /*
+              图像注入锚点：本轮用户消息落库时的正文。工具循环重建消息后必须注回<u>同一条</u>，
+              不能再倒序找「最后一条 user」——那时末尾可能已经是续写 / 截图注入消息。
+             */
+            apiRequest.put("_turnUserAnchor", userContentToSave);
         }
         // 本轮用户图片资产 ID（媒体生成工具兜底：模型漏传 file_asset_id 且本轮只有 1 张图时可直接采用）
         if (!imageAssetIds.isEmpty()) {
@@ -2430,17 +2458,20 @@ public class DeepSeekServiceImpl implements DeepSeekService {
           现在：只在**列表头部**插入一条 system 语言指令（位置恒定、内容为常量），
           user 消息一律保持 DB 原文 —— 内存态与重建态逐字一致，跨轮前缀不再断裂。
 
-          注：下方 FileVisionService.injectBlocksIntoLastUserMessage 同样是「只注入最后一条」，
-          但本会话无图片块（imageBlocks 为空时不触发），故本次不改，留作已知隐患。
+          注：下方图片块注入原先也是「只注入最后一条 user」，2026-12-30 已改为锚定本轮用户消息
+          （见 ChatRequestFields.extractTurnUserAnchor），不再存在这个隐患。
         */
         // 语言强制指令已取消，不再注入。
 
         // 弯路预警已随本轮注入块落库，重建时直接从数据库读取，不再重复注入。
 
         // M3：图像块注入（工具循环从 DB 重建消息后需重新注入；幂等：content 已含图片块则跳过）
+        // 锚定本轮用户消息（2026-12-30）：倒序找第一条 user 会命中续写 / 截图注入消息，
+        // 那些消息落库只存纯文本、重建不补块 → 内存有图库里没图，跨轮前缀从该条起断裂。
         List<Map<String, Object>> imageBlocks = ChatRequestFields.extractImageBlocks(initialApiRequest);
         if (!imageBlocks.isEmpty()) {
-            FileVisionService.injectBlocksIntoLastUserMessage(messages, imageBlocks);
+            FileVisionService.injectBlocksIntoTurnUserMessage(messages, imageBlocks,
+                    ChatRequestFields.extractTurnUserAnchor(initialApiRequest));
         }
 
         // 初始化评委扩展计数器
@@ -3045,6 +3076,14 @@ public class DeepSeekServiceImpl implements DeepSeekService {
               放在副本创建之前，本层与所有递归层才共享同一个 AtomicBoolean。
              */
             initialApiRequest.putIfAbsent("_interruptPersistGuard",
+                    new java.util.concurrent.atomic.AtomicBoolean(false));
+            /*
+              工具参数不完整时那条 ⚠️ 提示的去重守卫（2026-12-30）：与上面同理，必须放在
+              「本轮请求副本创建之前」，否则递归层各自拿到一份副本、一次中断往上下文里塞多条。
+              刻意不复用 _interruptPersistGuard：那个守卫管的是「取消/异常残片只落一次」，
+              已有实测支撑，不应被另一条路径连带改变语义。
+             */
+            initialApiRequest.putIfAbsent("_incompleteTipPersistGuard",
                     new java.util.concurrent.atomic.AtomicBoolean(false));
             // 构建当前迭代的API请求
             Map<String, Object> apiRequest = new HashMap<>(initialApiRequest);
@@ -5330,7 +5369,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                                       StringBuilder responseBuilder, StringBuilder contentCollector) {
         // 检查是否有未完成的工具调用累积
         if (accumulatingToolCallsVal) {
-            handleIncompleteToolCalls(storageConversationId, apiRequest, contentCollector,
+            handleIncompleteToolCalls(storageConversationId, apiRequest, messages, contentCollector,
                     accumulatedToolCalls, finishReason);
             return;
         }
@@ -5348,6 +5387,7 @@ public class DeepSeekServiceImpl implements DeepSeekService {
      * 中断出口只清理追踪（不判账），并保证不把同一份内容重复落库。
      */
     private void handleIncompleteToolCalls(Long storageConversationId, Map<String, Object> apiRequest,
+                                           List<Map<String, Object>> messages,
                                            StringBuilder contentCollector,
                                            Map<Integer, ObjectNode> accumulatedToolCalls,
                                            String finishReason) {
@@ -5410,14 +5450,41 @@ public class DeepSeekServiceImpl implements DeepSeekService {
             messageContent = partialContent.isEmpty() ? tip : partialContent + "\n\n" + tip;
             apiRequest.put("_finishReason", "tool_args_incomplete");
         }
-        messagePersister.saveAssistantMessage(storageConversationId, messageContent, null);
+        /*
+          ★ 内存与落库必须同源（2026-12-30 修「11:28 前缀断裂」）。
+
+          旧实现只 saveAssistantMessage 落库、不写回 messages：本次发出去的序列里没有这一条，
+          下一轮 buildMessagesFromHistory 从库里重建时它出现在该位置、把后面的续写 user 挤后一位
+          → 从该条起整体错位、全部按未命中重新 prefill。
+          断裂档案实测：上一轮 index 419 = user(135 字符「【系统自动续写】…」)，
+          本轮 index 419 = assistant(32 字符「⚠️ 工具调用参数未接收完整…」)，419 条之前逐字一致。
+
+          这条提示确实要发给模型：它告知模型「上一次那发参数没写完、本轮工具未执行」，
+          比单独一条续写指令更贴近真实历史。因此走「进上下文」而不是「纯展示」。
+         */
+        Object guardObj = apiRequest.get("_incompleteTipPersistGuard");
+        if (guardObj instanceof java.util.concurrent.atomic.AtomicBoolean guard
+                && !guard.compareAndSet(false, true)) {
+            // 更内层已经落过同一条：再追一次会让模型看到重复提示，且库里多出一条无主消息
+            log.debug("中断提示已由更深层落库，跳过本次追加: len={}", messageContent.length());
+            return;
+        }
+        Map<String, Object> partialMsg = new HashMap<>();
+        partialMsg.put("role", "assistant");
+        partialMsg.put("content", messageContent);
+        final String tipContent = messageContent;
+        appendAndPersist(messages, partialMsg,
+                () -> messagePersister.saveAssistantMessage(storageConversationId, tipContent, null));
         log.info("已保存中断的工具调用累积内容: len={}, 原因={}", partialContent.length(), check);
         /*
           中断出口到此为止（2026-12-07 修复）。
 
           <p>此处 shouldContinue 仍为 true（工具调用没收集完整，从未置 false），
           继续往下会进入「最终回复」分支，把同一份 content 再落一条 assistant 消息
-          —— 同一条回复在库里出现两次，且本条只落库不进内存，下一轮重建前缀错位。</p>
+          —— 同一条回复在库里出现两次。</p>
+
+          <p>2026-12-30 补充：旧注释里「且本条只落库不进内存」那一半已经通过
+          appendAndPersist 修掉——现在内存与库里是同一份、同一位置。</p>
          */
     }
 
@@ -5823,11 +5890,18 @@ public class DeepSeekServiceImpl implements DeepSeekService {
                 log.warn("turn_id 列不可用，用量已降级写入（本轮成本不参与按轮展示）: conversationId={}, err={}",
                         conversationId, insertError.getMessage());
             }
-            log.info("[成本] 会话={} 轮次={} 迭代={} 模型={} 输入={}(命中{}/未命中{}) 输出={}(思考{}) 估算费用=¥{}",
+            // 实际路由模型与图片 token（2026-12-30）：auto 换档是缓存断裂的头号嫌疑，
+            // 只在「响应模型与下发模型不同」或「本次带图」时追加，避免每行都拖两个恒定字段
+            String responseModel = snapshot.getResponseModel();
+            boolean rerouted = responseModel != null && !responseModel.isBlank()
+                    && !responseModel.equals(model);
+            log.info("[成本] 会话={} 轮次={} 迭代={} 模型={} 输入={}(命中{}/未命中{}) 输出={}(思考{}) 估算费用=¥{}{}{}",
                     conversationId, turnId, iteration, model,
                     snapshot.getPromptTokens(), snapshot.getCacheHitTokens(), snapshot.getCacheMissTokens(),
                     snapshot.getCompletionTokens(), snapshot.getReasoningTokens(),
-                    String.format("%.6f", entity.getCostEstimate()));
+                    String.format("%.6f", entity.getCostEstimate()),
+                    rerouted ? " 实际模型=" + responseModel : "",
+                    snapshot.getImageTokens() > 0 ? " 图片token=" + snapshot.getImageTokens() : "");
         } catch (Exception e) {
             log.warn("用量记录落库失败（不影响对话主流程）: conversationId={}, turnId={}, iteration={}, err={}",
                     conversationId, turnId, iteration, e.getMessage());

@@ -140,6 +140,23 @@ public final class ChatRequestFields {
     }
 
     /**
+     * 图像注入锚点：本轮用户消息落库时的正文（2026-12-30）。
+     *
+     * <p>工具循环从 DB 重建消息后，图片块必须注回<u>同一条</u>用户消息。倒序找「最后一条 user」
+     * 会命中系统续写（{@code supplement_inject}）或截图注入（{@code desktop_inject}）消息——
+     * 那些消息落库只存纯文本、重建不补块，会造成「内存有图、库里没图」的跨轮前缀断裂。</p>
+     *
+     * @return 锚点正文；未记录时返回 {@code null}，注入侧退化为「倒序第一条 user」
+     */
+    public static String extractTurnUserAnchor(Map<String, Object> apiRequest) {
+        if (apiRequest == null) {
+            return null;
+        }
+        Object obj = apiRequest.get("_turnUserAnchor");
+        return obj instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    /**
      * 缓存保护：取本次请求下发的工具定义 JSON（顺序参与指纹，顺序变化即视为变化）。
      */
     public static String extractToolsJsonForFingerprint(Map<String, Object> requestBody) {

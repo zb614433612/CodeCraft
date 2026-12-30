@@ -70,6 +70,8 @@ public final class LlmContextDumper {
     private static final Map<String, List<String>> LAST_FINGERPRINTS = new ConcurrentHashMap<>();
     /** turnKey → 上次迭代的消息条数 */
     private static final Map<String, Integer> LAST_SIZES = new ConcurrentHashMap<>();
+    /** turnKey → 上次迭代的工具定义哈希（用于标出「本次断裂源于工具集变化」） */
+    private static final Map<String, String> LAST_TOOL_SIGS = new ConcurrentHashMap<>();
     /** 内存中最多跟踪的轮次数（超出整体清空，避免长跑进程膨胀） */
     private static final int MAX_TRACKED_TURNS = 200;
 
@@ -83,7 +85,7 @@ public final class LlmContextDumper {
      * @param turnId          轮次 ID（同一轮的工具循环共用，决定文件归属）
      * @param iteration       工具循环迭代号
      * @param messagesObj     实际发送的消息列表（建议传净化后的 {@code requestBody.get("messages")}）
-     * @param toolsObj        实际发送的 tools 定义（仅记录数量，schema 不落盘）
+     * @param toolsObj        实际发送的 tools 定义（记录数量、有序名单与定义哈希；schema 不落盘）
      * @param requestBodyChars 请求体字符数（用于与日志中的 [Perf] 对照）
      */
     public static void dump(Long conversationId, String turnId, int iteration,
@@ -125,7 +127,16 @@ public final class LlmContextDumper {
                     .append("  请求体=").append(requestBodyChars).append(" 字符")
                     .append("  消息数=").append(messages.size())
                     .append('\n');
-            sb.append("工具定义=").append(describeTools(toolsObj)).append('\n');
+            sb.append("工具定义=").append(describeTools(toolsObj));
+            // 工具集在相邻迭代之间变了，直接标出来：这类断裂是设计取舍（媒体工具按 Provider 增删、
+            // MCP 随时连断），不是消息被改写，没这个标注就只能靠猜
+            String toolSig = toolsObj == null ? "" : toolSignature(toolsObj);
+            String lastToolSig = LAST_TOOL_SIGS.get(turnKey);
+            if (!toolSig.isEmpty() && lastToolSig != null && !lastToolSig.equals(toolSig)) {
+                sb.append("  ⚠️ 与上次迭代不同（上次哈希=").append(lastToolSig)
+                        .append("）：工具定义参与缓存前缀计算，本次未命中源于工具集变化，非消息被改写");
+            }
+            sb.append('\n');
             sb.append("--------------------------------------------------------------------------------\n");
 
             // 消息数变少（压缩/裁剪）时基线不可比，退回全量输出
@@ -181,6 +192,9 @@ public final class LlmContextDumper {
             }
             LAST_FINGERPRINTS.put(turnKey, current);
             LAST_SIZES.put(turnKey, messages.size());
+            if (!toolSig.isEmpty()) {
+                LAST_TOOL_SIGS.put(turnKey, toolSig);
+            }
         } catch (Exception e) {
             log.warn("[上下文转储] 写入失败（不影响主链路）: {}", e.getMessage());
         }
@@ -223,6 +237,7 @@ public final class LlmContextDumper {
                     TURN_FILES.remove(k);
                     LAST_FINGERPRINTS.remove(k);
                     LAST_SIZES.remove(k);
+                    LAST_TOOL_SIGS.remove(k);
                 }
                 log.info("[上下文转储] 已删除旧文件: {}", old.getFileName());
             }
@@ -236,6 +251,7 @@ public final class LlmContextDumper {
         if (LAST_SIZES.size() > MAX_TRACKED_TURNS) {
             LAST_FINGERPRINTS.clear();
             LAST_SIZES.clear();
+            LAST_TOOL_SIGS.clear();
             TURN_FILES.clear();
             log.debug("[上下文转储] 跟踪轮次超过 {}，已清空增量基线", MAX_TRACKED_TURNS);
         }
@@ -344,11 +360,59 @@ public final class LlmContextDumper {
                 + "|r" + reasoningLen + "|t" + toolCallsLen;
     }
 
+    /**
+     * 工具集描述：数量 + 有序工具名 + 定义哈希。
+     *
+     * <p><b>为什么不能只记数量</b>：工具定义会作为系统消息的一部分参与前缀缓存计算（百炼文档
+     * 明确），增减一个工具、甚至只改变顺序都会让整段缓存作废。但这类断裂是<b>设计取舍</b>的结果
+     * （媒体生成工具按 Provider 能力增删、MCP 服务器随时连断），不是消息被改写的 bug。
+     * 旧档案只写「数量=28（schema 不落盘）」，两种断裂长得一模一样，只能靠猜。</p>
+     */
     private static String describeTools(Object toolsObj) {
-        if (toolsObj instanceof Collection<?> collection) {
-            return "数量=" + collection.size() + "（schema 不落盘）";
+        if (!(toolsObj instanceof Collection<?> collection)) {
+            return toolsObj == null ? "null" : "type=" + toolsObj.getClass().getSimpleName();
         }
-        return toolsObj == null ? "null" : "type=" + toolsObj.getClass().getSimpleName();
+        StringBuilder names = new StringBuilder();
+        for (Object item : collection) {
+            String name = toolNameOf(item);
+            if (name == null) {
+                continue;
+            }
+            if (names.length() > 0) {
+                names.append(',');
+            }
+            names.append(name);
+        }
+        return "数量=" + collection.size() + " 哈希=" + toolSignature(toolsObj)
+                + " 名单=[" + names + "]";
+    }
+
+    /** 从单个 tool 定义里取函数名（兼容 {function:{name}} 与平铺 {name} 两种结构） */
+    private static String toolNameOf(Object item) {
+        if (item instanceof Map<?, ?> map) {
+            if (map.get("function") instanceof Map<?, ?> fn && fn.get("name") != null) {
+                return String.valueOf(fn.get("name"));
+            }
+            Object name = map.get("name");
+            return name == null ? null : String.valueOf(name);
+        }
+        return null;
+    }
+
+    /** 工具集签名：定义 JSON 的 SHA-256 前 12 位（序列化失败退化为 {@code ?}，不影响主链路） */
+    private static String toolSignature(Object toolsObj) {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(MAPPER.writeValueAsString(toolsObj)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(12);
+            for (int i = 0; i < 6; i++) {
+                sb.append(String.format("%02x", hash[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "?";
+        }
     }
 
     /** 文本化：字符串原样、其他结构转 JSON */

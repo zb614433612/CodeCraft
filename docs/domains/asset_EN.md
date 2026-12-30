@@ -84,8 +84,8 @@ Flow: **local copy first → remote Files API upload (permanent, no `expires_aft
 
 - `buildFileBlocks(fileAssetIds, ...)`: Files API available → `{"type":"file","file_id":"..."}`; otherwise local base64 fallback `{"type":"image_url","image_url":{"url":"data:<mime>;base64,...","detail":"auto"}}`;
 - Limits: at most **8 images** per request; base64 fallback total ≤ **32MiB** (estimated with a 1.37 inflation factor); JPEG/PNG/GIF/WebP only;
-- `injectBlocksIntoLastUserMessage(...)`: inject into the last user message (content becomes an array, idempotent);
-- `appendVisionWarnings(...)`: textual hints for invalid / skipped items — **never silently drop an image**;
+- `injectBlocksIntoTurnUserMessage(messages, blocks, anchorText)`: injects the blocks into **this turn's** user message (content becomes an array, idempotent); on anchor mismatch it gives up and warns — scanning backwards for "the last user message" hits system continuation / screenshot injection messages, which persist as plain text and never get their blocks rebuilt, breaking the cross-turn prefix;
+- `appendVisionWarnings(messages, warnings, anchorText)`: textual hints for invalid / skipped items — **never silently drop an image**; also anchor-scoped and returns whether the rewrite happened, so the caller only syncs the row it actually modified (rewrite and persistence must share one anchor);
 - `supportsVisionModel(...)`: model vision check (backend defence, fallback for frontend interception); Caffeine-cached internally;
 - **Injection order rule**: the array conversion must happen **after** every string injection (skill / attachment hints / language instruction / detour) — those cast `(String) msg.get("content")`, so converting early causes `ClassCastException`.
 

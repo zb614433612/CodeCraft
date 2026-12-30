@@ -229,7 +229,13 @@ public class ContextBuilder {
             /*
               中断残留消息不进上下文（2026-12-08 修复「余额不足中断 → 上下文越积越乱」）。
 
-              这类消息是「已生成的部分 + ⚠️ 中断提示」，纯展示用、没有 tool_calls；
+              归属判据是「模型有没有收到过这条」（2026-12-30 补写），不是「给人看还是给模型看」：
+              这类残片是流被掐断后客户端合成的，模型从未收到，所以内存与重建<u>两侧都不加</u>——
+              两侧一致才谈得上前缀稳定。反过来，凡是发给过模型的消息一律必须落库且与内存同源，
+              不允许「只落库不进内存」或「只进内存不落库」这两种中间态（后者会让下一轮重建时
+              该条消失、其后整体前移一位；前者会让重建多出该条、其后整体后移一位）。
+
+              这类消息是「已生成的部分 + ⚠️ 中断提示」，没有 tool_calls；
               若参与重建，每次中断都会给下一轮多加一段——余额不足 / 超窗口导致的
               连续中断会自我放大（实测一次会话堆 12+ 条，上下文被顶到 560K，远超模型窗口），
               形成「越断越多、越多越断」的死循环。
@@ -504,7 +510,7 @@ public class ContextBuilder {
                 return text;
             }
             List<Object> parts = new ArrayList<>(1 + blocksResult.blocks().size());
-            // 必须用 LinkedHashMap：发送侧（injectBlocksIntoLastUserMessage 与桌面截图注入
+            // 必须用 LinkedHashMap：发送侧（injectBlocksIntoTurnUserMessage 与桌面截图注入
             // appendInjectedUserMessages）同样是 LinkedHashMap（type → text），
             // 保持 JSON 序列化字节一致，否则会破坏前缀缓存（2026-12-17：桌面截图注入曾用 HashMap）。
             Map<String, Object> textBlock = new LinkedHashMap<>();

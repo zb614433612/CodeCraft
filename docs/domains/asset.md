@@ -84,8 +84,8 @@ asset 域管理用户的**文件资产**：本地副本落盘（`data/file-asset
 
 - `buildFileBlocks(fileAssetIds, ...)`：Files API 可用 → `{"type":"file","file_id":"..."}`；否则本地副本 base64 降级 `{"type":"image_url","image_url":{"url":"data:<mime>;base64,...","detail":"auto"}}`；
 - 限额：单次最多 **8 张图**；base64 降级路径总大小上限 **32MiB**（按 1.37 膨胀系数估算）；仅 JPEG/PNG/GIF/WebP；
-- `injectBlocksIntoLastUserMessage(...)`：把块注入最后一条 user 消息（content 数组化，幂等）；
-- `appendVisionWarnings(...)`：失效 / 被跳过的项给文本提示，**不静默丢图**；
+- `injectBlocksIntoTurnUserMessage(messages, blocks, anchorText)`：把块注入**本轮那条**用户消息（content 数组化，幂等）；锚点失配时放弃注入并告警——倒序找「最后一条 user」会命中系统续写 / 截图注入消息，那些消息落库只存纯文本、重建不补块，会造成跨轮前缀断裂；
+- `appendVisionWarnings(messages, warnings, anchorText)`：失效 / 被跳过的项给文本提示，**不静默丢图**；同样按锚点定位，返回是否改写成功，调用方据此决定是否同步回库（改写与落库必须同锚点）；
 - `supportsVisionModel(...)`：模型 vision 能力判定（后端防线，前端拦截的兜底）；内部用 Caffeine 缓存。
 - **注入顺序铁律**：数组化必须在所有「字符串注入」（技能 / 附件提示 / 语言指令 / detour）**之后**执行——那些注入以 `(String) msg.get("content")` 强转拼接，提前数组化会 `ClassCastException`。
 

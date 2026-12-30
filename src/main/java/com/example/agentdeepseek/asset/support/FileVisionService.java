@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
  * <ol>
  *   <li>{@link #buildFileBlocks}：fileAssetIds → 内容块（支持 Files API → {@code file} 块；
  *       不支持 → 本地副本 base64 降级 {@code image_url} 块）；含数量/大小限额与缓存</li>
- *   <li>{@link #injectBlocksIntoLastUserMessage}：把块注入最后一条 user 消息（content 数组化，幂等）</li>
+ *   <li>{@link #injectBlocksIntoTurnUserMessage}：把块注入<b>本轮那条</b>用户消息（content 数组化，幂等）</li>
  *   <li>{@link #appendVisionWarnings}：失效/跳过项的文本提示（不静默丢图）</li>
  *   <li>{@link #supportsVisionModel}：模型 vision 能力判定（后端防线，M4 前端拦截的兜底）</li>
  * </ol>
@@ -202,55 +202,115 @@ public class FileVisionService {
     // ==================== 注入（纯函数，供两处调用点复用） ====================
 
     /**
-     * 把图像块注入最后一条 user 消息（content 数组化）
-     * <p>
-     * 幂等：content 已是数组且含图片类块时跳过；否则追加缺失块。
-     * 顺序铁律：必须在所有字符串注入之后调用（详见类注释）。
-     * </p>
+     * 把图像块注入<b>本轮那条用户消息</b>（content 数组化）
      *
-     * @param messages 消息列表（就地修改）
-     * @param blocks   图像块（可空/空则 no-op）
+     * <p><b>为什么不再倒序找第一条 user（2026-12-30）</b>：工具循环会在用户消息<u>之后</u>追加
+     * 系统续写 user（{@code supplement_inject}）与截图注入 user（{@code desktop_inject}），
+     * 倒序找到的第一条往往是这些注入消息。它们落库只存纯文本、重建时不会补回图片块
+     * ——内存有图、库里没图，跳轮前缀从该条起断裂；而真正的用户消息丢了块，下一轮又由
+     * {@code file_reference} 把图补回原位置，同一张图在两个位置来回跳。</p>
+     *
+     * <p>幂等：content 已是数组且含图片类块时视为已注入，直接返回成功。</p>
+     *
+     * @param messages   消息列表（就地修改）
+     * @param blocks     图像块（可空/空则 no-op）
+     * @param anchorText 锚点：本轮用户消息落库时的正文（用前缀匹配定位）；
+     *                   为空时退化为「倒序第一条 user」，仅用于确实拿不到锚点的调用路径
+     * @return 是否成功注入（false = 没找到锚点，调用方应放弃注入而不是塞到别的消息上）
      */
     @SuppressWarnings("unchecked")
-    public static void injectBlocksIntoLastUserMessage(List<Map<String, Object>> messages,
-                                                       List<Map<String, Object>> blocks) {
+    public static boolean injectBlocksIntoTurnUserMessage(List<Map<String, Object>> messages,
+                                                           List<Map<String, Object>> blocks,
+                                                           String anchorText) {
         if (messages == null || messages.isEmpty() || blocks == null || blocks.isEmpty()) {
-            return;
+            return false;
         }
+        int index = findTurnUserIndex(messages, anchorText);
+        if (index < 0) {
+            log.warn("[vision] 未定位到本轮用户消息，已跳过图片块注入"
+                    + "（呲到系统注入消息上会造成跳轮前缀断裂）: anchorLen={}",
+                    anchorText == null ? -1 : anchorText.length());
+            return false;
+        }
+        Map<String, Object> msg = messages.get(index);
+        Object content = msg.get("content");
+        if (content instanceof String text) {
+            // 字符串 → 数组化：[{type:text,text:原文}, ...图像块]
+            List<Object> parts = new ArrayList<>();
+            Map<String, Object> textBlock = new LinkedHashMap<>();
+            textBlock.put("type", "text");
+            textBlock.put("text", text);
+            parts.add(textBlock);
+            parts.addAll(blocks);
+            msg.put("content", parts);
+            return true;
+        }
+        if (content instanceof List<?> list) {
+            List<Object> parts = (List<Object>) list;
+            // 幂等：重建阶段已按 file_reference 补过块，不重复加
+            return parts.stream().anyMatch(FileVisionService::isImageBlock) || parts.addAll(blocks);
+        }
+        return false;
+    }
+
+    /**
+     * 倒序定位本轮用户消息。
+     *
+     * <p>系统注入类 user（续写提示、截图通知）有固定前缀，与用户原文不可能相等，
+     * 所以「正文以锚点开头」足以把它们排除在外。</p>
+     *
+     * @return 命中的下标；未命中返回 -1
+     */
+    private static int findTurnUserIndex(List<Map<String, Object>> messages, String anchorText) {
+        String anchor = anchorText == null ? "" : anchorText.trim();
         for (int i = messages.size() - 1; i >= 0; i--) {
             Map<String, Object> msg = messages.get(i);
             if (!"user".equals(msg.get("role"))) {
                 continue;
             }
-            Object content = msg.get("content");
-            if (content instanceof String text) {
-                // 字符串 → 数组化：[{type:text,text:原文}, ...图像块]
-                List<Object> parts = new ArrayList<>();
-                Map<String, Object> textBlock = new LinkedHashMap<>();
-                textBlock.put("type", "text");
-                textBlock.put("text", text);
-                parts.add(textBlock);
-                parts.addAll(blocks);
-                msg.put("content", parts);
-            } else if (content instanceof List<?> list) {
-                List<Object> parts = (List<Object>) list;
-                boolean hasImageBlock = parts.stream().anyMatch(FileVisionService::isImageBlock);
-                if (!hasImageBlock) {
-                    parts.addAll(blocks);
+            if (anchor.isEmpty() || textOf(msg).startsWith(anchor)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 取一条消息的纯文本形态（String 直接返回；数组拼出此中的 text 块） */
+    private static String textOf(Map<String, Object> msg) {
+        Object content = msg.get("content");
+        if (content instanceof String s) {
+            return s;
+        }
+        if (content instanceof List<?> list) {
+            StringBuilder sb = new StringBuilder();
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> block && "text".equals(block.get("type"))) {
+                    Object t = block.get("text");
+                    if (t != null) {
+                        sb.append(t);
+                    }
                 }
             }
-            break; // 只处理最后一条 user 消息
+            return sb.toString();
         }
+        return "";
     }
 
     /**
-     * 把图片处理警告以文本提示形式附加到最后一条 user 消息（不静默丢图）
+     * 把图片处理警告以文本提示形式附加到<b>本轮那条用户消息</b>（不静默丢图）
+     *
      * <p>兼容 content 为 String（尾部追加）与数组（追加 text 块）两种形态。</p>
+     *
+     * <p><b>返回是否改写成功</b>：调用方拿这个结果决定要不要同步回库。改写与落库必须同锚点，
+     * 否则会出现「内存改的是 A、库里更新的是 B」这种比断裂更糟的内容串行。</p>
+     *
+     * @param anchorText 锚点，同 {@link #injectBlocksIntoTurnUserMessage}
      */
     @SuppressWarnings("unchecked")
-    public static void appendVisionWarnings(List<Map<String, Object>> messages, List<String> warnings) {
+    public static boolean appendVisionWarnings(List<Map<String, Object>> messages, List<String> warnings,
+                                               String anchorText) {
         if (messages == null || messages.isEmpty() || warnings == null || warnings.isEmpty()) {
-            return;
+            return false;
         }
         StringBuilder sb = new StringBuilder("\n\n---\n[系统提示] 图片处理警告：\n");
         for (String w : warnings) {
@@ -259,23 +319,26 @@ public class FileVisionService {
         sb.append("---\n");
         String text = sb.toString();
 
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            Map<String, Object> msg = messages.get(i);
-            if (!"user".equals(msg.get("role"))) {
-                continue;
-            }
-            Object content = msg.get("content");
-            if (content instanceof String existing) {
-                msg.put("content", existing + text);
-            } else if (content instanceof List<?> list) {
-                List<Object> parts = (List<Object>) list;
-                Map<String, Object> block = new LinkedHashMap<>();
-                block.put("type", "text");
-                block.put("text", text);
-                parts.add(block);
-            }
-            break;
+        int index = findTurnUserIndex(messages, anchorText);
+        if (index < 0) {
+            log.warn("[vision] 未定位到本轮用户消息，已跳过警告文本追加: warnings={}", warnings.size());
+            return false;
         }
+        Map<String, Object> msg = messages.get(index);
+        Object content = msg.get("content");
+        if (content instanceof String existing) {
+            msg.put("content", existing + text);
+            return true;
+        }
+        if (content instanceof List<?> list) {
+            List<Object> parts = (List<Object>) list;
+            Map<String, Object> block = new LinkedHashMap<>();
+            block.put("type", "text");
+            block.put("text", text);
+            parts.add(block);
+            return true;
+        }
+        return false;
     }
 
     /**
