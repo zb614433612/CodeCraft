@@ -5,6 +5,61 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.5.2] - 2026-12-30
+
+> **Context-cache breakage special: make `auto` model re-routing observable, plus three "memory and persistence out of sync" fixes. Investigation started from a 13:35 turn whose cache hit dropped to zero — which proved image messages do not break Qwen's implicit cache, while the real cause is model-level cache isolation after the auto router switches tiers. Two genuine breakage sources found along the way are fixed here as well.**
+
+### 🔍 Context cache observability (new)
+
+- **Actual response model is now persisted**: on Bailian Token Plan the `auto` model lets the platform pick a tier (economy / balanced / performance) by task complexity, and the official docs state that "cache data is isolated per model and never shared" — the request that switches tiers re-prefills the whole prefix as a miss (measured: 540k tokens, 33s to first byte). Previously the log only printed the requested `model=auto`, so "cache pool switched" and "context was rewritten" looked identical and could only be guessed at. Added `llm_token_usage.response_model`; the cost line appends `实际模型=` only when the response differs from the request, plus `图片token=` when images are involved — otherwise nothing extra is logged.
+- **Image tokens counted separately**: parses `prompt_tokens_details.image_tokens` and, like the model name, inherits it across frames (the usage frame does not guarantee either field). This separates "the miss is just the new image tokens" from "the miss is a full re-prefill after a pool switch" — a 42 KB JPEG turned out to cost only ~1400 tokens, i.e. images were never the expensive part, re-routing was.
+- **Routing visible in the chat UI**: each assistant message's usage line now appends `路由 qwen3.8-flash → …` on demand (more than three collapses to `+N`), with a tooltip explaining per-model cache isolation. The trigger is "response ≠ request" rather than "is the model named auto": it avoids copying the auto list into the cost domain (cross-domain support-class references are forbidden) and naturally covers any "requested A, served B" case. With a pinned model the backend leaves it empty and nothing renders. Remote IPs stay in logs only, never in the UI.
+- **Deliberately avoided `GROUP_CONCAT` in per-turn aggregation**: the function name and separator differ across H2 / MySQL / PostgreSQL while this table must run on all three. Instead one extra detail query is made and assembled per turn in the service layer — zero cross-dialect syntax risk.
+
+### 🔧 Fix: interruption notice persisted but never added to memory
+
+- **Root cause**: the "tool arguments incomplete" ⚠️ notice was saved through the ordinary assistant persistence (which does participate in context rebuilding) but was never written back to the in-flight message list — the sequence actually sent this turn did not contain it, while the next turn rebuilt from the database did, pushing the following continuation user message one slot later and misaligning everything from that point. The breakage archive proved it: index 419 changed from user (135 chars) to assistant (32 chars), with the first 419 entries byte-identical.
+- **Approach**: routed through the single "add + persist" entry point, ordered before the continuation instruction, with a new de-duplication guard placed **before the per-iteration request copy is created** — following the 12-08 lesson where a flag set too late left the outermost recursion layer without it and persisted two copies per interruption. The existing interruption guard was deliberately not reused: it covers cancelled/aborted partials and has measured justification that should not be altered by a different path.
+- **Criterion clarified**: whether "persisted but not in memory" is harmful depends on whether the turn still issues requests after that point. The empty-round notice is also persisted-only, but it lands at the end of an already finished sequence — pure append, naturally consistent — so it is **left unchanged**; the previous wording of the rule would have flagged it as a violation, and that nuance is now written into the comments.
+
+### 🔧 Fix: image injection and warning sync used different anchors
+
+- **Root cause**: both image-block injection and warning text scanned backwards for "the last user message". The tool loop appends system-continuation and screenshot-injection user messages after the real user message, so the backwards scan usually hit those instead — they persist as plain text and never get blocks restored, leaving memory with an image and the database without one, breaking the prefix from that entry onward and making the same image hop between two positions.
+- **Approach**: both now locate this turn's user message by its persisted body; on mismatch injection is abandoned with a warning. Anchor reliability was verified point by point: the adapter's message preparation only touches the `latest_reminder` role and never rewrites user bodies, and the trailing-newline trimming during context rebuild applies only to TOOL messages.
+- **Abandoned injection is no longer silent**: a visible notice is appended ("this turn's image did not reach the model — resend it or describe it in text") and persisted through the same sync channel. Previously the user assumed the image had been sent while the model only ever saw text.
+
+### 🔧 Fix: image warnings were never persisted in array form (pre-existing breakage)
+
+- **Root cause**: for image-carrying messages the content is already an array at rebuild time, yet the 12-01 "warnings must be synced to the database" fix only covered the String branch — a block appended to the array lived only in memory while the database kept plain text, so the next rebuild could not read it back. In practice that fix never took effect on the main path.
+- **Approach**: warnings are now merged into the first text block instead of appending a new one, and a new "extract persistable plain text" helper lets the sync write the full text back from an array (image blocks were never meant to be stored; they are restored from references). Memory and rebuilt state now match byte for byte.
+- **Also fixed a content cross-write**: the sync previously read the body from "the last user message" while writing by the passed-in message id; when those were different rows it wrote message A's text into row B — harder to diagnose than a cache miss. It is now anchor-scoped and refuses to write on mismatch.
+
+### 📄 Context dump diagnosability
+
+- The tools line in the dump went from "count=28 (schema not persisted)" to "count + ordered tool-name list + definition hash", and it is annotated directly when the tool set changes between iterations ("this miss stems from a tool-set change, not a rewritten message"). Tool definitions participate in prefix-cache computation as part of the system message, so adding, removing or even reordering a tool invalidates the whole prefix. That is an accepted design trade-off (media tools come and go per Provider, MCP servers connect and disconnect at will) and the behaviour is unchanged — but it must be distinguishable at a glance from bug-induced breakage. The signature is now serialised once per request.
+
+### 🗄 Database changes
+
+- `llm_token_usage` gains `response_model VARCHAR(100)`: added to both the create statement and the migration (H2 `IF NOT EXISTS` plus a MySQL fallback statement). Historical rows stay NULL → the UI simply shows no routing info, other statistics unaffected. **Restart required to run the migration.**
+
+### 🧪 Tests
+
+- New `TokenUsageParserRouteModelTest` (3 cases: usage frame carrying model and image_tokens, cross-frame inheritance, and staying empty rather than failing when neither frame has a model). New `FileVisionServiceAnchorTest` (8 cases: anchor hit, mismatch gives up, idempotency, warnings follow the same anchor, warnings report failure on mismatch, array form merges into the first text block, plain-text extraction, and a closed-loop assertion that the warning survives a DB round-trip).
+- `LlmTokenUsageMapperXmlTest` gained the new column in its inline DDL and asserts it is writable and readable, that the degraded insert intentionally omits it, and that routing details are filtered by both turn id and non-null model.
+- 20 targeted tests green; `ModuleBoundaryTest` reports 0 unexempted violations; frontend typecheck clean and build passes; the 12-17 image-block copy regression (2 cases) still holds.
+
+### 🔢 Version bump
+
+- 5.5.1 → 5.5.2: 6 code files / 9 occurrences + 36 documentation files / 46 occurrences (script asserts before writing; among the 26 domain docs, `ops` carries 2 each); documentation dates synced to 2026-12-30. Known false-positive sites were excluded (third-party versions in pom, dependency entries in lockfiles, `605.1.15` inside Safari UA strings, historical CHANGELOG entries).
+
+### ⚠️ Upgrade notes
+
+- Download and install 5.5.2, then **restart the app** (there is a database migration; an in-place install is enough — settings and history are untouched).
+- No new configuration items. The routing segment in the chat usage line only appears when an auto-routing tier actually switches; with a pinned model the display is identical to before.
+- The tools line format in context dumps changed; existing dump files are unaffected (only the last 3 turns are kept anyway).
+
+---
+
 ## [5.5.1] - 2026-12-29
 
 > **Fixes for the 5.5.0 media generation and chat display: complete the default tool group, remove the duplicated /api/v1 in Bailian media endpoints, show images/videos with their original aspect ratio, open generated images in a zoomable lightbox, and drop the redundant launching text on the splash screen**
