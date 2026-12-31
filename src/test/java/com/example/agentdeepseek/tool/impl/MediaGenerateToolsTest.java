@@ -33,7 +33,7 @@ class MediaGenerateToolsTest {
     /** 可变行为的 MediaGenerationService stub（不碰网络） */
     private static final class StubMediaService implements MediaGenerationService {
         boolean available = true;
-        String imageUrl = "https://example.com/a.png";
+        List<String> imageUrls = List.of("https://example.com/a.png");
         String videoStatus = "SUCCEEDED";
         String videoUrl = "https://example.com/v.mp4";
         String failCode = "";
@@ -49,7 +49,7 @@ class MediaGenerateToolsTest {
         @Override
         public ImageResult generateImage(String providerCode, ImageRequest request) {
             lastImageRequest = request;
-            return new ImageResult("req-1", imageUrl, Map.of("output_width", 1024, "output_height", 1024));
+            return new ImageResult("req-1", imageUrls, Map.of("output_width", 1024, "output_height", 1024));
         }
 
         @Override
@@ -100,6 +100,9 @@ class MediaGenerateToolsTest {
         assertTrue(props.has("prompt_extend"));
         assertTrue(props.has("watermark"));
         assertTrue(props.has("seed"));
+        assertTrue(props.has("n"));
+        assertTrue(props.has("enable_thinking"));
+        assertTrue(props.path("size").path("description").asText().contains("512*512~2048*2048"));
         assertEquals("prompt", params.path("required").path(0).asText());
         assertTrue(tool.getDescription().contains("Credits"));
     }
@@ -196,6 +199,66 @@ class MediaGenerateToolsTest {
         try (var stream = Files.list(saved)) {
             assertTrue(stream.anyMatch(p -> p.getFileName().toString().endsWith(".png")));
         }
+    }
+
+    @Test
+    void imageToolSavesAllImagesWhenNRequested(@TempDir Path tempDir) throws Exception {
+        ProjectRootContext.set(tempDir.toString());
+        ToolContext.setProviderCode("bailian");
+        StubMediaService stub = new StubMediaService();
+        stub.imageUrls = List.of("https://example.com/a.png", "https://example.com/b.png");
+        ImageGenerateTool tool = new ImageGenerateTool(mapper, stub, null);
+
+        String result = tool.execute(mapper.createObjectNode()
+                .put("prompt", "两只猫").put("n", 2).put("enable_thinking", true));
+
+        assertTrue(result.startsWith("【图像生成成功】"), result);
+        assertTrue(result.contains("数量：2 张"), result);
+        // 首张必须是行首「键：值」（前端卡片按 ^键： 解析且只扫前 16 行，带编号前缀会取不到图）
+        assertTrue(result.contains("\n文件：.codecraft/generated-media/image-"), result);
+        assertTrue(result.contains("其余图片："), result);
+        assertTrue(result.contains("[2] 文件："), result);
+        assertFalse(result.contains("[1] 文件："), "首张不应带编号前缀（会破坏前端键值解析）");
+        assertEquals(2, stub.lastImageRequest.n());
+        assertEquals(Boolean.TRUE, stub.lastImageRequest.enableThinking());
+        Path savedDir = tempDir.resolve(".codecraft").resolve("generated-media");
+        try (var stream = Files.list(savedDir)) {
+            assertEquals(2, stream.filter(p -> p.getFileName().toString().endsWith(".png")).count());
+        }
+    }
+
+    @Test
+    void imageToolRejectsOutOfRangeN() {
+        ToolContext.setProviderCode("bailian");
+        StubMediaService stub = new StubMediaService();
+        ImageGenerateTool tool = new ImageGenerateTool(mapper, stub, null);
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("n", 0))
+                .startsWith("【参数错误】"));
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("n", 7))
+                .startsWith("【参数错误】"));
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("n", "abc"))
+                .startsWith("【参数错误】"));
+        assertNull(stub.lastImageRequest, "参数非法时不应发起生成请求");
+    }
+
+    @Test
+    void imageToolRejectsSizeOutOfOfficialRange() {
+        ToolContext.setProviderCode("bailian");
+        StubMediaService stub = new StubMediaService();
+        ImageGenerateTool tool = new ImageGenerateTool(mapper, stub, null);
+        // 面积过小 / 面积过大 / 宽高比超过 8:1 都应在本地被拦下
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("size", "256*256"))
+                .startsWith("【参数错误】"));
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("size", "4096*4096"))
+                .startsWith("【参数错误】"));
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("size", "4096*256"))
+                .startsWith("【参数错误】"));
+        // 极大数：单边上限拦截（先卡单边再乘，防 long 溢出绕开面积校验）
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("size", "999999999*999999999"))
+                .startsWith("【参数错误】"));
+        assertTrue(tool.execute(mapper.createObjectNode().put("prompt", "猫").put("size", "16777217*16777217"))
+                .startsWith("【参数错误】"));
+        assertNull(stub.lastImageRequest);
     }
 
     @Test

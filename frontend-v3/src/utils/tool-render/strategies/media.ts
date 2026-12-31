@@ -5,7 +5,7 @@
  * 图片用 image 卡（资产预览走 /api/files/{id}/preview，由卡片异步带鉴权拉 blob），
  * 视频用 video 卡（工作区 .codecraft/generated-media/*.mp4，由卡片经 /api/project/raw 拉 blob 播放）。
  */
-import type { ToolModel, ToolStrategy } from '../types'
+import type { ToolImage, ToolModel, ToolStrategy } from '../types'
 import {
   cleanup,
   detectErrorFromText,
@@ -31,6 +31,44 @@ function errorModel(label: string, detail: string, target?: string): ToolModel |
   }
 }
 
+/** 单张图片的展示信息（优先资产预览，回退生成工具输出的绝对路径） */
+function buildImage(assetId: number | undefined, path: string | undefined, alt: string): ToolImage {
+  const id = assetId && Number.isFinite(assetId) ? assetId : undefined
+  return {
+    src: id ? `/api/files/${id}/preview` : undefined,
+    assetId: id,
+    path: path || undefined,
+    alt
+  }
+}
+
+/**
+ * 解析多图输出的编号块：`[2] 文件：…` / `[2] 绝对路径：…` / `[2] 资产ID：…`。
+ *
+ * <p>为什么用编号块而不是行首键：首张必须保持行首「键：值」（前端 valueOf 按 ^键： 取值、
+ * 只扫前 16 行）；第 2 张起后端以 `[n] 键：值` 形式追加在「其余图片：」之后。</p>
+ */
+function parseExtraImages(lines: string[], alt: string): ToolImage[] {
+  const grouped = new Map<number, { file?: string; abs?: string; assetId?: number }>()
+  for (const line of lines) {
+    const m = line.match(/^\s*\[(\d+)\]\s*(文件|绝对路径|资产ID)\s*[:：]\s*(.+)$/)
+    if (!m) continue
+    const idx = Number(m[1])
+    const item = grouped.get(idx) ?? {}
+    if (m[2] === '文件') item.file = m[3].trim()
+    else if (m[2] === '绝对路径') item.abs = m[3].trim()
+    else {
+      const id = Number(m[3].replace(/[^\d]/g, ''))
+      if (Number.isFinite(id) && id > 0) item.assetId = id
+    }
+    grouped.set(idx, item)
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, item]) => buildImage(item.assetId, item.abs || item.file, alt))
+    .filter(img => !!img.src || !!img.path)
+}
+
 function parseImage(ctx: { detail: string; meta?: Record<string, unknown> }): ToolModel {
   const text = cleanup(ctx.detail)
   const lines = text.split('\n')
@@ -44,6 +82,11 @@ function parseImage(ctx: { detail: string; meta?: Record<string, unknown> }): To
   const assetRaw = valueOf(lines, '资产ID')
   const assetId = assetRaw ? Number(assetRaw.replace(/[^\d]/g, '')) : undefined
   const size = valueOf(lines, '尺寸')
+  const alt = prompt || '生成的图片'
+  const first = buildImage(assetId, absPath, alt)
+  // 多图（n>1）：首张走行首「键：值」，第 2 张起是「其余图片：」下的 [2]/[3] 编号块
+  const extra = parseExtraImages(lines, alt)
+  const images = [first, ...extra].filter(img => !!img.src || !!img.path)
   const meta: string[] = ['qwen-image-3.0-pro']
   if (size) meta.push(size)
   meta.push('Credits 计费')
@@ -55,12 +98,8 @@ function parseImage(ctx: { detail: string; meta?: Record<string, unknown> }): To
     tone: 'accent',
     failed: false,
     meta,
-    image: {
-      src: assetId ? `/api/files/${assetId}/preview` : undefined,
-      assetId: assetId && Number.isFinite(assetId) ? assetId : undefined,
-      path: absPath || undefined,
-      alt: prompt || '生成的图片'
-    }
+    image: first,
+    images: images.length > 1 ? images : undefined
   }
 }
 

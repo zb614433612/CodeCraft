@@ -42,11 +42,19 @@ public interface MediaGenerationService {
     /** 下载视频到文件 */
     Path downloadTo(String url, Path dest);
 
+    /** 图像生成请求（n：输出张数 1~6；enableThinking：提示词改写时是否思考，仅 promptExtend=true 时生效） */
     record ImageRequest(String prompt, String referenceImage, String size,
-                        String negativePrompt, Boolean promptExtend, Boolean watermark, Long seed) {
+                        String negativePrompt, Boolean promptExtend, Boolean watermark, Long seed,
+                        Integer n, Boolean enableThinking) {
     }
 
-    record ImageResult(String requestId, String imageUrl, Map<String, Object> usage) {
+    /** 图像生成结果（imageUrls 为全部结果；imageUrl() 取第一张，兼容单图调用方） */
+    record ImageResult(String requestId, List<String> imageUrls, Map<String, Object> usage) {
+
+        /** 第一张结果图（无结果时为 null） */
+        public String imageUrl() {
+            return imageUrls == null || imageUrls.isEmpty() ? null : imageUrls.get(0);
+        }
     }
 
     record MediaRef(String type, String url) {

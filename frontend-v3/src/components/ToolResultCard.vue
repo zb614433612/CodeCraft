@@ -82,42 +82,66 @@
     <!-- JSON -->
     <pre v-else-if="model.kind === 'json'" class="cc-tr__pre is-code">{{ jsonText }}</pre>
 
-    <!-- 图片（点击可打开全站灯箱看原图，支持放大/缩小/拖拽） -->
-    <img
-      v-else-if="model.kind === 'image' && imageSrc"
-      class="cc-tr__image"
-      :src="imageSrc"
-      :alt="image?.alt || ''"
-      title="点击查看原图"
-      @click="openImageLightbox"
-      @error="onImageElementError"
-    />
-
-    <!-- 视频 -->
-    <video
-      v-else-if="model.kind === 'video' && videoSrc"
-      class="cc-tr__video"
-      :src="videoSrc"
-      controls
-      playsinline
-      preload="metadata"
-      @error="onVideoElementError"
-    ></video>
-
-    <!-- 媒体资源不可用（文件被删除 / 被清理 / 无法访问） -->
-    <div v-else-if="model.kind === 'image' && imageError" class="cc-tr__missing">
-      <span class="cc-tr__missingIcon" aria-hidden="true">🖼️</span>
-      <div class="cc-tr__missingBody">
-        <span class="cc-tr__missingTitle">图片资源不可用</span>
-        <span class="cc-tr__missingText">{{ imageError }}</span>
+    <!-- 图片（多图时可翻页，卡片仍只有一个；点击可打开全站灯箱看原图） -->
+    <div v-else-if="model.kind === 'image'" class="cc-tr__media">
+      <img
+        v-if="imageSrc"
+        class="cc-tr__image"
+        :src="imageSrc"
+        :alt="currentImageAlt"
+        title="点击查看原图"
+        @click="openImageLightbox"
+        @error="onImageElementError"
+      />
+      <!-- 当前这张不可用（文件被删除 / 被清理 / 无法访问）：翻页条仍在，可翻到其它张 -->
+      <div v-else-if="imageError" class="cc-tr__missing">
+        <span class="cc-tr__missingIcon" aria-hidden="true">🖼️</span>
+        <div class="cc-tr__missingBody">
+          <span class="cc-tr__missingTitle">图片资源不可用</span>
+          <span class="cc-tr__missingText">{{ imageError }}</span>
+        </div>
+      </div>
+      <div v-else class="cc-tr__empty">{{ emptyText }}</div>
+      <div v-if="imageCount > 1" class="cc-tr__pager">
+        <button
+          type="button"
+          class="cc-tr__pagerBtn"
+          :disabled="imageIndex <= 0"
+          title="上一张"
+          aria-label="上一张"
+          @click="prevImage"
+        >‹</button>
+        <span class="cc-tr__pagerText">{{ imageIndex + 1 }} / {{ imageCount }}</span>
+        <button
+          type="button"
+          class="cc-tr__pagerBtn"
+          :disabled="imageIndex >= imageCount - 1"
+          title="下一张"
+          aria-label="下一张"
+          @click="nextImage"
+        >›</button>
       </div>
     </div>
-    <div v-else-if="model.kind === 'video' && videoError" class="cc-tr__missing">
-      <span class="cc-tr__missingIcon" aria-hidden="true">🎬</span>
-      <div class="cc-tr__missingBody">
-        <span class="cc-tr__missingTitle">视频资源不可用</span>
-        <span class="cc-tr__missingText">{{ videoError }}</span>
+
+    <!-- 视频（不可用时给出提示，形态与图片卡片同构） -->
+    <div v-else-if="model.kind === 'video'" class="cc-tr__media">
+      <video
+        v-if="videoSrc"
+        class="cc-tr__video"
+        :src="videoSrc"
+        controls
+        playsinline
+        preload="metadata"
+        @error="onVideoElementError"
+      ></video>
+      <div v-else-if="videoError" class="cc-tr__missing">
+        <span class="cc-tr__missingIcon" aria-hidden="true">🎬</span>
+        <div class="cc-tr__missingBody">
+          <span class="cc-tr__missingTitle">视频资源不可用</span>
+          <span class="cc-tr__missingText">{{ videoError }}</span>
+        </div>
       </div>
+      <div v-else class="cc-tr__empty">{{ emptyText }}</div>
     </div>
 
     <!-- 等宽正文（code / term / tree / text / raw） -->
@@ -135,7 +159,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { renderToolModel, type ToolModel } from '../utils/tool-render'
+import { renderToolModel, type ToolImage, type ToolModel } from '../utils/tool-render'
 import { getFilePreviewBlobUrl } from '../api/file-asset'
 import { getProjectFileBlobUrl } from '../api/project'
 import { createMediaStreamUrl } from '../api/media'
@@ -169,7 +193,16 @@ const listItems = computed(() => model.value.list ?? [])
 const diffLines = computed(() => model.value.diff ?? [])
 const taskRows = computed(() => model.value.tasks ?? [])
 const errorInfo = computed(() => model.value.error)
-const image = computed(() => model.value.image)
+/** 多图列表：优先 model.images（n>1），否则回退单张 */
+const images = computed<ToolImage[]>(() => {
+  const all = model.value.images
+  if (all && all.length) return all
+  return model.value.image ? [model.value.image] : []
+})
+const imageCount = computed(() => images.value.length)
+const imageIndex = ref(0)
+const currentImage = computed<ToolImage | undefined>(() => images.value[imageIndex.value] || images.value[0])
+const currentImageAlt = computed(() => currentImage.value?.alt || '')
 const bodyText = computed(() => model.value.text ?? '')
 const table = computed(() => model.value.table ?? null)
 const tableColumns = computed(() => table.value?.columns ?? [])
@@ -226,9 +259,17 @@ function openImageLightbox(): void {
   openLightbox([
     {
       src: imageSrc.value,
-      name: image.value?.alt || model.value.target || '图片预览'
+      name: currentImageAlt.value || model.value.target || '图片预览'
     }
   ])
+}
+
+/** 多图翻页：卡片仍只有一个，只换当前图（越界由禁用态拦住，这里再兜一层） */
+function prevImage(): void {
+  if (imageIndex.value > 0) imageIndex.value -= 1
+}
+function nextImage(): void {
+  if (imageIndex.value < imageCount.value - 1) imageIndex.value += 1
 }
 
 function onVideoElementError(): void {
@@ -236,9 +277,64 @@ function onVideoElementError(): void {
   videoError.value = '视频文件不存在或已被删除（可能已被清理），或文件已损坏无法播放'
 }
 
+/** 加载当前页图片（多图翻页时只换图，不重载视频） */
+async function loadCurrentImage(seq: number): Promise<void> {
+  const img = currentImage.value
+  if (model.value.kind !== 'image' || !img) return
+  let lastError: unknown = null
+  // ① 优先文件资产预览（带鉴权）；失败则回退到生成工具输出的绝对路径（资产记录没了但文件还在时仍可显示）
+  if (img.assetId) {
+    try {
+      const url = await getFilePreviewBlobUrl(img.assetId)
+      if (seq === loadSeq) imageSrc.value = url
+    } catch (err) {
+      lastError = err
+    }
+  }
+  if (seq === loadSeq && !imageSrc.value && img.path) {
+    try {
+      const url = await getProjectFileBlobUrl(img.path)
+      if (seq !== loadSeq) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      objectUrl = url
+      imageSrc.value = url
+    } catch (err) {
+      lastError = err
+    }
+  }
+  if (seq !== loadSeq) return
+  if (!imageSrc.value) {
+    if (img.src) {
+      imageSrc.value = img.src
+    } else if (lastError !== null) {
+      imageError.value = describeMediaError(lastError, '图片')
+    }
+  }
+}
+
 watch(
-  [() => model.value.kind, () => model.value.image, () => model.value.video],
-  async () => {
+  [
+    () => model.value.kind,
+    () => model.value.image,
+    () => model.value.images,
+    () => model.value.video,
+    imageIndex
+  ],
+  async (_cur, prev) => {
+    // 结果对象换了（新工具输出 / 图片列表变了）→ 回到第一张，由下一轮 watch 完成加载
+    const old = prev as [unknown, unknown, unknown, unknown, number] | undefined
+    const modelChanged = !old
+      || old[0] !== model.value.kind
+      || old[1] !== model.value.image
+      || old[2] !== model.value.images
+      || old[3] !== model.value.video
+    if (modelChanged && imageIndex.value !== 0) {
+      imageIndex.value = 0
+      return
+    }
+
     const seq = ++loadSeq
     revokeObjectUrl()
     imageSrc.value = ''
@@ -246,40 +342,7 @@ watch(
     imageError.value = ''
     videoError.value = ''
 
-    const img = model.value.image
-    if (model.value.kind === 'image' && img) {
-      let lastError: unknown = null
-      // ① 优先文件资产预览（带鉴权）；失败则回退到生成工具输出的绝对路径（资产记录没了但文件还在时仍可显示）
-      if (img.assetId) {
-        try {
-          const url = await getFilePreviewBlobUrl(img.assetId)
-          if (seq === loadSeq) imageSrc.value = url
-        } catch (err) {
-          lastError = err
-        }
-      }
-      if (seq === loadSeq && !imageSrc.value && img.path) {
-        try {
-          const url = await getProjectFileBlobUrl(img.path)
-          if (seq !== loadSeq) {
-            URL.revokeObjectURL(url)
-            return
-          }
-          objectUrl = url
-          imageSrc.value = url
-        } catch (err) {
-          lastError = err
-        }
-      }
-      if (seq !== loadSeq) return
-      if (!imageSrc.value) {
-        if (img.src) {
-          imageSrc.value = img.src
-        } else if (lastError !== null) {
-          imageError.value = describeMediaError(lastError, '图片')
-        }
-      }
-    }
+    await loadCurrentImage(seq)
 
     const vid = model.value.video
     if (model.value.kind === 'video' && vid) {

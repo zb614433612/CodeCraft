@@ -57,7 +57,7 @@ class BailianMediaClientTest {
     @Test
     void buildsTextToImageBodyWithoutParametersWhenAbsent() {
         JsonNode body = client.buildImageBody(new BailianMediaClient.ImageRequest(
-                "一只猫", null, null, null, null, null, null));
+                "一只猫", null, null, null, null, null, null, null, null));
         assertEquals("qwen-image-3.0-pro", body.path("model").asText());
         JsonNode content = body.path("input").path("messages").path(0).path("content");
         assertEquals(1, content.size());
@@ -68,7 +68,7 @@ class BailianMediaClientTest {
     @Test
     void buildsImageEditBodyWithBase64ReferenceAndParameters() {
         JsonNode body = client.buildImageBody(new BailianMediaClient.ImageRequest(
-                "改成蓝色", "data:image/png;base64,AAA", "1024*1024", "模糊", false, true, 42L));
+                "改成蓝色", "data:image/png;base64,AAA", "1024*1024", "模糊", false, true, 42L, 3, true));
         JsonNode content = body.path("input").path("messages").path(0).path("content");
         assertEquals(2, content.size());
         assertEquals("data:image/png;base64,AAA", content.path(0).path("image").asText());
@@ -79,6 +79,8 @@ class BailianMediaClientTest {
         assertFalse(params.path("prompt_extend").asBoolean(true));
         assertTrue(params.path("watermark").asBoolean(false));
         assertEquals(42L, params.path("seed").asLong());
+        assertEquals(3, params.path("n").asInt());
+        assertTrue(params.path("enable_thinking").asBoolean(false));
     }
 
     @Test
@@ -110,6 +112,17 @@ class BailianMediaClientTest {
         assertEquals("https://example.com/a.png", result.imageUrl());
         assertEquals(1024, ((Number) result.usage().get("output_width")).intValue());
         assertNull(result.usage().get("missing"));
+    }
+
+    @Test
+    void parsesMultipleImagesIntoImageUrlsKeepingFirstAsImageUrl() {
+        String json = "{\"request_id\":\"req-3\",\"output\":{\"choices\":[{\"message\":{\"content\":"
+                + "[{\"type\":\"image\",\"image\":\"https://example.com/a.png\"},"
+                + "{\"type\":\"image\",\"image\":\"https://example.com/b.png\"}]}}]}}";
+        BailianMediaClient.ImageResult result = client.parseImageResponse(json);
+        assertEquals(2, result.imageUrls().size());
+        assertEquals("https://example.com/a.png", result.imageUrl());
+        assertEquals("https://example.com/b.png", result.imageUrls().get(1));
     }
 
     @Test

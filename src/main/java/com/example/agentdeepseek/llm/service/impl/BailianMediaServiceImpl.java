@@ -37,9 +37,10 @@ public class BailianMediaServiceImpl implements BailianMediaService {
         ProviderConfig config = requireConfig(providerCode);
         BailianMediaClient.ImageRequest clientRequest = new BailianMediaClient.ImageRequest(
                 request.prompt(), request.referenceImage(), request.size(),
-                request.negativePrompt(), request.promptExtend(), request.watermark(), request.seed());
+                request.negativePrompt(), request.promptExtend(), request.watermark(), request.seed(),
+                request.n(), request.enableThinking());
         BailianMediaClient.ImageResult result = mediaClient.generateImage(config, clientRequest);
-        return new ImageResult(result.requestId(), result.imageUrl(), result.usage());
+        return new ImageResult(result.requestId(), result.imageUrls(), result.usage());
     }
 
     @Override

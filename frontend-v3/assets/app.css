@@ -8981,6 +8981,47 @@ html:not([data-theme='dark']) .cc-xterm__screen { background: #fafafb; }
   border-radius: var(--r-sm);
   cursor: zoom-in;
 }
+/* 图片翻页（多图 n>1）：卡片仍是一个，图片下方一行 ‹ 2 / 3 › 翻页条 */
+.cc-tr__media {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+.cc-tr__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+}
+.cc-tr__pagerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+  font-size: 14px;
+  color: var(--text-2);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.cc-tr__pagerBtn:hover:not(:disabled) {
+  background: var(--card);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.cc-tr__pagerBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.cc-tr__pagerText {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
 /* 生成视频（video_generate 产物）：同上，避免纵向视频/16:9 视频被拉成固定比例的盒子 */
 .cc-tr__video {
   display: block;

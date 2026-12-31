@@ -29,7 +29,7 @@ class MediaGenerationServiceImplTest {
         public ImageResult generateImage(String providerCode, ImageRequest request) {
             lastProviderCode = providerCode;
             lastImageRequest = request;
-            return new ImageResult("req-img", "https://example.com/a.png", Map.of("output_width", 1024));
+            return new ImageResult("req-img", List.of("https://example.com/a.png"), Map.of("output_width", 1024));
         }
 
         @Override
@@ -67,12 +67,14 @@ class MediaGenerationServiceImplTest {
 
         MediaGenerationService.ImageResult image = service.generateImage("bailian",
                 new MediaGenerationService.ImageRequest("猫", "data:image/png;base64,AAA",
-                        "1024*1024", "模糊", false, true, 7L));
+                        "1024*1024", "模糊", false, true, 7L, 2, true));
         assertEquals("req-img", image.requestId());
         assertEquals("https://example.com/a.png", image.imageUrl());
         assertEquals("bailian", stub.lastProviderCode);
         assertEquals("data:image/png;base64,AAA", stub.lastImageRequest.referenceImage());
         assertEquals("1024*1024", stub.lastImageRequest.size());
+        assertEquals(2, stub.lastImageRequest.n());
+        assertEquals(true, stub.lastImageRequest.enableThinking());
 
         MediaGenerationService.VideoSubmitResult submit = service.submitVideo("bailian",
                 new MediaGenerationService.VideoRequest("发光", List.of(

@@ -80,6 +80,14 @@ export interface ToolTaskRow {
   dependsOn?: string[]
 }
 
+/** 图像结果项（优先资产预览，回退生成工具输出的绝对路径） */
+export interface ToolImage {
+  src?: string
+  assetId?: number
+  path?: string
+  alt?: string
+}
+
 /** 展开态模型（所有策略的产出） */
 export interface ToolModel {
   kind: ToolViewKind
@@ -98,7 +106,9 @@ export interface ToolModel {
   json?: unknown
   tasks?: ToolTaskRow[]
   error?: { title: string; message: string; hint?: string }
-  image?: { src?: string; assetId?: number; path?: string; alt?: string }
+  image?: ToolImage
+  /** 多图结果（n>1 时全部图片，首张与 image 相同）；单图时为空（卡片按单张渲染） */
+  images?: ToolImage[]
   video?: { src?: string; path?: string; alt?: string }
 }
 
