@@ -5,6 +5,41 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.5.3] - 2026-12-31
+
+> **Multi-image image generation and spec alignment: the image tool now follows the official Bailian Qwen-Image generation and editing API reference (size range and default resolution corrected), exposes the `n` count and the `enable_thinking` switch, and the frontend image card gains pager-style browsing; single-image behaviour is unchanged**
+
+### ✨ New: multiple images per call (n 1~6)
+
+- **Aligned with the official spec**: after checking the Bailian Qwen-Image generation and editing API reference (2026-12-30) we found the tool description was wrong (claimed default about 2048x2048 while the docs say omitted means the model picks a resolution from the prompt), and two parameters were missing: `n` (output count 1~6) and `enable_thinking` (whether to think while rewriting the prompt). Both are wired up now and the wording is corrected; `prompt_extend_mode` is deliberately left out — this tool is called by the AI itself and the prompt has already been polished once, so another rewriting tier adds little.
+- **Every image is saved**: previously only the first image of the response was kept, so `n>1` silently dropped the rest. Now each image is downloaded, written to disk (file name carries its index) and registered as a file asset; one failure does not affect the others (reasons listed), and only a total failure reports a download error.
+- **Backward-compatible result shape**: the result moved from a single URL to a URL list across all three layers, while keeping a convenience accessor for the first image — callers that only read the first image need no change.
+- **Local pre-validation**: `size` is rejected locally unless it falls inside the official range (pixel area 512x512 ~ 2048x2048, aspect ratio 1:8 ~ 8:1), saving a paid request bound to return 400; the area check bounds each side first so huge numbers cannot overflow and slip through.
+- **Timeout aligned with the docs**: image request timeout 240s -> 600s (the docs recommend at least 600s for multi-image output; the old value would often time out halfway for n=6 while Credits are still charged).
+
+### 🖼 Frontend: pager-style multi-image card
+
+- **Still one card**: when there are several images a `‹ 1 / 3 ›` pager appears under the picture; switching pages loads only the current image lazily, a new result resets to the first image, and single-image cards are untouched.
+- **Parsing stays compatible**: the first image keeps the line-leading key: value form (the card parser reads the first 16 lines), while image 2..n are collected from the `[n] 文件 / 绝对路径 / 资产ID` blocks under the extra-images section.
+- **No dead end when the current image is missing**: the pager no longer lives inside the image-available branch — if image 1 was cleaned up or fails to load, both the notice and the pager stay, so one can page to the other images (a real bug caught by self-review).
+
+### 🧪 Tests
+
+- Backend: 3 new cases for the image tool (multi-image saving and numbering, out-of-range `n`, out-of-range size and overflow), plus assertions in the client and facade adapter tests; 24 cases across the three test classes all green, `ModuleBoundaryTest` 0 unexempted violations.
+- Frontend: 7 new assertions in the tool-render regression (first image asset, 3-image list, images 2/3 parsing, single image produces no list) — 50 passed / 0 failed; typecheck 0 errors, production build succeeded.
+
+### 🔢 Version sync
+
+- 5.5.2 -> 5.5.3: 6 code files / 9 occurrences + 36 documentation files / 44 occurrences (script asserts before writing; among the 26 domain docs, `ops` carries 2 each); documentation dates synced to 2026-12-31. Known false-positive sites were excluded (third-party versions in pom, dependency entries in lockfiles, `605.1.15` inside Safari UA strings, historical CHANGELOG entries).
+
+### ⚠️ Upgrade notes
+
+- No database change, no new configuration; **restart the app** — the tool parameter table is registered at startup, so an old process still exposes the old parameters.
+- Existing single-image records are unaffected; multi-image (n>1) Credits grow with the number of images.
+- In-place install is enough; settings and history are untouched.
+
+---
+
 ## [5.5.2] - 2026-12-30
 
 > **Context-cache breakage special: make `auto` model re-routing observable, plus three "memory and persistence out of sync" fixes. Investigation started from a 13:35 turn whose cache hit dropped to zero — which proved image messages do not break Qwen's implicit cache, while the real cause is model-level cache isolation after the auto router switches tiers. Two genuine breakage sources found along the way are fixed here as well.**

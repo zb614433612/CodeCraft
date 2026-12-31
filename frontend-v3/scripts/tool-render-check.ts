@@ -106,6 +106,36 @@ Failed to compile`,
  M src/App.ts
 ?? new.ts`,
 
+  imageMulti: `【图像生成成功】
+模型：qwen-image-3.0-pro
+提示词：两只猫
+文件：.codecraft/generated-media/image-20261231-120000-aaa-1.png
+绝对路径：C:\\work\\demo\\.codecraft\\generated-media\\image-20261231-120000-aaa-1.png
+资产ID：101
+预览：/api/files/101/preview
+尺寸：1024×1024
+数量：3 张
+其余图片：
+[2] 文件：.codecraft/generated-media/image-20261231-120000-aaa-2.png
+[2] 绝对路径：C:\\work\\demo\\.codecraft\\generated-media\\image-20261231-120000-aaa-2.png
+[2] 资产ID：102
+[2] 预览：/api/files/102/preview
+[3] 文件：.codecraft/generated-media/image-20261231-120000-aaa-3.png
+[3] 绝对路径：C:\\work\\demo\\.codecraft\\generated-media\\image-20261231-120000-aaa-3.png
+[3] 资产ID：103
+[3] 预览：/api/files/103/preview
+计费：阿里百炼 Credits（按次抵扣，非 token 结算）`,
+
+  imageSingle: `【图像生成成功】
+模型：qwen-image-3.0-pro
+提示词：一只猫
+文件：.codecraft/generated-media/image-20261231-120000-bbb.png
+绝对路径：C:\\work\\demo\\.codecraft\\generated-media\\image-20261231-120000-bbb.png
+资产ID：55
+预览：/api/files/55/preview
+尺寸：1024×1024
+计费：阿里百炼 Credits（按次抵扣，非 token 结算）`,
+
   executorError: `工具执行异常: Connection reset`,
 
   cancelled: `操作未获批准，已取消`,
@@ -173,6 +203,18 @@ const writerModel = renderToolModel('file_writer', S.writerBatch)
 // 批量编辑的真实输出没有 diff 行（工具只回「共修改 N 处」），所以是文本卡片 + 规模元信息
 check('批量编辑渲染为文本卡片', writerModel.kind === 'text', writerModel.kind)
 check('批量编辑元信息含共修改处数', writerModel.meta.some(m => m.includes('共修改 2 处')), writerModel.meta.join(' | '))
+
+// 图像多图（n>1）：首张走行首「键：值」，第 2 张起是「其余图片：」下的 [n] 编号块
+const multiImageModel = renderToolModel('image_generate', S.imageMulti)
+check('图像多图渲染为 image 卡', multiImageModel.kind === 'image', multiImageModel.kind)
+check('图像多图不被判失败', multiImageModel.failed === false)
+check('图像多图首张资产 101', multiImageModel.image?.assetId === 101, String(multiImageModel.image?.assetId))
+check('图像多图共 3 张', multiImageModel.images?.length === 3, String(multiImageModel.images?.length))
+check('图像多图第 2 张资产 102', multiImageModel.images?.[1]?.assetId === 102, String(multiImageModel.images?.[1]?.assetId))
+check('图像多图第 3 张预览地址', multiImageModel.images?.[2]?.src === '/api/files/103/preview', String(multiImageModel.images?.[2]?.src))
+
+const singleImageModel = renderToolModel('image_generate', S.imageSingle)
+check('图像单图不产生多图列表', singleImageModel.images === undefined)
 
 // 状态优先：已判定失败时强制错误卡（即使文本本身像成功）
 const forcedError = renderToolModel('file_writer', S.writerBatch, undefined, undefined, 'failed')

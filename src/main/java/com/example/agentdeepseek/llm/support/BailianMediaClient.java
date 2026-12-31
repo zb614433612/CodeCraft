@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +62,8 @@ public class BailianMediaClient {
     private static final String TASK_PATH = "/tasks/";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
-    private static final Duration IMAGE_TIMEOUT = Duration.ofSeconds(240);
+    /** 图像生成超时：单张约 1 分钟内；多图（n 最大 6）按官方建议给到 600 秒，避免等一半就断（断了已计费） */
+    private static final Duration IMAGE_TIMEOUT = Duration.ofSeconds(600);
     private static final Duration VIDEO_SUBMIT_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration VIDEO_QUERY_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration IMAGE_DOWNLOAD_TIMEOUT = Duration.ofMinutes(2);
@@ -106,13 +108,24 @@ public class BailianMediaClient {
 
     // ==================== 图像生成（同步） ====================
 
-    /** 图像生成请求（referenceImage 为 data URI 或公网 URL） */
+    /**
+     * 图像生成请求（referenceImage 为 data URI 或公网 URL）。
+     *
+     * <p>n：输出张数 1~6（官方文档口径，不传按 1 张）；enableThinking：提示词改写时是否开启思考，
+     * 仅在 promptExtend=true 时生效，不传由平台决定。</p>
+     */
     public record ImageRequest(String prompt, String referenceImage, String size,
-                               String negativePrompt, Boolean promptExtend, Boolean watermark, Long seed) {
+                               String negativePrompt, Boolean promptExtend, Boolean watermark, Long seed,
+                               Integer n, Boolean enableThinking) {
     }
 
-    /** 图像生成结果 */
-    public record ImageResult(String requestId, String imageUrl, Map<String, Object> usage) {
+    /** 图像生成结果（imageUrls 为全部结果，n>1 时多张；imageUrl() 取第一张，兼容单图调用方） */
+    public record ImageResult(String requestId, List<String> imageUrls, Map<String, Object> usage) {
+
+        /** 第一张结果图（无结果时为 null） */
+        public String imageUrl() {
+            return imageUrls == null || imageUrls.isEmpty() ? null : imageUrls.get(0);
+        }
     }
 
     /** 调用百炼图像生成（文生图 / 图生图编辑） */
@@ -151,6 +164,8 @@ public class BailianMediaClient {
         if (request.promptExtend() != null) { params.put("prompt_extend", request.promptExtend()); hasParams = true; }
         if (request.watermark() != null) { params.put("watermark", request.watermark()); hasParams = true; }
         if (request.seed() != null) { params.put("seed", request.seed()); hasParams = true; }
+        if (request.n() != null) { params.put("n", request.n()); hasParams = true; }
+        if (request.enableThinking() != null) { params.put("enable_thinking", request.enableThinking()); hasParams = true; }
         if (hasParams) {
             body.set("parameters", params);
         }
@@ -161,19 +176,18 @@ public class BailianMediaClient {
         try {
             JsonNode root = objectMapper.readTree(json);
             String requestId = root.path("request_id").asText("");
-            String imageUrl = "";
+            List<String> imageUrls = new ArrayList<>();
             JsonNode content = root.path("output").path("choices").path(0).path("message").path("content");
             if (content.isArray()) {
                 for (JsonNode item : content) {
                     String image = item.path("image").asText("");
                     if (!image.isBlank()) {
-                        imageUrl = image;
-                        break;
+                        imageUrls.add(image);
                     }
                 }
             }
             Map<String, Object> usage = toMap(root.path("usage"));
-            return new ImageResult(requestId, imageUrl, usage);
+            return new ImageResult(requestId, imageUrls, usage);
         } catch (Exception e) {
             throw new RuntimeException("解析百炼图像生成响应失败: " + e.getMessage(), e);
         }

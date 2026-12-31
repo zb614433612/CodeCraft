@@ -31,9 +31,10 @@ public class MediaGenerationServiceImpl implements MediaGenerationService {
     public ImageResult generateImage(String providerCode, ImageRequest request) {
         BailianMediaService.ImageRequest llmRequest = new BailianMediaService.ImageRequest(
                 request.prompt(), request.referenceImage(), request.size(),
-                request.negativePrompt(), request.promptExtend(), request.watermark(), request.seed());
+                request.negativePrompt(), request.promptExtend(), request.watermark(), request.seed(),
+                request.n(), request.enableThinking());
         BailianMediaService.ImageResult result = bailianMediaService.generateImage(providerCode, llmRequest);
-        return new ImageResult(result.requestId(), result.imageUrl(), result.usage());
+        return new ImageResult(result.requestId(), result.imageUrls(), result.usage());
     }
 
     @Override
