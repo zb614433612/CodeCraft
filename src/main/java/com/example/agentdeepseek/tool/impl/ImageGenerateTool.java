@@ -65,7 +65,9 @@ public class ImageGenerateTool implements Tool {
                 + "返回的资产ID 可在后续调用里作为 ref_image_file_asset_id 继续编辑。"
                 + "【可选参数】size（宽*高；像素面积 512*512~2048*2048、宽高比 1:8~8:1，不传由模型按提示词自动推荐分辨率）、"
                 + "n（输出张数 1~6，默认 1）、negative_prompt、prompt_extend、"
-                + "enable_thinking（改写提示词时是否思考，仅 prompt_extend 开启时生效）、watermark、seed。";
+                + "enable_thinking（改写提示词时是否思考，仅 prompt_extend 开启时生效）、watermark、seed。"
+                + "【多张怎么调】同一提示词的多个变体：一次调用传 n（2~6），一次请求出多张，不要循环调用；"
+                + "内容不同的多张（例如「一张橘猫、一张蓝猫」）必须各调用一次——n 只对同一提示词出变体，不会换主体。";
     }
 
     @Override
@@ -95,7 +97,8 @@ public class ImageGenerateTool implements Tool {
 
         ObjectNode count = properties.putObject("n");
         count.put("type", "integer");
-        count.put("description", "【可选】输出张数 1~6，默认 1；多个时每张分别落盘并登记为文件资产");
+        count.put("description", "【可选】输出张数 1~6，默认 1；多个时每张分别落盘并登记为文件资产。"
+                + "只对同一提示词出多个变体；内容不同的图片请分别调用（每次一个提示词）");
 
         ObjectNode enableThinking = properties.putObject("enable_thinking");
         enableThinking.put("type", "boolean");
