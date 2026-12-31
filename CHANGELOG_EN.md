@@ -5,6 +5,28 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.5.4] - 2026-12-31
+
+> **Clearer guidance for the image tool multi-image mode: the `n` count wired up in 5.5.3 only produces variants of the same prompt, but the description never stated that boundary, so it could be read as one call producing different images. This release adds an explicit usage note to the tool description and the parameter schema; behaviour and defaults are unchanged**
+
+### 📝 Docs: how to ask for several images
+
+- **Problem**: after 5.5.3 wired up multi-image mode, the description only said `n (output count 1~6, default 1)` without stating the boundary of that count. When a user asked for one orange cat and one blue cat, the model issued two separate calls — which looked like the feature did not work, while in fact two different subjects can only be requested separately. What was missing was the rule in the description.
+- **What changed**: the tool description gains a "how to ask for several images" paragraph — for variants of the same prompt pass `n` (2~6) in one call instead of looping; for different images each needs its own call, because `n` repeats one prompt and never swaps the subject. The `n` parameter description carries the same rule.
+- **Logic deliberately untouched**: request passthrough, multi-image parsing, per-image saving and the frontend pager were already verified in 5.5.3; this release only edits wording, with no behaviour or default change.
+
+### 🔢 Version sync
+
+- 5.5.3 -> 5.5.4: 6 code files / 9 occurrences + 36 documentation files / 46 occurrences (script asserts before writing; among the 26 domain docs, `ops` and `ops_EN` carry 2 each); documentation dates stay 2026-12-31 (same-day release); known false-positive sites excluded (third-party versions in pom, dependency entries in lockfiles, `605.1.15` inside Safari UA strings, historical CHANGELOG entries); residual scan for 5.5.3 = 0.
+
+### ⚠️ Upgrade notes
+
+- No database change, no new configuration; **restart the app** — the tool description is registered with the tool table at startup, so an old process keeps the old wording.
+- Behaviour identical to 5.5.3: variants of one prompt via `n` in a single call; different images each one call and billed separately.
+- In-place install is enough; settings and history are untouched.
+
+---
+
 ## [5.5.3] - 2026-12-31
 
 > **Multi-image image generation and spec alignment: the image tool now follows the official Bailian Qwen-Image generation and editing API reference (size range and default resolution corrected), exposes the `n` count and the `enable_thinking` switch, and the frontend image card gains pager-style browsing; single-image behaviour is unchanged**
