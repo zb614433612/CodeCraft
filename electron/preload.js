@@ -1,3 +1,11 @@
+/*
+ * 只给主框架注入（防御性兜底）：
+ * render_page 生成的 AI 页面渲染在沙箱 iframe 里，子帧若也拿到 preload 暴露的 electronAPI，
+ * 等于把桌面端能力（目录选择 / 剪贴板 / 文件拖拽 …）交给不可信内容。
+ * 当前主窗口未开 nodeIntegrationInSubFrames（默认只在主帧注入），这里再加一道零成本防线。
+ */
+if (typeof process !== 'undefined' && process.isMainFrame === false) return
+
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {

@@ -837,6 +837,9 @@ import { useSettingsStore } from '../store/settings'
 import { useWorkspaceStore } from '../store/workspace'
 import { useRouter } from 'vue-router'
 import { toast } from '../utils/toast'
+import { confirm as showConfirm } from '../utils/confirm'
+/* AI 页面（render_page 产物）：主题跟随 + 页面反向调用宿主（window.cc.*）事件 */
+import { watchThemeForPages } from '../utils/page-embed'
 /*
  * 任务看板已改为「状态栏按钮 + 上弹浮层」，ChatTaskPanel 组件不再内联渲染。
  * 类型与统计口径统一来自 utils/task-list（F12：优先级 / 依赖 / 阻塞）。
@@ -2570,8 +2573,66 @@ async function onStreamClick(event: MouseEvent) {
   void openFilePreview(resolved, kind)
 }
 
+/* ============================ AI 页面（render_page）反向调用宿主 ============================ */
+
+/** 主题切换监听（页面 iframe 跟随深浅色） */
+let stopThemeWatch: (() => void) | null = null
+
+/**
+ * 页面里 window.cc.* 触发的动作统一在这里处理（由 page-embed 的 message 桥转发成 window 事件）。
+ *
+ * <p>白名单：copy / fillInput / openUrl / send；未知动作直接丢弃。
+ * send 必须弹确认框 —— 不能允许页面自主发消息。</p>
+ */
+function onPageAction(ev: Event): void {
+  const detail = (ev as CustomEvent<{ name?: string; payload?: unknown }>).detail
+  if (!detail || typeof detail.name !== 'string') return
+  const raw = typeof detail.payload === 'string' ? detail.payload : ''
+  switch (detail.name) {
+    case 'copy': {
+      if (!raw) return
+      void navigator.clipboard
+        ?.writeText(raw)
+        .then(() => toast.success('已复制'))
+        .catch(() => toast.error('复制失败，请手动选择文本复制'))
+      return
+    }
+    case 'fillInput': {
+      if (!raw) return
+      draft.value = raw
+      composerRef.value?.focus()
+      return
+    }
+    case 'openUrl': {
+      if (!/^https?:\/\//i.test(raw)) return
+      window.open(raw, '_blank', 'noopener,noreferrer')
+      return
+    }
+    case 'send': {
+      const text = raw.trim()
+      if (!text) return
+      void showConfirm({
+        title: '页面请求发送这条消息',
+        content: text,
+        okText: '发送',
+        cancelText: '取消'
+      }).then(ok => {
+        if (!ok) return
+        draft.value = text
+        onSend()
+      })
+      return
+    }
+    default:
+      return
+  }
+}
+
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocumentCodeAction)
+  window.removeEventListener('cc-page-action', onPageAction)
+  stopThemeWatch?.()
+  stopThemeWatch = null
   releasePreviewUrl()
 })
 
@@ -2604,6 +2665,9 @@ defineExpose({
 onMounted(() => {
   // 文档预览等非消息流区域的代码块按钮靠这层全局委托生效（消息流内由 onStreamClick 先处理）
   document.addEventListener('click', onDocumentCodeAction)
+  // AI 页面反向调用宿主（window.cc.*） + 主题跟随
+  window.addEventListener('cc-page-action', onPageAction)
+  stopThemeWatch = watchThemeForPages()
   // 静默拉一次工具注册表：渲染策略靠它识别 MCP 工具，历史消息靠它拿后端错误前缀表
   void ensureToolRegistry()
   props.load?.()

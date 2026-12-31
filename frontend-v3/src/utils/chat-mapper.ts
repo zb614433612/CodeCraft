@@ -214,8 +214,8 @@ export function toChatMessages(
       contentHtml: isUser || isNotice
         ? undefined
         : content.length > HISTORY_HIGHLIGHT_LIMIT
-          ? renderMarkdownLight(content)
-          : renderMarkdown(content),
+          ? renderMarkdownLight(content, { pages: true })
+          : renderMarkdown(content, { pages: true }),
       model: isUser || isNotice ? undefined : model,
       // Agent 身份落到消息上：否则刷新/切回会话后，消息头会从「圆圆」退化成兜底的「编码助手」
       agentName: isUser || isNotice ? undefined : agent?.name || undefined,

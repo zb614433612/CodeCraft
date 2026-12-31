@@ -56,4 +56,9 @@
         DELETE FROM file_reference WHERE file_asset_id = #{fileAssetId}
     </delete>
 
+    <!-- 删轮次清理用：只清本会话对该资产的引用（其它会话若仍引用则保留） -->
+    <delete id="deleteByAssetAndConversation">
+        DELETE FROM file_reference WHERE file_asset_id = #{fileAssetId} AND conversation_id = #{conversationId}
+    </delete>
+
 </mapper>

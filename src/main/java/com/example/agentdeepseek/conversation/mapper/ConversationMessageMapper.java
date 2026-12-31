@@ -71,6 +71,17 @@ public interface ConversationMessageMapper {
                                           @Param("startId") Long startId,
                                           @Param("beforeId") Long beforeId);
 
+    /**
+     * 某轮（fromId 及之后）里包含指定标记的消息文本（content 与 tool_calls 拼接）。
+     *
+     * <p><b>窄查询</b>：SQL 侧先 LIKE 过滤，只返回命中的文本 —— 不能用 {@link #selectRange}
+     * 把整轮（乃至会话尾部）的长文本全部拉进内存（本表单会话可达数万条 / 数千万字符）。
+     * 目前用于删轮次时收集 AI 页面编号（标记 cc-page:）。</p>
+     */
+    List<String> selectTextsContainingFromId(@Param("conversationId") Long conversationId,
+                                            @Param("fromId") Long fromId,
+                                            @Param("marker") String marker);
+
     /** 从尾部倒序取最近 limit 条（返回顺序 id 降序，调用方需反转） */
     List<ConversationMessage> selectLatest(@Param("conversationId") Long conversationId,
                                            @Param("beforeId") Long beforeId,

@@ -5,7 +5,7 @@
  * 图片用 image 卡（资产预览走 /api/files/{id}/preview，由卡片异步带鉴权拉 blob），
  * 视频用 video 卡（工作区 .codecraft/generated-media/*.mp4，由卡片经 /api/project/raw 拉 blob 播放）。
  */
-import type { ToolImage, ToolModel, ToolStrategy } from '../types'
+import type { ToolImage, ToolModel, ToolRenderContext, ToolStrategy } from '../types'
 import {
   cleanup,
   detectErrorFromText,
@@ -160,5 +160,40 @@ export const videoGenerateStrategy: ToolStrategy = {
   match: name => name === 'video_generate',
   headline: ctx => headlineFromModel(parseVideo(ctx)),
   parse: parseVideo,
+  detectError: ctx => detectErrorFromText(ctx.detail)
+}
+
+/* ============================ render_page（AI 生成的页面） ============================ */
+
+/**
+ * 页面生成：AI 生成的 HTML 页面。
+ *
+ * <p>页面本体在正文里渲染（ChatMessage 的页面宿主），工具卡片只展示标题 / 编号 / 输出文本，
+ * 不重复渲染页面（同一个页面在一条消息里渲染两遍既浪费又不一致）。</p>
+ */
+function parseRenderPage(ctx: ToolRenderContext): ToolModel {
+  const text = cleanup(ctx.detail)
+  const title = typeof ctx.meta?.target === 'string' ? ctx.meta.target : ''
+  const failed = errorModel('生成页面', text, title || undefined)
+  if (failed) return failed
+  const idMatch = text.match(/cc-page:(\d+)/)
+  const assetId = idMatch ? Number(idMatch[1]) : undefined
+  return {
+    kind: 'text',
+    label: '生成页面',
+    target: title || (assetId ? `#${assetId}` : undefined),
+    badge: assetId ? `#${assetId}` : undefined,
+    tone: 'accent',
+    failed: false,
+    meta: assetId ? [`页面 #${assetId}`] : [],
+    text
+  }
+}
+
+export const renderPageStrategy: ToolStrategy = {
+  id: 'render_page',
+  match: name => name === 'render_page',
+  headline: ctx => headlineFromModel(parseRenderPage(ctx)),
+  parse: parseRenderPage,
   detectError: ctx => detectErrorFromText(ctx.detail)
 }

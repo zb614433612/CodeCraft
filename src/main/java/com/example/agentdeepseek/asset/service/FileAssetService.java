@@ -36,6 +36,14 @@ public interface FileAssetService {
     FileAssetVO uploadLocalFile(Path path, String filename, Long userId,
                                 String providerCode, String source);
 
+    /**
+     * 保存内存文本内容为本地资产（AI 生成的页面等文本类产物）。
+     *
+     * <p>与 {@link #uploadLocalBytes} 的区别：不做图片魔数校验（那会拒绝 html 等文本），
+     * 由调用方显式给出 MIME；只落本地副本 + 写记录，不上传任何云端。</p>
+     */
+    FileAssetVO saveLocalBytes(byte[] bytes, String filename, Long userId, String mimeType, String source);
+
     /** 列表（游标分页，兼容旧前端调用） */
     List<FileAssetVO> list(Long userId, Long afterId, Integer limit, String order,
                            String keyword, String status, String storageType,
@@ -72,6 +80,9 @@ public interface FileAssetService {
 
     /** 建立「资产 → 会话/消息」引用，返回成功条数 */
     int linkToMessage(List<Long> fileAssetIds, Long userId, Long conversationId, Long messageId);
+
+    /** 删除某资产在某会话下的引用（删轮次清理用），返回删除条数 */
+    int clearAssetReference(Long fileAssetId, Long conversationId);
 
     /** 引用归零时清理文件本体 */
     void cleanupIfUnreferenced(Long fileAssetId);

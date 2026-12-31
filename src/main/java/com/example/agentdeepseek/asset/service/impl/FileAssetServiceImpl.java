@@ -440,6 +440,60 @@ public class FileAssetServiceImpl implements FileAssetService {
      * @param source       来源（tool_capture 等；空则 upload）
      * @return 资产视图（含 previewUrl）
      */
+    /**
+     * 保存内存文本内容为本地资产（AI 生成的页面等文本类产物）。
+     *
+     * <p>不做图片魔数校验（那会拒绝 html 等文本）；只落本地副本 + 写记录，不上传任何云端。</p>
+     */
+    @Override
+    public FileAssetVO saveLocalBytes(byte[] bytes, String filename, Long userId, String mimeType, String source) {
+        // 1. 基础校验
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("内容为空");
+        }
+        if (bytes.length > MAX_FILE_SIZE) {
+            throw new IllegalArgumentException("文件大小超过上限（最大 " + (MAX_FILE_SIZE / 1024 / 1024) + "MB）");
+        }
+        String originalName = (filename == null || filename.isBlank()) ? "unnamed.html" : filename;
+        if (originalName.length() > MAX_FILENAME_LENGTH) {
+            throw new IllegalArgumentException("文件名过长（最大 " + MAX_FILENAME_LENGTH + " 字符）");
+        }
+
+        // 2. 本地副本落盘（按文件扩展名；无扩展名时不带后缀）
+        String ext = extensionOfFilename(originalName);
+        String suffix = ext.isEmpty() ? "" : "." + ext;
+        String storedName;
+        try {
+            storedName = fileAssetStore.saveBytes(bytes, suffix);
+        } catch (IOException e) {
+            throw new IllegalStateException("本地保存失败: " + e.getMessage(), e);
+        }
+
+        // 3. 写记录（失败补偿删本地副本）
+        FileAsset asset = new FileAsset();
+        asset.setFileId(null);
+        asset.setProviderCode(null);
+        asset.setUserId(userId);
+        asset.setFilename(originalName);
+        asset.setMimeType((mimeType == null || mimeType.isBlank()) ? "application/octet-stream" : mimeType);
+        asset.setSize((long) bytes.length);
+        asset.setLocalPath(storedName);
+        asset.setStorageType("local");
+        asset.setSource((source == null || source.isBlank()) ? "upload" : source);
+        asset.setStatus("active");
+        asset.setCreatedAt(LocalDateTime.now());
+        try {
+            fileAssetMapper.insert(asset);
+        } catch (Exception e) {
+            fileAssetStore.deleteQuietly(storedName);
+            throw new IllegalStateException("资产记录保存失败: " + e.getMessage(), e);
+        }
+
+        log.info("本地文本资产生成成功: id={}, filename={}, size={}, mime={}, source={}",
+                asset.getId(), originalName, bytes.length, asset.getMimeType(), asset.getSource());
+        return toVO(asset);
+    }
+
     @Override
     public FileAssetVO uploadLocalFile(Path path, String filename, Long userId,
                                        String providerCode, String source) {
@@ -1038,6 +1092,14 @@ public class FileAssetServiceImpl implements FileAssetService {
             return;
         }
         fileReferenceMapper.deleteByConversationId(conversationId);
+    }
+
+    @Override
+    public int clearAssetReference(Long fileAssetId, Long conversationId) {
+        if (fileAssetId == null || conversationId == null) {
+            return 0;
+        }
+        return fileReferenceMapper.deleteByAssetAndConversation(fileAssetId, conversationId);
     }
 
     // ==================== 内部工具 ====================

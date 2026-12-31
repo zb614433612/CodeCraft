@@ -180,6 +180,24 @@ class FileAssetMapperXmlTest {
         }
     }
 
+    @Test
+    @DisplayName("file_reference：按「资产+会话」删除只影响那一对（删轮次清理口径）")
+    void deleteByAssetAndConversationWorks() {
+        try (SqlSession session = factory.openSession(true)) {
+            FileReferenceMapper mapper = session.getMapper(FileReferenceMapper.class);
+
+            mapper.insert(reference(10L, 1L, null));
+            mapper.insert(reference(10L, 2L, null));
+            mapper.insert(reference(11L, 1L, null));
+
+            // 只删「资产 10 在会话 1」这一条
+            assertEquals(1, mapper.deleteByAssetAndConversation(10L, 1L));
+            assertEquals(1, mapper.selectByAssetId(10L).size(), "资产 10 在其它会话的引用必须保留");
+            assertEquals(1, mapper.selectByConversationId(1L).size(), "会话 1 其它资产的引用必须保留");
+            assertEquals(0, mapper.deleteByAssetAndConversation(999L, 1L), "不存在的组合应删除 0 条");
+        }
+    }
+
     private FileAsset asset(Long userId, String filename, String mimeType, Long size,
                             String storageType, String status, String fileId) {
         FileAsset asset = new FileAsset();
