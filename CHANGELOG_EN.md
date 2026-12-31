@@ -5,6 +5,51 @@ This document records all important version changes of the CodeCraft project.
 
 ---
 
+## [5.5.5] - 2026-12-31
+
+> **Chat page embedding + slimmer default system prompt + collapsible long user messages: a new `render_page` tool lets the AI embed its own HTML page inside a reply (sandboxed iframe, auto height, reverse calls into the host); `code_agent_prompt.txt` drops five sections that duplicated tool descriptions plus the internal cost memo (335 -> 167 lines); user messages longer than 10 lines collapse by default**
+
+### ✨ New: `render_page` — page embedding in chat
+
+- **A tool, not a prompt convention**: new `render_page` tool (title / html / optional caption), page size capped at 256KB. The page source is written to the local file-asset directory (`data/file-assets/`, `text/html`, source tag `render_page`), registered as a file asset and linked to the conversation; the tool returns a page id and the model writes `![Title](cc-page:<id>)` where the page should appear. All instructions live in the tool description, so **any agent that enables the tool can use it** without relying on the system prompt.
+- **Frontend sandbox rendering**: the Markdown image rule recognises the `cc-page:` scheme and renders a placeholder; enabled only for chat content (`renderMarkdown` / `renderMarkdownLight` take `{ pages: true }`, other call sites stay off). The host mounts an srcdoc sandboxed iframe with `sandbox="allow-scripts allow-forms allow-modals allow-popups"` and deliberately **no allow-same-origin**; messages are validated via `event.source === iframe.contentWindow`.
+- **Auto height + lazy mount**: an injected script reports content height through a ResizeObserver (clamped 80~420px, internal scroll beyond), with a 2s ready timeout; an IntersectionObserver mounts pages 240px before they enter the viewport, and nothing mounts while streaming (content has to settle first, otherwise the 80ms re-render loop would rebuild the iframe over and over).
+- **Toolbar and theme sync**: a top bar offers view source / reload / enlarge; a MutationObserver watches the theme attributes and broadcasts changes to mounted pages, so pages using `--cc-bg / --cc-text / --cc-accent` follow light and dark themes.
+- **Reverse calls into the host**: pages can call `window.cc.copy / fillInput / openUrl / send`; the host copies text, fills the composer and focuses it, opens only http(s) URLs, and asks for confirmation before sending a message.
+- **Fallback for unreferenced pages**: if the model forgets the reference line, page ids are collected from the tool card and the leftovers render in a fallback area at the end of the message.
+- **Asset lifecycle**: deleting a turn collects `cc-page:` ids from that turn with a narrow query, clears the asset references, and cleans up assets whose reference count drops to zero after the transaction commits; deleting a conversation reuses the existing path.
+- **Desktop hardening**: the preload script now bails out on non-main frames, so pages inside iframes cannot reach the desktop API.
+
+### 🧹 Slimmer default system prompt (335 -> 167 lines)
+
+- **Five duplicated sections removed**: long-running commands (12 rules), file operations (file_explorer / file_writer / Office), web tools, multi-agent collaboration and agent invocation, browser automation (12 rules) — each was a copy of the matching tool description. Two copies only invite drift, and rules for a tool the agent does not even have were still being sent.
+- **The internal cost memo removed**: it held real money figures (cost per loop, savings per truncation) meant for whoever edits this tool layer; per an existing constraint such notes belong in AGENTS.md or code comments, not in the system prompt.
+- **What stays**: identity, execution modes, the five-stage workflow, the stuck-escalation guide, general rules, the tool selection table, lesson conventions, MCP notes, and the output/writing rules; the line "announce irreversible actions first" moved into general rules so it is not lost with the browser section.
+
+### 🗂 Style: collapsible long user messages
+
+- **Collapsed beyond 10 lines**: pasted logs or stack traces used to fill the screen; a user bubble now shows the first 10 lines with an expand-all (N lines) / collapse button underneath, and renders no extra UI when the text fits.
+- **Line count is measured, not guessed**: `scrollHeight / computed line-height` (1px tolerance), so long single paragraphs wrapped by the browser collapse too; a ResizeObserver re-measures when the window size or sidebar state changes (coalesced to one per frame).
+- **Height is not hard-coded**: the collapsed height uses `calc(var(--fs-chat) * var(--lh-chat) * 10)` so font settings cannot show half a line more or less; the last 24px fade out to hint there is more.
+
+### 🧪 Tests
+
+- Backend: new `RenderPageToolTest` (8 cases: parameter checks, size cap, title truncation and escaping, asset registration and linking), `FileAssetServiceImplPageAssetTest` (3: local byte storage, reference clearing, out-of-range rejection), `ConversationMessagePageRefXmlTest` (1: H2 + XMLMapperBuilder for the narrow query), plus one more case in `FileAssetMapperXmlTest` (delete references by asset and conversation) — 4 test classes, 15 cases green.
+- Frontend: typecheck clean, production build ok; `render_page` registered in the default tool group and the `ToolMetadataConsistency` check passes.
+
+### 🔢 Version sync
+
+- 5.5.4 -> 5.5.5: 6 code files / 9 occurrences + 36 documentation files / 46 occurrences (script asserts before writing; among the 26 domain docs, `ops` and `ops_EN` carry 2 each); documentation dates stay 2026-12-31 (same-day release); known false-positive sites excluded (third-party versions in pom, dependency entries in lockfiles, `605.1.15` inside Safari UA strings, historical CHANGELOG entries); residual scan for 5.5.4 = 0.
+
+### ⚠️ Upgrade notes
+
+- No database change, no new configuration; **restart the app** — the default tool group gains `render_page`, which an old process does not know yet.
+- Pages are written to the local file-asset directory (visible in file management); deleting a conversation or the related turn cleans them up when references drop to zero.
+- Pages run in a sandboxed iframe without access to the desktop API; network access and requests are allowed, but data shown inside a page still deserves a trust check.
+- In-place install is enough; settings and history are untouched.
+
+---
+
 ## [5.5.4] - 2026-12-31
 
 > **Clearer guidance for the image tool multi-image mode: the `n` count wired up in 5.5.3 only produces variants of the same prompt, but the description never stated that boundary, so it could be read as one call producing different images. This release adds an explicit usage note to the tool description and the parameter schema; behaviour and defaults are unchanged**

@@ -68,7 +68,29 @@
           </button>
         </template>
       </div>
-      <div v-if="message.content" class="cc-msg-me__bubble">{{ message.content }}</div>
+      <!--
+        用户长消息折叠：贴一段日志 / 堆栈常常几十上百行，会把整屏挤满。
+        超过 10 行先折起来（is-collapsed），下面那行按钮用来展开 / 收起；
+        是否超过阈值由脚本实测行数判断（见 measureUserText），没超阈值时不渲染任何折叠 UI。
+      -->
+      <div
+        v-if="message.content"
+        class="cc-msg-me__bubble"
+        :class="{ 'is-collapsed': userTextCollapsed && userTextOverflow }"
+      >
+        <div ref="userTextRef" class="cc-msg-me__text">{{ message.content }}</div>
+      </div>
+      <button
+        v-if="userTextOverflow"
+        type="button"
+        class="cc-msg-me__toggle"
+        :aria-expanded="!userTextCollapsed"
+        :title="userTextCollapsed ? '展开整条消息' : '收起'"
+        @click="toggleUserText"
+      >
+        {{ userTextToggleLabel }}
+        <svg class="cc-i cc-i--sm cc-msg-me__toggle-caret" :class="{ 'is-open': !userTextCollapsed }"><use href="#i-chev" /></svg>
+      </button>
     </div>
     <span class="cc-msg-me__avatar" :title="userName || '我'">
       <img v-if="userAvatarIsImage" :src="userAvatar" :alt="userName || '我'" />
@@ -77,7 +99,7 @@
   </div>
 
   <!-- 助手消息 -->
-  <div v-else class="cc-msg-ai" :data-msg-id="message.id">
+  <div v-else ref="msgRootRef" class="cc-msg-ai" :data-msg-id="message.id">
     <div class="cc-msg-ai__head">
       <span class="cc-msg-ai__avatar" :title="message.agentName || '编码助手'">
         <img v-if="aiAvatarIsImage" :src="aiAvatarRaw" :alt="message.agentName || 'AI'" />
@@ -246,6 +268,20 @@
       <span v-if="message.streaming" class="cc-caret" />
     </div>
 
+    <!--
+      未被正文引用的页面（AI 调了 render_page 却没写 ![标题](cc-page:编号)）：
+      兑底渲染在正文之后，保证「调了工具就一定看得见」。
+    -->
+    <div v-if="loosePages.length && !message.streaming" class="cc-page-loose">
+      <div class="cc-page-loose__note">以下页面未在正文中引用</div>
+      <div
+        v-for="pid in loosePages"
+        :key="`loose-${pid}`"
+        class="cc-page-embed"
+        :data-cc-page="pid"
+      ></div>
+    </div>
+
     <!-- 悬浮操作（复制 / 重新生成 / 回滚本轮改动）+ 本轮真实用量 -->
     <div v-if="!message.streaming" class="cc-msg-ai__foot">
       <!--
@@ -309,7 +345,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { renderMarkdown, renderMarkdownLight } from '../utils/markdown'
 /* 完成时间展示口径（今天 HH:mm，往前 M月D日 HH:mm）与侧栏会话时间共用 utils/time-text */
 import { formatMessageTime } from '../utils/time-text'
@@ -324,6 +360,8 @@ import type { CollaborationRef } from '../utils/collaboration'
 /* 用户消息附件：图片点开灯箱、文档走 blob 下载（<a href> 无法带鉴权头） */
 import { openLightbox } from '../utils/lightbox'
 import { toast } from '../utils/toast'
+/* 页面嵌入（render_page 工具产物）：占位节点 → 沙箱 iframe 宿主 */
+import { extractPageIds, mountPageEmbed } from '../utils/page-embed'
 import {
   downloadFileAsset,
   docTypeIcon,
@@ -998,7 +1036,9 @@ const renderedContent = computed(() => {
   if (props.message.contentHtml) return props.message.contentHtml
   // 兜底路径同样区分流式：流式期间跳过代码高亮（最贵的一步），避免每次重渲染都跑一遍
   const raw = props.message.content || ''
-  return props.message.streaming ? renderMarkdownLight(raw) : renderMarkdown(raw)
+  return props.message.streaming
+    ? renderMarkdownLight(raw, { pages: true })
+    : renderMarkdown(raw, { pages: true })
 })
 
 /**
@@ -1051,6 +1091,236 @@ function stateText(state?: ToolCallItem['state']): string {
   if (state === 'unknown') return '未返回'
   return '已完成'
 }
+
+/* ============================ 页面嵌入（render_page 产物） ============================ */
+
+/** AI 消息根节点：扫页面占位用 */
+const msgRootRef = ref<HTMLElement | null>(null)
+
+/** 已挂载的页面节点 → 释放函数（防重复挂载；卸载/重渲染时统一回收） */
+const mountedPages = new Map<HTMLElement, () => void>()
+
+/**
+ * 正文里**真正会被渲染**的页面编号：只认 markdown 图片语法 ![标题](cc-page:编号)。
+ *
+ * <p>不能用 extractPageIds 做全文匹配 —— 否则模型写成 `[标题](cc-page:1)` 或纯文本时
+ * 也会被当成「已引用」，既渲染不出来、又被兑底逻辑跳过 → 页面直接消失。</p>
+ */
+const referencedPageIds = computed(() => {
+  const ids = new Set<number>()
+  const raw = props.message.content || ''
+  const re = /!\[[^\]]*\]\(cc-page:(\d+)\)/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(raw)) !== null) {
+    const id = Number(match[1])
+    if (Number.isFinite(id) && id > 0) ids.add(id)
+  }
+  return ids
+})
+
+/**
+ * 未被正文引用的页面（AI 调了 render_page 却没写引用标记）：
+ * 从工具输出里取编号，与正文引用做差集。
+ */
+const loosePages = computed(() => {
+  const ids: number[] = []
+  for (const tool of tools.value) {
+    if (tool.name !== 'render_page') continue
+    const text = `${tool.detail || ''}\n${tool.summary || ''}`
+    for (const id of extractPageIds(text)) {
+      if (!referencedPageIds.value.has(id) && !ids.includes(id)) ids.push(id)
+    }
+  }
+  return ids
+})
+
+/**
+ * 滚动到附近才挂载（长会话几十条历史消息不能一上来就起几十个 iframe）。
+ * 支持 IntersectionObserver 时观察占位节点，进入视口前后 240px 才真正挂。
+ */
+let pageObserver: IntersectionObserver | null = null
+const pendingMounts = new Map<Element, () => void>()
+
+if (typeof IntersectionObserver !== 'undefined') {
+  pageObserver = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const node = entry.target
+        pageObserver?.unobserve(node)
+        const run = pendingMounts.get(node)
+        pendingMounts.delete(node)
+        run?.()
+      }
+    },
+    { rootMargin: '240px 0px' }
+  )
+}
+
+/** 挂载一条消息里出现的页面占位（同一节点只挂一次；重渲染生成的新节点会重新挂） */
+function mountAllPageEmbeds(): void {
+  const root = msgRootRef.value
+  if (!root) return
+  const nodes = root.querySelectorAll<HTMLElement>('.cc-page-embed[data-cc-page]')
+  nodes.forEach(node => {
+    // 已挂 / 在等视口：都不重复处理。
+    // 用节点引用判定而不用 dataset 标记：模板生成的兑底节点不会被 v-html 重建，
+    // 标在 dataset 上会导致重挂载时被跳过（页面消失）。
+    if (mountedPages.has(node) || pendingMounts.has(node)) return
+    const id = Number(node.dataset.ccPage)
+    if (!Number.isFinite(id) || id <= 0) return
+    const doMount = () => {
+      if (!node.isConnected) return
+      pendingMounts.delete(node)
+      mountedPages.set(
+        node,
+        mountPageEmbed(node, {
+          pageId: id,
+          title: node.dataset.ccPageTitle || ''
+        })
+      )
+    }
+    if (pageObserver) {
+      pendingMounts.set(node, doMount)
+      pageObserver.observe(node)
+    } else {
+      doMount()
+    }
+  })
+}
+
+function disposePageEmbeds(): void {
+  if (pageObserver) {
+    for (const node of pendingMounts.keys()) pageObserver.unobserve(node)
+  }
+  pendingMounts.clear()
+  mountedPages.forEach(dispose => {
+    try {
+      dispose()
+    } catch {
+      /* 释放失败不影响其它 */
+    }
+  })
+  mountedPages.clear()
+}
+
+/**
+ * 页面挂载时机（关键）：**流式期间不实例化** —— 正文每 80ms 重建一次，
+ * iframe 会被反复销毁重建（页面变幻灯片、主线程被吃满）。
+ * 等消息收尾、内容稳定后挂一次；内容再变（重新生成等）先释放旧的再重新扫描
+ * （旧节点的 window 监听不能留着）。
+ */
+watch(
+  () => [props.message.streaming, renderedContent.value] as const,
+  async () => {
+    if (props.message.streaming) return
+    await nextTick()
+    disposePageEmbeds()
+    mountAllPageEmbeds()
+  }
+)
+
+onMounted(async () => {
+  if (props.message.streaming) return
+  await nextTick()
+  mountAllPageEmbeds()
+})
+
+onBeforeUnmount(() => {
+  disposePageEmbeds()
+  pageObserver?.disconnect()
+  pageObserver = null
+  /* 用户消息折叠：释放观察器与待执行的那一帧 */
+  userTextObserver?.disconnect()
+  userTextObserver = null
+  if (userTextRaf) {
+    cancelAnimationFrame(userTextRaf)
+    userTextRaf = 0
+  }
+})
+
+/* ============================ 用户长消息折叠 ============================ */
+
+/**
+ * 折叠阈值（行）。用户贴日志 / 堆栈常常几十上百行，气泡会把整屏挤满，
+ * 所以默认只露前 10 行，给一个「展开全部（共 N 行）/ 收起」的开关。
+ */
+const USER_MSG_COLLAPSE_LINES = 10
+
+const userTextRef = ref<HTMLElement | null>(null)
+/** 是否处于折叠态（默认折叠；没超阈值时不会挂 is-collapsed） */
+const userTextCollapsed = ref(true)
+/** 实测内容是否超过阈值行 —— 只有超过才渲染展开按钮 */
+const userTextOverflow = ref(false)
+/** 实测总行数（只用于按钮文案） */
+const userTextLines = ref(0)
+
+const userTextToggleLabel = computed(() =>
+  userTextCollapsed.value ? `展开全部（共 ${userTextLines.value} 行）` : '收起'
+)
+
+/**
+ * 量一次内容实际占几行。
+ *
+ * <p>为什么量 DOM 而不是数 content 里的换行符：自动折行的长句（中间没有换行符、
+ * 但屏幕上折成十几行）同样该折叠，只有排版结果知道它占几行。折叠态下 max-height
+ * 只裁可见区，scrollHeight 仍是完整内容高度，所以展开 / 折叠两种状态量出来一致。</p>
+ */
+function measureUserText(): void {
+  const el = userTextRef.value
+  if (!el) return
+  const lineHeight = parseFloat(getComputedStyle(el).lineHeight)
+  if (!lineHeight) return
+  const fullHeight = el.scrollHeight
+  userTextLines.value = Math.max(1, Math.round(fullHeight / lineHeight))
+  // 容差 1px：正好 10 行不该被亚像素误差判成溢出
+  userTextOverflow.value = fullHeight > lineHeight * USER_MSG_COLLAPSE_LINES + 1
+}
+
+/** 点按钮：展开 / 收起（高度变化会触发 ResizeObserver 重量，这里不用手动量） */
+function toggleUserText(): void {
+  userTextCollapsed.value = !userTextCollapsed.value
+}
+
+let userTextRaf = 0
+let userTextObserver: ResizeObserver | null = null
+
+/** 一帧只量一次（ResizeObserver 会连发多次，窗口缩放也会连发） */
+function scheduleMeasureUserText(): void {
+  if (userTextRaf) return
+  userTextRaf = requestAnimationFrame(() => {
+    userTextRaf = 0
+    measureUserText()
+  })
+}
+
+/** 监听元素尺寸：宽度变了（窗口缩放 / 侧栏折叠）折行会变，行数要重量 */
+function observeUserText(): void {
+  const el = userTextRef.value
+  if (!el || typeof ResizeObserver === 'undefined') return
+  if (!userTextObserver) {
+    userTextObserver = new ResizeObserver(() => scheduleMeasureUserText())
+  }
+  userTextObserver.disconnect()
+  userTextObserver.observe(el)
+}
+
+watch(
+  () => [props.message.id, props.message.content] as const,
+  async () => {
+    userTextCollapsed.value = true
+    await nextTick()
+    observeUserText()
+    measureUserText()
+  }
+)
+
+onMounted(async () => {
+  // 用户消息内容不会流式重建，挂载后量一次即可（非 user 消息 ref 为空，内部直接返回）
+  await nextTick()
+  observeUserText()
+  measureUserText()
+})
 
 function stateClass(state?: ToolCallItem['state']): string {
   if (state === 'failed') return 'is-failed'

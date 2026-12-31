@@ -146,7 +146,7 @@ export function useChatStream(deps: ChatStreamDeps) {
     }
 
     const contentRender = makeThrottle(() => {
-      assistant.contentHtml = renderMarkdownLight(assistant.content)
+      assistant.contentHtml = renderMarkdownLight(assistant.content, { pages: true })
     })
     /**
      * 流式期间思考超过这个字数就不再逐帧渲染。
@@ -187,8 +187,8 @@ export function useChatStream(deps: ChatStreamDeps) {
       processRender.cancel()
       assistant.contentHtml = assistant.content
         ? assistant.content.length > FLUSH_RENDER_LIMIT
-          ? renderMarkdownLight(assistant.content)
-          : renderMarkdown(assistant.content)
+          ? renderMarkdownLight(assistant.content, { pages: true })
+          : renderMarkdown(assistant.content, { pages: true })
         : ''
       const item = processList.find(p => p.tag === '思考')
       if (!item) return

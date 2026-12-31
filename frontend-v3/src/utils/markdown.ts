@@ -85,6 +85,15 @@ const BASE_OPTIONS = {
   breaks: true
 } as const
 
+/** AI 页面引用协议头（![标题](cc-page:编号)）：与后端 render_page 工具对齐 */
+export const PAGE_SCHEME = 'cc-page:'
+
+/** 渲染可选开关（按 env 透传给渲染规则） */
+export interface MarkdownRenderOptions {
+  /** 是否渲染 AI 页面引用（cc-page:编号 → 占位节点）。仅聊天正文开启 */
+  pages?: boolean
+}
+
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
@@ -495,9 +504,24 @@ function makeExternalLinkOpen(TokenCtor: any, url: string) {
  */
 function applyLocalPathLinks(instance: MarkdownIt): void {
   // 1) 图片：本地路径渲染为可点击芯片（远程图片保持默认 <img>）
-  instance.renderer.rules.image = function (tokens, idx, options, _env, self) {
+  instance.renderer.rules.image = function (tokens, idx, options, env, self) {
     const token = tokens[idx]
     const src = token.attrGet('src') || ''
+    // AI 生成的页面引用：![标题](cc-page:编号) → 输出占位节点（ChatMessage 稳定后挂载页面宿主）。
+    // env.pages 未开（P2P 气泡 / 文档预览 / 公告卡 / 审批说明共用本渲染器）不渲染
+    if (src.startsWith(PAGE_SCHEME)) {
+      if (!env?.pages) return ''
+      const pageId = src.slice(PAGE_SCHEME.length).trim()
+      if (!/^\d+$/.test(pageId)) return ''
+      // 注意：markdown-it 的图片 alt 属性是它默认渲染规则才填的（我们替换了规则不会跑）——
+      // 这里用 token.content 取 alt 原文，否则标题永远取不到。
+      const title = (token.content || token.attrGet('alt') || '').trim()
+      return (
+        `<div class="cc-page-embed" data-cc-page="${escapeAttr(pageId)}" ` +
+        `data-cc-page-title="${escapeAttr(title)}">` +
+        `<div class="cc-page-embed__loading">正在加载页面…</div></div>`
+      )
+    }
     if (isLocalFilePath(src, true)) {
       const alt = token.attrGet('alt') || ''
       const name = alt || src.split(/[\\/]/).pop() || src
@@ -687,10 +711,10 @@ applyFence(mdLight, false)
  * 渲染 markdown 为 HTML（完整版，含代码高亮）。
  * 用于：历史消息首次渲染、流式消息收尾补齐、重新生成等一次性场景。
  */
-export function renderMarkdown(content: string): string {
+export function renderMarkdown(content: string, options?: MarkdownRenderOptions): string {
   if (!content) return ''
   try {
-    return md.render(content)
+    return md.render(content, { pages: options?.pages === true })
   } catch {
     // 渲染异常绝不能吞掉内容：回退为转义后的纯文本
     return `<p>${escapeHtml(content)}</p>`
@@ -701,10 +725,10 @@ export function renderMarkdown(content: string): string {
  * 渲染 markdown 为 HTML（轻量版：跳过代码高亮）。
  * 仅用于流式增量刷新的中间态，最终仍会由 {@link renderMarkdown} 渲染一次。
  */
-export function renderMarkdownLight(content: string): string {
+export function renderMarkdownLight(content: string, options?: MarkdownRenderOptions): string {
   if (!content) return ''
   try {
-    return mdLight.render(content)
+    return mdLight.render(content, { pages: options?.pages === true })
   } catch {
     return `<p>${escapeHtml(content)}</p>`
   }

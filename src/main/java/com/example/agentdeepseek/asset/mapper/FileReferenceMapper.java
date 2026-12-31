@@ -41,4 +41,8 @@ public interface FileReferenceMapper {
 
     /** 删除资产的全部引用（文件删除） */
     int deleteByAssetId(Long fileAssetId);
+
+    /** 删除某资产在某会话下的引用（删轮次清理用） */
+    int deleteByAssetAndConversation(@Param("fileAssetId") Long fileAssetId,
+                                     @Param("conversationId") Long conversationId);
 }

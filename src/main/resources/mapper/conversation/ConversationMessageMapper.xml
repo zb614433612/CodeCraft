@@ -126,6 +126,15 @@
         ORDER BY id ASC
     </select>
 
+    <!-- 窄查询（删轮次收集页面编号用）：SQL 侧先 LIKE 过滤，只返回命中文本，不拉整轮长文本 -->
+    <select id="selectTextsContainingFromId" resultType="java.lang.String">
+        SELECT CONCAT(COALESCE(content, ''), ' ', COALESCE(tool_calls, ''))
+        FROM conversation_message
+        WHERE conversation_id = #{conversationId}
+          AND id &gt;= #{fromId}
+          AND (content LIKE CONCAT('%', #{marker}, '%') OR tool_calls LIKE CONCAT('%', #{marker}, '%'))
+    </select>
+
     <!-- 从尾部倒序取最近 N 条（调用方自行反转）：长工具循环会话只有 1 条提问却有上千条工具消息 -->
     <select id="selectLatest" resultMap="ConversationMessageResultMap">
         SELECT <include refid="columns"/> FROM conversation_message

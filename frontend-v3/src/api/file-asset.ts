@@ -286,6 +286,34 @@ export function invalidatePreviewCache(id?: number): void {
   }
 }
 
+// ===== 文本内容（AI 生成页面等文本类资产） =====
+
+const pageTextCache = new Map<number, Promise<string>>()
+
+/**
+ * 读取文本类资产的正文（render_page 生成的 HTML 页面等）。
+ *
+ * <p>与 {@link getFilePreviewBlobUrl} 走同一条接口，但取文本；
+ * 按资产 id 缓存 Promise：同一页面被多条消息引用时只请求一次，失败不缓存（允许重试）。</p>
+ */
+export function getFileAssetText(id: number): Promise<string> {
+  const cached = pageTextCache.get(id)
+  if (cached) return cached
+  const task = (async () => {
+    const authHeader = await getAuthHeaders()
+    const res = reportUnauthorizedOn401(await fetch(`/api/files/${id}/preview`, { headers: authHeader }))
+    if (!res.ok) {
+      throw new Error(res.status === 404 ? '页面不存在或已被清理' : `页面加载失败（${res.status}）`)
+    }
+    return await res.text()
+  })()
+  pageTextCache.set(id, task)
+  void task.catch(() => {
+    if (pageTextCache.get(id) === task) pageTextCache.delete(id)
+  })
+  return task
+}
+
 // ===== 辅助 =====
 
 /** 显示名：displayName > filename > #id */

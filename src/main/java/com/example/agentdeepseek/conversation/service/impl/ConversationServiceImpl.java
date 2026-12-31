@@ -36,6 +36,10 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 会话服务实现
@@ -77,6 +81,12 @@ public class ConversationServiceImpl implements ConversationService {
      */
     private static final String TOOL_RESULT_WRAPPER_PREFIX =
             "\n\n" + "-".repeat(48) + "工具调用:" + "-".repeat(48) + "\n";
+
+    /** 页面引用协议（与 render_page 工具返回的 `![标题](cc-page:编号)` 对齐，删轮次清理用） */
+    private static final Pattern PAGE_REF_PATTERN = Pattern.compile("cc-page:(\\d+)");
+
+    /** 页面引用的文本标记（SQL LIKE 过滤用，与 PAGE_REF_PATTERN 同源） */
+    private static final String PAGE_REF_MARKER = "cc-page:";
 
     /** 中断截断消息的类型（展示用，不参与上下文重建；请求侧与展示侧都必须跳过） */
     private static final String TYPE_INTERRUPTED_PARTIAL = "interrupted_partial";
@@ -624,6 +634,8 @@ public class ConversationServiceImpl implements ConversationService {
             log.info("从轮次删除消息：未找到 turnId 对应消息，conversationId={}, turnId={}", conversationId, turnId);
             return 0;
         }
+        // 页面资产：本轮（fromId 及之后）消息里出现的页面编号先收集（删轮次后按引用归零级联清理）
+        List<Long> pageAssetIds = collectTurnPageAssetIds(conversationId, fromId);
         int deleted = conversationMessageMapper.deleteFromId(conversationId, fromId);
         /*
           压缩水位线与子Agent日志的级联处理（2026-12-07 补）。
@@ -659,9 +671,61 @@ public class ConversationServiceImpl implements ConversationService {
             log.warn("清理轮次委托记录失败（不影响消息删除）: conversationId={}, turnId={}, err={}",
                     conversationId, turnId, e.getMessage());
         }
+        // 页面资产清理：清掉本会话对这些页面的引用（其它会话仍引用则保留）；引用归零的在事务提交后级联删除
+        if (!pageAssetIds.isEmpty()) {
+            for (Long assetId : pageAssetIds) {
+                try {
+                    fileAssetService.clearAssetReference(assetId, conversationId);
+                } catch (Exception e) {
+                    log.warn("清理轮次页面引用失败: conversationId={}, assetId={}, err={}",
+                            conversationId, assetId, e.getMessage());
+                }
+            }
+            scheduleAssetCleanup(pageAssetIds);
+        }
         log.info("从轮次删除消息完成：conversationId={}, turnId={}, fromId={}, 删除={}条",
                 conversationId, turnId, fromId, deleted);
         return deleted;
+    }
+
+    /**
+     * 收集某轮（fromId 及之后）消息里出现的页面编号（正文与工具调用数据里都可能带）。
+     *
+     * <p>失败返回空列表：不阻塞消息删除主链路。</p>
+     */
+    private List<Long> collectTurnPageAssetIds(Long conversationId, Long fromId) {
+        try {
+            // 窄查询：SQL 侧先 LIKE 过滤，只返回命中的文本（不用 selectRange 拉整轮长文本）
+            List<String> texts = conversationMessageMapper.selectTextsContainingFromId(
+                    conversationId, fromId, PAGE_REF_MARKER);
+            if (texts == null || texts.isEmpty()) {
+                return Collections.emptyList();
+            }
+            Set<Long> ids = new LinkedHashSet<>();
+            for (String text : texts) {
+                collectPageRefs(text, ids);
+            }
+            return new ArrayList<>(ids);
+        } catch (Exception e) {
+            log.warn("收集轮次页面引用失败（跳过页面清理）: conversationId={}, fromId={}, err={}",
+                    conversationId, fromId, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /** 从一段文本里抽出所有 cc-page:编号 */
+    private static void collectPageRefs(String text, Set<Long> out) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        Matcher matcher = PAGE_REF_PATTERN.matcher(text);
+        while (matcher.find()) {
+            try {
+                out.add(Long.parseLong(matcher.group(1)));
+            } catch (NumberFormatException ignore) {
+                // 非法编号忽略（不影响其它匹配）
+            }
+        }
     }
 
     /**

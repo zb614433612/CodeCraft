@@ -1221,6 +1221,36 @@ html.cc-electron .cc-login { padding-top: 32px; }
 .cc-msg-me__bubble .cc-md h2,
 .cc-msg-me__bubble .cc-md h3,
 .cc-msg-me__bubble .cc-md h4 { color: var(--text-1); }
+
+/*
+ * 用户长消息折叠（超过 10 行）：
+ * 高度用「字号 × 行高 × 10」算，不写死 px —— 字号/行高跟着外观设置走，写死会多露或少露半行。
+ * 折叠态底部 24px 做淡出，暗示下面还有内容（比生硬截断更像「可展开」）。
+ * 是否挂 is-collapsed 由 ChatMessage.vue 实测行数决定。
+ */
+.cc-msg-me__text { display: block; }
+.cc-msg-me__bubble.is-collapsed .cc-msg-me__text {
+  max-height: calc(var(--fs-chat) * var(--lh-chat) * 10);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent 100%);
+}
+.cc-msg-me__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--r-full);
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  transition: background var(--tr), color var(--tr);
+}
+.cc-msg-me__toggle:hover { background: var(--card-2); color: var(--accent); }
+.cc-msg-me__toggle-caret { transition: transform var(--tr); }
+.cc-msg-me__toggle-caret.is-open { transform: rotate(90deg); }
 /*
  * 用户头像：与助手头像同为 22px 方，视觉上左右对称。
  * 后端可能返回 emoji / 单字（此时直接显示文本）或图片 URL（<img> 填充）。

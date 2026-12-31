@@ -1,0 +1,195 @@
+/* ============================================================================
+ * 页面嵌入（AI 生成的页面：render_page 工具产物）
+ * ----------------------------------------------------------------------------
+ * 对应：utils/page-embed.ts（DOM 结构） + utils/markdown.ts（占位节点）
+ * 约定：只用 tokens.css 的变量，深浅色 / 皮肤自动跟随
+ * ========================================================================== */
+
+/* ---------- 占位节点（markdown 渲染产出；挂载后内部被宿主替换） ---------- */
+.cc-page-embed {
+  display: block;
+  margin: var(--sp-3) 0;
+}
+.cc-page-embed__loading {
+  padding: var(--sp-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-3);
+  font-size: var(--fs-sm, 12px);
+}
+
+/* ---------- 页面宿主 ---------- */
+.cc-page {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.cc-page__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 5px var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sub);
+  font-size: 12px;
+}
+.cc-page__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-2);
+}
+/* 就绪超时：标题变黄，提示「可点重载」 */
+.cc-page__bar.is-stale .cc-page__title {
+  color: var(--warn);
+}
+/* 页面脚本报错：标题变红（不拆页面，报错信息放 tooltip） */
+.cc-page__bar.is-error .cc-page__title {
+  color: var(--danger);
+}
+.cc-page__ops {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.cc-page__op {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  padding: 4px 8px;
+  font-family: inherit;
+  transition: border-color 0.15s, color 0.15s;
+}
+.cc-page__op:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cc-page__stage {
+  position: relative;
+}
+.cc-page__frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.cc-page__state {
+  padding: var(--sp-3);
+  color: var(--text-3);
+  font-size: 12px;
+}
+.cc-page__retry {
+  margin: 0 var(--sp-3) var(--sp-3);
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 4px 10px;
+  font-family: inherit;
+}
+.cc-page__retry:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ---------- 未被正文引用的页面（兜底区） ---------- */
+.cc-page-loose {
+  margin: var(--sp-3) 0;
+  padding-top: var(--sp-2);
+  border-top: 1px dashed var(--border);
+}
+.cc-page-loose__note {
+  margin-bottom: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* ---------- 弹层（查看源码 / 放大） ---------- */
+.cc-page-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5, 24px);
+  background: var(--overlay, rgba(17, 17, 27, 0.42));
+}
+.cc-page-modal__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 96vw);
+  max-height: 88vh;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.cc-page-modal__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sub);
+  flex: none;
+}
+.cc-page-modal__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+}
+.cc-page-modal__close {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+}
+.cc-page-modal__close:hover {
+  color: var(--danger);
+}
+.cc-page-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.cc-page-modal__code {
+  margin: 0;
+  padding: var(--sp-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.cc-page-modal__zoom {
+  height: 76vh;
+  display: flex;
+}
+.cc-page__frame.is-zoom {
+  height: 100%;
+  flex: 1;
+}

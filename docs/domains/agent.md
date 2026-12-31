@@ -2,7 +2,7 @@
 
 # agent 域 — 智能体（配置 · 跨智能体委托 · fork 子 Agent）
 
-> 版本：v5.5.4 ｜ 更新：2026-12-31
+> 版本：v5.5.5 ｜ 更新：2026-12-31
 > 上级：[架构全景](../ARCHITECTURE.md) ｜ 依赖矩阵见代码 `ModuleDependencyMatrix`（`agent` 行）
 
 ---

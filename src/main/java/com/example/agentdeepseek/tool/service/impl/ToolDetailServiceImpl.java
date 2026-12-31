@@ -102,6 +102,7 @@ public class ToolDetailServiceImpl implements ToolDetailService {
                         ? meta("generate", str(arguments, "prompt"), "视频生成（Credits 计费）")
                         : meta("query", taskId, "查询视频任务");
             }
+            case "render_page" -> metaRenderPage(arguments);
             default -> null;
         };
     }
@@ -112,6 +113,28 @@ public class ToolDetailServiceImpl implements ToolDetailService {
         if (target != null && !target.isBlank()) m.put("target", truncate(target, 120));
         if (summary != null && !summary.isBlank()) m.put("summary", summary);
         return m.isEmpty() ? null : m;
+    }
+
+    /**
+     * render_page：页面生成（标题 + 体积说明）。
+     *
+     * <p>页面源码不进 meta（几十 KB，前端按资产编号去取），这里只给标题与估算体积。</p>
+     */
+    private static Map<String, Object> metaRenderPage(JsonNode args) {
+        String title = str(args, "title");
+        String caption = str(args, "caption");
+        String summary = caption.isBlank() ? "生成页面" : truncate("生成页面 · " + caption, 120);
+        Map<String, Object> m = meta("render", title, summary);
+        if (m == null) {
+            m = new LinkedHashMap<>();
+            m.put("action", "render");
+            m.put("summary", summary);
+        }
+        String html = str(args, "html");
+        if (!html.isBlank()) {
+            m.put("size", html.length());
+        }
+        return m;
     }
 
     private static Map<String, Object> metaFileExplorer(JsonNode args) {
